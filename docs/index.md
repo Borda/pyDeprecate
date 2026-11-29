@@ -109,7 +109,7 @@ pip install 'pyDeprecate[audit]'
 
 !!! tip "Use `[audit]` for command-line audit workflows"
 
-    The `pydeprecate` command itself needs no extra. Before v0.15 it also needed the `cli` extra. `pydeprecate expiry`, `pydeprecate policy`, and the expiry/policy phases of `pydeprecate all` need `[audit]`.
+    The `pydeprecate` command itself needs no extra. `pydeprecate expiry`, `pydeprecate policy`, and the expiry/policy phases of `pydeprecate all` need `[audit]`.
 
     Start with `pip install 'pyDeprecate[audit]'` unless you only need Python API calls.
 
@@ -120,6 +120,7 @@ Choose pyDeprecate for call forwarding, argument mapping, proxies, and CI audits
 ## Where to go next
 
 - [Getting Started](getting-started.md) — install, write your first deprecation, see the full API at a glance.
+- [How It Works](how-it-works.md) — what the decorator builds, what a call does, and how the audit discovers wrappers.
 - [Use Cases](usage/index.md) — overview of all deprecation patterns with links to each topic page.
 - [Customization](usage/customization.md) — custom message templates and output redirection to loggers.
 - [void() Helper](usage/void-helper.md) — sentinel function for self-documenting deprecated stubs.
@@ -130,7 +131,7 @@ Choose pyDeprecate for call forwarding, argument mapping, proxies, and CI audits
 - [Community](community.md) — ask on GitHub Discussions and see which projects use pyDeprecate.
 - [Troubleshooting](troubleshooting.md) — common errors and how to fix them.
 - [Brand](brand.md) — logos, colors, banners, and the "API migration by pyDeprecate" badge.
-- [Sphinx demo](demo-sphinx/index.html) · [MkDocs demo](demo-mkdocs/index.html) — live rendered output.
+- [Docs Integration](integrations/docs-integration.md) — [Sphinx demo](demo-sphinx/api.html) · [MkDocs demo](demo-mkdocs/api.html), live rendered output.
 
 ## Show that you use pyDeprecate
 
@@ -151,7 +152,6 @@ Recent PyPI download statistics show broad production use; see pepy.tech for cur
 | Python versions              | Project metadata currently supports Python 3.9+; Borda-maintained development policy targets Python 3.10+ because Python 3.9 reached end of life in October 2025. |
 | Runtime dependencies         | None.                                                                                                                                                             |
 | Optional audit extra         | `packaging` (plus `tomli` on Python < 3.11 for `pyproject.toml` version detection).                                                                               |
-| Optional CLI extra           | None — the CLI uses only the standard library. Before v0.15 it needed the `cli` extra.                                                                            |
 | Docs engines                 | Sphinx and MkDocs compatible.                                                                                                                                     |
 | Type checker static warnings | Prefer `warnings.deprecated` for Python 3.13+ static-checker-only cases.                                                                                          |
 

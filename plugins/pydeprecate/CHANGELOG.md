@@ -1,6 +1,12 @@
 # Changelog
 
-All notable changes to the `pydeprecate` coding-agent plugin (the `sunset` and `prune` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version; `compatible_package_version` is the package support window the skills are verified against.
+All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit` and `prune` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version; `compatible_package_version` is the package support window the skills are verified against.
+
+## [0.7.0] - Unreleased
+
+### Added
+
+- `audit` skill: audit a project's existing pyDeprecate wrappers for misconfiguration, chains, expired code and policy violations, fix the findings the user confirms, and wire the audit into pre-commit, GitHub Actions or pytest. It runs the import-mode and `--static` CLI audits, reads gaps and the `--report-json` record, and never turns a gap or a finding green with `--exit-zero`, `--ignore`, `--baseline` or a changed deadline.
 
 ## [0.6.7] - Unreleased
 
@@ -9,7 +15,7 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset` and `
 - `sunset`: `as_exceptions()` carries a since-note for v0.15 instead of the "UnReleased helper" wording, now that the release is out.
 - `sunset` and `prune`: long paragraphs and numbered steps are split into short bullet lines with one idea each, so the steps read as a checklist. The layout and wording change; the steps keep their order.
 - `sunset` and `prune`: release references carry a `v` prefix and read "since vX" for availability that continues and "before vX" for older releases.
-- `sunset` and `prune`: the CLI, policy and status commands need `pyDeprecate[audit]`, plus `[cli]` before v0.15. The empty `cli` extra no longer exists on current releases.
+- `sunset` and `prune`: the CLI, policy and status commands need `pyDeprecate[audit]`.
 
 ## [0.6.1] - Unreleased
 
