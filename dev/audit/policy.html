@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-11-19"
+  "dateModified": "2026-11-29"
 }
 </script>
 
@@ -1504,7 +1504,7 @@
   
   
     <li class="md-nav__item">
-      <a href="../demo-sphinx/index.html" class="md-nav__link">
+      <a href="../demo-sphinx/api.html" class="md-nav__link">
         
   
   
@@ -1532,7 +1532,7 @@
   
   
     <li class="md-nav__item">
-      <a href="../demo-mkdocs/index.html" class="md-nav__link">
+      <a href="../demo-mkdocs/api.html" class="md-nav__link">
         
   
   
@@ -1828,9 +1828,12 @@
 <a id="__codelineno-3-34" name="__codelineno-3-34" href="#__codelineno-3-34"></a>            <span class="sa">f</span><span class="s2">"Remove these functions first: </span><span class="si">{</span><span class="n">expired</span><span class="si">}</span><span class="s2">"</span>
 <a id="__codelineno-3-35" name="__codelineno-3-35" href="#__codelineno-3-35"></a>        <span class="p">)</span>
 </code></pre></div>
+<p>In this separate example, a standalone expiry test fails and names the expired billing wrapper:</p>
+<p><img alt="Terminal output of pytest: test_no_zombie_deprecations fails and names billing.calc_total, scheduled for removal in 1.4 but still present in 1.5" src="../assets/images/terminal-pytest.svg" /></p>
 <h2 id="enforcing-a-deprecation-policy">Enforcing a Deprecation Policy<a class="headerlink" href="#enforcing-a-deprecation-policy" title="Permanent link">🔗</a></h2>
 <p><code>validate_deprecation_expiry()</code> asks whether code was removed <em>on time</em>. <code>validate_deprecation_policy()</code> checks whether the original schedule and migration guidance were <em>responsible</em>.</p>
-<p>It detects short upgrade windows, removals off release boundaries, and warnings that name no replacement. These problems are cheap to fix during review. They become expensive once downstream projects pin against the release.</p>
+<p>It detects short upgrade windows, removals off release boundaries, and missing migration guidance. These problems are cheap to fix during review. They become expensive once downstream projects pin against the release.</p>
+<p><img alt="Timeline from deprecated_in through the grace window to remove_in. The policy check reviews the schedule and migration guidance provided by a target, mapping, or nonempty custom message. The expiry check fails once remove_in is reached while the wrapper still exists." src="../assets/images/pydeprecate-policy-timeline.svg" /></p>
 <p>Like the expiry gate, the policy gate compares PEP 440 versions and therefore needs the <code>audit</code> extra:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'pyDeprecate[audit]'</span>
 </code></pre></div>
@@ -2066,7 +2069,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 19, 2026 14:21:25 UTC">2026-11-19</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 29, 2026 22:36:36 UTC">2026-11-29</span>
   </span>
 
     

@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-11-19"
+  "dateModified": "2026-11-29"
 }
 </script>
 
@@ -1057,6 +1057,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#what-it-looks-like" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it looks like
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#update-docstrings" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1442,7 +1453,7 @@
   
   
     <li class="md-nav__item">
-      <a href="../demo-sphinx/index.html" class="md-nav__link">
+      <a href="../demo-sphinx/api.html" class="md-nav__link">
         
   
   
@@ -1470,7 +1481,7 @@
   
   
     <li class="md-nav__item">
-      <a href="../demo-mkdocs/index.html" class="md-nav__link">
+      <a href="../demo-mkdocs/api.html" class="md-nav__link">
         
   
   
@@ -1523,6 +1534,17 @@
       Table of contents
     </label>
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-looks-like" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What it looks like
+      
+    </span>
+  </a>
+  
+</li>
       
         <li class="md-nav__item">
   <a href="#update-docstrings" class="md-nav__link">
@@ -1587,6 +1609,20 @@
 
 <h1 id="api-documentation-integration">API documentation integration<a class="headerlink" href="#api-documentation-integration" title="Permanent link">🔗</a></h1>
 <p>Enable <code>update_docstring=True</code> to include migration notices in API documentation. Then <strong>configure the documentation engine</strong> to read those <em>runtime</em> docstrings.</p>
+<h2 id="what-it-looks-like">What it looks like<a class="headerlink" href="#what-it-looks-like" title="Permanent link">🔗</a></h2>
+<p>The same deprecated API rendered by each engine. Each demo is built from <code>demo-docs/</code> in this repository.</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">Sphinx</label><label for="__tabbed_1_2">MkDocs</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<p><img alt="Sphinx demo: the deprecation notice rendered as a styled deprecated directive under the function signature" src="../assets/images/demo-docs-sphinx.png" /></p>
+<p>The <code>.. deprecated::</code> directive renders as a red-bar notice below the function docstring. Open the <a href="../demo-sphinx/api.html">live Sphinx function-notice demo</a>, or read its <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/sphinx/source/conf.py"><code>conf.py</code></a> and <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/sphinx/source/api.rst"><code>api.rst</code></a>.</p>
+</div>
+<div class="tabbed-block">
+<p><img alt="MkDocs demo: the deprecation notice rendered as a warning admonition with the replacement named" src="../assets/images/demo-docs-mkdocs.png" /></p>
+<p>The <code>!!! warning "Deprecated in …"</code> admonition renders as an orange card below the docstring. Open the <a href="../demo-mkdocs/api.html">live MkDocs demo</a>, or read its <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/mkdocs/mkdocs.yml"><code>mkdocs.yml</code></a>.</p>
+</div>
+</div>
+</div>
 <h2 id="update-docstrings">Update docstrings<a class="headerlink" href="#update-docstrings" title="Permanent link">🔗</a></h2>
 <p>The decorator updates an existing docstring at <em>decoration time</em>; it does <strong>not</strong> wait for a deprecated call.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated</span><span class="p">,</span> <span class="n">void</span>
@@ -1686,7 +1722,7 @@
 <p class="admonition-title">Configuration scope</p>
 <p>The extension defines no additional Sphinx configuration keys. <code>autoclass_content</code> and <code>autodoc_default_options</code> are autodoc settings. Both bundled documentation extensions are beta; their public interfaces may change in a minor release.</p>
 </div>
-<p>See the repository's <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/sphinx/source/conf.py">Sphinx configuration</a> and <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/sphinx/source/api.rst">API directives</a> for a complete example.</p>
+<p>The <a href="../demo-sphinx/api.html">live Sphinx demo</a> shows the function notice. The current demo renders <code>OldCalculator</code> as an alias. See the repository's <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/sphinx/source/conf.py">Sphinx configuration</a> and <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/sphinx/source/api.rst">API directives</a> for the setup.</p>
 <h2 id="mkdocs-and-mkdocstrings">MkDocs and mkdocstrings<a class="headerlink" href="#mkdocs-and-mkdocstrings" title="Permanent link">🔗</a></h2>
 <p>Configure <code>deprecate.docstring.griffe_ext:RuntimeDocstrings</code> under the Python handler's <code>options.extensions</code>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nt">markdown_extensions</span><span class="p">:</span>
@@ -1718,7 +1754,7 @@
 <p class="admonition-title">Runtime imports</p>
 <p>The Griffe extension <u>executes module imports</u> during the build. It leaves docstrings unchanged when its import attempts fail with <code>ImportError</code>. Other import-time exceptions can fail the build.</p>
 </div>
-<p>See the repository's <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/mkdocs/mkdocs.yml">MkDocs demo</a> for a complete configuration.</p>
+<p>See the <a href="../demo-mkdocs/api.html">live MkDocs demo</a> and the repository's <a href="https://github.com/Borda/pyDeprecate/blob/main/demo-docs/mkdocs/mkdocs.yml">MkDocs configuration</a> for a complete example.</p>
 <h2 id="placement-and-limits">Placement and limits<a class="headerlink" href="#placement-and-limits" title="Permanent link">🔗</a></h2>
 <ul>
 <li>Without <code>args_mapping</code>, general notices precede the first recognized Google-style or NumPy-style section, or follow the docstring when no section exists.</li>
@@ -1751,7 +1787,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 19, 2026 14:21:25 UTC">2026-11-19</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 29, 2026 22:36:36 UTC">2026-11-29</span>
   </span>
 
     
