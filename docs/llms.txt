@@ -10,7 +10,7 @@ pyDeprecate is a Python deprecation decorator library for API migration. It prov
 | Import name | `deprecate` |
 | Install | `pip install pyDeprecate` |
 | Import | `from deprecate import deprecated` |
-| CLI | `pydeprecate` uses only the standard library since v0.15. It needs no `cli` extra. Before v0.15 the CLI needs `[cli]`. |
+| CLI | `pydeprecate` uses only the standard library since v0.15 and needs no extra. |
 | Runtime dependencies | There are none. |
 | Optional audit extra | `pip install 'pyDeprecate[audit]'` |
 | Optional audit extra | Use `pip install 'pyDeprecate[audit]'` for `pydeprecate expiry`, `pydeprecate policy`, and `pydeprecate all`. |

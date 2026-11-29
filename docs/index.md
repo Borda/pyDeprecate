@@ -109,7 +109,7 @@ pip install 'pyDeprecate[audit]'
 
 !!! tip "Use `[audit]` for command-line audit workflows"
 
-    The `pydeprecate` command itself needs no extra. Before v0.15 it also needed the `cli` extra. `pydeprecate expiry`, `pydeprecate policy`, and the expiry/policy phases of `pydeprecate all` need `[audit]`.
+    The `pydeprecate` command itself needs no extra. `pydeprecate expiry`, `pydeprecate policy`, and the expiry/policy phases of `pydeprecate all` need `[audit]`.
 
     Start with `pip install 'pyDeprecate[audit]'` unless you only need Python API calls.
 
@@ -150,7 +150,6 @@ Recent PyPI download statistics show broad production use; see pepy.tech for cur
 | Python versions              | Project metadata currently supports Python 3.9+; Borda-maintained development policy targets Python 3.10+ because Python 3.9 reached end of life in October 2025. |
 | Runtime dependencies         | None.                                                                                                                                                             |
 | Optional audit extra         | `packaging` (plus `tomli` on Python < 3.11 for `pyproject.toml` version detection).                                                                               |
-| Optional CLI extra           | None — the CLI uses only the standard library. Before v0.15 it needed the `cli` extra.                                                                            |
 | Docs engines                 | Sphinx and MkDocs compatible.                                                                                                                                     |
 | Type checker static warnings | Prefer `warnings.deprecated` for Python 3.13+ static-checker-only cases.                                                                                          |
 

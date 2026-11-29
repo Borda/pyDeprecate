@@ -258,7 +258,7 @@ The CLI provides six subcommands. These choices cover common integration needs:
 See the [CLI Reference](cli.md) for every flag and exit code.
 
 ```bash
-# Install CLI + audit extras (audit needed for expiry checks)
+# Install the audit extra (needed for expiry checks)
 pip install 'pyDeprecate[audit]'
 
 # check — exits 1 on invalid arg mappings, misconfigured targets or inner-order properties

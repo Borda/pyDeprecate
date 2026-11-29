@@ -1,6 +1,6 @@
 ---
 id: getting-started
-description: Install pyDeprecate and write your first deprecation in minutes. Covers pip installation, optional audit and CLI extras, a Quick Start example, and the full API at a Glance reference table.
+description: Install pyDeprecate and write your first deprecation in minutes. Covers pip installation, the optional audit extra, a Quick Start example, and the full API at a Glance reference table.
 ---
 
 # Getting Started
