@@ -58,7 +58,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Git tag or branch to deploy (e.g. v0.7.0 or main). Must already exist on the remote. 'main' maps to the 'dev' docs version."
+        description: "Git tag or branch to deploy (e.g. main or a tag newer than v0.16.0). Must already exist on the remote and define [dependency-groups] in pyproject.toml, which tags up to v0.16.0 do not. 'main' maps to the 'dev' docs version."
         required: false
         type: string
         default: "main"
@@ -132,7 +132,11 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           if [ ! -f mkdocs.yml ]; then
-            echo "::error::Tag '${INPUT_TAG}' has no mkdocs.yml — cannot build docs. Earliest supported tag: v0.7.0."
+            echo "::error::Tag '${INPUT_TAG}' has no mkdocs.yml — cannot build docs."
+            exit 1
+          fi
+          if ! grep -q '^\[dependency-groups\]' pyproject.toml; then
+            echo "::error::Tag '${INPUT_TAG}' has no [dependency-groups] in pyproject.toml — the docs installs need it. Use main or a tag newer than v0.16.0."
             exit 1
           fi
 

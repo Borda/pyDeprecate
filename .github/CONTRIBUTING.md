@@ -174,6 +174,8 @@ Tests and quality improvements are **always welcome**! These contributions are h
 
 ### Running Tests
 
+Run the commands below inside the virtual environment from [Quick Start](#-quick-start) (`uv venv`, then activate it); `uv pip install` installs into that environment.
+
 ```bash
 # Install in development mode
 uv pip install -e ".[audit]" "pre-commit" --group tests
@@ -281,7 +283,11 @@ cd pyDeprecate
 git checkout -b fix/123-your-bug-description
 # or: git checkout -b feat/456-your-feature-description
 
-# 4. Install in development mode
+# 4. Install in development mode: create and activate a virtual environment first, so that
+#    pre-commit, pytest and make below all use the installed dependencies
+python -m pip install uv  # skip when uv is already installed
+uv venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
 uv pip install -e ".[audit]" "pre-commit" --group tests
 pre-commit install
 
@@ -983,6 +989,8 @@ The project ships two separate documentation surfaces:
 | AI crawler policy  | `docs/robots.txt`           | Crawler allow/block rules; comment links to `docs/llms.txt`           |
 
 ### Local Build
+
+Run the commands below inside the virtual environment from [Quick Start](#-quick-start) (`uv venv`, then activate it), so `make` finds the installed docs dependencies.
 
 ```bash
 # Install docs dependencies (the `docs` group, separate from the `tests` group)
