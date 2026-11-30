@@ -33,8 +33,11 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
+      - name: 🚀 Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: 📦 Install pre-commit
-        run: pip install pre-commit
+        # pre-commit-uv makes pre-commit build hook environments with uv instead of pip
+        run: uv tool install pre-commit --with pre-commit-uv
       - name: ♻️ Cache hook environments
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
         with:

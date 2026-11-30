@@ -42,10 +42,18 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: 🚀 Set up uv
+        # creates and activates a virtualenv on the interpreter above, so `python -m pytest` below stays unchanged
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+
       - name: 📦 Install requirements
         run: |
-          pip install ".[audit]" -r tests/requirements.txt
-          pip list
+          uv pip install ".[audit]" --group tests
+          uv pip list
         shell: bash
 
       - name: 🧪 Tests
