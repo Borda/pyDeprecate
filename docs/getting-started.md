@@ -1,6 +1,6 @@
 ---
 id: getting-started
-description: Install pyDeprecate and write your first deprecation in minutes. Covers pip installation, optional audit and CLI extras, a Quick Start example, and the full API at a Glance reference table.
+description: Install pyDeprecate and write your first deprecation in minutes. Covers pip installation, the optional audit extra, a Quick Start example, and the full API at a Glance reference table.
 ---
 
 # Getting Started
@@ -89,7 +89,9 @@ print(addition(1, 2))
 
 </details>
 
-All calls to `addition()` are automatically forwarded to `compute_sum()` with a `FutureWarning`. <u>The old function's body is never executed.</u>
+Every call to `addition()` forwards to `compute_sum()`. By default, the first call emits a `FutureWarning`. <u>The old function's body is never executed.</u> In a terminal the first call shows the notice before the result:
+
+![Terminal output of the Quick Start: a FutureWarning names addition, its replacement compute_sum and the removal version, then the result 3](assets/images/terminal-quickstart.svg)
 
 !!! tip "Customizing deprecation messages"
 
@@ -188,4 +190,4 @@ ______________________________________________________________________
 
 ______________________________________________________________________
 
-Next: [Use Cases](usage/index.md) — overview of all deprecation patterns with links to each topic. See also: [Customization](usage/customization.md) · [Audit Tools](audit/index.md) · [Troubleshooting](troubleshooting.md)
+Next: [Use Cases](usage/index.md) — overview of all deprecation patterns with links to each topic. See also: [How It Works](how-it-works.md) · [Customization](usage/customization.md) · [Audit Tools](audit/index.md) · [Troubleshooting](troubleshooting.md)

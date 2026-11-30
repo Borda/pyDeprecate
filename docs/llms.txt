@@ -10,7 +10,7 @@ pyDeprecate is a Python deprecation decorator library for API migration. It prov
 | Import name | `deprecate` |
 | Install | `pip install pyDeprecate` |
 | Import | `from deprecate import deprecated` |
-| CLI | `pydeprecate` uses only the standard library since v0.15. It needs no `cli` extra. Before v0.15 the CLI needs `[cli]`. |
+| CLI | `pydeprecate` uses only the standard library since v0.15 and needs no extra. |
 | Runtime dependencies | There are none. |
 | Optional audit extra | `pip install 'pyDeprecate[audit]'` |
 | Optional audit extra | Use `pip install 'pyDeprecate[audit]'` for `pydeprecate expiry`, `pydeprecate policy`, and `pydeprecate all`. |
@@ -20,12 +20,12 @@ pyDeprecate is a Python deprecation decorator library for API migration. It prov
 - This repository also contains a separate `pydeprecate` plugin for Codex and Claude Code, available from the repository's default branch (early, pre-1.0). `pip` installs the library only. It does not install agent skills.
 - Install from GitHub: Codex `codex plugin marketplace add Borda/pyDeprecate` then `codex plugin add pydeprecate@pydeprecate`. Claude Code `claude plugin marketplace add Borda/pyDeprecate` then `claude plugin install pydeprecate@pydeprecate`.
 - For local development or unpublished changes, use `.` instead of `Borda/pyDeprecate` in the marketplace-add command, running from the repository root. The plugin-install command stays the same.
-- Invoke `$pydeprecate:sunset` / `$pydeprecate:prune` in Codex or `/pydeprecate:sunset` / `/pydeprecate:prune` in Claude Code.
-    - A `sunset` request (implementing a deprecation) requires package/module scope plus `deprecated_in` and `remove_in`. `prune` requests require scope plus target release only.
-    - Example requests: `Sunset old_func in package.module, deprecated_in=1.4, remove_in=2.0.` and `Prune compatibility due by target release 2.0 from package.module.`
+- Invoke `$pydeprecate:sunset` / `$pydeprecate:audit` / `$pydeprecate:prune` in Codex or `/pydeprecate:sunset` / `/pydeprecate:audit` / `/pydeprecate:prune` in Claude Code.
+    - A `sunset` request (implementing a deprecation) requires package/module scope plus `deprecated_in` and `remove_in`. `prune` requests require scope plus target release only. An `audit` request requires scope only; it reports first, fixes only a confirmed list, and wires CI only when asked.
+    - Example requests: `Sunset old_func in package.module, deprecated_in=1.4, remove_in=2.0.`, `Audit the deprecations in package.module and list what is misconfigured.` and `Prune compatibility due by target release 2.0 from package.module.`
 - Preview is read-only. Removal requires an explicit release deadline: `remove_in <= target release` under PEP 440. Also include a `remove_in` whose base release equals an explicitly requested RC target (`2.0rc1` for `remove_in="2.0"`) only when the user is preparing that final release. It preserves surviving functions/classes for argument/attribute compatibility, and reports incomplete scans as unresolved.
-- Use the consumer environment's existing `pyDeprecate`. The expiry, policy and `all` audits need `[audit]` (it adds `packaging`); the other audits do not. The plugin adds no server, hook, runtime dependency, or pip dependency.
-- Plugin source: `plugins/pydeprecate/` with separate host manifests and shared `skills/sunset/` and `skills/prune/` skills.
+- Use the consumer environment's existing `pyDeprecate`. Expiry and version-based policy need `packaging` via `[audit]`. On Python 3.9–3.10, applying project TOML settings also requires `tomli` via `[audit]`. The plugin adds no server, hook, runtime dependency, or pip dependency.
+- Plugin source: `plugins/pydeprecate/` with separate host manifests and shared `skills/sunset/`, `skills/audit/` and `skills/prune/` skills.
 - For adoption, ask: `Scan src/acme for deprecation decorators, warnings, aliases, and shims; suggest supported pyDeprecate conversions without editing.` The scan is read-only, verifies installed or explicitly identified release support, and reports `convert`, `keep`, or `needs decision`. Do not force dependencies or convert operational warnings. PEP 702 static-checker behavior is not equivalent merely by matching runtime metadata.
 
 ## Critical Mental Model
@@ -1017,10 +1017,12 @@ Use `warnings.warn` for a one-off internal warning that does not need API compat
 - [Agent recipes](https://borda.github.io/pyDeprecate/stable/adoption/agent-recipes.html)
 - [Class and object deprecation](https://borda.github.io/pyDeprecate/stable/usage/classes.html)
 - [Compare Python deprecation tools](https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html)
+- [Convert existing deprecations](https://borda.github.io/pyDeprecate/stable/adoption/convert-existing.html)
 - [Audit tools](https://borda.github.io/pyDeprecate/stable/audit/index.html)
 - [CLI](https://borda.github.io/pyDeprecate/stable/audit/cli.html)
 - [Troubleshooting](https://borda.github.io/pyDeprecate/stable/troubleshooting.html)
 - [Limitations and non-goals](https://borda.github.io/pyDeprecate/stable/limitations.html)
+- [Community and adopters](https://borda.github.io/pyDeprecate/stable/community.html)
 
 ## Markdown Mirrors
 
@@ -1039,9 +1041,11 @@ Use `warnings.warn` for a one-off internal warning that does not need API compat
 - [void() Helper Markdown](https://borda.github.io/pyDeprecate/stable/usage/void-helper.html.md)
 - [Customization Markdown](https://borda.github.io/pyDeprecate/stable/usage/customization.html.md)
 - [Compare Python Deprecation Tools Markdown](https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html.md)
+- [Convert Existing Deprecations Markdown](https://borda.github.io/pyDeprecate/stable/adoption/convert-existing.html.md)
 - [Agent Recipes Markdown](https://borda.github.io/pyDeprecate/stable/adoption/agent-recipes.html.md)
 - [API Reference Markdown](https://borda.github.io/pyDeprecate/stable/api-reference.html.md)
 - [Troubleshooting Markdown](https://borda.github.io/pyDeprecate/stable/troubleshooting.html.md)
 - [Limitations Markdown](https://borda.github.io/pyDeprecate/stable/limitations.html.md)
+- [Community Markdown](https://borda.github.io/pyDeprecate/stable/community.html.md)
 - [Brand Markdown](https://borda.github.io/pyDeprecate/stable/brand.html.md)
 - [Changelog Markdown](https://borda.github.io/pyDeprecate/stable/changelog.html.md)

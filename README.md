@@ -1,6 +1,5 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/banner-dark.svg">
-  <img alt="pyDeprecate — seamless API migration" src="docs/assets/brand/banner-light.svg">
+  <img src="docs/assets/brand/mark.svg" alt="" width="120">
 </picture>
 
 # pyDeprecate
@@ -148,7 +147,7 @@ A hand-written `warnings.warn` shim covers the **first row only**. pyDeprecate c
 | Warn once instead of on every call          | Track call state yourself                  | `num_warns` budget per wrapper       |
 | Fail CI once the removal version is reached | Not available                              | `pydeprecate expiry`                 |
 
-Use `warnings.deprecated` (PEP 702, Python 3.13+) or `typing_extensions.deprecated` when you *only* need a type-checker signal; stack it above `@deprecated` with `category=None`, so callers get the type-checker signal and only one runtime warning. See the [Python deprecation tools comparison](https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html) for `deprecation`, `Deprecated` and other libraries.
+Use `warnings.deprecated` (PEP 702, Python 3.13+) or `typing_extensions.deprecated` when you *only* need a type-checker signal; stack it above `@deprecated` with `category=None`, so callers get the type-checker signal and only one runtime warning. See the [Python deprecation tools comparison](https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html) for `deprecation`, `Deprecated` and other libraries, and [Convert existing deprecations](https://github.com/Borda/pyDeprecate/blob/main/docs/adoption/convert-existing.md) to replace hand-written warnings, shims and subclasses.
 
 ## 📚 Use-cases and Applications
 
@@ -789,13 +788,13 @@ claude plugin install pydeprecate@pydeprecate
 
 For local development or unpublished changes, run these commands from the repository root with `.` instead of `Borda/pyDeprecate` in the marketplace-add command. The plugin-install command stays the same.
 
-Use `$pydeprecate:sunset` / `$pydeprecate:prune` in Codex, or `/pydeprecate:sunset` / `/pydeprecate:prune` in Claude Code, to implement or retire a deprecation — see the [coding-agent recipes](https://borda.github.io/pyDeprecate/stable/adoption/agent-recipes.html) for invocation examples, host commands, and workflow boundaries.
+Use `$pydeprecate:sunset` / `$pydeprecate:audit` / `$pydeprecate:prune` in Codex, or `/pydeprecate:sunset` / `/pydeprecate:audit` / `/pydeprecate:prune` in Claude Code, to implement, audit or retire a deprecation — see the [coding-agent recipes](docs/adoption/agent-recipes.md) for invocation examples, host commands, and workflow boundaries.
 
 <!-- end skipping PyPI description -->
 
 ## 🤝 Contributing
 
-Contributions, bug reports, and migration stories are welcome.
+Contributions, bug reports, and migration stories are welcome. Ask questions or share how you use pyDeprecate in [GitHub Discussions](https://github.com/Borda/pyDeprecate/discussions), and see [which projects use it](https://github.com/Borda/pyDeprecate/blob/main/docs/community.md).
 
 Read the [Contributing Guide](.github/CONTRIBUTING.md) for development and testing instructions.
 
