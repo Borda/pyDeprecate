@@ -283,11 +283,10 @@ cd pyDeprecate
 git checkout -b fix/123-your-bug-description
 # or: git checkout -b feat/456-your-feature-description
 
-# 4. Install in development mode: create and activate a virtual environment first, so that
-#    pre-commit, pytest and make below all use the installed dependencies
-python -m pip install uv  # skip when uv is already installed
-uv venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
+# 4. Install in development mode
+# Install uv first: https://docs.astral.sh/uv/getting-started/installation/
+[ -d .venv ] || uv venv
+source .venv/bin/activate
 uv pip install -e ".[audit]" "pre-commit" --group tests
 pre-commit install
 
