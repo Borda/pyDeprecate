@@ -61,6 +61,21 @@ report_dir="$(mktemp -d)" &&
 
 Verify the current run produced a parseable report before reading it. Check active and suppressed findings as well as gaps. Since v0.16, when imports are unsafe or dependencies are unavailable, `pydeprecate expiry --static` and `pydeprecate policy --static` read source without running initializers. Report that wrapper configuration and chains still need the import-mode `check` and `chains` commands. On older releases, report unavailable checks and describe any source-only coverage as incomplete. See [CLI static mode](../audit/cli.md#static-mode).
 
+## Add pyDeprecate to your project's agent instructions
+
+Paste this block into the project's `AGENTS.md`, `CLAUDE.md` or the equivalent file, so every coding assistant that works on the repository deprecates the same way.
+
+```markdown
+## Deprecations
+
+- Deprecate public APIs with pyDeprecate (`pip install pyDeprecate`, `from deprecate import deprecated`). Do not hand-write `warnings.warn` forwarding shims.
+- Always pass `deprecated_in`, `remove_in` and an explicit `target`. For a function, that is the replacement callable, `TargetMode.NOTIFY` or `TargetMode.ARGS_REMAP`; for a module move, it is the replacement module.
+- Pick the decorator for each case from https://borda.github.io/pyDeprecate/llms.txt.
+- After a change that touches deprecations, run `pydeprecate all src/acme --gate=policy --strict` and fix every finding. Never suppress one with `--exit-zero` or `--ignore`.
+```
+
+Replace `src/acme` with your package path. The last line needs `pip install 'pyDeprecate[audit]'` in the environment where the agent runs.
+
 ## Rules for agents
 
 - Install package: `pyDeprecate`.

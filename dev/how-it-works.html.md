@@ -90,7 +90,7 @@ A proxy exposes `__wrapped__` and `__signature__` without warning, so documentat
 Audit discovery reads wrapper metadata or source declarations. Import mode also executes package and module initializers, which can themselves call deprecated APIs.
 
 - **Import mode** imports the package, walks its modules and classes, and reads the metadata of wrappers it discovers. It can discover wrappers created dynamically during module initialization.
-- **Static mode** reads the source with `ast` and imports nothing, for environments without the package's runtime dependencies. Forms it cannot settle become *gaps*, reported without failing the run unless `--strict` is set; some dynamic forms stay invisible without a gap.
+- **Static mode** reads the source with `ast` and imports nothing, for environments without the package's runtime dependencies. Forms it cannot settle become *gaps*, reported without failing the run unless strict mode is on, through `--strict` or `strict = true` under `[tool.pydeprecate]`; some dynamic forms stay invisible without a gap.
 
 Import mode supports all four checks below. Use static mode for `expiry` and `policy`.
 
