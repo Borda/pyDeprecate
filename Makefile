@@ -4,14 +4,14 @@ export NO_MKDOCS_2_WARNING := true
 
 .PHONY: demo-sphinx demo-mkdocs docs-serve docs-build docs-tests install-docs install-tests llms-full
 
-# uv-created virtualenvs ship without pip; fall back to `uv pip` there
-PIP := $(shell python3 -m pip --version >/dev/null 2>&1 && echo "python3 -m pip" || echo "uv pip")
+# dependency groups live in pyproject.toml `[dependency-groups]`; `uv pip` installs into the active virtualenv
+PIP := uv pip
 
 install-docs:
-	$(PIP) install -e ".[audit]" -q -r docs/requirements.txt -r demo-docs/sphinx/requirements.txt -r demo-docs/mkdocs/requirements.txt
+	$(PIP) install -e ".[audit]" -q --group docs --group docs-sphinx --group docs-mkdocs
 
 install-tests:
-	$(PIP) install -e ".[audit]" -q -r tests/requirements.txt
+	$(PIP) install -e ".[audit]" -q --group tests
 
 demo-sphinx:
 	cd demo-docs/sphinx && make html SPHINXBUILD="python3 -m sphinx"

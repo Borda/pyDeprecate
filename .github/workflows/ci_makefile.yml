@@ -47,7 +47,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_DEFAULT }}
-          cache: pip
+
+      - name: 🚀 Set up uv
+        # the Makefile installs with `uv pip` into this activated virtualenv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
 
       - name: 🔨 make ${{ matrix.target }}
         run: make ${{ matrix.target }}

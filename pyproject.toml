@@ -53,6 +53,47 @@ urls.Documentation = "https://borda.github.io/pyDeprecate/stable/"
 urls.Homepage = "https://borda.github.io/pyDeprecate/stable/"
 scripts.pydeprecate = "deprecate._cli:cli"
 
+# PEP 735 groups: development-only installs (never shipped to PyPI), used as `uv pip install --group <name>`
+[dependency-groups]
+tests = [
+  "pytest>=8.4.2; python_version<'3.10'",
+  "pytest>=9.2.0; python_version>'3.9'",
+  "pytest-cov>=7.1.0",
+  "scikit-learn>=1.6.1; python_version<'3.10'",
+  "scikit-learn>=1.7.2; python_version>'3.9'",
+  "pytest-asyncio>=1.2.0; python_version<'3.10'",
+  "pytest-asyncio>=1.5.0; python_version>'3.9'",
+  "phmdoctest>=1.4.0",
+  "typing-extensions",  # PEP 702 stacking regression tests
+  "packaging",          # required for version-comparison audit tests
+  "pyyaml>=6.0.3",      # parses action.yml and .pre-commit-hooks.yaml in the GitHub Action tests
+  "jsonschema>=4.0.0",  # validates --report-json files against docs/schemas/report-1.schema.json (Draft 2020-12 needs 4.0)
+  # Docs extensions
+  "griffe",             # for MKDocs
+  "sphinx",
+]
+# the mkdocs portal in docs/, deployed with mike
+docs = [
+  "mkdocs~=1.6",
+  "mkdocs-material~=9.7",
+  "mkdocs-git-revision-date-localized-plugin~=1.7",
+  "mkdocstrings[python]~=1.0",
+  "mike~=2.2",
+  "mkdocs-redirects~=1.2",
+]
+# the Sphinx (RST) demo in demo-docs/sphinx
+docs-sphinx = [
+  "sphinx>=4.0",
+  "pandoc",
+  "python-docs-theme",
+]
+# the MkDocs (Markdown) demo in demo-docs/mkdocs; pins differ from `docs` on purpose
+docs-mkdocs = [
+  "mkdocs>=1.5,<2",
+  "mkdocs-material>=9.0,<10",
+  "mkdocstrings[python]>=0.25",
+]
+
 [tool.setuptools]
 packages.find.where = [ "src" ]
 # PEP 561 marker: lets downstream mypy/pyright read the inline type hints instead of treating the package as untyped

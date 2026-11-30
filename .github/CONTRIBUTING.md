@@ -176,7 +176,7 @@ Tests and quality improvements are **always welcome**! These contributions are h
 
 ```bash
 # Install in development mode
-pip install -e . "pre-commit" -r tests/requirements.txt
+uv pip install -e ".[audit]" "pre-commit" --group tests
 pre-commit install
 
 # Run linting and formatting first (optional - runs automatically on commit)
@@ -282,7 +282,7 @@ git checkout -b fix/123-your-bug-description
 # or: git checkout -b feat/456-your-feature-description
 
 # 4. Install in development mode
-pip install -e . "pre-commit" -r tests/requirements.txt
+uv pip install -e ".[audit]" "pre-commit" --group tests
 pre-commit install
 
 # 5. Make your changes
@@ -985,8 +985,8 @@ The project ships two separate documentation surfaces:
 ### Local Build
 
 ```bash
-# Install docs dependencies (separate from test requirements)
-pip install -r docs/requirements.txt
+# Install docs dependencies (the `docs` group, separate from the `tests` group)
+uv pip install -e ".[audit]" --group docs
 
 make docs-build   # one-shot build with strict mode (fails on warnings)
 make docs-serve   # live-reload preview at http://127.0.0.1:8000
