@@ -3,7 +3,7 @@ id: cli
 description: 'Command-line interface reference for pyDeprecate: scan deprecated wrappers, enforce removal deadlines, lint deprecations against a governance policy, detect chains, and run all checks in one pass.'
 ---
 
-# CLI Reference
+# CLI
 
 The `pydeprecate` CLI runs all four [audit checks](index.md) directly from the command line, without writing a Python script. These checks cover wrapper configuration, expiry enforcement, policy linting, and chain detection.
 
@@ -499,6 +499,8 @@ A wrapper is reported *if and only if* the module it is reported under does not 
     - A `baseline` file cannot be read or is not a report with a `findings` list.
 
     Unknown keys in either table are reported on stderr and ignored, never silently enforced. `min_grace` with an underscore is the usual typo.
+
+Valid values still need a TOML parser to be read at all, which depends on the Python version.
 
 !!! warning "TOML parser required"
 

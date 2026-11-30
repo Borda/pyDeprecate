@@ -148,6 +148,7 @@ Write a clear explanation linking to both sources, then let maintainers decide o
   - underline, written `<u>…</u>`, marks the single most critical caveat of a section, at most two per page;
   - keep it to about one emphasised phrase per three sentences, never a whole sentence or list, and never inside code, headings or link text;
   - use underline only in `docs/` pages, never in `README.md` (PyPI), `docs/llms*.txt` or `plugins/**`
+- **Heading conventions** — number H2s (`## N. Verb phrase`) only on a page that is one ordered procedure, in one contiguous run; `Label N —` only for a stable name other pages cite; sentence case below the H1; the H1 wording equals its `mkdocs.yml` nav label; one H1 per page, no skipped levels; the closing links section is `## See also`. See [Documentation Site](.github/CONTRIBUTING.md#-documentation-site)
 - **Tight lists in every `*.md`** — no blank line between list items or before a nested list; keep blank lines only when an item holds a block that needs them (code block, table, image, admonition); write a follow-on point as a nested bullet, not an indented second paragraph; never nest a single bullet, fold it into its parent item
 - See [Documentation Site](.github/CONTRIBUTING.md#-documentation-site) for the full consistency rules
 
@@ -179,10 +180,10 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **Update inline comments when changing behavior** — after any logic change, scan changed files for comments describing that behavior; update stale ones (stale comments mislead more than none)
 - **Keep AI-agent documentation in sync** — `docs/llms.txt` is a machine-readable contract read by AI agents before generating code; it must reflect actual behavior at all times.
   - Apply this sync table on every relevant change:
-    - **Public API behavior change** — affected module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) · inline comments in changed `src/` files · `README.md` Quick Start · relevant `docs/usage/*.md` topic page · `docs/llms.txt` § Agent Notes · `docs/troubleshooting.md` (add or update Q&A) · FAQPage JSON-LD in `docs/overrides/main.html`
+    - **Public API behavior change** — affected module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) · inline comments in changed `src/` files · `README.md` Quick Start · relevant `docs/usage/*.md` topic page · `docs/llms.txt` § Agent notes · `docs/troubleshooting.md` (add or update Q&A) · FAQPage JSON-LD in `docs/overrides/main.html`
     - **New deprecation pattern** — `docs/llms.txt` Decision Flowchart · relevant `docs/usage/*.md` topic page (functions, classes, properties, async, or advanced)
-    - **New anti-pattern discovered** — `docs/llms.txt` § Anti-Patterns · relevant `docs/usage/*.md` topic page
-    - **`TargetMode` enum value added or removed** — `docs/llms.txt` Critical Mental Model · Decision Flowchart · relevant `docs/usage/*.md` topic page
+    - **New anti-pattern discovered** — `docs/llms.txt` § Anti-patterns · relevant `docs/usage/*.md` topic page
+    - **`TargetMode` enum value added or removed** — `docs/llms.txt` Critical mental model · Decision Flowchart · relevant `docs/usage/*.md` topic page
     - **New mainstream AI crawler released** — `docs/robots.txt` (new `User-agent: <bot> / Allow: /` block)
   - `docs/llms.txt` is the highest-leverage surface for AI agents — a stale entry there produces wrong code at scale. `docs/robots.txt` is the access gateway — an unlisted bot gets the wildcard `Allow: /` but explicit entries signal intent to AI platforms.
 - **Follow code example naming conventions** — human-facing docs (`docs/{usage,audit,integrations,adoption,migration}/*.md`, `README.md`) use domain-realistic story-telling names; AI-facing docs (`docs/llms.txt`, `docs/llms-full.txt`) use generic names (`old_func`/`new_func`, `old_arg`/`new_arg`); every paired example carries `# NEW API —` / `# DEPRECATED API —` orientation comments. See [Code Example Conventions](.github/CONTRIBUTING.md#code-example-conventions). `attrs_mapping` keys must be the original names callers use today — never a meta-name like `legacy_X` or `deprecated_X`.

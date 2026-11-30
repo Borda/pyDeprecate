@@ -34,7 +34,7 @@ Audit tools catch four common problems before they reach users:
 
     The config object moved to `__deprecation_config__`. Read it through the public **`get_deprecation_config(obj)`** helper rather than either attribute directly:
 
-    | Before v0.13                                         | v0.13+                                       |
+    | Before v0.13                                         | Since v0.13                                  |
     | ---------------------------------------------------- | -------------------------------------------- |
     | `func.__deprecated__.target`                         | `get_deprecation_config(func).target`        |
     | `func.__deprecated__.deprecated_in`                  | `get_deprecation_config(func).deprecated_in` |
@@ -131,7 +131,7 @@ The API shares the [CLI `--static` source reader](cli.md#static-mode) and its [b
 
 The Python API also accepts module files and renders tables from results. CLI `status` has no `--static` mode.
 
-## Validating Wrapper Configuration
+## Validating wrapper configuration
 
 Validate wrappers to check argument names, mapping effects, and targets:
 
@@ -505,7 +505,7 @@ All audit functions are also available through six CLI subcommands: `check`, `ex
 
 See the [CLI Reference](cli.md) for flags and exit codes. See [Enforcing the policy in CI](ci-integration.md#enforcing-the-policy-in-ci) for workflow wiring.
 
-## Detecting Deprecation Chains
+## Detecting deprecation chains
 
 A *chain* forms when a deprecated wrapper targets another deprecated function. Callers can receive **a notice from each wrapper**. When you forward directly to the final API, preserve any argument mappings and defaults applied by the intermediate wrappers.
 
@@ -621,7 +621,7 @@ def enforce_no_deprecation_chains():
 
 Use `recursive=False` to restrict scanning to the top-level module only, which can speed up large codebases when you know submodules are clean.
 
-## Detecting Mapping Incompatibilities
+## Detecting mapping incompatibilities
 
 `deprecated_class(args_mapping=...)` remaps deprecated argument names before forwarding to the target constructor.
 
@@ -721,7 +721,7 @@ The function accepts the same `module`, `recursive`, and `include_members` argum
 
     See the [CLI Reference](cli.md) for flags and exit codes.
 
-## Generating Deprecation Tables
+## Generating deprecation tables
 
 `generate_deprecation_table()` renders discovered wrapper metadata as a Markdown table suitable for embedding in your project documentation. It supports two `style=` options:
 

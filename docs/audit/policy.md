@@ -3,9 +3,9 @@ id: audit-policy
 description: "Enforce removal deadlines and deprecation policy rules with Python and pytest."
 ---
 
-# Deprecation Policy
+# Audit Policy
 
-## Enforcing Removal Deadlines
+## Enforcing removal deadlines
 
 ![Deprecation lifecycle cycle: old API in blue, new API and decorator in yellow, callers migrate, pre-commit, CI and pytest flag the expired wrapper, delete it and repeat](../assets/images/pydeprecate-lifecycle.svg)
 
@@ -123,7 +123,7 @@ In this separate example, a standalone expiry test fails and names the expired b
 
 ![Terminal output of pytest: test_no_zombie_deprecations fails and names billing.calc_total, scheduled for removal in 1.4 but still present in 1.5](../assets/images/terminal-pytest.svg)
 
-## Enforcing a Deprecation Policy
+## Enforcing a deprecation policy
 
 `validate_deprecation_expiry()` asks whether code was removed *on time*. `validate_deprecation_policy()` checks whether the original schedule and migration guidance were *responsible*.
 

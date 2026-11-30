@@ -3,7 +3,7 @@ id: try-it
 description: Try pyDeprecate in your browser with no install. Pick an example, edit it, run it, and see the FutureWarning and the forwarded result.
 ---
 
-# Try it in your browser
+# Try it online
 
 Run pyDeprecate without installing anything. Pick an example, edit it, and press **Run**.
 
@@ -30,7 +30,7 @@ The page runs Python in your browser with [Pyodide](https://pyodide.org/), then 
 
 Change the version numbers, the target or the argument mapping and run again. Python errors appear in the output panel.
 
-## Next steps
+## See also
 
 - [Getting Started](getting-started.md) installs the package and walks through the decorator.
 - [Convert existing deprecations](adoption/convert-existing.md) turns hand-written warnings into wrappers.

@@ -3,7 +3,7 @@ id: lifecycle
 description: Follow a deprecation from introduction and caller warnings through tests, CI audits, removal, cleanup, and release notes.
 ---
 
-# Deprecation lifecycle
+# Lifecycle
 
 The diagram illustrates the general deprecation lifecycle. The walkthrough below follows a summation API from its deprecation in `0.1` to removal in `0.5`.
 
@@ -122,7 +122,7 @@ Replace `<package-path>` with your package's source path. See [CLI Reference](..
 
 !!! warning "Confirm audit coverage"
 
-    Review skipped imports and version-detection gaps. Pass `--version` explicitly when the package version cannot be detected. <u>A passing scan does not prove that skipped modules were checked.</u>
+    Review skipped imports and version-detection gaps. Pass `--version` explicitly when the package version cannot be detected. A passing scan <u>does not prove</u> that skipped modules were checked.
 
 ## 5. Remove and prune
 

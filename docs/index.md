@@ -6,6 +6,8 @@ description: >-
   Python 3.9+.
 ---
 
+<h1 style="position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0">pyDeprecate</h1>
+
 ![pyDeprecate — seamless API migration](assets/brand/banner-light.svg#only-light) ![pyDeprecate — seamless API migration](assets/brand/banner-dark.svg#only-dark)
 
 **Author:** [Jiri Borovec](https://github.com/Borda) · **License:** Apache 2.0 · **Python:** 3.9+ · **Install:** `pip install pyDeprecate` · **Import:** `from deprecate import deprecated` · **PyPI:** https://pypi.org/project/pyDeprecate/
@@ -103,21 +105,17 @@ Install the audit extra for CI checks that compare version strings.
 pip install 'pyDeprecate[audit]'
 ```
 
-!!! tip "The `[audit]` extra is only needed for `validate_deprecation_expiry` and `validate_deprecation_policy`"
+!!! tip "When you need the `[audit]` extra"
 
-    The base install gives you `@deprecated`, `@deprecated_class`, `deprecated_instance`, and all other audit functions. <u>Only `validate_deprecation_expiry()` and `validate_deprecation_policy()` need the extra.</u> They use `packaging` for PEP 440 version comparison.
+    The base install gives you `@deprecated`, `@deprecated_class`, `deprecated_instance`, and all other audit functions. In Python, <u>only `validate_deprecation_expiry()` and `validate_deprecation_policy()`</u> need the extra, because they use `packaging` for PEP 440 version comparison.
 
-!!! tip "Use `[audit]` for command-line audit workflows"
-
-    The `pydeprecate` command itself needs no extra. `pydeprecate expiry`, `pydeprecate policy`, and the expiry/policy phases of `pydeprecate all` need `[audit]`.
-
-    Start with `pip install 'pyDeprecate[audit]'` unless you only need Python API calls.
+    The `pydeprecate` command itself needs no extra, but `pydeprecate expiry`, `pydeprecate policy`, and the expiry/policy phases of `pydeprecate all` need `[audit]` too. Start with `pip install 'pyDeprecate[audit]'` unless you only need Python API calls.
 
 ## Comparison with other tools
 
 Choose pyDeprecate for call forwarding, argument mapping, proxies, and CI audits. Use PEP 702 with `category=None` for static checker visibility without per-call wrapper overhead. See the [canonical tool comparison](adoption/compare-python-deprecation-tools.md) for alternatives, migration examples, and testing guidance.
 
-## Where to go next
+## See also
 
 - [Getting Started](getting-started.md) — install, write your first deprecation, see the full API at a glance.
 - [How It Works](how-it-works.md) — what the decorator builds, what a call does, and how the audit discovers wrappers.

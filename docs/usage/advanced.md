@@ -192,7 +192,7 @@ Sent to 'alice@example.com': 'Hello' [normal]
 
 In test setup code (fixtures, helpers, factory functions), you often need to call deprecated functions without flooding the output with `FutureWarning` noise. The first call still emits its warning (default `num_warns=1`; subsequent calls are silent).
 
-Suppress that specific message session-wide with a scoped `filterwarnings` entry in `pyproject.toml` or `conftest.py`. See [Audit Tools → Suppressing warnings in test fixtures](../integrations/testing.md#suppressing-warnings-in-test-fixtures) for the config snippets.
+Suppress that specific message session-wide with a scoped `filterwarnings` entry in `pyproject.toml` or `conftest.py`. See [Testing → Suppressing warnings in test fixtures](../integrations/testing.md#suppressing-warnings-in-test-fixtures) for the config snippets.
 
 For assertions, pick the right tool:
 

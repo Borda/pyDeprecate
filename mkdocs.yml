@@ -146,7 +146,7 @@ nav:
   - Getting Started: getting-started.md
   - How It Works: how-it-works.md
   - Usage:
-      - Overview: usage/index.md
+      - Use Cases: usage/index.md
       - Lifecycle: usage/lifecycle.md
       - Functions: usage/functions.md
       - Classes: usage/classes.md
@@ -163,7 +163,7 @@ nav:
       - CI Integration: audit/ci-integration.md
       - CLI: audit/cli.md
   - Integrations:
-      - Testing: integrations/testing.md
+      - Testing Deprecated Code: integrations/testing.md
       - Docs Integration: integrations/docs-integration.md
   - Adoption:
       - Compare Python Deprecation Tools: adoption/compare-python-deprecation-tools.md
@@ -173,7 +173,7 @@ nav:
   - Migration Guide: migration/index.md
   - API Reference: api-reference.md
   - Troubleshooting: troubleshooting.md
-  - Limitations: limitations.md
+  - Limitations and Non-goals: limitations.md
   - Brand: brand.md
   - Changelog: changelog.md
   - Demos:

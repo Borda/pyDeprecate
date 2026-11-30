@@ -45,9 +45,7 @@ This page holds the canonical comparison table.
 | [`Deprecated`](https://deprecated.readthedocs.io/en/latest/tutorial.html)                    | Decorate functions, classes, or methods with warnings.                                  | `action="error"` escalates warnings; this is not version-driven enforcement.                                       | Yes, via [`deprecated.sphinx`](https://deprecated.readthedocs.io/en/latest/api.html#module-deprecated.sphinx), or Google and NumPy docstring sections via `deprecated.google` and `deprecated.numpy`. |
 | **pyDeprecate** *(this library)*                                                             | Keep callers compatible during API migrations.                                          | Forward calls, remap arguments, proxy classes/objects, test warnings, and audit deadlines in CI.                   | Optional Sphinx or MkDocs notices with `update_docstring=True`.                                                                                                                                       |
 
-!!! note "Comparison scope"
-
-    Unverified feature verdicts are omitted. This is a positioning guide, not a complete audit of every tool's features. [Report inaccuracies](https://github.com/Borda/pyDeprecate/issues).
+*Comparison scope*: unverified feature verdicts are omitted. This is a positioning guide, not a complete audit of every tool's features. [Report inaccuracies](https://github.com/Borda/pyDeprecate/issues).
 
 !!! warning "A warning is not an exception"
 
@@ -437,7 +435,7 @@ print(result)
 - **`Deprecated`** offers `deprecated.sphinx.versionadded` and `deprecated.sphinx.versionchanged` to inject Sphinx lifecycle directives into docstrings. Its `deprecated.params` decorator deprecates individual parameters.
 - **`warnings.warn`** needs no dependency and has a small surface for internal notices.
 
-## Related pages
+## See also
 
 - [Use Cases](../usage/index.md)
 - [Audit Tools](../audit/index.md)
