@@ -1,14 +1,20 @@
 # Changelog
 
-All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit` and `prune` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version; `compatible_package_version` is the package support window the skills are verified against.
+All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit` and `prune` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
-## [0.7.0] - Unreleased
+## [0.7.1] - 2026-11-30
+
+### Fixed
+
+- `audit`: `--report-json FILE` is marked as available since v0.15, with console findings and gap lines as the fallback before v0.15.
+
+## [0.7.0] - 2026-11-29
 
 ### Added
 
 - `audit` skill: audit a project's existing pyDeprecate wrappers for misconfiguration, chains, expired code and policy violations, fix the findings the user confirms, and wire the audit into pre-commit, GitHub Actions or pytest. It runs the import-mode and `--static` CLI audits, reads gaps and the `--report-json` record, and never turns a gap or a finding green with `--exit-zero`, `--ignore`, `--baseline` or a changed deadline.
 
-## [0.6.7] - Unreleased
+## [0.6.7] - 2026-11-19
 
 ### Changed
 
@@ -17,25 +23,25 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 - `sunset` and `prune`: release references carry a `v` prefix and read "since vX" for availability that continues and "before vX" for older releases.
 - `sunset` and `prune`: the CLI, policy and status commands need `pyDeprecate[audit]`.
 
-## [0.6.1] - Unreleased
+## [0.6.1] - 2026-11-12
 
 ### Changed
 
 - `sunset`: describe the static policy fallback and its coverage limits when the consumer package cannot be imported, and gate the fallback on `pydeprecate policy --help` listing `--static`.
 
-## [0.6.0] - Unreleased
+## [0.6.0] - 2026-11-11
 
 ### Added
 
 - `sunset` (the skill that deprecates an API) now covers deprecating an object or constant with `deprecated_instance(old_obj, target=new_obj, ...)`: the old name keeps warning while it serves the replacement. This needs pyDeprecate 0.16; on older releases the skill tells the agent to wrap the replacement itself. Its `message-required` note now says a data replacement needs a `message_template` (or an `attrs_mapping`).
 
-## [0.5.3] - Unreleased
+## [0.5.3] - 2026-11-09
 
 ### Changed
 
 - `compatible_package_version` raised from `>=0.11` to `>=0.12` for the pyDeprecate 0.15 release; the `message_template` since-note is dropped, and the `as_exception` and static-checker notes now name 0.12-0.13 as the releases without an equivalent.
 
-## [0.5.1] - Unreleased
+## [0.5.1] - 2026-10-29
 
 ### Fixed
 
