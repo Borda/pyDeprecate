@@ -282,6 +282,9 @@ git checkout -b fix/123-your-bug-description
 # or: git checkout -b feat/456-your-feature-description
 
 # 4. Install in development mode
+# Install uv first: https://docs.astral.sh/uv/getting-started/installation/
+[ -d .venv ] || uv venv
+source .venv/bin/activate
 uv pip install -e ".[audit]" "pre-commit" --group tests
 pre-commit install
 
