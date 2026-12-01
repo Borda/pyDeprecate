@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-11-30"
+  "dateModified": "2026-12-01"
 }
 </script>
 
@@ -500,7 +500,7 @@
   <span class="md-ellipsis">
     
   
-    Overview
+    Use Cases
   
 
     
@@ -1015,12 +1015,12 @@
   <a href="#pre-commit-integration" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Pre-commit Integration
+        Pre-commit integration
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Pre-commit Integration">
+    <nav class="md-nav" aria-label="Pre-commit integration">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1221,7 +1221,7 @@
   <span class="md-ellipsis">
     
   
-    Testing
+    Testing Deprecated Code
   
 
     
@@ -1530,7 +1530,7 @@
   <span class="md-ellipsis">
     
   
-    Limitations
+    Limitations and Non-goals
   
 
     
@@ -1776,12 +1776,12 @@
   <a href="#pre-commit-integration" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Pre-commit Integration
+        Pre-commit integration
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Pre-commit Integration">
+    <nav class="md-nav" aria-label="Pre-commit integration">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1957,7 +1957,7 @@
 <p><strong>Paths are checked before imports.</strong> A typo or broken <code>pyproject.toml</code> in any package fails the run with exit <code>2</code> <em>before</em> scanning. A missing submodule of an importable package, such as <code>pkg.nosuch</code>, is found only when its path is reached.</p>
 <p><strong>Process and import isolation.</strong> Packages sharing the same top-level import name need <strong>separate runs</strong>. Multiple paths remaining after deduplication use separate Python workers for import-mode scans. A shared import may initialize once in each worker.</p>
 <p>One retained path runs in the calling process. <code>--static</code> reads source without importing packages or starting workers. See <a href="cli.html#several-paths-in-one-run">Several paths in one run</a>.</p>
-<h2 id="pre-commit-integration">Pre-commit Integration<a class="headerlink" href="#pre-commit-integration" title="Permanent link">🔗</a></h2>
+<h2 id="pre-commit-integration">Pre-commit integration<a class="headerlink" href="#pre-commit-integration" title="Permanent link">🔗</a></h2>
 <p>A <a href="https://pre-commit.com/">pre-commit</a> hook gives local feedback before you push, without running tests or waiting for CI.</p>
 <div class="admonition note">
 <p class="admonition-title">Choose an import environment</p>
@@ -2409,7 +2409,7 @@
 <a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a><span class="w">  </span><span class="nt">with</span><span class="p">:</span>
 <a id="__codelineno-12-9" name="__codelineno-12-9" href="#__codelineno-12-9"></a><span class="w">    </span><span class="nt">sarif_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ steps.pydeprecate.outputs.sarif-file }}</span>
 </code></pre></div>
-<p><strong>The action ref pins the installed version.</strong> With <code>install: true</code> (the default), the action installs pyDeprecate from its own commit. Thus, <code>@v0.15.0</code> audits with 0.15.0.</p>
+<p><strong>The action ref pins the installed version.</strong> With <code>install: true</code> (the default), the action installs pyDeprecate from its own commit. Thus, <code>@v0.15.0</code> audits with v0.15.0.</p>
 <p>This <strong>replaces</strong> the job's existing pyDeprecate version for every later step. The action warns when it replaces a version.</p>
 <p>Pin the action to your project's pyDeprecate release. Alternatively, install <code>pyDeprecate[audit]</code> yourself and set <code>install: false</code>.</p>
 <p>With <code>install: false</code> and a pyDeprecate older than v0.16, <code>sarif: true</code> does not fail the run: the action warns, skips SARIF and gates on the CLI result alone, so <code>sarif-file</code> stays empty and the upload step above is skipped. Without <code>--report-json</code> support (before v0.15) it also writes no gap annotations or job summary.</p>
@@ -2428,7 +2428,7 @@
 <p><img alt="Weekly deprecations-due issue: a scheduled audit validates its JSON report, then either closes the open release tracker, updates it, or fails on incomplete coverage" src="../assets/images/pydeprecate-due-issue-flow.svg" /></p>
 <ol>
 <li>Add a repository variable <code>NEXT_RELEASE</code> holding the next release version, such as <code>2.0</code>.</li>
-<li>Install the package, so the scan can import it, together with <code>pyDeprecate[audit]</code> v0.16 or later: the recipe reads the <code>findings</code> and <code>suppressed</code> records that the JSON report has carried since v0.16.</li>
+<li>Install the package, so the scan can import it, together with <code>pyDeprecate[audit]</code> since v0.16: the recipe reads the <code>findings</code> and <code>suppressed</code> records that the JSON report has carried since v0.16.</li>
 <li>Add the workflow:</li>
 </ol>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c1"># .github/workflows/deprecations-due.yml</span>
@@ -2543,7 +2543,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 30, 2026 07:46:53 UTC">2026-11-30</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
   </span>
 
     

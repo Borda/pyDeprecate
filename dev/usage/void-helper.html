@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-04-21",
-  "dateModified": "2026-10-30"
+  "dateModified": "2026-12-01"
 }
 </script>
 
@@ -154,7 +154,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#the-void-helper" class="md-skip">
+        <a href="#void-helper" class="md-skip">
           Skip to content
         </a>
       
@@ -502,7 +502,7 @@
   <span class="md-ellipsis">
     
   
-    Overview
+    Use Cases
   
 
     
@@ -869,10 +869,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#option-1-pass-statement" class="md-nav__link">
+  <a href="#pass-statement" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Option 1: pass statement
+        pass statement
       
     </span>
   </a>
@@ -880,10 +880,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#option-2-docstring-only-body" class="md-nav__link">
+  <a href="#docstring-only-body" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Option 2: Docstring-only body
+        Docstring-only body
       
     </span>
   </a>
@@ -891,10 +891,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#option-3-void-call" class="md-nav__link">
+  <a href="#void-call" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Option 3: void(...) call
+        void(...) call
       
     </span>
   </a>
@@ -1215,7 +1215,7 @@
   <span class="md-ellipsis">
     
   
-    Testing
+    Testing Deprecated Code
   
 
     
@@ -1524,7 +1524,7 @@
   <span class="md-ellipsis">
     
   
-    Limitations
+    Limitations and Non-goals
   
 
     
@@ -1762,10 +1762,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#option-1-pass-statement" class="md-nav__link">
+  <a href="#pass-statement" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Option 1: pass statement
+        pass statement
       
     </span>
   </a>
@@ -1773,10 +1773,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#option-2-docstring-only-body" class="md-nav__link">
+  <a href="#docstring-only-body" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Option 2: Docstring-only body
+        Docstring-only body
       
     </span>
   </a>
@@ -1784,10 +1784,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#option-3-void-call" class="md-nav__link">
+  <a href="#void-call" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Option 3: void(...) call
+        void(...) call
       
     </span>
   </a>
@@ -1882,7 +1882,8 @@
 
 
 
-<h1 id="the-void-helper">The void(...) Helper<a class="headerlink" href="#the-void-helper" title="Permanent link">🔗</a></h1>
+<p><a id="the-void-helper"></a></p>
+<h1 id="void-helper">void() helper<a class="headerlink" href="#void-helper" title="Permanent link">🔗</a></h1>
 <p>When <code>@deprecated</code> forwards to a <code>target</code> callable, the deprecated function's body <strong>never runs</strong> — every call is intercepted before the body executes. This creates a practical annoyance: IDEs and linters see the parameters in the signature but nothing using them in the body, and they flag them as unused.</p>
 <p><code>void(...)</code> is a <em>no-op</em> that accepts any arguments and returns <code>None</code>. Its only job is to silence those IDE warnings by giving the parameters a nominal "use" that says: the body is intentionally empty, not accidentally incomplete. It has <strong>no runtime effect</strong>.</p>
 <h2 id="when-to-use-void">When to use void(...)<a class="headerlink" href="#when-to-use-void" title="Permanent link">🔗</a></h2>
@@ -1931,7 +1932,8 @@
 
 <h2 id="alternatives-to-void">Alternatives to void(...)<a class="headerlink" href="#alternatives-to-void" title="Permanent link">🔗</a></h2>
 <p>There are three common patterns for the body of a deprecated function that forwards to a target. All are <em>equivalent at runtime</em> because the body is never reached. The choice is about communicating intent to readers and static analysis.</p>
-<h3 id="option-1-pass-statement">Option 1: <code>pass</code> statement<a class="headerlink" href="#option-1-pass-statement" title="Permanent link">🔗</a></h3>
+<p><a id="option-1-pass-statement"></a></p>
+<h3 id="pass-statement"><code>pass</code> statement<a class="headerlink" href="#pass-statement" title="Permanent link">🔗</a></h3>
 <p><code>pass</code> is the simplest approach and clear, idiomatic Python for "do nothing". IDEs may still flag the parameters as unused since nothing references them.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
@@ -1957,7 +1959,8 @@
 
 </details>
 
-<h3 id="option-2-docstring-only-body">Option 2: Docstring-only body<a class="headerlink" href="#option-2-docstring-only-body" title="Permanent link">🔗</a></h3>
+<p><a id="option-2-docstring-only-body"></a></p>
+<h3 id="docstring-only-body">Docstring-only body<a class="headerlink" href="#docstring-only-body" title="Permanent link">🔗</a></h3>
 <p>A docstring alone is a valid function body. It is useful when you want to document what the deprecated function did historically or provide migration notes inline.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
@@ -1983,7 +1986,8 @@
 
 </details>
 
-<h3 id="option-3-void-call">Option 3: <code>void(...)</code> call<a class="headerlink" href="#option-3-void-call" title="Permanent link">🔗</a></h3>
+<p><a id="option-3-void-call"></a></p>
+<h3 id="void-call"><code>void(...)</code> call<a class="headerlink" href="#void-call" title="Permanent link">🔗</a></h3>
 <p><code>void(...)</code> references all parameters explicitly, silencing "unused parameter" warnings in PyCharm, VS Code (Pylance), and ruff. It also serves as a visual marker that the empty body is intentional.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated</span><span class="p">,</span> <span class="n">void</span>
 <a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
@@ -2211,7 +2215,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="October 30, 2026 13:56:01 UTC">2026-10-30</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
   </span>
 
     

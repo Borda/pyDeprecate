@@ -88,44 +88,44 @@ Start from what you are deprecating; the map names the call that fits, and the t
 
 To include symbols deprecated *only* with `warnings.deprecated` or `typing_extensions.deprecated` in an audit, pass `include_pep702=True` to `find_deprecation_wrappers()`; the **default scan stays unchanged**. For static-checker warnings alongside runtime forwarding, see [Functions → Static type checkers (PEP 702)](../usage/functions.md#static-type-checkers-pep-702).
 
-| Scenario                                       | Where to look                                                                                         |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Rename a function or method                    | [Functions → Simple forwarding](../usage/functions.md#simple-function-forwarding)                              |
-| Rename an argument                             | [Functions → Argument renaming](../usage/functions.md#argument-renaming-and-mapping)                           |
-| Notice only — no replacement yet               | [Functions → Notice-only](../usage/functions.md#notice-only-deprecation)                                       |
-| Rename an argument within the same function    | [Functions → Rename arguments within one function](../usage/functions.md#rename-arguments-within-one-function) |
-| Stack decorators across releases               | [Functions → Stacked decorators](../usage/functions.md#stacked-deprecation-decorators)                         |
-| Suppress notice conditionally                  | [Functions → Conditional skip](../usage/functions.md#conditional-skip)                                         |
-| Raise instead of warn (fatal deprecation)      | [Functions → Fatal deprecations](../usage/functions.md#fatal-deprecations)                                     |
-| Rename a class, Enum, or dataclass             | [Classes → Class deprecation](../usage/classes.md#class-deprecation)                                           |
-| Deprecate a module-level constant or object    | [Classes → Constants and instances](../usage/classes.md#constants-and-instances)                               |
-| Deprecate selected class attributes            | [Classes → Selective attributes](../usage/attributes.md#selective-attribute-deprecation)                       |
-| Deprecate a `@property`                        | [Properties](../usage/properties.md)                                                                           |
-| Deprecate an `async def` function              | [Async → Async functions](../usage/async.md#async-functions)                                                   |
-| Deprecate an async generator                   | [Async → Async generators](../usage/async.md#async-generators)                                                 |
-| Inject deprecation notice into docstring       | [Advanced → Docstring updates](../usage/advanced.md#automatic-docstring-updates)                               |
-| Inject a fixed default for a new required arg  | [Advanced → Injecting new args](../usage/advanced.md#injecting-new-required-arguments)                         |
-| Silence warnings in test fixtures              | [Advanced → Testing helpers](../usage/advanced.md#suppressing-futurewarning-in-test-fixtures)                  |
-| Deprecate a `@classmethod` or `@staticmethod`  | [Advanced → Class/static methods](../usage/advanced.md#class-methods-and-static-methods)                       |
-| Deprecate a generator function                 | [Advanced → Generators](../usage/advanced.md#deprecating-generator-functions)                                  |
-| Deprecate an entire module                     | [Modules](../usage/modules.md)                                                                                 |
-| Static-checker warnings alongside runtime      | [Functions → Static type checkers (PEP 702)](../usage/functions.md#static-type-checkers-pep-702)               |
-| Audit PEP 702-only symbols                     | [Audit → PEP 702-only deprecations](../audit/index.md#pep-702-only-deprecations)                      |
-| Follow one deprecation from start to removal   | [Lifecycle](../usage/lifecycle.md)                                                                             |
-| Fail CI when a removal deadline passes         | [Audit Policy → Removal deadlines](../audit/policy.md#enforcing-removal-deadlines)                    |
-| Lint deprecations against a team policy        | [Audit Policy → Deprecation policy](../audit/policy.md#enforcing-a-deprecation-policy)                |
-| Detect deprecation chains                      | [Audit → Chains](../audit/index.md#detecting-deprecation-chains)                                      |
-| Run the checks in pre-commit or GitHub Actions | [CI Integration](../audit/ci-integration.md)                                                          |
-| Test that a deprecation warns and forwards     | [Testing](../integrations/testing.md)                                                                 |
-| Show notices in Sphinx or MkDocs API pages     | [Docs Integration](../integrations/docs-integration.md)                                               |
-| Generate a release-planning table              | [Audit → Deprecation tables](../audit/index.md#generating-deprecation-tables)                         |
-| Upgrade pyDeprecate itself                     | [Migration Guide](../migration/index.md#pick-your-upgrade-path)                                       |
+| Scenario                                       | Where to look                                                                                                       |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Rename a function or method                    | [Functions → Simple forwarding](../usage/functions.md#simple-function-forwarding)                                            |
+| Rename an argument                             | [Functions → Argument renaming](../usage/functions.md#argument-renaming-and-mapping)                                         |
+| Notice only — no replacement yet               | [Functions → Notice-only](../usage/functions.md#notice-only-deprecation)                                                     |
+| Rename an argument within the same function    | [Functions → Rename arguments within one function](../usage/functions.md#rename-arguments-within-one-function)               |
+| Stack decorators across releases               | [Functions → Stacked decorators](../usage/functions.md#stacked-deprecation-decorators)                                       |
+| Suppress notice conditionally                  | [Functions → Conditional skip](../usage/functions.md#conditional-skip)                                                       |
+| Raise instead of warn (fatal deprecation)      | [Functions → Fatal deprecations](../usage/functions.md#fatal-deprecations)                                                   |
+| Rename a class, Enum, or dataclass             | [Classes → Class deprecation](../usage/classes.md#class-deprecation)                                                         |
+| Deprecate a module-level constant or object    | [Classes → Constants and instances](../usage/classes.md#constants-and-instances)                                             |
+| Deprecate selected class attributes            | [Attributes → Selective attribute deprecation](../usage/attributes.md#selective-attribute-deprecation)                       |
+| Deprecate a `@property`                        | [Properties](../usage/properties.md)                                                                                         |
+| Deprecate an `async def` function              | [Async → Async functions](../usage/async.md#async-functions)                                                                 |
+| Deprecate an async generator                   | [Async → Async generators](../usage/async.md#async-generators)                                                               |
+| Inject deprecation notice into docstring       | [Advanced → Docstring updates](../usage/advanced.md#automatic-docstring-updates)                                             |
+| Inject a fixed default for a new required arg  | [Advanced → Injecting new args](../usage/advanced.md#injecting-new-required-arguments)                                       |
+| Silence warnings in test fixtures              | [Testing → Suppressing warnings in test fixtures](../integrations/testing.md#suppressing-warnings-in-test-fixtures) |
+| Deprecate a `@classmethod` or `@staticmethod`  | [Advanced → Class/static methods](../usage/advanced.md#class-methods-and-static-methods)                                     |
+| Deprecate a generator function                 | [Advanced → Generators](../usage/advanced.md#deprecating-generator-functions)                                                |
+| Deprecate an entire module                     | [Modules](../usage/modules.md)                                                                                               |
+| Static-checker warnings alongside runtime      | [Functions → Static type checkers (PEP 702)](../usage/functions.md#static-type-checkers-pep-702)                             |
+| Audit PEP 702-only symbols                     | [Audit → PEP 702-only deprecations](../audit/index.md#pep-702-only-deprecations)                                    |
+| Follow one deprecation from start to removal   | [Lifecycle](../usage/lifecycle.md)                                                                                           |
+| Fail CI when a removal deadline passes         | [Audit Policy → Removal deadlines](../audit/policy.md#enforcing-removal-deadlines)                                  |
+| Lint deprecations against a team policy        | [Audit Policy → Deprecation policy](../audit/policy.md#enforcing-a-deprecation-policy)                              |
+| Detect deprecation chains                      | [Audit → Chains](../audit/index.md#detecting-deprecation-chains)                                                    |
+| Run the checks in pre-commit or GitHub Actions | [CI Integration](../audit/ci-integration.md)                                                                        |
+| Test that a deprecation warns and forwards     | [Testing](../integrations/testing.md)                                                                               |
+| Show notices in Sphinx or MkDocs API pages     | [Docs Integration](../integrations/docs-integration.md)                                                             |
+| Generate a release-planning table              | [Audit → Deprecation tables](../audit/index.md#generating-deprecation-tables)                                       |
+| Upgrade pyDeprecate itself                     | [Migration Guide](../migration/index.md#pick-your-upgrade-path)                                                     |
 
 ## See also
 
 - Use [Customization](../usage/customization.md) to redirect deprecation output to a logger or use a custom message template.
 - [void() Helper](../usage/void-helper.md) explains when and why the deprecated function body should call `void()`.
-- Use [Audit Tools](../audit/index.md) to enforce removal deadlines and detect deprecation chains in CI.
+- Use [Audit Policy](../audit/policy.md) to enforce removal deadlines and [Audit Tools](../audit/index.md) to detect deprecation chains in CI.
 - [Troubleshooting](../troubleshooting.md) covers common errors and fixes for `@deprecated` configuration.
-- [Compare Python Deprecation Tools](../adoption/compare-python-deprecation-tools.md) explains how pyDeprecate compares to `warnings.warn`, `deprecation`, `wrapt`, and `warnings.deprecated`.
+- [Compare Python Deprecation Tools](../adoption/compare-python-deprecation-tools.md) explains how pyDeprecate compares to `warnings.warn`, `deprecation`, `Deprecated`, and `warnings.deprecated`.
 - [Agent Recipes](../adoption/agent-recipes.md) covers copy-paste patterns for AI coding assistants generating deprecation code.

@@ -27,7 +27,7 @@
     
     
       
-        <title>Testing - pyDeprecate — Python Deprecation Library</title>
+        <title>Testing Deprecated Code - pyDeprecate — Python Deprecation Library</title>
       
     
     
@@ -70,7 +70,7 @@
 
 <!-- Open Graph meta tags -->
 <meta property="og:type" content="article" />
-<meta property="og:title" content="Testing — pyDeprecate" />
+<meta property="og:title" content="Testing Deprecated Code — pyDeprecate" />
 <meta property="og:description" content="Test deprecation warnings, warning budgets, and warning suppression in fixtures." />
 <meta property="og:url" content="https://borda.github.io/pyDeprecate/stable/integrations/testing.html" />
 <meta property="og:site_name" content="pyDeprecate — Python Deprecation Library" />
@@ -80,7 +80,7 @@
 <meta property="og:image:height" content="630" />
 <meta property="og:locale" content="en_US" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="Testing — pyDeprecate" />
+<meta name="twitter:title" content="Testing Deprecated Code — pyDeprecate" />
 <meta name="twitter:description" content="Test deprecation warnings, warning budgets, and warning suppression in fixtures." />
 <meta name="twitter:image" content="https://borda.github.io/pyDeprecate/dev/assets/brand/social-preview.png" />
 <meta name="twitter:image:alt" content="pyDeprecate documentation" />
@@ -91,7 +91,7 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
-  "headline": "Testing",
+  "headline": "Testing Deprecated Code",
   "description": "Test deprecation warnings, warning budgets, and warning suppression in fixtures.",
   "url": "https://borda.github.io/pyDeprecate/stable/integrations/testing.html",
   "mainEntityOfPage": { "@type": "WebPage", "@id": "https://borda.github.io/pyDeprecate/stable/integrations/testing.html" },
@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-11-19"
+  "dateModified": "2026-12-01"
 }
 </script>
 
@@ -113,7 +113,7 @@
   "@type": "BreadcrumbList",
   "itemListElement": [
     {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://borda.github.io/pyDeprecate/"},
-    {"@type": "ListItem", "position": 2, "name": "Testing", "item": "https://borda.github.io/pyDeprecate/stable/integrations/testing.html"}
+    {"@type": "ListItem", "position": 2, "name": "Testing Deprecated Code", "item": "https://borda.github.io/pyDeprecate/stable/integrations/testing.html"}
   ]
 }
 </script>
@@ -193,7 +193,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Testing
+              Testing Deprecated Code
             
           </span>
         </div>
@@ -500,7 +500,7 @@
   <span class="md-ellipsis">
     
   
-    Overview
+    Use Cases
   
 
     
@@ -1039,7 +1039,7 @@
   <span class="md-ellipsis">
     
   
-    Testing
+    Testing Deprecated Code
   
 
     
@@ -1057,7 +1057,7 @@
   <span class="md-ellipsis">
     
   
-    Testing
+    Testing Deprecated Code
   
 
     
@@ -1430,7 +1430,7 @@
   <span class="md-ellipsis">
     
   
-    Limitations
+    Limitations and Non-goals
   
 
     
@@ -1812,7 +1812,7 @@
 
 </details>
 
-<h3 id="suppressing-warnings-in-test-fixtures">Suppressing warnings in test fixtures<a class="headerlink" href="#suppressing-warnings-in-test-fixtures" title="Permanent link">🔗</a></h3>
+<h2 id="suppressing-warnings-in-test-fixtures">Suppressing warnings in test fixtures<a class="headerlink" href="#suppressing-warnings-in-test-fixtures" title="Permanent link">🔗</a></h2>
 <p>A deprecated call in test setup <strong>still emits</strong> its first <code>FutureWarning</code>. This includes fixtures, factory helpers, and shared utilities. With default <code>num_warns=1</code>, subsequent calls are silent.</p>
 <p>To exercise forwarding with clean pytest output, suppress the <em>specific message</em> at test-session level in <code>pyproject.toml</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">[tool.pytest.ini_options]</span>
@@ -1867,7 +1867,7 @@
 
 </details>
 
-<h3 id="choosing-the-right-testing-tool">Choosing the right testing tool<a class="headerlink" href="#choosing-the-right-testing-tool" title="Permanent link">🔗</a></h3>
+<h2 id="choosing-the-right-testing-tool">Choosing the right testing tool<a class="headerlink" href="#choosing-the-right-testing-tool" title="Permanent link">🔗</a></h2>
 <table>
 <thead>
 <tr>
@@ -1943,7 +1943,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 19, 2026 14:21:25 UTC">2026-11-19</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
   </span>
 
     

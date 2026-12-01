@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-04-21",
-  "dateModified": "2026-11-29"
+  "dateModified": "2026-12-01"
 }
 </script>
 
@@ -477,7 +477,7 @@
   <a href="#quick-start" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Quick Start
+        Quick start
       
     </span>
   </a>
@@ -488,12 +488,12 @@
   <a href="#api-at-a-glance" class="md-nav__link">
     <span class="md-ellipsis">
       
-        API at a Glance
+        API at a glance
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="API at a Glance">
+    <nav class="md-nav" aria-label="API at a glance">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -619,7 +619,7 @@
   <span class="md-ellipsis">
     
   
-    Overview
+    Use Cases
   
 
     
@@ -1147,7 +1147,7 @@
   <span class="md-ellipsis">
     
   
-    Testing
+    Testing Deprecated Code
   
 
     
@@ -1456,7 +1456,7 @@
   <span class="md-ellipsis">
     
   
-    Limitations
+    Limitations and Non-goals
   
 
     
@@ -1685,7 +1685,7 @@
   <a href="#quick-start" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Quick Start
+        Quick start
       
     </span>
   </a>
@@ -1696,12 +1696,12 @@
   <a href="#api-at-a-glance" class="md-nav__link">
     <span class="md-ellipsis">
       
-        API at a Glance
+        API at a glance
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="API at a Glance">
+    <nav class="md-nav" aria-label="API at a glance">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1802,7 +1802,7 @@
 <p>For command-line audit workflows:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'pyDeprecate[audit]'</span>
 </code></pre></div>
-<h2 id="quick-start">Quick Start<a class="headerlink" href="#quick-start" title="Permanent link">🔗</a></h2>
+<h2 id="quick-start">Quick start<a class="headerlink" href="#quick-start" title="Permanent link">🔗</a></h2>
 <p>Here is the most common scenario: you renamed a function and need the old name to keep working during the transition. The decorator handles call forwarding automatically, so the deprecated wrapper needs <strong>no implementation</strong>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
@@ -1829,13 +1829,13 @@
 
 </details>
 
-<p>Every call to <code>addition()</code> forwards to <code>compute_sum()</code>. By default, the first call emits a <code>FutureWarning</code>. <u>The old function's body is never executed.</u> In a terminal the first call shows the notice before the result:</p>
+<p>Every call to <code>addition()</code> forwards to <code>compute_sum()</code>. By default, the first call emits a <code>FutureWarning</code>. The old function's body is <u>never executed</u>. In a terminal the first call shows the notice before the result:</p>
 <p><img alt="Terminal output of the Quick Start: a FutureWarning names addition, its replacement compute_sum and the removal version, then the result 3" src="assets/images/terminal-quickstart.svg" /></p>
 <div class="admonition tip">
 <p class="admonition-title">Customizing deprecation messages</p>
 <p>To customize the message template or redirect deprecation output to a logger, see <a href="usage/customization.html">Customization</a>.</p>
 </div>
-<h2 id="api-at-a-glance">API at a Glance<a class="headerlink" href="#api-at-a-glance" title="Permanent link">🔗</a></h2>
+<h2 id="api-at-a-glance">API at a glance<a class="headerlink" href="#api-at-a-glance" title="Permanent link">🔗</a></h2>
 <p>Not sure which API to reach for? This table maps common scenarios to the right tool. For worked examples of each, see <a href="usage/index.html">Use Cases</a>.</p>
 <p><strong>Pick the right decorator:</strong></p>
 <table>
@@ -2099,24 +2099,12 @@
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <ul>
-<li>
-<p><code>deprecation_warning</code> is the default <code>FutureWarning</code> sink (<code>stream=None</code> silences it).</p>
-</li>
-<li>
-<p><code>deprecated_module</code> is the exception: omit <code>stream</code> to warn through <code>warnings.warn</code>. An explicit <code>stream=None</code> still warns there and emits a <code>FutureWarning</code> at the call. It silences the module warning only from v1.0.</p>
-</li>
-<li>
-<p>On <code>deprecated_instance</code>, the keyword-only <code>target</code>, <code>args_mapping</code> and <code>attrs_mapping</code> are available since v0.16.</p>
-</li>
-<li>
-<p><code>name</code> is a display label for <code>deprecated_instance</code>. For <code>deprecated_module</code>, it is the module's <code>__name__</code>, auto-detected from the caller when omitted.</p>
-</li>
-<li>
-<p><code>message_template</code> is the custom-notice override on every factory. <code>template_mgs</code> is its <strong>deprecated alias</strong> (renamed in v0.12; emits a <code>FutureWarning</code>, removed in v1.0). Pass <code>message_template</code> instead.</p>
-</li>
-<li>
-<p>The front door <code>@deprecated</code> exposes only the parameters common to <code>deprecated_callable</code> and <code>deprecated_class</code>. The proxy-only <code>attrs_mapping</code> is 🚫 there. Use <code>deprecated_class(attrs_mapping=...)</code> (or <code>deprecated_instance(obj, attrs_mapping=...)</code>) directly.</p>
-</li>
+<li><code>deprecation_warning</code> is the default <code>FutureWarning</code> sink (<code>stream=None</code> silences it).</li>
+<li><code>deprecated_module</code> is the exception: omit <code>stream</code> to warn through <code>warnings.warn</code>. An explicit <code>stream=None</code> still warns there and emits a <code>FutureWarning</code> at the call. Starting in v1.0, an explicit <code>stream=None</code> will silence the module warning.</li>
+<li>On <code>deprecated_instance</code>, the keyword-only <code>target</code>, <code>args_mapping</code> and <code>attrs_mapping</code> are available since v0.16.</li>
+<li><code>name</code> is a display label for <code>deprecated_instance</code>. For <code>deprecated_module</code>, it is the module's <code>__name__</code>, auto-detected from the caller when omitted.</li>
+<li><code>message_template</code> is the custom-notice override on every factory. <code>template_mgs</code> is its <strong>deprecated alias</strong> (renamed in v0.12; emits a <code>FutureWarning</code>, removed in v1.0). Pass <code>message_template</code> instead.</li>
+<li>The front door <code>@deprecated</code> exposes only the parameters common to <code>deprecated_callable</code> and <code>deprecated_class</code>. The proxy-only <code>attrs_mapping</code> is 🚫 there. Use <code>deprecated_class(attrs_mapping=...)</code> (or <code>deprecated_instance(obj, attrs_mapping=...)</code>) directly.</li>
 </ul>
 </div>
 <hr />
@@ -2151,7 +2139,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 29, 2026 22:55:30 UTC">2026-11-29</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
   </span>
 
     

@@ -57,7 +57,7 @@ For command-line audit workflows:
 pip install 'pyDeprecate[audit]'
 ```
 
-## Quick Start
+## Quick start
 
 Here is the most common scenario: you renamed a function and need the old name to keep working during the transition. The decorator handles call forwarding automatically, so the deprecated wrapper needs **no implementation**.
 
@@ -89,7 +89,7 @@ print(addition(1, 2))
 
 </details>
 
-Every call to `addition()` forwards to `compute_sum()`. By default, the first call emits a `FutureWarning`. <u>The old function's body is never executed.</u> In a terminal the first call shows the notice before the result:
+Every call to `addition()` forwards to `compute_sum()`. By default, the first call emits a `FutureWarning`. The old function's body is <u>never executed</u>. In a terminal the first call shows the notice before the result:
 
 ![Terminal output of the Quick Start: a FutureWarning names addition, its replacement compute_sum and the removal version, then the result 3](assets/images/terminal-quickstart.svg)
 
@@ -97,7 +97,7 @@ Every call to `addition()` forwards to `compute_sum()`. By default, the first ca
 
     To customize the message template or redirect deprecation output to a logger, see [Customization](usage/customization.md).
 
-## API at a Glance
+## API at a glance
 
 Not sure which API to reach for? This table maps common scenarios to the right tool. For worked examples of each, see [Use Cases](usage/index.md).
 
@@ -167,15 +167,10 @@ The matrix lists every parameter each factory accepts, with its default.
 !!! note
 
     - `deprecation_warning` is the default `FutureWarning` sink (`stream=None` silences it).
-
-    - `deprecated_module` is the exception: omit `stream` to warn through `warnings.warn`. An explicit `stream=None` still warns there and emits a `FutureWarning` at the call. It silences the module warning only from v1.0.
-
+    - `deprecated_module` is the exception: omit `stream` to warn through `warnings.warn`. An explicit `stream=None` still warns there and emits a `FutureWarning` at the call. Starting in v1.0, an explicit `stream=None` will silence the module warning.
     - On `deprecated_instance`, the keyword-only `target`, `args_mapping` and `attrs_mapping` are available since v0.16.
-
     - `name` is a display label for `deprecated_instance`. For `deprecated_module`, it is the module's `__name__`, auto-detected from the caller when omitted.
-
     - `message_template` is the custom-notice override on every factory. `template_mgs` is its **deprecated alias** (renamed in v0.12; emits a `FutureWarning`, removed in v1.0). Pass `message_template` instead.
-
     - The front door `@deprecated` exposes only the parameters common to `deprecated_callable` and `deprecated_class`. The proxy-only `attrs_mapping` is 🚫 there. Use `deprecated_class(attrs_mapping=...)` (or `deprecated_instance(obj, attrs_mapping=...)`) directly.
 
 ______________________________________________________________________

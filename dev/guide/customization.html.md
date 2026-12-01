@@ -5,7 +5,7 @@ description: Customize pyDeprecate deprecation messages with built-in templates 
 
 # Customization
 
-## Deprecation Messages and Templates
+## Deprecation messages and templates
 
 pyDeprecate picks a deprecation message template automatically based on how you configured the decorator. Override it with `message_template` *when* the defaults do not fit.
 
@@ -123,7 +123,7 @@ print(train(lr=0.001))
 
 </details>
 
-## Deprecation Output Sink (`stream`)
+## Deprecation output sink (`stream`)
 
 `stream` controls *where* deprecation messages go. It accepts a callable that can receive the warning message, or `None` to silence output entirely.
 

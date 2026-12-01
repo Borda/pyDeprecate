@@ -4,7 +4,7 @@
 
 pyDeprecate is a Python deprecation decorator library for API migration. It provides warning emission, automatic call forwarding, argument remapping, class deprecation, object aliasing, and audit helpers for removal deadlines.
 
-## Package Identity
+## Package identity
 
 | Field | Value |
 |---|---|
@@ -17,7 +17,7 @@ pyDeprecate is a Python deprecation decorator library for API migration. It prov
 | Optional audit extra | `pip install 'pyDeprecate[audit]'` |
 | Optional audit extra | Use `pip install 'pyDeprecate[audit]'` for `pydeprecate expiry`, `pydeprecate policy`, and `pydeprecate all`. |
 
-## Coding-Agent Plugin
+## Coding-agent plugin
 
 - This repository also contains a separate `pydeprecate` plugin for Codex and Claude Code, available from the repository's default branch (early, pre-1.0). `pip` installs the library only. It does not install agent skills.
 - Install from GitHub: Codex `codex plugin marketplace add Borda/pyDeprecate` then `codex plugin add pydeprecate@pydeprecate`. Claude Code `claude plugin marketplace add Borda/pyDeprecate` then `claude plugin install pydeprecate@pydeprecate`.
@@ -30,7 +30,7 @@ pyDeprecate is a Python deprecation decorator library for API migration. It prov
 - Plugin source: `plugins/pydeprecate/` with separate host manifests and shared `skills/sunset/`, `skills/audit/` and `skills/prune/` skills.
 - For adoption, ask: `Scan src/acme for deprecation decorators, warnings, aliases, and shims; suggest supported pyDeprecate conversions without editing.` The scan is read-only, verifies installed or explicitly identified release support, and reports `convert`, `keep`, or `needs decision`. Do not force dependencies or convert operational warnings. PEP 702 static-checker behavior is not equivalent merely by matching runtime metadata.
 
-## Critical Mental Model
+## Critical mental model
 
 - If `target=<callable>` is provided, pyDeprecate forwards the call to the target. The deprecated function body is not the migration path.
 - If you only need a warning and no forwarding, use `TargetMode.NOTIFY`.
@@ -303,7 +303,7 @@ deprecated_module(
 )
 ```
 
-### Decision Flowchart
+### Choose your tool
 
 ```
 Choose your tool first:
@@ -315,7 +315,7 @@ Choose your tool first:
   │    → use pyDeprecate (see below)
   └─ Need BOTH static-checker warnings AND pyDeprecate runtime behaviour?
        → stack `@warnings.deprecated("literal msg", category=None)` directly above `@deprecated(...)`
-         (see Agent Notes: PEP 702 stacking)
+         (see Agent notes: PEP 702 stacking)
 
 What is being deprecated?
 
@@ -417,7 +417,7 @@ message-required = true
 
 Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tomli` backport (shipped only in the `[audit]` extra) on 3.9–3.10. Without one, every `[tool.pydeprecate]` key is ignored, including `strict = true`. On 3.9/3.10 install `pyDeprecate[audit]` or pass `--strict` on the command line.
 
-## Decision Table
+## Decision table
 
 | Task | Use |
 |---|---|
@@ -432,7 +432,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
 | Old object name serving a replacement object | `deprecated_instance(old_obj, target=new_obj, ...)` |
 | Deprecate selected attributes of an object | `deprecated_instance(obj, attrs_mapping={"old": "new"}, ...)` |
 | Deprecate entire module | `deprecated_module(deprecated_in=..., remove_in=...)` — `name` optional; auto-detected from caller `__name__`; Mode 2 (with `target=new_module`) for redirect |
-| Also flag it in IDEs / mypy / pyright | stack `@warnings.deprecated("Use `new_func` instead.", category=None)` directly above `@deprecated(...)` — string-literal message; see Agent Notes: PEP 702 stacking |
+| Also flag it in IDEs / mypy / pyright | stack `@warnings.deprecated("Use `new_func` instead.", category=None)` directly above `@deprecated(...)` — string-literal message; see Agent notes: PEP 702 stacking |
 | Locate a wrapper's definition (file, line) | `info.source_file`, `info.source_line` (since v0.16) — absolute path and first-decorator line; `None` for `deprecated_instance` rows and for a class built at runtime (functional `Enum`, `type()`); a module row has no line |
 | List symbols deprecated with PEP 702 alone | `find_deprecation_wrappers(pkg, include_pep702=True)` — those rows have `pep702_message is not None` (shape `api_type`, no versions) |
 | Make a deprecation fatal (refuse the call) | `as_exception=True` on any entry point, or `DEPRECATE_AS_EXCEPTIONS=1` / `deprecate.AS_EXCEPTIONS = True` process-wide, or `with deprecate.as_exceptions():` for one block (restores the previous setting; `as_exceptions(False)` exempts a block; local to the current thread and asyncio task, never modifies `deprecate.AS_EXCEPTIONS`; as a decorator only for plain synchronous functions) |
@@ -453,28 +453,25 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
 1. Are you renaming a callable? Use `@deprecated(target=new_callable)`.
 2. Are you renaming or dropping arguments? Use `TargetMode.ARGS_REMAP`.
 3. Are you renaming a class? Use `deprecated_class(target=NewClass)` — `@deprecated(target=NewClass)` on a class also works (dispatches to `deprecated_class`, one-time informational `UserWarning`) but the direct form skips the notice.
-
-3a. Deprecating only some attributes (rename or misspelling)?
-
-    - Use `deprecated_class(attrs_mapping={"old": "new"}, ...)` — auto-resolves to `TargetMode.ATTRS_REMAP`.
-    - For explicit/self-documenting form, pass `target=TargetMode.ATTRS_REMAP` together with `attrs_mapping`.
+    - Deprecating only some attributes (rename or misspelling)? Use `deprecated_class(attrs_mapping={"old": "new"}, ...)` — auto-resolves to `TargetMode.ATTRS_REMAP`.
+    - For the explicit, self-documenting form, pass `target=TargetMode.ATTRS_REMAP` together with `attrs_mapping`.
 4. Are you keeping an object alias? Use `deprecated_instance(obj, ...)`. Pass `target=new_obj` when the old name should already serve the replacement, or `attrs_mapping` to deprecate only some attribute names.
 5. Do you only need a warning? Use `TargetMode.NOTIFY` (pass it explicitly).
 6. Do you need removal governance? Add audit checks in CI — `validate_deprecation_expiry` / `pydeprecate expiry` for missed removal deadlines, `validate_deprecation_policy` / `pydeprecate policy` for deprecations scheduled against the project's release rules.
 7. Are you deprecating an entire module? Use `deprecated_module(deprecated_in=..., remove_in=...)` (auto-detects `__name__` from caller frame). Add `target=new_module` for redirect mode (Mode 2).
-8. Should IDEs and type checkers flag it too? Stack `@warnings.deprecated("literal msg", category=None)` directly above the pyDeprecate decorator (see Agent Notes: PEP 702 stacking).
+8. Should IDEs and type checkers flag it too? Stack `@warnings.deprecated("literal msg", category=None)` directly above the pyDeprecate decorator (see Agent notes: PEP 702 stacking).
 9. Must you audit a package whose import fails or must not run? Use `deprecate.audit.find_deprecation_wrappers_static(path)` (since v0.16), inspect `.gaps`, then pass the result to expiry, policy or table generation.
 
-## Agent Notes
+## Agent notes
 
 - **Audit without imports (since v0.16)**: when package imports fail or must not run, `deprecate.audit.find_deprecation_wrappers_static(path)` reads source with `ast` and returns frozen `StaticScanResult` rows, gaps and an optional version.
     - `validate_deprecation_expiry(result, current_version="2.0")`, `validate_deprecation_policy(result)` and `generate_deprecation_table(result, current_version="2.0")` reuse those rows without importing or rescanning.
     - Expiry defaults to `result.version` and raises `ImportError` if it is `None`. The table defaults to that version but shows unknown status if unavailable.
     - Each policy rule checks only resolved settings and never reads `pyproject.toml` policy settings.
     - Set `recursive` and `include_members` during discovery. Consumers reject `False` for either on a completed result.
-    - Always inspect `.gaps`. The [CLI static blind spots](https://borda.github.io/pyDeprecate/dev/audit/cli.html#static-mode) also apply, including dynamic forms invisible without a gap.
+    - Always inspect `.gaps`. The [CLI static blind spots](https://borda.github.io/pyDeprecate/stable/audit/cli.html#static-mode) also apply, including dynamic forms invisible without a gap.
     - Synthetic targets raise `TypeError` if called.
-    - See the [Python static guide](https://borda.github.io/pyDeprecate/dev/audit/index.html#scanning-from-python-without-importing).
+    - See the [Python static guide](https://borda.github.io/pyDeprecate/stable/audit/index.html#scanning-from-python-without-importing).
 - For a classmethod target, caller keywords passed through `**kwargs` that match its receiver name raise `TypeError` before warning unless `args_mapping` renames or drops them. An empty-string mapping keeps the name unchanged, so it still raises without spending the warning budget.
 - Callable targets whose signatures cannot be inspected still decorate successfully. Forwarding that requires the target signature raises the original introspection error at call time, including keyword validation without `args_mapping`. An empty call requiring no signature validation can still succeed.
 - `deprecated_class(update_docstring=True)` injects notices only into existing class documentation. A source class whose `__doc__` is `None` keeps `None` through its proxy, without leaking internal proxy documentation. The source class docstring is unchanged.
@@ -809,7 +806,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - For Mode 3, use `deprecated_instance()` on the parent `__init__.py` (no new API).
     - It attaches `__deprecation_config__` to the module object (mirrored to `__deprecated__` as a plain message string) so `find_deprecation_wrappers` discovers it.
     - Raises `ValueError` if the resolved module `name` is not in `sys.modules` — call at module level after all definitions.
-    - **`num_warns` (since `v0.14`)**: unlike `@deprecated`/`deprecated_class`/`deprecated_instance`, the module default is `-1` (unlimited), not `1`. Every access delivers to its configured warning path unless a budget is explicitly requested, preserving the behaviour from before `v0.14` for existing callers. Standard warning filters can still suppress repeated display.
+    - **`num_warns` (since v0.14)**: unlike `@deprecated`/`deprecated_class`/`deprecated_instance`, the module default is `-1` (unlimited), not `1`. Every access delivers to its configured warning path unless a budget is explicitly requested, preserving the behaviour from before v0.14 for existing callers. Standard warning filters can still suppress repeated display.
     - **`stream` default and v1.0 change**: omit `stream` to deliver through `warnings.warn`. An explicit `stream=None` still does the same today but emits a `FutureWarning` at the call. In v1.0 `stream=None` silences the module warning (as on every other entry point) and the `num_warns` default becomes `1`.
     - Never generate `deprecated_module(..., stream=None)`, and pass `num_warns=-1` explicitly when unlimited delivery must survive v1.0.
     - The counter is one module-global budget shared across every attribute name (there is no per-attribute counter the way `attrs_mapping` gets one on a proxy). `0`/`N`/`-1` mean the same as everywhere else in the package.
@@ -898,14 +895,14 @@ When no binding is named like the class, use the first name scanned. Its pyDepre
 
 A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`/`expiry`/`policy`, never include PEP 702-only rows.
 
-## Anti-Patterns
+## Anti-patterns
 
 - Do not treat an empty static result's `.wrappers` as clean without reading `.gaps`. Even empty `.gaps` cannot rule out invisible dynamic forms. Do not call a row's stand-in target (`row.deprecated_info.target`): synthetic targets raise `TypeError`.
 - Do not `from typing_extensions import deprecated` or `from warnings import deprecated` in a module that uses pyDeprecate — it shadows `deprecate.deprecated`. Import the module and write `@typing_extensions.deprecated(...)` / `@warnings.deprecated(...)`.
 - Do not stack a PEP 702 decorator over a pyDeprecate wrapper without `category=None` — every call then emits a second `DeprecationWarning` beside pyDeprecate's `FutureWarning`. Do not pass it a constant or f-string message — mypy silently stops flagging the symbol.
 - Do not put `@deprecated(...)` above `@functools.lru_cache` / `@functools.cache`. The result is a plain function without `cache_clear()` / `cache_info()`, though type checkers still show them (the decorator keeps the source's static type).
     - Put the cache above `@deprecated(...)` instead. Cache hits then skip the warning.
-    - For `functools.partial`, `functools.partialmethod` and `singledispatchmethod` sources, see "Callable source restriction" in Agent Notes.
+    - For `functools.partial`, `functools.partialmethod` and `singledispatchmethod` sources, see "Callable source restriction" in Agent notes.
 - Do not import `pydeprecate`. Import `deprecate`.
 - Do not use `template_mgs` (deprecated alias, `FutureWarning`, removed in v1.0). Use `message_template` — the custom-notice parameter on every factory.
 - Do not use `target=None`. Pass an explicit `TargetMode.NOTIFY`.
@@ -938,7 +935,7 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
     - A cycle of generator wrappers raises it on the first `next()` / `async for` step, not at the call.
 - Do not pass a non-picklable `stream` (lambda, closure, or any non-module-level callable) to `deprecated_instance` or `deprecated_class` when you intend to pickle the proxy. The call `pickle.dumps(proxy)` fails with a pickling error (`PicklingError`, or `AttributeError` for a function defined locally on some Python versions) because `stream` is serialised as part of the internal config. Use `stream=None` or `stream=warnings.warn` (or any importable module-level callable) when pickling is required.
 
-## Known Limitations
+## Known limitations
 
 - **A `deprecated_class` alias is not a type**: `except Old:`, `except (Old, KeyError):`, `case Old():` and `functools.singledispatch.register(Old)` raise `TypeError` (the `except` form hides the original exception), with no warning. `isinstance`, `issubclass` and subclassing work.
     - To rename an exception class, keep the old name as a real subclass of the new class and decorate its `__init__` with `@deprecated(target=TargetMode.NOTIFY, ...)`. `except OldError:` does not catch a plain `NewError`, so migrate `except` clauses first.
@@ -964,17 +961,17 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
 - **Sync target callable under `async def` source runs synchronously**. When `@deprecated` wraps an `async def` source with `target=<callable>`, a plain sync target is invoked directly without `await`. This is intentional so legacy sync targets work without conversion.
     - If the sync target performs blocking I/O (`time.sleep`, a synchronous DB query, etc.) it will block the event loop.
     - Convert the target to `async def` or wrap it with `asyncio.to_thread` when blocking I/O is involved.
-- **Callable source kinds are restricted**: see "Callable source restriction" in Agent Notes.
+- **Callable source kinds are restricted**: see "Callable source restriction" in Agent notes.
 - **Sync wrapper over `async def` loses coroutine flag**: a sync decorator applied over a `@deprecated async def` wrapper produces a sync callable — `inspect.iscoroutinefunction` returns `False`. Outer decorators must use an `async def` wrapper when wrapping async functions. Otherwise frameworks (FastAPI route handlers, asyncio task creation) will reject the result.
 - **Callable objects with `async def __call__` not detected**: `inspect.iscoroutinefunction(callable_obj)` returns `False` for callable objects whose `__call__` is `async def` — `@deprecated` installs the sync wrapper. A nameless instance raises `TypeError` at decoration; wrap it in a thin `async def` instead. For a named instance, `await wrapper(...)` still works because the call returns the bare coroutine, but `inspect.iscoroutinefunction(wrapper)` is `False`, so frameworks that dispatch on it get a bare coroutine, and the warning fires at the call, not at the `await`. Workaround: wrap in a plain `async def my_wrapper(*a, **kw): return await callable_obj(*a, **kw)` before applying `@deprecated`.
-- **`@deprecated` with POSITIONAL_ONLY target params — supported since `v0.10`**: `@deprecated(target=new_fn)` where `new_fn` declares `/` parameters now works correctly.
+- **`@deprecated` with POSITIONAL_ONLY target params — supported since v0.10**: `@deprecated(target=new_fn)` where `new_fn` declares `/` parameters now works correctly.
     - The decorator emits a `UserWarning` at decoration time naming the positional-only params and automatically splits dispatch so those values are forwarded positionally.
     - A thin-adapter target (`def new_fn_compat(val, y=0): return new_fn(val, y)`) remains valid and silences the `UserWarning`.
     - `deprecated_class` applies the same positional-split forwarding to constructor POSITIONAL_ONLY params — remapped values are passed positionally to the constructor, so required positional-only params and frozen dataclasses work correctly.
-- **`validate_deprecation_expiry` includes class members by default (since `v0.11`)**: `validate_deprecation_expiry(module, current_version)` now scans deprecated methods, constructors, classmethods, staticmethods, and properties by default (`include_members=True`).
-    - Pass `include_members=False` to restrict the scan to module-level callables and restore the scope from before `v0.11`.
+- **`validate_deprecation_expiry` includes class members by default (since v0.11)**: `validate_deprecation_expiry(module, current_version)` now scans deprecated methods, constructors, classmethods, staticmethods, and properties by default (`include_members=True`).
+    - Pass `include_members=False` to restrict the scan to module-level callables and restore the scope from before v0.11.
     - Expiry counts may rise after upgrading even when user code is unchanged — the newly surfaced entries are real expired deprecations that were silently skipped before.
-- **`deprecated_instance` proxies report the wrapped object's type via `__class__` (since `v0.11`)**: `isinstance(proxy, dict)` is `True` for a proxy wrapping a dict.
+- **`deprecated_instance` proxies report the wrapped object's type via `__class__` (since v0.11)**: `isinstance(proxy, dict)` is `True` for a proxy wrapping a dict.
     - `type(proxy)` still returns the proxy class for code that needs to detect the wrapper explicitly. It is a cached subclass of `_DeprecatedProxy` that keeps its name and carries the wrapped object's protocols. Test with `isinstance(proxy, DeprecationProxy)` (every proxy is registered as one), never `type(proxy) is _DeprecatedProxy`.
     - Class proxies (`deprecated_class` aliases) keep reporting the proxy class via `__class__` — class-side transparency is provided by `__instancecheck__`/`__subclasscheck__` instead.
 - **Proxy protocol set is fixed at construction**. A `deprecated_instance` / `deprecated_class` proxy carries the optional protocols that the wrapped object's type or its `target` defines at creation. These include call, iteration, `len`, `in`, subscript, `hash`, operators, …
@@ -986,17 +983,17 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
 - **`type(proxy)` is not picklable**: `type(proxy)` is a generated protocol subclass of `_DeprecatedProxy` that copies its `__module__` and `__qualname__`, so `pickle.dumps(type(proxy))` raises `pickle.PicklingError` (the name resolves to a different class). Before v0.15, pickle stored the proxy class by reference.
     - `pickle.dumps(proxy)` is unaffected.
     - Detect proxies with `isinstance(obj, DeprecationProxy)` instead of storing or pickling their class.
-- **Introspection and dunder access are silent (since `v0.11`)**: `isinstance` checks, failed `hasattr` probes, and dunder attribute reads (e.g. `__mro__`, `__wrapped__`) on a `_DeprecatedProxy` emit no warning and do not consume the `num_warns` budget. For attribute access the warning fires on successful non-dunder reads. Subscript, iteration, `round()`, operators, `next()` and calls follow the Protocol forwarding bullet instead; `next()` and calls warn before they run.
+- **Proxy attribute warnings (since v0.11)**: `isinstance` checks, failed `hasattr` probes, and ordinary dunder reads (e.g. `__mro__`, `__wrapped__`) emit no warning and consume no `num_warns` budget. With active `attrs_mapping`, successful forwarded reads of listed names are eligible for warnings, including listed dunders. Unlisted names pass through silently. Without an attribute map, successful forwarded non-dunder reads are eligible when deprecation is active, except in `TargetMode.ARGS_REMAP`. The configured stream and budget control emission. Subscript, iteration, `round()`, operators, `next()` and calls follow the Protocol forwarding bullet instead; `next()` and calls warn before they run.
 - **Cycle detection is lazy (call-time, not decoration-time)**. When `target=<callable>` points at another `@deprecated` callable that eventually loops back, the cycle is detected on the first deprecated function call. It is not detected when `@deprecated` is applied.
     - Detection uses `contextvars.ContextVar`: for `async def` wrappers each `asyncio.Task` gets an independent detection set so concurrent coroutines do not trigger false positives. For sync wrappers the set is shared across the same synchronous call stack.
     - Circular chains raise `RuntimeError` immediately rather than `RecursionError`.
     - Module redirects also use a `ContextVar` for cycle detection and restore the prior context when the outer lookup finishes. Module redirect cycles retain their `AttributeError` behavior.
 
-## When Not To Use pyDeprecate
+## When not to use pyDeprecate
 
 Use `warnings.warn` for a one-off internal warning that does not need API compatibility behavior.
 
-## Troubleshooting Summary
+## Troubleshooting summary
 
 - If no warning appears, check warning filters and whether the public name is the wrapper.
 - If the old function body runs unexpectedly, check whether `target` is omitted or set to notify-only mode.
@@ -1004,31 +1001,41 @@ Use `warnings.warn` for a one-off internal warning that does not need API compat
 - If CI expiry checks fail, compare each `remove_in` version with the release version used by the audit command.
 - If a remote `pydeprecate` pre-commit hook passes while a local `pydeprecate check` fails, suspect missing hook-environment dependencies. Switch to a `repo: local` hook.
 
-## Full Context
+## Full context
 
 - [Full agent context](https://borda.github.io/pyDeprecate/llms-full.txt): compact full-context guide for coding agents.
 
-## Important Docs
+## Important docs
 
 - [Getting Started](https://borda.github.io/pyDeprecate/stable/getting-started.html)
+- [How it works](https://borda.github.io/pyDeprecate/dev/how-it-works.html)
+- [Try it online](https://borda.github.io/pyDeprecate/dev/try-it.html)
+- [Deprecation lifecycle](https://borda.github.io/pyDeprecate/stable/usage/lifecycle.html)
 - [Use Cases](https://borda.github.io/pyDeprecate/stable/usage/index.html)
-- [Python deprecation decorator](https://borda.github.io/pyDeprecate/stable/getting-started.html)
-- [Replace warnings.warn](https://borda.github.io/pyDeprecate/stable/migration/index.html)
+- [Replace warnings.warn](https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html#migrating-from-warningswarn)
 - [Deprecate arguments](https://borda.github.io/pyDeprecate/stable/usage/functions.html)
-- [API migration CI](https://borda.github.io/pyDeprecate/stable/audit/index.html)
 - [Agent recipes](https://borda.github.io/pyDeprecate/stable/adoption/agent-recipes.html)
 - [Class and object deprecation](https://borda.github.io/pyDeprecate/stable/usage/classes.html)
+- [Class attributes](https://borda.github.io/pyDeprecate/stable/usage/attributes.html)
 - [Compare Python deprecation tools](https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html)
 - [Convert existing deprecations](https://borda.github.io/pyDeprecate/stable/adoption/convert-existing.html)
 - [Audit tools](https://borda.github.io/pyDeprecate/stable/audit/index.html)
+- [Audit policy](https://borda.github.io/pyDeprecate/stable/audit/policy.html)
+- [CI integration](https://borda.github.io/pyDeprecate/stable/audit/ci-integration.html)
+- [Testing deprecated code](https://borda.github.io/pyDeprecate/stable/integrations/testing.html)
+- [Docs integration](https://borda.github.io/pyDeprecate/stable/integrations/docs-integration.html)
 - [CLI](https://borda.github.io/pyDeprecate/stable/audit/cli.html)
 - [Troubleshooting](https://borda.github.io/pyDeprecate/stable/troubleshooting.html)
 - [Limitations and non-goals](https://borda.github.io/pyDeprecate/stable/limitations.html)
 - [Community and adopters](https://borda.github.io/pyDeprecate/stable/community.html)
 
-## Markdown Mirrors
+## Markdown mirrors
 
 - [Getting Started Markdown](https://borda.github.io/pyDeprecate/stable/getting-started.html.md)
+- [How It Works Markdown](https://borda.github.io/pyDeprecate/dev/how-it-works.html.md)
+- [Try It Online Markdown](https://borda.github.io/pyDeprecate/dev/try-it.html.md)
+- [Lifecycle Markdown](https://borda.github.io/pyDeprecate/stable/usage/lifecycle.html.md)
+- [Attributes Markdown](https://borda.github.io/pyDeprecate/stable/usage/attributes.html.md)
 - [Use Cases Markdown](https://borda.github.io/pyDeprecate/stable/usage/index.html.md)
 - [Functions Markdown](https://borda.github.io/pyDeprecate/stable/usage/functions.html.md)
 - [Classes Markdown](https://borda.github.io/pyDeprecate/stable/usage/classes.html.md)
@@ -1037,6 +1044,10 @@ Use `warnings.warn` for a one-off internal warning that does not need API compat
 - [Advanced Markdown](https://borda.github.io/pyDeprecate/stable/usage/advanced.html.md)
 - [Audit Markdown](https://borda.github.io/pyDeprecate/stable/audit/index.html.md)
 - [CLI Markdown](https://borda.github.io/pyDeprecate/stable/audit/cli.html.md)
+- [Audit Policy Markdown](https://borda.github.io/pyDeprecate/stable/audit/policy.html.md)
+- [CI Integration Markdown](https://borda.github.io/pyDeprecate/stable/audit/ci-integration.html.md)
+- [Testing Markdown](https://borda.github.io/pyDeprecate/stable/integrations/testing.html.md)
+- [Docs Integration Markdown](https://borda.github.io/pyDeprecate/stable/integrations/docs-integration.html.md)
 - [Migration Markdown](https://borda.github.io/pyDeprecate/stable/migration/index.html.md)
 - [Home Markdown](https://borda.github.io/pyDeprecate/stable/index.html.md)
 - [Modules Markdown](https://borda.github.io/pyDeprecate/stable/usage/modules.html.md)

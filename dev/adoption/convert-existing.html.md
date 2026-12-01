@@ -201,4 +201,4 @@ Place the call at the bottom of the file. See [Modules](../usage/modules.md) for
 3. **Add the deadline gate** with `pydeprecate expiry src/your_package --strict` after installing `pyDeprecate[audit]`. Pass `--version` if automatic detection is unavailable. Strict mode also fails on scan gaps. See [Audit and CI](../audit/ci-integration.md).
 4. **Let an agent do the scan.** The `sunset` skill converts one deprecation at a time, and an adoption scan lists every candidate without editing. See [Agent recipes](agent-recipes.md).
 
-<u>Convert one pattern at a time and rerun the tests after each.</u> A converted wrapper warns with `FutureWarning`, not the `DeprecationWarning` it replaces, so pytest filters and logging rules written for the old category need the same update.
+Convert <u>one pattern at a time</u> and rerun the tests after each. A converted wrapper warns with `FutureWarning`, not the `DeprecationWarning` it replaces, so pytest filters and logging rules written for the old category need the same update.

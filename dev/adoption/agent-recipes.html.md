@@ -2,7 +2,9 @@
 description: Coding-agent guide for pyDeprecate imports, migration recipes, anti-patterns, and links to llms.txt and llms-full.txt.
 ---
 
-# Coding Agent Recipes
+<a id="coding-agent-recipes"></a>
+
+# Agent recipes
 
 This page is for coding assistants that need to add a correct deprecation cycle to Python code.
 

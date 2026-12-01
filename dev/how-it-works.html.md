@@ -72,7 +72,7 @@ Three options change that path without changing the model:
 - `as_exception=True` raises `DeprecatedError` instead of warning, the usual step one release before removal.
 - A `TargetMode.NOTIFY` wrapper warns and then runs the original body, because there is nothing to forward to.
 
-## Other wrapper kinds
+### Other wrapper kinds
 
 The decorator is the same idea applied to different objects.
 

@@ -374,7 +374,7 @@ print(my_func(value=42, num_workers=4))
 
 </details>
 
-<u>Only `None` drops an argument.</u> A mapped value of `""` (empty string) keeps the argument under its old name. It is passed through to the function unchanged, and the deprecation notice still fires.
+Only <u>`None` drops</u> an argument. A mapped value of `""` (empty string) keeps the argument under its old name. It is passed through to the function unchanged, and the deprecation notice still fires.
 
 !!! info "Changed in v0.15"
 
@@ -468,7 +468,9 @@ Stack multiple `@deprecated` decorators on a single function to handle migration
 
 **Not all stacking combinations are supported.** Only three combinations work correctly. Everything else emits `UserWarning` at **decoration time** (not at call time) so you catch the misconfiguration immediately. See the [supported combinations table](#supported-stacking-combinations) below.
 
-### Pattern 1 — multi-step argument renames (ARGS_REMAP + ARGS_REMAP)
+<a id="pattern-1-multi-step-argument-renames-args_remap-args_remap"></a>
+
+### Multi-step argument renames (ARGS_REMAP + ARGS_REMAP)
 
 When an argument is renamed more than once across releases, stack one `@deprecated(TargetMode.ARGS_REMAP, ...)` per rename. Each decorator operates on its own version range and emits a separate notice, giving callers version-specific migration guidance.
 
@@ -509,7 +511,9 @@ print(any_pow(2, 3))
 
 </details>
 
-### Pattern 2 — lifecycle migration (ARGS_REMAP + NOTIFY)
+<a id="pattern-2-lifecycle-migration-args_remap-notify"></a>
+
+### Lifecycle migration (ARGS_REMAP + NOTIFY)
 
 The most common real-world lifecycle has two stages:
 

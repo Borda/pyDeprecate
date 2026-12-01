@@ -484,10 +484,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#where-to-go-next" class="md-nav__link">
+  <a href="#see-also" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Where to go next
+        See also
       
     </span>
   </a>
@@ -683,7 +683,7 @@
   <span class="md-ellipsis">
     
   
-    Overview
+    Use Cases
   
 
     
@@ -1211,7 +1211,7 @@
   <span class="md-ellipsis">
     
   
-    Testing
+    Testing Deprecated Code
   
 
     
@@ -1520,7 +1520,7 @@
   <span class="md-ellipsis">
     
   
-    Limitations
+    Limitations and Non-goals
   
 
     
@@ -1755,10 +1755,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#where-to-go-next" class="md-nav__link">
+  <a href="#see-also" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Where to go next
+        See also
       
     </span>
   </a>
@@ -1821,7 +1821,7 @@
 
 
 
-  <h1>Home</h1>
+<h1 style="position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0">pyDeprecate</h1>
 
 <p><img alt="pyDeprecate — seamless API migration" src="assets/brand/banner-light.svg#only-light" /> <img alt="pyDeprecate — seamless API migration" src="assets/brand/banner-dark.svg#only-dark" /></p>
 <p><strong>Author:</strong> <a href="https://github.com/Borda">Jiri Borovec</a> · <strong>License:</strong> Apache 2.0 · <strong>Python:</strong> 3.9+ · <strong>Install:</strong> <code>pip install pyDeprecate</code> · <strong>Import:</strong> <code>from deprecate import deprecated</code> · <strong>PyPI:</strong> https://pypi.org/project/pyDeprecate/</p>
@@ -1924,17 +1924,14 @@
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'pyDeprecate[audit]'</span>
 </code></pre></div>
 <div class="admonition tip">
-<p class="admonition-title">The <code>[audit]</code> extra is only needed for <code>validate_deprecation_expiry</code> and <code>validate_deprecation_policy</code></p>
-<p>The base install gives you <code>@deprecated</code>, <code>@deprecated_class</code>, <code>deprecated_instance</code>, and all other audit functions. <u>Only <code>validate_deprecation_expiry()</code> and <code>validate_deprecation_policy()</code> need the extra.</u> They use <code>packaging</code> for PEP 440 version comparison.</p>
-</div>
-<div class="admonition tip">
-<p class="admonition-title">Use <code>[audit]</code> for command-line audit workflows</p>
-<p>The <code>pydeprecate</code> command itself needs no extra. <code>pydeprecate expiry</code>, <code>pydeprecate policy</code>, and the expiry/policy phases of <code>pydeprecate all</code> need <code>[audit]</code>.</p>
-<p>Start with <code>pip install 'pyDeprecate[audit]'</code> unless you only need Python API calls.</p>
+<p class="admonition-title">When you need the <code>[audit]</code> extra</p>
+<p>In Python, <code>validate_deprecation_expiry()</code> and <code>validate_deprecation_policy()</code> use <code>packaging</code> for PEP 440 version comparisons. The base install can still generate a deprecation table. Without <code>packaging</code>, its compact table shows <u>Status Unknown</u> for entries with a removal target.</p>
+<p>The <code>pydeprecate</code> command itself needs no extra, but <code>pydeprecate expiry</code>, <code>pydeprecate policy</code>, and the expiry/policy phases of <code>pydeprecate all</code> need <code>[audit]</code> too.</p>
 </div>
 <h2 id="comparison-with-other-tools">Comparison with other tools<a class="headerlink" href="#comparison-with-other-tools" title="Permanent link">🔗</a></h2>
 <p>Choose pyDeprecate for call forwarding, argument mapping, proxies, and CI audits. Use PEP 702 with <code>category=None</code> for static checker visibility without per-call wrapper overhead. See the <a href="adoption/compare-python-deprecation-tools.html">canonical tool comparison</a> for alternatives, migration examples, and testing guidance.</p>
-<h2 id="where-to-go-next">Where to go next<a class="headerlink" href="#where-to-go-next" title="Permanent link">🔗</a></h2>
+<p><a id="where-to-go-next"></a></p>
+<h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">🔗</a></h2>
 <ul>
 <li><a href="getting-started.html">Getting Started</a> — install, write your first deprecation, see the full API at a glance.</li>
 <li><a href="how-it-works.html">How It Works</a> — what the decorator builds, what a call does, and how the audit discovers wrappers.</li>
@@ -2015,7 +2012,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 30, 2026 07:46:53 UTC">2026-11-30</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
   </span>
 
     

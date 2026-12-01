@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-11-29"
+  "dateModified": "2026-12-01"
 }
 </script>
 
@@ -500,7 +500,7 @@
   <span class="md-ellipsis">
     
   
-    Overview
+    Use Cases
   
 
     
@@ -931,12 +931,12 @@
   <a href="#validating-wrapper-configuration" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Validating Wrapper Configuration
+        Validating wrapper configuration
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Validating Wrapper Configuration">
+    <nav class="md-nav" aria-label="Validating wrapper configuration">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1003,12 +1003,12 @@
   <a href="#detecting-deprecation-chains" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Detecting Deprecation Chains
+        Detecting deprecation chains
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Detecting Deprecation Chains">
+    <nav class="md-nav" aria-label="Detecting deprecation chains">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1031,12 +1031,12 @@
   <a href="#detecting-mapping-incompatibilities" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Detecting Mapping Incompatibilities
+        Detecting mapping incompatibilities
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Detecting Mapping Incompatibilities">
+    <nav class="md-nav" aria-label="Detecting mapping incompatibilities">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1070,7 +1070,7 @@
   <a href="#generating-deprecation-tables" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Generating Deprecation Tables
+        Generating deprecation tables
       
     </span>
   </a>
@@ -1249,7 +1249,7 @@
   <span class="md-ellipsis">
     
   
-    Testing
+    Testing Deprecated Code
   
 
     
@@ -1558,7 +1558,7 @@
   <span class="md-ellipsis">
     
   
-    Limitations
+    Limitations and Non-goals
   
 
     
@@ -1776,12 +1776,12 @@
   <a href="#validating-wrapper-configuration" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Validating Wrapper Configuration
+        Validating wrapper configuration
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Validating Wrapper Configuration">
+    <nav class="md-nav" aria-label="Validating wrapper configuration">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1848,12 +1848,12 @@
   <a href="#detecting-deprecation-chains" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Detecting Deprecation Chains
+        Detecting deprecation chains
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Detecting Deprecation Chains">
+    <nav class="md-nav" aria-label="Detecting deprecation chains">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1876,12 +1876,12 @@
   <a href="#detecting-mapping-incompatibilities" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Detecting Mapping Incompatibilities
+        Detecting mapping incompatibilities
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Detecting Mapping Incompatibilities">
+    <nav class="md-nav" aria-label="Detecting mapping incompatibilities">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1915,7 +1915,7 @@
   <a href="#generating-deprecation-tables" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Generating Deprecation Tables
+        Generating deprecation tables
       
     </span>
   </a>
@@ -2017,7 +2017,7 @@
 <thead>
 <tr>
 <th>Before v0.13</th>
-<th>v0.13+</th>
+<th>Since v0.13</th>
 </tr>
 </thead>
 <tbody>
@@ -2123,7 +2123,7 @@
 </div>
 <p>The API shares the <a href="cli.html#static-mode">CLI <code>--static</code> source reader</a> and its <a href="../limitations.html#audit-tooling">blind spots</a>.</p>
 <p>The Python API also accepts module files and renders tables from results. CLI <code>status</code> has no <code>--static</code> mode.</p>
-<h2 id="validating-wrapper-configuration">Validating Wrapper Configuration<a class="headerlink" href="#validating-wrapper-configuration" title="Permanent link">🔗</a></h2>
+<h2 id="validating-wrapper-configuration">Validating wrapper configuration<a class="headerlink" href="#validating-wrapper-configuration" title="Permanent link">🔗</a></h2>
 <p>Validate wrappers to check argument names, mapping effects, and targets:</p>
 <ul>
 <li><code>args_mapping</code> keys must exist in the function signature.</li>
@@ -2571,7 +2571,7 @@
 <h3 id="cli-usage">CLI usage<a class="headerlink" href="#cli-usage" title="Permanent link">🔗</a></h3>
 <p>All audit functions are also available through six CLI subcommands: <code>check</code>, <code>expiry</code>, <code>policy</code>, <code>chains</code>, <code>all</code>, and <code>status</code>.</p>
 <p>See the <a href="cli.html">CLI Reference</a> for flags and exit codes. See <a href="ci-integration.html#enforcing-the-policy-in-ci">Enforcing the policy in CI</a> for workflow wiring.</p>
-<h2 id="detecting-deprecation-chains">Detecting Deprecation Chains<a class="headerlink" href="#detecting-deprecation-chains" title="Permanent link">🔗</a></h2>
+<h2 id="detecting-deprecation-chains">Detecting deprecation chains<a class="headerlink" href="#detecting-deprecation-chains" title="Permanent link">🔗</a></h2>
 <p>A <em>chain</em> forms when a deprecated wrapper targets another deprecated function. Callers can receive <strong>a notice from each wrapper</strong>. When you forward directly to the final API, preserve any argument mappings and defaults applied by the intermediate wrappers.</p>
 <p><code>validate_deprecation_chains()</code> scans a module or package for chains using metadata alone. It requires no source-code inspection.</p>
 <p><img alt="In a pure forwarding chain, old_func reaches new_func through deprecated mid_func and can emit two notices. Forwarding directly removes that extra warning. Preserve arguments and defaults when intermediate wrappers modify them." src="../assets/images/pydeprecate-chains.svg" /></p>
@@ -2694,7 +2694,7 @@
 <a id="__codelineno-14-27" name="__codelineno-14-27" href="#__codelineno-14-27"></a>        <span class="k">raise</span> <span class="ne">AssertionError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">issues</span><span class="p">)</span><span class="si">}</span><span class="s2"> deprecation chain(s). Fix before running tests."</span><span class="p">)</span>
 </code></pre></div>
 <p>Use <code>recursive=False</code> to restrict scanning to the top-level module only, which can speed up large codebases when you know submodules are clean.</p>
-<h2 id="detecting-mapping-incompatibilities">Detecting Mapping Incompatibilities<a class="headerlink" href="#detecting-mapping-incompatibilities" title="Permanent link">🔗</a></h2>
+<h2 id="detecting-mapping-incompatibilities">Detecting mapping incompatibilities<a class="headerlink" href="#detecting-mapping-incompatibilities" title="Permanent link">🔗</a></h2>
 <p><code>deprecated_class(args_mapping=...)</code> remaps deprecated argument names before forwarding to the target constructor.</p>
 <div class="admonition note">
 <p class="admonition-title">Positional-only target parameters</p>
@@ -2792,7 +2792,7 @@
 <p>Prefer <code>pydeprecate check</code> for advisory CI reporting. Positional-only mappings produce advisory warnings with exit <code>0</code>. <em>Only</em> hard configuration errors, such as invalid argument mappings, cause exit <code>1</code>.</p>
 <p>See the <a href="cli.html">CLI Reference</a> for flags and exit codes.</p>
 </div>
-<h2 id="generating-deprecation-tables">Generating Deprecation Tables<a class="headerlink" href="#generating-deprecation-tables" title="Permanent link">🔗</a></h2>
+<h2 id="generating-deprecation-tables">Generating deprecation tables<a class="headerlink" href="#generating-deprecation-tables" title="Permanent link">🔗</a></h2>
 <p><code>generate_deprecation_table()</code> renders discovered wrapper metadata as a Markdown table suitable for embedding in your project documentation. It supports two <code>style=</code> options:</p>
 <table>
 <thead>
@@ -3098,7 +3098,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 29, 2026 22:36:36 UTC">2026-11-29</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
   </span>
 
     

@@ -7,7 +7,7 @@ description: Upgrade pyDeprecate safely with source-version checklists, compatib
 
 The latest release is **v0.16**; every release's changes are listed in the [Changelog](../changelog.md). This guide contains *only* rewrites, deprecations, and observable changes that existing users need to handle when upgrading. New APIs and capabilities belong in the [Changelog](../changelog.md) and topic guides.
 
-## Migrate Legacy Target Values
+## Migrate legacy target values
 
 v0.8 introduced `TargetMode` so deprecation intent no longer depends on the legacy `None`, `True`, and `False` sentinels. These examples show the current form and the caller behavior to preserve during migration.
 
@@ -237,7 +237,7 @@ False
 
 ______________________________________________________________________
 
-## Pick Your Upgrade Path
+## Pick your upgrade path
 
 Find the section matching the version you are upgrading **from**. Each section aggregates every later migration-relevant compatibility change into two tabs:
 

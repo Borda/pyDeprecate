@@ -82,7 +82,7 @@ Pass every package to one command: `pydeprecate all --gate=policy packages/core/
 
 One retained path runs in the calling process. `--static` reads source without importing packages or starting workers. See [Several paths in one run](cli.md#several-paths-in-one-run).
 
-## Pre-commit Integration
+## Pre-commit integration
 
 A [pre-commit](https://pre-commit.com/) hook gives local feedback before you push, without running tests or waiting for CI.
 
@@ -413,7 +413,7 @@ permissions:
     sarif_file: ${{ steps.pydeprecate.outputs.sarif-file }}
 ```
 
-**The action ref pins the installed version.** With `install: true` (the default), the action installs pyDeprecate from its own commit. Thus, `@v0.15.0` audits with 0.15.0.
+**The action ref pins the installed version.** With `install: true` (the default), the action installs pyDeprecate from its own commit. Thus, `@v0.15.0` audits with v0.15.0.
 
 This **replaces** the job's existing pyDeprecate version for every later step. The action warns when it replaces a version.
 
@@ -444,7 +444,7 @@ A removal deadline should not surprise the release. A scheduled job can list aud
 ![Weekly deprecations-due issue: a scheduled audit validates its JSON report, then either closes the open release tracker, updates it, or fails on incomplete coverage](../assets/images/pydeprecate-due-issue-flow.svg)
 
 1. Add a repository variable `NEXT_RELEASE` holding the next release version, such as `2.0`.
-2. Install the package, so the scan can import it, together with `pyDeprecate[audit]` v0.16 or later: the recipe reads the `findings` and `suppressed` records that the JSON report has carried since v0.16.
+2. Install the package, so the scan can import it, together with `pyDeprecate[audit]` since v0.16: the recipe reads the `findings` and `suppressed` records that the JSON report has carried since v0.16.
 3. Add the workflow:
 
 ```yaml
