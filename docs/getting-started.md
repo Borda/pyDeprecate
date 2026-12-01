@@ -167,7 +167,7 @@ The matrix lists every parameter each factory accepts, with its default.
 !!! note
 
     - `deprecation_warning` is the default `FutureWarning` sink (`stream=None` silences it).
-    - `deprecated_module` is the exception: omit `stream` to warn through `warnings.warn`. An explicit `stream=None` still warns there and emits a `FutureWarning` at the call. It silences the module warning only in v1.0.
+    - `deprecated_module` is the exception: omit `stream` to warn through `warnings.warn`. An explicit `stream=None` still warns there and emits a `FutureWarning` at the call. Starting in v1.0, an explicit `stream=None` will silence the module warning.
     - On `deprecated_instance`, the keyword-only `target`, `args_mapping` and `attrs_mapping` are available since v0.16.
     - `name` is a display label for `deprecated_instance`. For `deprecated_module`, it is the module's `__name__`, auto-detected from the caller when omitted.
     - `message_template` is the custom-notice override on every factory. `template_mgs` is its **deprecated alias** (renamed in v0.12; emits a `FutureWarning`, removed in v1.0). Pass `message_template` instead.

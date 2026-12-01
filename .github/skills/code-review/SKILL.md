@@ -24,10 +24,10 @@ Review each applicable axis separately before consolidation. Delegate independen
 
 - **Correctness:** forwarding modes, argument mapping/collisions/defaults, positional and keyword boundaries, `skip_if` fallback, warning budgets/stack levels, streams, fatal behavior, and error propagation.
 - **Python/API compatibility:** descriptor binding and stacking, async/generator timing, task isolation/cycles, proxy identity and mutability, Enum/dataclass protocols, signatures, exports, PEP 702 metadata, and supported Python versions. At the floor version, runtime-evaluated annotations (`X | None`, `dict[...]`), missing stdlib modules (`tomllib`), and behavior changes on the newest supported version.
-- **Audit/lifecycle:** complete discovery, aliases/chains, invalid metadata, PEP 440/prerelease boundaries, grace windows, policy/report/CLI agreement, and lazy optional dependencies. Import mode and `--static` mode must agree on findings, ids, locations, and exit codes.
+- **Audit/lifecycle:** complete discovery, aliases/chains, invalid metadata, PEP 440/prerelease boundaries, grace windows, policy/report/CLI agreement, and lazy optional dependencies. Compare findings, IDs, source locations, and exit codes when both modes can resolve the same inputs. Check documented static gaps and blind spots against their own contract, including strict-mode exit codes.
 - **Security:** reachable trust boundaries in imports, paths, CLI/environment inputs, subprocesses, serialization, dependencies, and workflow permissions; distinguish intentional module execution from newly introduced exposure.
 - **Architecture/performance:** zero base runtime dependencies, fast imports, circular imports, reflection overhead, shared state, retained objects, unbounded traversal, and cleanup; require a concrete regression mechanism.
-- **Tests:** happy/failure/edge paths, old-behavior regression detection, warning assertions, side effects, order independence, and collection-fixture conventions from AGENTS.md (three layers, private helpers, scenario docstrings, no local imports); subprocess tests need the `without_coverage` marker; test names or coverage percentages are not proof.
+- **Tests:** happy/failure/edge paths, old-behavior regression detection, warning assertions, side effects, order independence, and collection-fixture conventions from AGENTS.md (three layers, private helpers, scenario docstrings, no local imports); mark tests that start a child interpreter or CLI with `subprocess`. Also use `without_coverage` for child-interpreter `sys.modules` probes that require the separate uninstrumented run. Verify what the test actually asserts.
 - **Documentation:** source ↔ README/guides/`docs/llms.txt` ↔ plugin skill agreement, runnable examples and fixture counts, migration guidance, compatibility notes, and troubleshooting/FAQ parity.
   - A public API change also needs the plugin `SKILL.md` files and both plugin manifests' `version` and `compatible_package_version` checked.
   - A sweeping claim in docs ("never", "always", "all") needs a check against the code path.
@@ -59,8 +59,9 @@ Every later review of the same PR starts from a ledger of all earlier findings: 
 
 - **Resolved** means the code or docs carrying the defect changed and the trigger no longer reproduces. A fix in a different file counts only after confirming the trigger is gone.
 - **Not evidence of resolution:** a resolved or outdated thread, a reply or explanation, comment-only or docstring-only edits that leave behavior unchanged, CI excludes or skips that silence a check, and commits that never touch the affected path.
-- **No new commits since the last review:** repeat the open findings and the previous verdict, and state "no changes since `<sha>`". A rerun never improves a verdict by itself.
-- **Defect persists but its thread is resolved or outdated:** raise it again as a new inline comment that names the earlier finding, so it stays counted as open.
+- **No new commits since the last review:** state "no changes since `<sha>`" and reassess the ledger and verification with current evidence. Keep the prior verdict when findings and verification status are unchanged.
+- **Withdrawn** means inspected evidence disproves a prior finding. Record the evidence in the ledger and remove the finding from the open count.
+- **Defect persists but its thread is resolved or outdated:** carry it forward as open in the current report and reference the earlier finding. Use inline output only where the host supports it and publication is authorized.
 - **Declined or deferred findings:** list them with the maintainer's stated reason. Without a stated reason, treat them as open.
 - Review the diff since the last reviewed commit in full. Fix commits add new defects as often as they remove old ones.
 
@@ -78,8 +79,8 @@ The inline comment and the summary carry the same severity. Anchor a docs, chang
 - **Assessment:** recommendation, completeness, and material risks in the host's supported format. Where a conversational summary is available, use 🟢 **Approve** / 🟡 **Minor Suggestions** / 🟠 **Request Changes** / 🔴 **Block**, or Assessment incomplete; include code/testing/documentation quality and overall risk scores (1–5) with brief reasons. Use not applicable/not assessed honestly; scores never cancel a serious defect.
 - **Verdict mapping**, the same in every format the host offers:
   - any open High or Medium, new or carried over, inline or summary-only → changes requested (🟠; 🔴 for a High security or data-loss defect);
-  - incomplete or degraded review (stale head, unreadable files, failed tooling, unverified fix) → needs a closer look / Assessment incomplete, never approval;
-  - only Low or optional items open and every earlier High and Medium verified fixed → approval (🟢), with the Low items listed as optional.
+  - incomplete or degraded verification (stale head, unreadable files, failed tooling, unverified fix) → state the gap. If no confirmed High or Medium requires changes, the verdict is Assessment incomplete;
+  - complete verification with only Low or optional items open and every earlier High and Medium verified fixed or withdrawn with evidence → approval (🟢), with the Low items listed as optional.
 - **Consistency:** the summary never names a defect missing from the findings list, and every open finding counts toward the verdict.
 - **Coverage:** checked/incomplete/not-applicable perspectives, actual execution evidence, and missing context. State plainly when no actionable issues are found; do not invent findings or imply an exhaustive safety guarantee.
 

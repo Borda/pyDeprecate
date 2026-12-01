@@ -3,6 +3,8 @@ id: cli
 description: 'Command-line interface reference for pyDeprecate: scan deprecated wrappers, enforce removal deadlines, lint deprecations against a governance policy, detect chains, and run all checks in one pass.'
 ---
 
+<a id="cli-reference"></a>
+
 # CLI
 
 The `pydeprecate` CLI runs all four [audit checks](index.md) directly from the command line, without writing a Python script. These checks cover wrapper configuration, expiry enforcement, policy linting, and chain detection.

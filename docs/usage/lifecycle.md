@@ -3,6 +3,8 @@ id: lifecycle
 description: Follow a deprecation from introduction and caller warnings through tests, CI audits, removal, cleanup, and release notes.
 ---
 
+<a id="deprecation-lifecycle"></a>
+
 # Lifecycle
 
 The diagram illustrates the general deprecation lifecycle. The walkthrough below follows a summation API from its deprecation in `0.1` to removal in `0.5`.

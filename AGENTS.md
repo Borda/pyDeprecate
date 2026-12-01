@@ -148,7 +148,7 @@ Write a clear explanation linking to both sources, then let maintainers decide o
   - underline, written `<u>…</u>`, marks the single most critical caveat of a section, at most two per page;
   - keep it to about one emphasised phrase per three sentences, never a whole sentence or list, and never inside code, headings or link text;
   - use underline only in `docs/` pages, never in `README.md` (PyPI), `docs/llms*.txt` or `plugins/**`
-- **Heading conventions** — number H2s (`## N. Verb phrase`) only on a page that is one ordered procedure, in one contiguous run; `Label N —` only for a stable name other pages cite; sentence case below the H1; the H1 wording equals its `mkdocs.yml` nav label; one H1 per page, no skipped levels; the closing links section is `## See also`. See [Documentation Site](.github/CONTRIBUTING.md#-documentation-site)
+- **Heading conventions** — number H2s (`## N. Verb phrase`) only on a page that is one ordered procedure, in one contiguous run; `Label N —` only for a stable name other pages cite; sentence case below the H1; the H1 wording equals its `mkdocs.yml` nav label, except on the home page (H1 `pyDeprecate`, nav label `Home`); one H1 per page, no skipped levels; the closing links section is `## See also`. See [Documentation Site](.github/CONTRIBUTING.md#-documentation-site)
 - **Tight lists in every `*.md`** — no blank line between list items or before a nested list; keep blank lines only when an item holds a block that needs them (code block, table, image, admonition); write a follow-on point as a nested bullet, not an indented second paragraph; never nest a single bullet, fold it into its parent item
 - See [Documentation Site](.github/CONTRIBUTING.md#-documentation-site) for the full consistency rules
 

@@ -107,13 +107,15 @@ pip install 'pyDeprecate[audit]'
 
 !!! tip "When you need the `[audit]` extra"
 
-    The base install gives you `@deprecated`, `@deprecated_class`, `deprecated_instance`, and all other audit functions. In Python, <u>only `validate_deprecation_expiry()` and `validate_deprecation_policy()`</u> need the extra, because they use `packaging` for PEP 440 version comparison.
+    In Python, `validate_deprecation_expiry()` and `validate_deprecation_policy()` use `packaging` for PEP 440 version comparisons. The base install can still generate a deprecation table. Without `packaging`, its compact table shows <u>Status Unknown</u> for entries with a removal target.
 
-    The `pydeprecate` command itself needs no extra, but `pydeprecate expiry`, `pydeprecate policy`, and the expiry/policy phases of `pydeprecate all` need `[audit]` too. Start with `pip install 'pyDeprecate[audit]'` unless you only need Python API calls.
+    The `pydeprecate` command itself needs no extra, but `pydeprecate expiry`, `pydeprecate policy`, and the expiry/policy phases of `pydeprecate all` need `[audit]` too.
 
 ## Comparison with other tools
 
 Choose pyDeprecate for call forwarding, argument mapping, proxies, and CI audits. Use PEP 702 with `category=None` for static checker visibility without per-call wrapper overhead. See the [canonical tool comparison](adoption/compare-python-deprecation-tools.md) for alternatives, migration examples, and testing guidance.
+
+<a id="where-to-go-next"></a>
 
 ## See also
 

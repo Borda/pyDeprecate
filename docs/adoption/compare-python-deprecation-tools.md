@@ -435,6 +435,8 @@ print(result)
 - **`Deprecated`** offers `deprecated.sphinx.versionadded` and `deprecated.sphinx.versionchanged` to inject Sphinx lifecycle directives into docstrings. Its `deprecated.params` decorator deprecates individual parameters.
 - **`warnings.warn`** needs no dependency and has a small surface for internal notices.
 
+<a id="related-pages"></a>
+
 ## See also
 
 - [Use Cases](../usage/index.md)

@@ -468,6 +468,8 @@ Stack multiple `@deprecated` decorators on a single function to handle migration
 
 **Not all stacking combinations are supported.** Only three combinations work correctly. Everything else emits `UserWarning` at **decoration time** (not at call time) so you catch the misconfiguration immediately. See the [supported combinations table](#supported-stacking-combinations) below.
 
+<a id="pattern-1-multi-step-argument-renames-args_remap-args_remap"></a>
+
 ### Multi-step argument renames (ARGS_REMAP + ARGS_REMAP)
 
 When an argument is renamed more than once across releases, stack one `@deprecated(TargetMode.ARGS_REMAP, ...)` per rename. Each decorator operates on its own version range and emits a separate notice, giving callers version-specific migration guidance.
@@ -508,6 +510,8 @@ print(any_pow(2, 3))
 ```
 
 </details>
+
+<a id="pattern-2-lifecycle-migration-args_remap-notify"></a>
 
 ### Lifecycle migration (ARGS_REMAP + NOTIFY)
 

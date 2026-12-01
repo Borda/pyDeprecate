@@ -3,6 +3,8 @@ id: audit-policy
 description: "Enforce removal deadlines and deprecation policy rules with Python and pytest."
 ---
 
+<a id="deprecation-policy"></a>
+
 # Audit Policy
 
 ## Enforcing removal deadlines

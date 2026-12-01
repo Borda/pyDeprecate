@@ -3,6 +3,8 @@ id: try-it
 description: Try pyDeprecate in your browser with no install. Pick an example, edit it, run it, and see the FutureWarning and the forwarded result.
 ---
 
+<a id="try-it-in-your-browser"></a>
+
 # Try it online
 
 Run pyDeprecate without installing anything. Pick an example, edit it, and press **Run**.
@@ -29,6 +31,8 @@ The page runs Python in your browser with [Pyodide](https://pyodide.org/), then 
 - **The new name is silent.** In the argument example only the call that still uses `num_proc` warns.
 
 Change the version numbers, the target or the argument mapping and run again. Python errors appear in the output panel.
+
+<a id="next-steps"></a>
 
 ## See also
 
