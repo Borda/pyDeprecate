@@ -64,7 +64,7 @@ def _static_policy_findings(
     """
     findings = _compute_policy_findings(wrappers, spec, on_unparsable=on_unparsable)
     rule_keywords: dict[str, Sequence[str]] = {}
-    if spec.grace is not None:
+    if spec.checks_grace:
         rule_keywords[_Rule.MIN_GRACE.value] = _GRACE_KEYWORDS
     if spec.message_required:
         rule_keywords[_Rule.MESSAGE_REQUIRED.value] = _GUIDANCE_KEYWORDS

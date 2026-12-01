@@ -14,6 +14,11 @@ description: >-
 
 Renaming a function or retiring an argument often means writing a wrapper and manual forwarding. You must also configure the warning category and `stacklevel`, then *enforce* the removal deadline. **pyDeprecate** replaces that boilerplate with a decorator and CI checks for overdue removals.
 
+<video controls preload="metadata" width="100%" aria-label="pyDeprecate explainer video">
+  <source src="https://github.com/user-attachments/assets/653658bd-6a90-4389-9a24-a3a1d1cfe72d" type="video/mp4">
+  Your browser cannot play this video. <a href="https://github.com/user-attachments/assets/653658bd-6a90-4389-9a24-a3a1d1cfe72d">Watch the pyDeprecate explainer on GitHub</a>.
+</video>
+
 !!! note "Usage and background"
 
     **pyDeprecate has broad PyPI usage**. For current download statistics, see [pepy.tech](https://pepy.tech/project/pyDeprecate).

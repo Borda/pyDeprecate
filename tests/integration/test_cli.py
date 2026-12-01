@@ -710,6 +710,31 @@ class TestCliSubcommands:
         assert "min-grace={'major': 1} (pyproject.toml)" in result.stdout
         assert "min-grace" in result.stdout
 
+    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @pytest.mark.parametrize(
+        ("table", "exit_code"),
+        [
+            pytest.param("{ function = false }", 0, id="function-window-off"),
+            pytest.param('{ module = "1.0" }', 1, id="other-kind-leaves-functions-on-default"),
+        ],
+    )
+    @pytest.mark.parametrize("scan_flags", [(), ("--static",)], ids=["import", "static"])
+    def test_policy_pyproject_kind_table(
+        self, tmp_path: Path, table: str, exit_code: int, scan_flags: tuple[str, ...]
+    ) -> None:
+        """``min-grace`` in ``pyproject.toml`` can set a window per kind, and both scan modes honour it.
+
+        A project removes functions on a quick cadence but guards its modules. The aggressive package's function
+        fails the built-in window; switching the *function* window off lets it pass, while tightening only the
+        *module* window leaves the function on the default and still fails. The import scan and the ``--static``
+        source scan must reach the same verdict, and the header must echo the table the project declared.
+        """
+        pkg = _make_pkg(tmp_path, name="aggressivepkgkind", content=_MYPKG_INIT_AGGRESSIVE)
+        (tmp_path / "pyproject.toml").write_text(f"[tool.pydeprecate.policy]\nmin-grace = {table}\n")
+        result = _run_cli("policy", str(pkg), *scan_flags, cwd=tmp_path)
+        assert result.returncode == exit_code, result
+        assert "(pyproject.toml)" in result.stdout
+
     def test_policy_subcommand_invalid_min_grace_exits_two(self, tmp_path: Path) -> None:
         """'--min-grace=bogus' exits 2 and names the accepted spellings instead of scanning anything.
 

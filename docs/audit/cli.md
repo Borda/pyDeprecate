@@ -466,6 +466,7 @@ gate = ["policy"]                              # `all` only (since v0.16): also 
 
 [tool.pydeprecate.policy]                      # the `policy` subcommand's rules, keyed by rule slug
 min-grace = "0.3"  # quoted dotted delta; false switches the rule off (TOML has no null)
+# min-grace = { module = "1.0", class = "0.5" }  # since v0.17: a window per kind, see the policy guide
 message-required = true
 ```
 

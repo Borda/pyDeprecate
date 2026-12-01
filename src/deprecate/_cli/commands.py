@@ -474,8 +474,13 @@ def _worker_scan(
     policy = None
     if plan.policy is not None:
         spec = plan.policy[0]
+        # a window travels as the one-key unit table `_build_policy_spec` accepts, a per-kind table keyed by kind name
         grace = None if spec.grace is None else {spec.grace.unit.value: spec.grace.count}
-        policy = {"grace": grace, "message": spec.message_required}
+        kinds = {
+            kind.value: None if window is None else {window.unit.value: window.count}
+            for kind, window in spec.overrides.items()
+        }
+        policy = {"grace": kinds or grace, "message": spec.message_required}
     request = {
         "sys_path": list(sys.path),
         "command": command,

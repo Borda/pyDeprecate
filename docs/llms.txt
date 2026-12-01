@@ -410,6 +410,7 @@ exclude = ["my_package.tests"]   # module-name globs; all subcommands; the scan 
 
 [tool.pydeprecate.policy]
 min-grace = "0.3"   # quoted dotted delta; false disables
+# min-grace = { module = "1.0", class = "0.5" }   # since v0.17: window per kind; unlisted kinds keep "0.3"
 message-required = true
 ```
 
@@ -562,6 +563,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - There are two rules. Disable `min_grace` by passing `None`, and `message_required` by passing `False`. Every returned message is prefixed with the rule's slug: `[min-grace]`, `[message-required]`.
     - `min_grace` is a version-shaped delta **string** with two or three components and at most one non-zero — `"1.0"` one major, `"0.3"` three minors, `"0.0.2"` two patches. Always pass a string (a `float` drops a trailing zero: `0.10` is `0.1`).
     - A bare `"1"` is rejected as ambiguous and a mixed spelling such as `"1.2"` raises `ValueError`.
+    - Since v0.17 `min_grace` also takes a table keyed by kind — `function`, `class`, `instance`, `module` — such as `{"module": "1.0", "instance": None}`. A kind left out keeps `"0.3"`, `None` switches that kind off, and any other key raises `ValueError`.
     - Internally every spelling is parsed into `deprecate.audit.GraceWindow(count, unit)`. A `GraceWindow` instance (`from deprecate import GraceWindow, VersionBump`) or a one-key unit table (`{"major": 1}`) is also accepted, and `deprecate.audit.GraceWindowSpec` (`Union[str, float, Mapping[str, int], GraceWindow]`) names the accepted union.
     - An all-zero spelling (`"0.0"`, `{"minor": 0}`) is a valid zero-count window. The distance check is effectively off, but a clean bump of that unit or coarser is still required. Thus, `1.2` → `1.2.1` still violates a zero-minor window.
     - `remove_in` must be one **clean bump** of a single component beyond `deprecated_in`, at least `min_grace` far, with everything below reset. Use `1.2` → `1.5` or `2.0`, never `2.3` or `1.3.1`. A coarser bump clears a finer window, so `old_func` deprecated in `1.2` and removed in `2.0` satisfies `"0.3"`, while a finer bump never does.

@@ -10,9 +10,9 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 import enum
 import types
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Callable, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union, cast
 
 if TYPE_CHECKING:
     from packaging.version import Version
@@ -226,19 +226,79 @@ class GraceWindow:
 GraceWindowSpec = Union[str, float, Mapping[str, int], GraceWindow]
 
 
+class _PolicyKind(str, enum.Enum):
+    """Kind of deprecated API a per-kind ``min_grace`` window is keyed by -- one per wrapper entry point.
+
+    Examples:
+        >>> _PolicyKind("module") is _PolicyKind.MODULE
+        True
+
+    """
+
+    FUNCTION = "function"
+    CLASS = "class"
+    INSTANCE = "instance"
+    MODULE = "module"
+
+
+#: Kind each :class:`~deprecate.audit.DeprecationWrapperInfo` ``api_type`` is judged as: everything ``deprecated()``
+#: wraps -- plain callables and every class member -- is a function; ``deprecated_class()`` proxies are classes.
+_KIND_BY_API_TYPE: dict[str, _PolicyKind] = {
+    **dict.fromkeys(
+        (
+            _ApiType.CALLABLE,
+            _ApiType.ARGS,
+            _ApiType.CLASS_CONSTRUCTOR,
+            _ApiType.CLASS_CONSTRUCTOR_ARGS,
+            _ApiType.CLASS_METHOD,
+            _ApiType.CLASS_METHOD_ARGS,
+            _ApiType.CLASSMETHOD,
+            _ApiType.CLASSMETHOD_ARGS,
+            _ApiType.STATICMETHOD,
+            _ApiType.STATICMETHOD_ARGS,
+        ),
+        _PolicyKind.FUNCTION,
+    ),
+    **dict.fromkeys((_ApiType.CLASS, _ApiType.DATACLASS, _ApiType.DATACLASS_ATTRIBUTES), _PolicyKind.CLASS),
+    _ApiType.DATA: _PolicyKind.INSTANCE,
+    _ApiType.MODULE: _PolicyKind.MODULE,
+}
+_KIND_BY_NAME = {kind.value: kind for kind in _PolicyKind}
+
+#: What the ``min_grace`` argument accepts: one window spelling for every kind, or a table of window spellings keyed by
+#: kind name (``function``, ``class``, ``instance``, ``module``) where ``None`` switches a kind off.
+_MinGraceArg = Optional[Union[GraceWindowSpec, Mapping[str, Optional[GraceWindowSpec]]]]
+
+
 @dataclass(frozen=True)
 class _PolicySpec:
     """Parsed, validated policy configuration shared by every wrapper in one policy scan.
 
     Attributes:
-        grace: Minimum distance required between ``deprecated_in`` and ``remove_in``, or ``None`` when the rule
-            is disabled.
+        grace: Window for every wrapper whose kind has no entry in ``overrides``, or ``None`` when that rule is
+            disabled for them.
         message_required: Whether every wrapper must offer migration guidance.
+        overrides: Window per kind that differs from ``grace``; ``None`` disables the rule for that kind.
 
     """
 
     grace: Optional[GraceWindow]
     message_required: bool
+    overrides: Mapping[_PolicyKind, Optional[GraceWindow]] = field(default_factory=dict)
+
+    @property
+    def checks_grace(self) -> bool:
+        """Whether any wrapper is still judged by the grace-window rule."""
+        return self.grace is not None or any(window is not None for window in self.overrides.values())
+
+    def grace_for(self, info: DeprecationWrapperInfo) -> Optional[GraceWindow]:
+        """Return the window the wrapper *info* is judged by, or ``None`` when the rule is off for its kind."""
+        kind = _KIND_BY_API_TYPE.get(info.api_type)
+        return self.grace if kind is None else self.overrides.get(kind, self.grace)
+
+    def without_grace(self) -> "_PolicySpec":
+        """Return a copy that never runs the grace-window rule, for the pass that checks guidance alone."""
+        return replace(self, grace=None, overrides={})
 
 
 #: Callback for a wrapper the grace-window rule skipped because one of its version fields is not PEP 440: called with
@@ -260,11 +320,12 @@ def _format_release_boundaries(unit: VersionBump) -> str:
     return " or ".join(filter(None, [", ".join(levels[:-1]), levels[-1]]))
 
 
-def _build_policy_spec(min_grace: Optional[GraceWindowSpec], message_required: bool) -> _PolicySpec:
+def _build_policy_spec(min_grace: _MinGraceArg, message_required: bool) -> _PolicySpec:
     """Validate the raw policy arguments once, before any wrapper is scanned.
 
     Args:
-        min_grace: Grace-window spelling (e.g. ``"0.3"``) or a :class:`GraceWindow`, or ``None`` to disable the rule.
+        min_grace: Grace-window spelling (e.g. ``"0.3"``) or a :class:`GraceWindow`, a table of spellings keyed by kind
+            (e.g. ``{"module": "1.0"}``, unlisted kinds keep the default window), or ``None`` to disable the rule.
         message_required: Whether every wrapper must offer migration guidance.
 
     Returns:
@@ -273,8 +334,27 @@ def _build_policy_spec(min_grace: Optional[GraceWindowSpec], message_required: b
     Raises:
         ValueError: If ``min_grace`` is not a recognised specification.
 
+    Examples:
+        >>> spec = _build_policy_spec({"module": "1.0", "function": None}, True)
+        >>> spec.overrides[_PolicyKind.MODULE], spec.overrides[_PolicyKind.FUNCTION], spec.grace.describe()
+        (GraceWindow(count=1, unit=<VersionBump.MAJOR: 'major'>), None, '3 minor releases')
+
     """
-    grace = GraceWindow.parse(min_grace) if min_grace is not None else None
+    if isinstance(min_grace, Mapping) and any(key in _KIND_BY_NAME for key in min_grace):
+        unknown = [str(key) for key in min_grace if key not in _KIND_BY_NAME]
+        if unknown:
+            raise _grace_window_error(
+                dict(min_grace), f"a kind table may only name {', '.join(_KIND_BY_NAME)}, not `{unknown[0]}`"
+            )
+        overrides = {
+            _KIND_BY_NAME[name]: None if window is None or window is False else GraceWindow.parse(window)
+            for name, window in min_grace.items()
+        }
+        # a table naming every kind never reaches the default window, so it must not keep the rule running
+        default = GraceWindow.parse(_DEFAULT_MIN_GRACE) if len(overrides) < len(_KIND_BY_NAME) else None
+        return _PolicySpec(grace=default, message_required=message_required, overrides=overrides)
+    # past the kind-table branch the value is a single window spelling, which the union alone cannot tell the checker
+    grace = GraceWindow.parse(cast(GraceWindowSpec, min_grace)) if min_grace is not None else None
     return _PolicySpec(grace=grace, message_required=message_required)
 
 
@@ -581,12 +661,13 @@ def _policy_violations_for_wrapper(
     # pure cost — and, on an install without ``packaging``, an ImportError raised for a rule the caller never
     # asked to run. Keeping the parse lazy is what lets a ``message_required``-only policy work with no
     # version machinery at all, while the grace-window rule still surfaces the install hint.
-    if spec.grace is not None:
+    window = spec.grace_for(info)
+    if window is not None:
         deprecated_ver = _parse_policy_version(config.deprecated_in, info, "deprecated_in", on_unparsable=on_unparsable)
         remove_ver = _parse_policy_version(config.remove_in, info, "remove_in", on_unparsable=on_unparsable)
         if deprecated_ver is not None and remove_ver is not None:
             grace_violation = _grace_window_violation(
-                info, deprecated_ver, remove_ver, spec.grace, on_unparsable=on_unparsable
+                info, deprecated_ver, remove_ver, window, on_unparsable=on_unparsable
             )
             if grace_violation is not None:
                 violations.append(_make_finding(info, _Rule.MIN_GRACE, _Check.POLICY, grace_violation))
@@ -656,7 +737,7 @@ def validate_deprecation_policy(
     recursive: bool = True,
     include_members: bool = True,
     *,
-    min_grace: Optional[GraceWindowSpec] = _DEFAULT_MIN_GRACE,
+    min_grace: _MinGraceArg = _DEFAULT_MIN_GRACE,
     message_required: bool = _DEFAULT_MESSAGE_REQUIRED,
     exclude: Optional[Sequence[str]] = None,
 ) -> list[str]:
@@ -688,7 +769,10 @@ def validate_deprecation_policy(
             *clean* bump of one
             component with everything below it reset (``1.2`` → ``1.5`` or ``2.0``, never ``2.3``); a coarser bump
             always satisfies the window regardless of the count (``1.2`` → ``2.0`` clears ``"0.3"``), a finer one
-            never does. The count restricts distance only within its own component.
+            never does. The count restricts distance only within its own component. A table keyed by kind --
+            ``"function"``, ``"class"``, ``"instance"``, ``"module"`` -- gives each kind its own window (since v0.17):
+            ``{"module": "1.0", "instance": None}``. A kind left out keeps ``"0.3"``, ``None`` switches that kind off,
+            and any other key raises :class:`ValueError`.
         message_required: Require migration guidance on every wrapper.
         exclude: Glob patterns over full dotted module names to leave out of the scan, as in
             :func:`~deprecate.audit.find_deprecation_wrappers` (e.g. ``["my_package.tests"]``); ``None`` excludes

@@ -56,11 +56,11 @@ def _static_policy_findings(
 
     """
     findings: list[_Finding] = []
-    if spec.grace is not None:
+    if spec.checks_grace:
         findings += _policy_findings(
             _resolved(wrappers, _GRACE_KEYWORDS), replace(spec, message_required=False), on_unparsable=on_unparsable
         )
     if spec.message_required:
-        findings += _policy_findings(_resolved(wrappers, _GUIDANCE_KEYWORDS), replace(spec, grace=None))
+        findings += _policy_findings(_resolved(wrappers, _GUIDANCE_KEYWORDS), spec.without_grace())
     order = {(info.module, info.function): index for index, info in enumerate(wrappers)}
     return sorted(findings, key=lambda f: (order.get((f.module, f.symbol), 0), f.rule is _Rule.MESSAGE_REQUIRED))
