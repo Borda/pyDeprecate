@@ -116,7 +116,7 @@ print(predict_batch(1))
 
 </details>
 
-### Suppressing warnings in test fixtures
+## Suppressing warnings in test fixtures
 
 A deprecated call in test setup **still emits** its first `FutureWarning`. This includes fixtures, factory helpers, and shared utilities. With default `num_warns=1`, subsequent calls are silent.
 
@@ -182,7 +182,7 @@ print(clean_session)
 
 </details>
 
-### Choosing the right testing tool
+## Choosing the right testing tool
 
 | Tool                                                       | Use when...                                                 | Behaviour                                              |
 | ---------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------ |

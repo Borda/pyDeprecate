@@ -438,6 +438,8 @@ pyDeprecate/
 │   ├── brand.md, changelog.md  # Brand guide; changelog page
 │   ├── llms.txt                # Authoritative agent contract; llms-full.txt (gitignored) is generated from it plus an __all__ API map at docs build by .github/scripts/generate_llms_full.py (make llms-full)
 │   ├── robots.txt              # AI crawler access policy
+│   ├── root-sitemap.xml        # Root sitemap that the docs workflow publishes as sitemap.xml on gh-pages
+│   ├── javascripts/            # Site scripts (try-it.js drives the in-browser example runner)
 │   ├── schemas/                # JSON Schema of the CLI's `--report-json` file (report-1.schema.json)
 │   ├── mkdocs_hooks.py         # MkDocs build hooks (Markdown mirrors, sitemap)
 │   ├── overrides/              # Jinja2 templates: main.html (JSON-LD), mike_redirect.html
@@ -972,20 +974,40 @@ def test_without_warning() -> None:
 
 The project ships two separate documentation surfaces:
 
-| Surface            | File                        | Purpose                                                               |
-| ------------------ | --------------------------- | --------------------------------------------------------------------- |
-| PyPI cover page    | `README.md`                 | Install instructions, full API reference — do **not** prune           |
-| Docs site home     | `docs/index.md`             | Curated overview — links to topic pages; **not** a README copy        |
-| Getting started    | `docs/getting-started.md`   | Install + quick-start                                                 |
-| Use cases          | `docs/usage/index.md`       | Patterns extracted from real usage                                    |
-| Migration guide    | `docs/migration/index.md`   | Source-version upgrade paths to the current API                       |
-| Migration deltas   | `docs/migration/_deltas/`   | Heading-free interval snippets split into `breaking/` and `behavior/` |
-| void() helper      | `docs/usage/void-helper.md` | void() stub helper reference                                          |
-| Audit tools        | `docs/audit/index.md`       | validate\_\* and find_deprecation_wrappers()                          |
-| Troubleshooting    | `docs/troubleshooting.md`   | Q&A; also drives FAQPage JSON-LD                                      |
-| Theme override     | `docs/overrides/main.html`  | Jinja2 template — OG tags + JSON-LD per page; **prettier-excluded**   |
-| AI discoverability | `docs/llms.txt`             | Spec-compliant link directory for AI crawlers                         |
-| AI crawler policy  | `docs/robots.txt`           | Crawler allow/block rules; comment links to `docs/llms.txt`           |
+| Surface               | File                                    | Purpose                                                                 |
+| --------------------- | --------------------------------------- | ----------------------------------------------------------------------- |
+| PyPI cover page       | `README.md`                             | Install instructions, full API reference — do **not** prune             |
+| Docs site home        | `docs/index.md`                         | Curated overview — links to topic pages; **not** a README copy          |
+| Getting started       | `docs/getting-started.md`               | Install + quick-start                                                   |
+| How it works          | `docs/how-it-works.md`                  | Decoration time, call time, audit time                                  |
+| Use cases             | `docs/usage/index.md`                   | Patterns extracted from real usage                                      |
+| Deprecation lifecycle | `docs/usage/lifecycle.md`               | Warn, migrate, audit, remove: the ordered procedure                     |
+| Class attributes      | `docs/usage/attributes.md`              | Selective attribute deprecation                                         |
+| void() helper         | `docs/usage/void-helper.md`             | void() stub helper reference                                            |
+| Migration guide       | `docs/migration/index.md`               | Source-version upgrade paths to the current API                         |
+| Migration deltas      | `docs/migration/_deltas/`               | Heading-free interval snippets split into `breaking/` and `behavior/`   |
+| Audit tools           | `docs/audit/index.md`                   | validate\_\* and find_deprecation_wrappers()                            |
+| Audit policy          | `docs/audit/policy.md`                  | Removal deadlines and deprecation policy rules                          |
+| CI integration        | `docs/audit/ci-integration.md`          | Pre-commit and GitHub Actions audit setup                               |
+| Testing               | `docs/integrations/testing.md`          | Testing deprecated code and suppressing warnings in tests               |
+| Docs integration      | `docs/integrations/docs-integration.md` | Sphinx and MkDocs rendering of deprecation notices                      |
+| Adoption guides       | `docs/adoption/*.md`                    | Tool comparison, converting existing deprecations, coding-agent recipes |
+| Troubleshooting       | `docs/troubleshooting.md`               | Q&A; also drives FAQPage JSON-LD                                        |
+| Theme override        | `docs/overrides/main.html`              | Jinja2 template — OG tags + JSON-LD per page; **prettier-excluded**     |
+| AI discoverability    | `docs/llms.txt`                         | Spec-compliant link directory for AI crawlers                           |
+| AI crawler policy     | `docs/robots.txt`                       | Crawler allow/block rules; comment links to `docs/llms.txt`             |
+
+### Heading rules
+
+Headings are navigation and anchors, so keep them predictable across pages:
+
+- **Numbered H2s** — write `## N. Verb phrase` only on a page that is one ordered procedure, with the numbered H2s in one contiguous run (`docs/usage/lifecycle.md`, `docs/how-it-works.md`). A closing unnumbered H2 such as `## See also` may follow the run.
+- **`Label N —`** — use it only for a stable name that other pages cite, such as `Mode 1 —` in `docs/usage/modules.md`. Do not number patterns or options (`Pattern N —`, `Option N:`).
+- **Sentence case** — capitalise the first word, proper nouns and code only, for every heading below the H1.
+- **H1 matches the nav** — the H1 wording equals its `mkdocs.yml` nav label (case-insensitive); the home page `docs/index.md` is the exception (visually hidden H1 `pyDeprecate`, nav label `Home`).
+- **One H1, no skipped levels** — one H1 per page; an H3 never sits directly under the H1.
+- **Closing links section** — name it `## See also`, never `Related pages`, `Next steps` or `Where to go next`.
+- **Anchors** — dropping a number or changing wording changes the anchor slug; grep inbound `#anchor` links in `docs/`, `README.md`, `docs/llms.txt` and `mkdocs.yml` (`extra.anchor_moves` keys) before renaming.
 
 ### Local Build
 
@@ -1067,16 +1089,16 @@ Python and third-party versions never take the prefix ("Python 3.9"), and neithe
 
 `docs/llms.txt` is a machine-readable contract. AI coding assistants and agent frameworks fetch it before generating any pyDeprecate code. An inaccuracy there propagates into every AI-generated snippet at scale.
 
-**What `docs/llms.txt` contains:** package facts, links to human-facing docs, and Agent Notes (critical mental model, anti-patterns with WRONG/CORRECT pairs, decision flowchart for choosing the right API).
+**What `docs/llms.txt` contains:** package facts, links to human-facing docs, and Agent notes (critical mental model, anti-patterns with WRONG/CORRECT pairs, decision flowchart for choosing the right API).
 
 **The comprehensive sync rule:** these five surfaces must always agree: public-API module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) ↔ inline comments in changed `src/` files ↔ `README.md` ↔ `docs/usage/index.md` ↔ `docs/llms.txt`. Additionally update `docs/robots.txt` when AI crawler policy changes.
 
 | When you change...                                                          | Also update...                                                                                                                                                                                                              |
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public API behavior (parameter meaning, forwarding semantics, default mode) | affected module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) · inline comments in changed `src/` files · `README.md` Quick Start · `docs/usage/index.md` · `docs/llms.txt` § Agent Notes |
+| Public API behavior (parameter meaning, forwarding semantics, default mode) | affected module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) · inline comments in changed `src/` files · `README.md` Quick Start · `docs/usage/index.md` · `docs/llms.txt` § Agent notes |
 | A new supported deprecation pattern                                         | `docs/usage/index.md` (new section) · `docs/llms.txt` Decision Flowchart                                                                                                                                                    |
-| A newly discovered anti-pattern                                             | `docs/llms.txt` § Anti-Patterns · `docs/usage/index.md` (danger admonition)                                                                                                                                                 |
-| A `TargetMode` value (added, renamed, removed)                              | `docs/llms.txt` Critical Mental Model and Decision Flowchart · `docs/usage/index.md` · `README.md`                                                                                                                          |
+| A newly discovered anti-pattern                                             | `docs/llms.txt` § Anti-patterns · `docs/usage/index.md` (admonition type matched to the consequence)                                                                                                                        |
+| A `TargetMode` value (added, renamed, removed)                              | `docs/llms.txt` Critical mental model and Decision Flowchart · `docs/usage/index.md` · `README.md`                                                                                                                          |
 | A new mainstream AI crawler is released                                     | `docs/robots.txt` (new `User-agent: <bot> / Allow: /` block)                                                                                                                                                                |
 
 > [!IMPORTANT]

@@ -3,7 +3,9 @@ id: docs-integration
 description: Expose runtime deprecation notices in Sphinx autodoc and MkDocs API documentation with the bundled Sphinx and Griffe extensions.
 ---
 
-# API documentation integration
+<a id="api-documentation-integration"></a>
+
+# Docs integration
 
 Enable `update_docstring=True` to include migration notices in API documentation. Then **configure the documentation engine** to read those *runtime* docstrings.
 

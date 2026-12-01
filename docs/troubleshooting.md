@@ -2565,12 +2565,10 @@ The scan imports your package. Submodules with missing dependencies are skipped 
 Choose a setup matching your audit needs:
 
 - Run a local hook (`repo: local`, `language: system`, `entry: pydeprecate check`) so the scan uses your development environment — the recommended setup for any package with runtime dependencies.
-
 - **Use the remote hook with dependencies.** List your package's dependencies in `additional_dependencies`. This replaces the hook's own list, so start with `"pyDeprecate[audit]"` and append yours.
-
 - For removal deadlines and policy rules only, use the import-free `pydeprecate-expiry-static` and `pydeprecate-policy-static` hooks, which need none of your dependencies (since v0.16).
 
-!!! warning "Retain the hook's extras"
+!!! tip "Retain the hook's extras"
 
     Pip resolves the `audit` extra to the hook's own checkout. Without `audit`, missing `packaging` causes `expiry` and `min-grace` checks to warn and skip instead of failing. Without `tomli` on Python 3.9–3.10, `[tool.pydeprecate]` settings are ignored.
 
@@ -2586,7 +2584,7 @@ The `pydeprecate-expiry-static` and `pydeprecate-policy-static` pre-commit hooks
 
 Recognized wrappers can be checked when the required settings are statically resolvable. Supported settings include literals, module-level names bound once to literals, and values splatted from a module-level dict literal.
 
-!!! warning "Static coverage has limits"
+!!! info "Static coverage has limits"
 
     A recognized wrapper with unresolved settings prints `pydeprecate gap: not statically resolvable: <file>:<line>: <reason>`. This does not change the exit code unless strict mode is enabled. Read the gaps and spell settings literally where gating matters.
 
@@ -2703,7 +2701,7 @@ Fix the cause named by the gap's hint. Usually this means installing a missing r
 | `--exit-zero` alone or Action `exit-zero: true` | Disables configured `strict = true` for that run.      |
 | `--no-strict`                                   | Disables configured strict mode without `--exit-zero`. |
 
-!!! warning "Configured strict mode needs a TOML parser"
+!!! note "Configured strict mode needs a TOML parser"
 
     Python 3.11+ includes one. On Python 3.9 and 3.10, install `[audit]` for `tomli`, or pass `--strict` explicitly.
 

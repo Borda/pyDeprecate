@@ -24,7 +24,7 @@ Keep the old entry point *temporarily*, tell users what changed, and forward cal
 
 ![Deprecation lifecycle: warn, migrate callers, audit deadlines, then remove the old API](docs/assets/images/pydeprecate-lifecycle.svg)
 
-The usual migration has four steps:
+The usual migration has four steps (the [lifecycle guide](https://borda.github.io/pyDeprecate/stable/usage/lifecycle.html) walks through the full six-step flow):
 
 1. **Publish** the replacement API.
 2. **Deprecate** the old entry point with introduction and removal versions.
@@ -55,7 +55,7 @@ See the [use-case decision table](https://borda.github.io/pyDeprecate/stable/usa
 
 See [async functions](https://borda.github.io/pyDeprecate/stable/usage/async.html) and [properties](https://borda.github.io/pyDeprecate/stable/usage/properties.html) for timing and accessor rules.
 
-### 🎛 Migration controls
+### 🧭 Migration controls
 
 - Warn **once per callable** by default, with configurable warning budgets.
 - Send notices through Python warnings, logging, or a custom callable.
@@ -93,7 +93,7 @@ Choose the installation for your workflow:
 
 The CLI itself uses only the standard library; `[audit]` adds `packaging` for the version-aware commands. See [installation details](https://borda.github.io/pyDeprecate/stable/getting-started.html#installation) for the full package and extras reference.
 
-## 🚀 Quick Start
+## 🚀 Quick start
 
 Forward an existing function to its replacement with `@deprecated(target=...)`:
 
@@ -134,7 +134,7 @@ FutureWarning: The `addition` was deprecated since v1.0 in favor of `__main__.co
 
 See [simple function forwarding](https://borda.github.io/pyDeprecate/stable/usage/functions.html#simple-function-forwarding) for argument handling and callable-target limits.
 
-## 📊 Comparison with Other Tools
+## 📊 Comparison with other tools
 
 A hand-written `warnings.warn` shim covers the **first row only**. pyDeprecate covers the rest of the migration from the *same decorator*:
 
@@ -149,7 +149,7 @@ A hand-written `warnings.warn` shim covers the **first row only**. pyDeprecate c
 
 Use `warnings.deprecated` (PEP 702, Python 3.13+) or `typing_extensions.deprecated` when you *only* need a type-checker signal; stack it above `@deprecated` with `category=None`, so callers get the type-checker signal and only one runtime warning. See the [Python deprecation tools comparison](https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html) for `deprecation`, `Deprecated` and other libraries, and [Convert existing deprecations](https://github.com/Borda/pyDeprecate/blob/main/docs/adoption/convert-existing.md) to replace hand-written warnings, shims and subclasses.
 
-## 📚 Use-cases and Applications
+## 📚 Use-cases and applications
 
 Each example below is a complete basic setup you can paste and run. The [use-case guide](https://borda.github.io/pyDeprecate/stable/usage/index.html#quick-decision-table) helps you choose a pattern for other cases.
 
@@ -184,7 +184,7 @@ print(resize_width(100, scale=2))  # warns: FutureWarning
 FutureWarning: The `resize_width` uses deprecated arguments: `scale` -> `factor`. They were deprecated since v0.2 and will be removed in v0.4.
 ```
 
-### 🔀 Move a function and rename its arguments
+### 🚚 Move a function and rename its arguments
 
 Combine a callable `target` with `args_mapping` when the replacement also renamed or dropped arguments. Map an old name to `None` to drop it before forwarding:
 
@@ -469,7 +469,7 @@ Names missing from `old_calculator` are forwarded to `new_calculator`, so `old_c
 
 For existing installations, read the [migration guide](https://borda.github.io/pyDeprecate/stable/migration/index.html) before upgrading.
 
-## 🎛 Control the Warnings
+## 🎛 Control the warnings
 
 Every decorator and proxy takes the same options for where its notice goes, how often it fires, what it says, and when it applies.
 
@@ -559,7 +559,7 @@ print(export_csv([1, 2]))  # warns: FutureWarning
 
 See [conditional skip](https://borda.github.io/pyDeprecate/stable/usage/functions.html#conditional-skip) for the callback rules.
 
-## 🗺 API at a Glance
+## 🗺 API at a glance
 
 Choose an entry point for the object you are deprecating:
 

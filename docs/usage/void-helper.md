@@ -3,7 +3,9 @@ id: void-helper
 description: "Learn when and how to use pyDeprecate's void(...) helper to silence IDE warnings in deprecated stubs. Compare pass and docstring-only alternatives, and understand type-checking interactions."
 ---
 
-# The void(...) Helper
+<a id="the-void-helper"></a>
+
+# void() helper
 
 When `@deprecated` forwards to a `target` callable, the deprecated function's body **never runs** — every call is intercepted before the body executes. This creates a practical annoyance: IDEs and linters see the parameters in the signature but nothing using them in the body, and they flag them as unused.
 
@@ -64,7 +66,9 @@ print(add_v1(2, 3))
 
 There are three common patterns for the body of a deprecated function that forwards to a target. All are *equivalent at runtime* because the body is never reached. The choice is about communicating intent to readers and static analysis.
 
-### Option 1: `pass` statement
+<a id="option-1-pass-statement"></a>
+
+### `pass` statement
 
 `pass` is the simplest approach and clear, idiomatic Python for "do nothing". IDEs may still flag the parameters as unused since nothing references them.
 
@@ -95,7 +99,9 @@ print(compute(2, 3))
 
 </details>
 
-### Option 2: Docstring-only body
+<a id="option-2-docstring-only-body"></a>
+
+### Docstring-only body
 
 A docstring alone is a valid function body. It is useful when you want to document what the deprecated function did historically or provide migration notes inline.
 
@@ -126,7 +132,9 @@ print(compute(2, 3))
 
 </details>
 
-### Option 3: `void(...)` call
+<a id="option-3-void-call"></a>
+
+### `void(...)` call
 
 `void(...)` references all parameters explicitly, silencing "unused parameter" warnings in PyCharm, VS Code (Pylance), and ruff. It also serves as a visual marker that the empty body is intentional.
 
