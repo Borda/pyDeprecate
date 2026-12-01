@@ -12,7 +12,7 @@ Follow [AGENTS.md](../../../AGENTS.md), the [contribution guide](../../CONTRIBUT
 ## 1. Scope
 
 1. Establish base/head revisions, intent, linked issue, changed files, and current-head CI status.
-2. Confirm the commit under review is the current PR head. If the branch moved or was force-pushed, review the new head, or state which commit was reviewed and mark the assessment incomplete.
+2. Confirm the commit under review is the current PR head. If the branch moved or was force-pushed, review the new head when possible. Otherwise, state which commit was reviewed, record current-head verification as incomplete, and apply the verdict mapping below.
 3. Trace affected contracts through surrounding code, callers, exports, tests, and docs. Judge risk by behavior, not diff size.
 4. Check applicable approval, regression-test, documentation, and changelog requirements.
 5. Read `requires-python` and the CI matrix in `pyproject.toml` and the workflows before making any Python-version or platform claim.
@@ -77,10 +77,10 @@ The inline comment and the summary carry the same severity. Anchor a docs, chang
 
 - **Findings:** High/Medium/Low severity, precise file/line, trigger, impact, and evidence. One actionable issue per inline comment where supported. Separate must-fix defects from optional improvements; omit speculative risks, unrelated defects, and style nits.
 - **Assessment:** recommendation, completeness, and material risks in the host's supported format. Where a conversational summary is available, use 🟢 **Approve** / 🟡 **Minor Suggestions** / 🟠 **Request Changes** / 🔴 **Block**, or Assessment incomplete; include code/testing/documentation quality and overall risk scores (1–5) with brief reasons. Use not applicable/not assessed honestly; scores never cancel a serious defect.
-- **Verdict mapping**, the same in every format the host offers:
-  - any open High or Medium, new or carried over, inline or summary-only → changes requested (🟠; 🔴 for a High security or data-loss defect);
-  - incomplete or degraded verification (stale head, unreadable files, failed tooling, unverified fix) → state the gap. If no confirmed High or Medium requires changes, the verdict is Assessment incomplete;
-  - complete verification with only Low or optional items open and every earlier High and Medium verified fixed or withdrawn with evidence → approval (🟢), with the Low items listed as optional.
+- **Verdict mapping** applies in every host format. Use these rules in order:
+  - **Open High or Medium** (new or carried over, inline or summary-only) → Request Changes (🟠), or Block (🔴) for a High security or data-loss defect. A previously confirmed finding stays open until the fix is verified or the finding is withdrawn with evidence. State whether persistence was verified on the current head. Report any verification gap separately.
+  - **Else, if verification is incomplete or degraded** (stale head, unreadable files, failed tooling, unverified fix) → Assessment incomplete. Describe the missing evidence.
+  - **Else, with complete verification** and only Low or optional items open → Approve (🟢). Earlier High and Medium findings must have a verified fix or an evidence-backed withdrawal. List the Low findings as optional.
 - **Consistency:** the summary never names a defect missing from the findings list, and every open finding counts toward the verdict.
 - **Coverage:** checked/incomplete/not-applicable perspectives, actual execution evidence, and missing context. State plainly when no actionable issues are found; do not invent findings or imply an exhaustive safety guarantee.
 
