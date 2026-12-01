@@ -1,7 +1,6 @@
 """Unit tests for private helpers in :mod:`deprecate.audit._report`."""
 
 import functools
-import importlib.util
 import warnings
 from collections.abc import Callable
 from typing import Any
@@ -13,6 +12,7 @@ from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo, TableStyle
 from deprecate.audit._report import _format_report_target, _render_deprecation_table
 from deprecate.proxy import deprecated_class
+from tests._helpers import _requires_packaging
 from tests.collections.api_current.core import (
     CallableAdder,
     NewCls,
@@ -23,8 +23,6 @@ from tests.collections.api_current.core import (
     partial_new_cls_target,
     partial_target,
 )
-
-_requires_packaging = pytest.mark.skipif(importlib.util.find_spec("packaging") is None, reason="requires packaging")
 
 
 class TestFormatReportProxyTarget:

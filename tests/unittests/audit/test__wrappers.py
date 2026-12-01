@@ -1,7 +1,6 @@
 """Unit tests for private helpers in :mod:`deprecate.audit._wrappers`."""
 
 import dataclasses
-import importlib.util
 import types
 import warnings
 from enum import Enum
@@ -34,6 +33,7 @@ from deprecate.audit._wrappers import (
     _source_location,
 )
 from deprecate.proxy import _DeprecatedProxy, _ProxySpec
+from tests._helpers import _requires_packaging
 from tests.collections.api_current.core import (
     ColorEnum,
     ModuleRaisingGetattributeMeta,
@@ -48,9 +48,6 @@ from tests.collections.api_deprecated.regressions import (
     make_depr_module_raising_class,
 )
 from tests.collections.chains import caller_via_notify_layer
-
-_PACKAGING_AVAILABLE = importlib.util.find_spec("packaging") is not None
-_requires_packaging = pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging library")
 
 
 @_requires_packaging

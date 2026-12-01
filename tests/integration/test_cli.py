@@ -1,6 +1,5 @@
 """Integration tests for the CLI — real subprocess invocations only."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -12,12 +11,11 @@ import jsonschema
 import pytest
 
 from deprecate.audit import DeprecationWrapperInfo, find_deprecation_wrappers_static
-from tests._helpers import write_pkg
+from tests._helpers import _PACKAGING_AVAILABLE, _requires_packaging, write_pkg
 
 _SRC_DIR = str(Path(__file__).resolve().parent.parent.parent / "src")
 #: The JSON Schema the docs ship for the ``--report-json`` file of layout version 1.
 _REPORT_SCHEMA_FILE = Path(__file__).resolve().parent.parent.parent / "docs" / "schemas" / "report-1.schema.json"
-_PACKAGING_AVAILABLE = importlib.util.find_spec("packaging") is not None
 _MYPKG_INIT = """\
 from deprecate import deprecated
 
@@ -317,9 +315,7 @@ class TestCliSubcommands:
                 "policy",
                 "No deprecation policy violations",
                 id="policy",
-                marks=pytest.mark.skipif(
-                    not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')"
-                ),
+                marks=_requires_packaging,
             ),
         ],
     )
@@ -336,7 +332,7 @@ class TestCliSubcommands:
         assert result.returncode == 0
         assert expected_output in result.stdout
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_expiry_subcommand_no_expired(self, tmp_path: Path) -> None:
         """'pydeprecate expiry <path> --version 1.0' exits 0 when nothing is expired."""
         pkg = _make_pkg(tmp_path)
@@ -344,14 +340,14 @@ class TestCliSubcommands:
         assert result.returncode == 0
         assert "No expired" in result.stdout
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_expiry_subcommand_expired(self, tmp_path: Path) -> None:
         """'pydeprecate expiry <path> --version 9.0' exits 1 when wrapper is past remove_in."""
         pkg = _make_pkg(tmp_path)
         result = _run_cli("expiry", str(pkg), "--version", "9.0", cwd=tmp_path)
         assert result.returncode == 1
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @pytest.mark.parametrize("subcommand", ["expiry", "all", "status"])
     def test_dotted_distribution_version(self, tmp_path: Path, subcommand: str) -> None:
         """Use a dotted component's distribution version instead of its top-level package's release.
@@ -383,7 +379,7 @@ class TestCliSubcommands:
         assert "Current version: 3.0" in data["table"]
         assert "Past Removal Date" in data["table"]
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @pytest.mark.parametrize("subcommand", ["expiry", "all"])
     @pytest.mark.parametrize("implicit_path", [False, True])
     @pytest.mark.parametrize("dynamic_version", [False, True])
@@ -419,7 +415,7 @@ class TestCliSubcommands:
         assert "Current version: 2.0" in data["table"]
         assert "Past Removal Date" in data["table"]
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_status_header_reports_package_version(self, tmp_path: Path) -> None:
         """``status`` names the same ``__version__``-derived version in its header that its table compares against.
 
@@ -457,7 +453,7 @@ class TestCliSubcommands:
         data = json.loads(report.read_text(encoding="utf-8"))
         assert [gap["kind"] for gap in data["gaps"]] == ["version not resolved"]
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @pytest.mark.parametrize("subcommand", ["expiry", "all"])
     @pytest.mark.parametrize(
         "version_args",
@@ -483,14 +479,14 @@ class TestCliSubcommands:
         assert "Version: 0.10 (user-provided)" in result.stdout, result.stdout + result.stderr
         assert "1 expired wrapper(s) found." in result.stdout, result.stdout + result.stderr
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_all_subcommand_clean(self, tmp_path: Path) -> None:
         """'pydeprecate all <path> --version 1.0' exits 0 when all checks pass."""
         pkg = _make_pkg(tmp_path)
         result = _run_cli("all", str(pkg), "--version", "1.0", cwd=tmp_path)
         assert result.returncode == 0
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_status_subcommand_exits_0(self, tmp_path: Path) -> None:
         """'pydeprecate status <path> --version 1.0' exits 0 and prints a markdown table."""
         pkg = _make_pkg(tmp_path)
@@ -498,7 +494,7 @@ class TestCliSubcommands:
         assert result.returncode == 0
         assert "Original API" in result.stdout
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_expiry_broken_user_import_propagates(self, tmp_path: Path) -> None:
         """'pydeprecate expiry <path> --version 9.0' exits non-zero when the scanned package has a broken import.
 
@@ -564,7 +560,7 @@ class TestCliSubcommands:
         for name in ("check", "expiry", "policy", "chains", "all", "status"):
             assert name in combined, f"subcommand '{name}' missing from --help output"
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_policy_subcommand_reports_violation(self, tmp_path: Path) -> None:
         """'pydeprecate policy <path>' exits 1 and names the broken rule for an aggressive removal schedule.
 
@@ -576,7 +572,7 @@ class TestCliSubcommands:
         assert result.returncode == 1
         assert "min-grace" in (result.stdout or ""), result
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_policy_subcommand_rule_can_be_disabled(self, tmp_path: Path) -> None:
         """'--min-grace=None' drops the grace-window rule so a same-line removal passes the gate.
 
@@ -587,7 +583,7 @@ class TestCliSubcommands:
         result = _run_cli("policy", str(pkg), "--min-grace=None", cwd=tmp_path)
         assert result.returncode == 0
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @pytest.mark.parametrize(
         "flag",
         [
@@ -607,7 +603,7 @@ class TestCliSubcommands:
         assert result.returncode == 1
         assert "min-grace" in (result.stdout or ""), result
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_policy_subcommand_reads_pyproject_table(self, tmp_path: Path) -> None:
         """'pydeprecate policy <path>' applies ``[tool.pydeprecate.policy]`` from the project's ``pyproject.toml``.
 
@@ -621,7 +617,7 @@ class TestCliSubcommands:
         assert result.returncode == 0, result
         assert "min-grace=None (pyproject.toml)" in result.stdout
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_policy_flag_overrides_pyproject_table(self, tmp_path: Path) -> None:
         """A typed '--min-grace' beats the value ``pyproject.toml`` declares for the same rule.
 
@@ -696,7 +692,7 @@ class TestCliSubcommands:
         assert result.returncode == 2, result
         assert "1.0" in result.stderr
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_policy_pyproject_table_form_min_grace(self, tmp_path: Path) -> None:
         """``min-grace = { major = 1 }`` in ``pyproject.toml`` is read as a one-major window.
 
@@ -710,7 +706,7 @@ class TestCliSubcommands:
         assert "min-grace={'major': 1} (pyproject.toml)" in result.stdout
         assert "min-grace" in result.stdout
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @pytest.mark.parametrize(
         ("table", "exit_code"),
         [
@@ -932,7 +928,7 @@ class TestCliParserParity:
         assert result.returncode == exit_code, result.stdout + result.stderr
         assert f"Scanning: {pkg}" in result.stdout
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @pytest.mark.parametrize(
         ("subcommand", "exit_code"),
         [
@@ -1178,7 +1174,7 @@ _MEMBER_GATES = [
 class TestCliScanTarget:
     """Every subcommand turns the same path into the same scan."""
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @pytest.mark.parametrize(
         ("subcommand", "extra", "returncode", "expected"),
         [
@@ -1358,7 +1354,7 @@ class TestCliScanTarget:
 
 
 @pytest.mark.subprocess
-@pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+@_requires_packaging
 class TestCliIncludeMembers:
     """Every scanning subcommand takes ``--no-include-members`` and scans class members by default."""
 
@@ -1493,7 +1489,7 @@ def mid_fn(x: int) -> int:
 
 
 @pytest.mark.subprocess
-@pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="expiry needs the packaging library")
+@_requires_packaging
 class TestCliReportFindings:
     """Per-finding records and the gate outcome the ``--report-json`` file gained in 0.16, and its shipped schema."""
 
@@ -2209,7 +2205,7 @@ class TestCliStatic:
 class TestCliMultiPath:
     """Several paths in one run: one exit code, one report listing every path, one table per package."""
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_expired_wrapper_of_second_path_fails_the_run(self, tmp_path: Path) -> None:
         """``all pkg_a pkg_b`` exits 1 when only ``pkg_b`` holds an expired wrapper, and the finding names ``pkg_b``.
 
@@ -2235,7 +2231,7 @@ class TestCliMultiPath:
         assert "applies to every path" in result.stdout
         jsonschema.validate(data, json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8")))
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_isolated_reports_apply_suppression_to_serializable_findings(self, tmp_path: Path) -> None:
         """Separate scan results retain report tables and globally applied suppression with non-picklable targets.
 

@@ -1,6 +1,5 @@
 """Unit tests for private helpers in :mod:`deprecate.audit._policy`."""
 
-import importlib.util
 import sys
 import types
 import warnings
@@ -37,10 +36,8 @@ from deprecate.audit._policy import (
     _satisfies_grace_window,
 )
 from deprecate.audit._wrappers import _ApiType
+from tests._helpers import _requires_packaging
 from tests.collections.api_current.core import RaisingEqualityData, ThemeSettings
-
-_PACKAGING_AVAILABLE = importlib.util.find_spec("packaging") is not None
-_requires_packaging = pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging library")
 
 _DEPRS_CASE_STD_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "2.0"}
 #: Constructor-argument rename for the class proxies; ``ThemeSettings`` takes no arguments, so it is never exercised.

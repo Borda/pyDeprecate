@@ -28,10 +28,8 @@ from deprecate.audit._lifecycle import (
     _normalize_version_string,
     _parse_version,
 )
+from tests._helpers import _PACKAGING_AVAILABLE, _requires_packaging
 from tests.collections.misconfigured import make_malformed_remove_in_wrapper
-
-_PACKAGING_AVAILABLE = importlib.util.find_spec("packaging") is not None
-_requires_packaging = pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging library")
 
 # Optional dependency: ``packaging`` ships with the ``[audit]`` extra. Guard the import at module level so
 # collection never fails; the tests that use ``Version`` are gated by ``@_requires_packaging``.

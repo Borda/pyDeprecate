@@ -15,7 +15,6 @@ expected line just before the warned statement.
 """
 
 import functools
-import importlib.util
 import inspect
 import pkgutil
 import sys
@@ -35,7 +34,7 @@ from deprecate.audit import (
     validate_deprecation_policy,
 )
 from deprecate.utils import no_warning_call
-from tests._helpers import captured_warnings
+from tests._helpers import _requires_packaging, captured_warnings
 from tests.collections.api_current.core import (
     LocCustomModuleType,
     NewDataClass,
@@ -76,9 +75,6 @@ from tests.collections.api_deprecated.core import (
 from tests.collections.api_deprecated.regressions import LocDescriptorHost, loc_async_notify, loc_notify_wrapped_stream
 from tests.collections.misconfigured import args_only_no_mapping_deprecation
 
-_requires_packaging = pytest.mark.skipif(
-    importlib.util.find_spec("packaging") is None, reason="requires packaging library"
-)
 #: Module the audit gates scan; its own top-level name keeps the scanner from treating the
 #: ``tests.collections.api_deprecated.core`` wrappers as re-exports of their defining module.
 _LOC_AUDIT_MODULE_NAME = "tests_loc_audit_module"
