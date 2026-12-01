@@ -226,14 +226,16 @@ Mixed bumps miss the release boundaries on which projects promise removals.
 min-grace = { module = "1.0", class = "0.5", instance = false }
 ```
 
-| Kind       | Wrappers it covers                                                                   |
-| ---------- | ------------------------------------------------------------------------------------ |
-| `function` | `deprecated` and `deprecated_callable` wrappers, including methods, and constructors |
-| `class`    | `deprecated_class` proxies for classes, enums and dataclasses                        |
-| `instance` | `deprecated_instance` proxies for objects and constants                              |
-| `module`   | `deprecated_module` wrappers                                                         |
+| Kind       | Wrappers it covers                                                                                                |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `function` | Deprecated callables, including methods and constructors wrapped as functions.                                    |
+| `class`    | Proxies for class objects, enums and dataclasses. This includes `deprecated` when it dispatches to a class proxy. |
+| `instance` | Proxies for objects and constants, including those held as class attributes.                                      |
+| `module`   | `deprecated_module` wrappers.                                                                                     |
 
 A kind value takes any spelling `min-grace` takes, such as `"1.0"` or `{"minor": 3}`, or `false` to switch the rule off for that kind. **A table may only name kinds**: a typo such as `klass`, or a kind mixed with a unit, fails with `ValueError` (exit `2` on the CLI) instead of being ignored. The Python function takes the same table as `min_grace={"module": "1.0", "instance": None}`. The `--min-grace` flag takes one window for every kind and beats the table.
+
+A static scan skips grace checks for a disabled kind, even when its versions are computed. If the source leaves a wrapper’s kind unresolved and the possible kinds have different windows, the CLI reports a static policy gap. With `--strict` that gap fails the run. The Python validator emits a `UserWarning` for the same skipped check.
 
 #### Migration guidance
 

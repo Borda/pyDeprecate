@@ -10,7 +10,7 @@ from typing import Any, Optional
 import jsonschema
 import pytest
 
-from deprecate.audit import DeprecationWrapperInfo, find_deprecation_wrappers_static
+from deprecate.audit import DeprecationWrapperInfo, find_deprecation_wrappers_static, validate_deprecation_policy
 from tests._helpers import _PACKAGING_AVAILABLE, _requires_packaging, write_pkg
 
 _SRC_DIR = str(Path(__file__).resolve().parent.parent.parent / "src")
@@ -730,6 +730,168 @@ class TestCliSubcommands:
         result = _run_cli("policy", str(pkg), *scan_flags, cwd=tmp_path)
         assert result.returncode == exit_code, result
         assert "(pyproject.toml)" in result.stdout
+
+    @_requires_packaging
+    @pytest.mark.parametrize(
+        ("declaration", "min_grace", "expected_exit", "expected_text"),
+        [
+            pytest.param(
+                "def first_version(): return '1.0'\n"
+                "@deprecated(target=TargetMode.NOTIFY, deprecated_in=first_version(), remove_in='2.0')\n"
+                "def old(): pass\n",
+                "{ function = false }",
+                0,
+                "No deprecation policy violations found",
+                id="disabled-function-with-dynamic-version",
+            ),
+            pytest.param(
+                "class Current: pass\nAlias = Current\n"
+                "Old = deprecated(target=TargetMode.NOTIFY, deprecated_in='1.0', remove_in='1.1')(Alias)\n",
+                '{ function = false, class = "1.0" }',
+                1,
+                "[min-grace]",
+                id="aliased-class",
+            ),
+            pytest.param(
+                "class Current: pass\n"
+                "class Holder:\n"
+                "    Old = deprecated(target=TargetMode.NOTIFY, deprecated_in='1.0', remove_in='1.1')(Current)\n"
+                "    def Current(self): pass\n",
+                '{ function = false, class = "1.0" }',
+                1,
+                "[min-grace]",
+                id="class-binding-before-local-shadow",
+            ),
+            pytest.param(
+                "class Holder:\n    old = deprecated_instance({}, deprecated_in='1.0', remove_in='1.1')\n",
+                '{ function = "1.0", instance = false }',
+                0,
+                "No deprecation policy violations found",
+                id="class-held-instance",
+            ),
+            pytest.param(
+                "class Holder:\n    old = deprecated_instance({}, deprecated_in='1.0', remove_in='1.1')\n",
+                '{ function = false, instance = "1.0" }',
+                1,
+                "[min-grace]",
+                id="class-held-instance-enforced",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("scan_flags", [pytest.param((), id="import"), pytest.param(("--static",), id="static")])
+    def test_policy_strict_uses_wrapped_api_kind(
+        self,
+        tmp_path: Path,
+        declaration: str,
+        min_grace: str,
+        expected_exit: int,
+        expected_text: str,
+        scan_flags: tuple[str, ...],
+    ) -> None:
+        """Use the kind of each deprecated API in strict policy runs.
+
+        A project exempts fast-moving APIs but keeps longer windows for stable APIs. Computed versions on an exempt
+        function must not create a gap, and aliases and class attributes must not change the applicable policy.
+        """
+        source = "from deprecate import TargetMode, deprecated, deprecated_instance\n" + declaration
+        pkg = _make_pkg(tmp_path, content=source)
+        (tmp_path / "pyproject.toml").write_text(
+            f"[tool.pydeprecate.policy]\nmin-grace = {min_grace}\nmessage-required = false\n"
+        )
+
+        result = _run_cli("policy", str(pkg), "--strict", *scan_flags, cwd=tmp_path)
+
+        assert result.returncode == expected_exit, result
+        assert expected_text in result.stdout, result
+        assert "pydeprecate gap:" not in result.stderr, result
+
+    @_requires_packaging
+    @pytest.mark.parametrize(
+        ("declaration", "alternative"),
+        [
+            pytest.param(
+                "def make_api(): return lambda: None\n"
+                "Old = deprecated(target=TargetMode.NOTIFY, deprecated_in='1.0', remove_in='1.1')(make_api())\n",
+                "function",
+                id="computed-deprecation-source",
+            ),
+            pytest.param(
+                "from builtins import type as make_class\n"
+                "Old = deprecated_instance(make_class('New', (), {}), deprecated_in='1.0', remove_in='1.1')\n",
+                "instance",
+                id="computed-proxy-object",
+            ),
+            pytest.param(
+                "class Current: pass\n"
+                "def proxy_args(): return (Current,)\n"
+                "Old = deprecated_instance(*proxy_args(), deprecated_in='1.0', remove_in='1.1')\n",
+                "instance",
+                id="unsettled-proxy-arguments",
+            ),
+        ],
+    )
+    def test_policy_static_strict_reports_unsettled_kind_only_if_it_matters(
+        self, tmp_path: Path, declaration: str, alternative: str
+    ) -> None:
+        """Report a policy gap for an unresolved kind only when policy depends on it.
+
+        An import-free audit cannot determine whether a factory call returns a class or a function. Different
+        windows require a gap. A shared window can still judge the literal versions.
+        """
+        pkg = _make_pkg(
+            tmp_path,
+            content="from deprecate import TargetMode, deprecated, deprecated_instance\n" + declaration,
+        )
+        config = tmp_path / "pyproject.toml"
+        config.write_text(
+            f'[tool.pydeprecate.policy]\nmin-grace = {{ {alternative} = false, class = "1.0" }}\n'
+            "message-required = false\n"
+        )
+
+        result = _run_cli("policy", str(pkg), "--strict", "--static", cwd=tmp_path)
+
+        assert result.returncode == 1, result
+        assert "wrapper kind" in result.stderr, result
+        assert "[min-grace]" not in result.stdout, result
+        scan = find_deprecation_wrappers_static(pkg)
+        with pytest.warns(UserWarning, match="Wrapper kind is not statically resolvable"):
+            assert (
+                validate_deprecation_policy(scan, min_grace={alternative: None, "class": "1.0"}, message_required=False)
+                == []
+            )
+
+        config.write_text(
+            f'[tool.pydeprecate.policy]\nmin-grace = {{ {alternative} = "1.0", class = "1.0" }}\n'
+            "message-required = false\n"
+        )
+        result = _run_cli("policy", str(pkg), "--strict", "--static", cwd=tmp_path)
+        assert result.returncode == 1, result
+        assert "[min-grace]" in result.stdout, result
+        assert "wrapper kind" not in result.stderr, result
+
+    @_requires_packaging
+    def test_policy_static_skips_unsettled_kind_without_removal(self, tmp_path: Path) -> None:
+        """Skip the grace check when an API has no retirement date.
+
+        A notice-only deprecation can wrap a class or function. Even under a per-kind policy, there is no grace
+        window to verify until the project schedules a removal.
+        """
+        pkg = _make_pkg(
+            tmp_path,
+            content=(
+                "from deprecate import TargetMode, deprecated\n"
+                "def make_api(): return lambda: None\n"
+                "Old = deprecated(target=TargetMode.NOTIFY, deprecated_in='1.0')(make_api())\n"
+            ),
+        )
+        (tmp_path / "pyproject.toml").write_text(
+            '[tool.pydeprecate.policy]\nmin-grace = { function = false, class = "1.0" }\nmessage-required = false\n'
+        )
+
+        result = _run_cli("policy", str(pkg), "--strict", "--static", cwd=tmp_path)
+
+        assert result.returncode == 0, result
+        assert "pydeprecate gap:" not in result.stderr, result
 
     def test_policy_subcommand_invalid_min_grace_exits_two(self, tmp_path: Path) -> None:
         """'--min-grace=bogus' exits 2 and names the accepted spellings instead of scanning anything.

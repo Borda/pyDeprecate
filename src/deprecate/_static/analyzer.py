@@ -18,6 +18,7 @@ from deprecate._static.consts import (
     _TargetRoute,
 )
 from deprecate._static.model import (
+    _DATA_DISPLAYS,
     _Definition,
     _display,
     _FactoryCallArgs,
@@ -107,6 +108,7 @@ class _ModuleAnalyzer:
         self.imported_configured = imported_configured
         module_scope = _module_scope(parsed)
         self.scope = module_scope.events
+        self._direct_kind_values = self._direct_kind_bindings(parsed.tree.body)
         #: Whether the module writes its globals under a computed key, so no module-level name is settled.
         self.globals_unsettled = module_scope.unsettled
         #: Names read other than by a copy or a factory keyword (``bump(KW)``), so a dict they hold is not settled.
@@ -428,10 +430,14 @@ class _ModuleAnalyzer:
                 kind, settings = factory
                 route = _TargetRoute.CLASS_FRONT if kind is _Factory.DEPRECATED else _TargetRoute.CLASS
                 is_dataclass = _is_dataclass(node, self._qualified)
-                api_type = _member_api_type(attr, None) if attr is not None else _class_api_type(is_dataclass)
-                return self._finish(settings, route, api_type, proxy=True, at=node)
+                api_type = _class_api_type(is_dataclass)
+                display_type = _member_api_type(attr, None) if attr is not None else api_type
+                wrapper = self._finish(settings, route, display_type, proxy=True, at=node)
+                wrapper.policy_api_types = (api_type(bool(wrapper.config.args_mapping)),)
+                return wrapper
         info = _PlainClass(self.parsed.name, {}, list(node.bases))
         body_scope = _scope_events(node.body)
+        self._direct_kind_values.update(self._direct_kind_bindings(node.body))
         accessors: dict[str, dict[str, Optional[_SourceWrapper]]] = {}
         for stmt in node.body:
             self._class_statement(info, stmt, body_scope, accessors)
@@ -480,7 +486,11 @@ class _ModuleAnalyzer:
             if member.api_type.startswith("staticmethod")
             else None
         )
-        return replace(member, api_type=_member_api_type(target, descriptor)(bool(member.config.args_mapping)))
+        return replace(
+            member,
+            api_type=_member_api_type(target, descriptor)(bool(member.config.args_mapping)),
+            policy_api_types=member.policy_api_types or (member.api_type,),
+        )
 
     def _opaque_members(self, info: _PlainClass, stmt: ast.stmt) -> None:
         """Bind each member *stmt* assigns to no wrapper, reporting a deprecated one an ``if`` or ``try`` may replace.
@@ -537,11 +547,13 @@ class _ModuleAnalyzer:
         if self.aliases.kind(value.func) is _Factory.INSTANCE:
             self.consumed.add(id(value.func))
             args = self._bind(value, _Factory.INSTANCE, shadow)
-            api_type = _member_api_type(attr, None) if attr is not None else self._instance_api_type(args)
-            wrapper = self._finish(
-                self._read_settings(args, value, shadow), _TargetRoute.INSTANCE, api_type, proxy=True
-            )
             obj = args.given.get("obj")
+            api_type, policy_types = self._instance_types(obj, shadow)
+            display_type = _member_api_type(attr, None) if attr is not None else api_type
+            wrapper = self._finish(
+                self._read_settings(args, value, shadow), _TargetRoute.INSTANCE, display_type, proxy=True
+            )
+            wrapper.policy_api_types = policy_types
             # an ``args_mapping`` only matters when calling the proxy, and the target may not be callable
             if obj is not None and wrapper.config.args_mapping and not callable(wrapper.config.target):
                 classification = self.targets.classify(obj, shadow, 0)
@@ -559,14 +571,21 @@ class _ModuleAnalyzer:
             return None
         kind, settings = factory
         route, api_type, proxy, module = self._wrapped_route(kind, value.args[0], shadow)
-        if attr is not None:
-            api_type = _member_api_type(attr, None)
+        display_type = _member_api_type(attr, None) if attr is not None else api_type
+        kind_unresolved = route is _TargetRoute.UNKNOWN_FRONT
         own_name = self._callable_name(value.args[0], shadow) if proxy is not True else None
         if route is _TargetRoute.UNKNOWN_FRONT and own_name is not None:
             route, proxy = _TargetRoute.CALLABLE, False
         at = self._definition(value.args[0], shadow) if module == self.parsed.name else None
-        wrapper = self._finish(settings, route, api_type, proxy=proxy, at=at)
-        return replace(wrapper, module=module, own_name=own_name)
+        wrapper = self._finish(settings, route, display_type, proxy=proxy, at=at)
+        return replace(
+            wrapper,
+            module=module,
+            own_name=own_name,
+            policy_api_types=("callable", "class")
+            if kind_unresolved
+            else (api_type(bool(wrapper.config.args_mapping)),),
+        )
 
     def _callable_name(self, obj: ast.expr, shadow: Mapping[str, list]) -> Optional[str]:
         """Resolve the original name copied by a callable wrapper when its preceding bindings settle it."""
@@ -617,26 +636,71 @@ class _ModuleAnalyzer:
         here = self.parsed.name
         if isinstance(node, ast.Lambda):
             return "def", False, here
-        if not isinstance(node, ast.Name):
-            return "other", False, here
-        event = _single(shadow, node.id) if node.id in shadow else _single(self.scope, node.id)
-        if event is not None and event.kind in ("def", "class"):
-            is_dataclass = isinstance(event.value, ast.ClassDef) and _is_dataclass(event.value, self._qualified)
+        node, event = self._definition_binding(node, shadow)
+        if event is not None and isinstance(event.value, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            definition = event.value
+            is_dataclass = isinstance(definition, ast.ClassDef) and _is_dataclass(definition, self._qualified)
+            if definition.decorator_list and not is_dataclass:
+                return "other", False, here
             return event.kind, is_dataclass, here
-        if event is not None and isinstance(event.value, ast.ImportFrom):
+        if event is not None and isinstance(event.value, ast.ImportFrom) and isinstance(node, ast.Name):
             origin = _absolute_import(here, self.parsed.is_package, event.value)
             source = next((alias.name for alias in event.value.names if (alias.asname or alias.name) == node.id), "")
             kind, is_dataclass = self.imported_kind(origin, source) if self.in_tree(origin) else ("other", False)
             return kind, is_dataclass, origin
         return "other", False, here
 
-    def _instance_api_type(self, args: _FactoryCallArgs) -> Callable[[bool], str]:
-        """``deprecated_instance`` of a same-file class proxies the class; of anything else, a data object."""
-        obj = args.given.get("obj")
-        kind, is_dataclass, _ = self._name_kind(obj, {}) if obj is not None else ("other", False, "")
+    @staticmethod
+    def _direct_kind_bindings(body: Sequence[ast.stmt]) -> set[ast.AST]:
+        """Capture bindings made directly in a body, excluding definitions under conditional statements."""
+        return {
+            stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None else stmt
+            for stmt in body
+        }
+
+    def _definition_binding(
+        self, node: ast.expr, shadow: Mapping[str, list]
+    ) -> tuple[ast.expr, Optional[_NameBinding]]:
+        """Follow simple preceding aliases to a local definition without guessing across rebindings."""
+        seen: set[str] = set()
+        while isinstance(node, ast.Name) and node.id not in seen:
+            seen.add(node.id)
+            # Class bodies can still see the global before binding a local of the same name.
+            use = (node.lineno, node.col_offset)
+            local = [
+                event
+                for event in shadow.get(node.id, ())
+                if not isinstance(event.value, (ast.stmt, ast.expr))
+                or (event.value.lineno, event.value.col_offset) < use
+            ]
+            if local:
+                event = local[0] if len(local) == 1 else None
+            else:
+                event = None if self.globals_unsettled else _single(self.scope, node.id)
+                shadow = {}
+            if event is None or not isinstance(event.value, (ast.stmt, ast.expr)):
+                return node, None
+            if event.value not in self._direct_kind_values or (event.value.lineno, event.value.col_offset) >= use:
+                return node, None
+            if event.kind != "assign" or not isinstance(event.value, ast.expr):
+                return node, event
+            node = event.value
+        return node, None
+
+    def _instance_types(
+        self, obj: Optional[ast.expr], shadow: Mapping[str, list]
+    ) -> tuple[Callable[[bool], str], tuple[str, ...]]:
+        """Preserve the display type and record which policy kinds the proxied object could have."""
+        if obj is None:
+            return (lambda _: "data"), ("data", "class")
+        kind, is_dataclass, _ = self._name_kind(obj, shadow)
         if kind == "class":
-            return _class_api_type(is_dataclass)
-        return lambda _: "data"
+            api_type = _class_api_type(is_dataclass)
+            return api_type, ("class",)
+        bound, _ = self._definition_binding(obj, shadow)
+        if kind == "def" or isinstance(bound, _DATA_DISPLAYS):
+            return (lambda _: "data"), ("data",)
+        return (lambda _: "data"), ("data", "class")
 
     # -- argument reading -----------------------------------------------------------------------------------------
 

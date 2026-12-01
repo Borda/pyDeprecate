@@ -483,10 +483,10 @@ The table is looked up like `--version` auto-detection below. Search from the sc
 
 There is **one table per project**: a nested file declaring it replaces the parent's whole table. A bare module *name* never triggers the lookup.
 
-| Setting     | Accepted values and effect                                                                                                                                                                                                     |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `exclude`   | Patterns are `fnmatch` globs over the full dotted module name (`my_package.tests`, not `tests`). A pattern matching a package excludes its whole subtree. A string or comma-separated string is accepted in place of the list. |
-| `min-grace` | It takes the dotted delta as a string (`"1.0"`, `"0.3"`, `"0.0.2"`), or a one-key unit table (`{ minor = 3 }`). Quote the delta (`"0.10"`, not `0.10`): a TOML float drops the trailing zero exactly as the shell does.        |
+| Setting     | Accepted values and effect                                                                                                                                                                                                                  |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exclude`   | Patterns are `fnmatch` globs over the full dotted module name (`my_package.tests`, not `tests`). A pattern matching a package excludes its whole subtree. A string or comma-separated string is accepted in place of the list.              |
+| `min-grace` | A quoted delta (`"1.0"`, `"0.3"`, or `"0.0.2"`), a one-key unit table (`{ minor = 3 }`), or a per-kind table since v0.17 (`{ module = "1.0", instance = false }`). The `--min-grace` flag overrides the file with one window for all kinds. |
 
 A wrapper is reported *if and only if* the module it is reported under does not match `exclude`. Even when something else in the package imports an excluded module, its wrappers stay out.
 

@@ -805,8 +805,8 @@ def _expiry_derive(
     """Record and return the active ``expired`` findings, or ``None`` when the check could not run (gap printed).
 
     A ``--static`` scan (*static*) checks the wrappers whose ``remove_in`` the source settled; a ``not statically
-    resolvable`` gap names each one it left out, printed only once the check has run — when it could not (no version,
-    an invalid one, no ``packaging``) it has already printed why, and a gap per wrapper would imply that the others were
+    resolvable`` gap names each one it left out, printed only once the check has run — when it could not (no version, an
+    invalid one, no ``packaging``) it has already printed why, and a gap per wrapper would imply that the others were
     checked.
 
     """
@@ -1152,10 +1152,11 @@ def cmd_policy(
             Useful for advisory CI steps that should report but never block.
         min_grace: Minimum distance between ``deprecated_in`` and ``remove_in`` as a version-shaped delta with
             two or three components — ``1.0`` one major, ``0.3`` three minors, ``0.0.2`` two patches (a bare
-            ``1`` is rejected as ambiguous) — or, in ``pyproject.toml`` and a direct call only, a one-key unit table
-            (``{"minor": 3}``); built-in default ``0.3``, ``None`` skips the rule. The removal must be one clean
-            bump of a single component (``1.2`` → ``1.5`` or ``2.0``, never ``2.3``); a coarser bump always clears
-            a finer window.
+            ``1`` is rejected as ambiguous). A config file or direct call also takes a unit table (``{"minor": 3}``)
+            or a per-kind table (``{"class": "1.0", "instance": false}``). Each omitted kind uses the built-in
+            ``0.3`` window. The flag overrides the file with a single window for every kind. Use ``None`` to skip
+            the rule. The removal must be one clean bump of a single component (``1.2`` → ``1.5`` or ``2.0``),
+            and a coarser bump always clears a finer window.
         message_required: Require every wrapper to name a replacement (built-in default True).
         exclude: Module-name glob patterns to leave out of the scan — one pattern or a comma-separated string
             (``--exclude='my_package.tests,*._legacy*'``), or a list in a direct call; the scan itself never imports

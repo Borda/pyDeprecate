@@ -293,8 +293,18 @@ class _PolicySpec:
 
     def grace_for(self, info: DeprecationWrapperInfo) -> Optional[GraceWindow]:
         """Return the window the wrapper *info* is judged by, or ``None`` when the rule is off for its kind."""
-        kind = _KIND_BY_API_TYPE.get(info.api_type)
-        return self.grace if kind is None else self.overrides.get(kind, self.grace)
+        windows = self._grace_windows(info)
+        return next(iter(windows)) if len(windows) == 1 else None
+
+    def _grace_windows(self, info: DeprecationWrapperInfo) -> frozenset[Optional[GraceWindow]]:
+        """Return the distinct windows for the possible kinds, including the disabled rule."""
+        api_types = info._policy_api_types or (info.api_type,)
+        kinds = (_KIND_BY_API_TYPE.get(api_type) for api_type in api_types)
+        return frozenset(self.grace if kind is None else self.overrides.get(kind, self.grace) for kind in kinds)
+
+    def kind_is_unresolved(self, info: DeprecationWrapperInfo) -> bool:
+        """Whether choosing a window requires knowing a kind the static scan did not resolve."""
+        return len(info._policy_api_types) > 1 and len(self._grace_windows(info)) > 1
 
     def without_grace(self) -> "_PolicySpec":
         """Return a copy that never runs the grace-window rule, for the pass that checks guidance alone."""
@@ -757,7 +767,8 @@ def validate_deprecation_policy(
     Args:
         module: A Python module or package to scan — an imported module object or a string module path.
             Also accepts a :class:`~deprecate.audit.StaticScanResult` without imports or another scan; each rule checks
-            only rows whose required settings resolved. Inspect its ``gaps`` for incomplete coverage.
+            only rows whose required settings resolved. Inspect its ``gaps`` for incomplete coverage. An unresolved
+            wrapper kind emits a ``UserWarning`` when it prevents choosing a grace window.
         recursive: If True (default), recursively scan submodules.
         include_members: If True (default), also scan deprecated class members, matching the discovery default
             of :func:`~deprecate.audit.find_deprecation_wrappers`.
@@ -814,9 +825,14 @@ def validate_deprecation_policy(
     spec = _build_policy_spec(min_grace, message_required)
     if isinstance(module, StaticScanResult):
         # Import source-specific rules only here; they depend on this module's policy implementation.
-        from deprecate._static.checks import _static_policy_findings
+        from deprecate._static.checks import _static_policy_findings, _unresolved_grace_kind
 
         rows = _static_result_rows(module, recursive=recursive, include_members=include_members, exclude=exclude)
+        for info in rows:
+            if _unresolved_grace_kind(info, spec):
+                _warn_version_skip(
+                    f"Wrapper kind is not statically resolvable ({_format_subject(info)} not checked)", None
+                )
         return [finding.message for finding in _static_policy_findings(rows, spec)]
     return _check_policy_for_callables(
         find_deprecation_wrappers(module, recursive=recursive, include_members=include_members, exclude=exclude), spec

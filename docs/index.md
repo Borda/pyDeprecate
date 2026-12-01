@@ -16,8 +16,9 @@ Renaming a function or retiring an argument often means writing a wrapper and ma
 
 <video controls preload="metadata" width="100%" aria-label="pyDeprecate explainer video">
   <source src="https://github.com/user-attachments/assets/653658bd-6a90-4389-9a24-a3a1d1cfe72d" type="video/mp4">
-  Your browser cannot play this video. <a href="https://github.com/user-attachments/assets/653658bd-6a90-4389-9a24-a3a1d1cfe72d">Watch the pyDeprecate explainer on GitHub</a>.
 </video>
+
+[Watch the pyDeprecate explainer on GitHub](https://github.com/user-attachments/assets/653658bd-6a90-4389-9a24-a3a1d1cfe72d).
 
 !!! note "Usage and background"
 

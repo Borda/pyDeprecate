@@ -571,6 +571,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - It never reads a current package version.
     - `message_required` is satisfied by a `target`, a non-empty `args_mapping`/`attrs_mapping`, or a custom `message_template` — an empty mapping (`{}`) renames nothing and does not count. A deprecated *module* satisfies it with a **custom** `message_template`. The auto-rendered text `deprecated_module` stores by default does not count; alternatively, the module needs a non-empty `target`/`attrs_mapping`.
     - A `deprecated_instance` proxy with no `target` and no mapping likewise needs a custom `message_template`.
+    - A disabled kind produces no static grace-version gap. When an unsettled kind could choose different windows, static policy reports a gap and `--strict` fails.
     - Wrappers missing `deprecated_in`/`remove_in` are **skipped, not flagged**, by the grace-window rule. An unparsable version string emits one `UserWarning` per skip and the scan continues.
     - `min_grace` requires `packaging` (`pip install 'pyDeprecate[audit]'`). A malformed `min_grace` raises `ValueError`.
 - **CLI exit codes (since v0.15)** follow this mapping:

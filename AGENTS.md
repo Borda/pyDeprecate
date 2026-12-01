@@ -151,7 +151,7 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **Heading conventions** — number H2s (`## N. Verb phrase`) only on a page that is one ordered procedure, in one contiguous run; `Label N —` only for a stable name other pages cite; sentence case below the H1; the H1 wording equals its `mkdocs.yml` nav label, except on the home page (H1 `pyDeprecate`, nav label `Home`); one H1 per page, no skipped levels; the closing links section is `## See also`. See [Documentation Site](.github/CONTRIBUTING.md#-documentation-site)
 - **Video embeds** — never commit a video file; the `check-added-large-files` hook caps a file at 250 KB and the file would stay in git history:
   - upload it as a GitHub `user-attachments` asset and reuse that URL;
-  - in `docs/` embed it with `<video controls preload="metadata">`, one `<source>` and a fallback link inside the tag;
+  - in `docs/` embed it with `<video controls preload="metadata">`, one `<source>` and a direct link below the player;
   - in `README.md` put the bare URL on its own line, which GitHub renders as a player and PyPI shows as a link
 - **Tight lists in every `*.md`** — no blank line between list items or before a nested list; keep blank lines only when an item holds a block that needs them (code block, table, image, admonition); write a follow-on point as a nested bullet, not an indented second paragraph; never nest a single bullet, fold it into its parent item
 - See [Documentation Site](.github/CONTRIBUTING.md#-documentation-site) for the full consistency rules
