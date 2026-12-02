@@ -573,9 +573,13 @@ class _ModuleAnalyzer:
         route, api_type, proxy, module = self._wrapped_route(kind, value.args[0], shadow)
         display_type = _member_api_type(attr, None) if attr is not None else api_type
         kind_unresolved = route is _TargetRoute.UNKNOWN_FRONT
-        own_name = self._callable_name(value.args[0], shadow) if proxy is not True else None
-        if route is _TargetRoute.UNKNOWN_FRONT and own_name is not None:
+        origin = self._callable_origin(value.args[0], shadow) if proxy is not True else None
+        own_name = origin[0] if origin is not None else None
+        if route is _TargetRoute.UNKNOWN_FRONT and origin is not None:
             route, proxy = _TargetRoute.CALLABLE, False
+            # the name alone does not settle the kind: a decorator may have replaced the function, a conditional
+            # statement may not have run, and either leaves the kind the wrapper has at runtime unknown
+            kind_unresolved = not origin[1]
         at = self._definition(value.args[0], shadow) if module == self.parsed.name else None
         wrapper = self._finish(settings, route, display_type, proxy=proxy, at=at)
         return replace(
@@ -587,14 +591,23 @@ class _ModuleAnalyzer:
             else (api_type(bool(wrapper.config.args_mapping)),),
         )
 
-    def _callable_name(self, obj: ast.expr, shadow: Mapping[str, list]) -> Optional[str]:
-        """Resolve the original name copied by a callable wrapper when its preceding bindings settle it."""
+    def _callable_origin(self, obj: ast.expr, shadow: Mapping[str, list]) -> Optional[tuple[str, bool]]:
+        """Resolve the original name copied by a callable wrapper when its preceding bindings settle it.
+
+        Returns the name and whether the binding also settles that the wrapped object is a plain function: an
+        undecorated ``def`` made by a direct statement of its body, reached through bindings of the same kind and, at
+        module level, written under no computed key. A decorator can return a class, and a ``def`` under an ``if`` or
+        ``try`` may not run, so such a name leaves the kind open although the name is known.
+
+        """
         if isinstance(obj, ast.Lambda):
-            return "<lambda>"
+            return "<lambda>", True
         seen: set[str] = set()
+        settled = True
         while isinstance(obj, ast.Name) and obj.id not in seen:
             seen.add(obj.id)
-            events = shadow.get(obj.id, []) if obj.id in shadow else self.scope.get(obj.id, [])
+            in_shadow = obj.id in shadow
+            events = shadow.get(obj.id, []) if in_shadow else self.scope.get(obj.id, [])
             prior = [
                 event
                 for event in events
@@ -603,8 +616,9 @@ class _ModuleAnalyzer:
             if len(prior) != 1 or any(event.value is None for event in events):
                 return None
             event = prior[0]
+            settled = settled and event.value in self._direct_kind_values and (in_shadow or not self.globals_unsettled)
             if event.kind == "def" and isinstance(event.value, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                return event.value.name
+                return event.value.name, settled and not event.value.decorator_list
             if event.kind != "assign" or not isinstance(event.value, ast.Name):
                 return None
             obj = event.value

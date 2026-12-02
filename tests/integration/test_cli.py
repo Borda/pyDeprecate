@@ -753,6 +753,14 @@ class TestCliSubcommands:
                 id="aliased-class",
             ),
             pytest.param(
+                "def source(): pass\n"
+                "source = deprecated(target=TargetMode.NOTIFY, deprecated_in='1.0', remove_in='1.1')(source)\n",
+                '{ function = "1.0", class = false }',
+                1,
+                "[min-grace]",
+                id="in-place-function-wrapper",
+            ),
+            pytest.param(
                 "class Current: pass\n"
                 "class Holder:\n"
                 "    Old = deprecated(target=TargetMode.NOTIFY, deprecated_in='1.0', remove_in='1.1')(Current)\n"
@@ -827,6 +835,22 @@ class TestCliSubcommands:
                 "Old = deprecated_instance(*proxy_args(), deprecated_in='1.0', remove_in='1.1')\n",
                 "instance",
                 id="unsettled-proxy-arguments",
+            ),
+            pytest.param(
+                "def make_class(func): return type('Made', (), {})\n"
+                "@make_class\n"
+                "def source(): pass\n"
+                "source = deprecated(target=TargetMode.NOTIFY, deprecated_in='1.0', remove_in='1.1')(source)\n",
+                "function",
+                id="in-place-decorated-source",
+            ),
+            pytest.param(
+                "import sys\n"
+                "if sys.platform:\n"
+                "    def source(): pass\n"
+                "source = deprecated(target=TargetMode.NOTIFY, deprecated_in='1.0', remove_in='1.1')(source)\n",
+                "function",
+                id="in-place-conditional-source",
             ),
         ],
     )
