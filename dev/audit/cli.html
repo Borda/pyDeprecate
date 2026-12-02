@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-01"
+  "dateModified": "2026-12-02"
 }
 </script>
 
@@ -3191,7 +3191,8 @@
 <a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a>
 <a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="k">[tool.pydeprecate.policy]</span><span class="w">                      </span><span class="c1"># the `policy` subcommand's rules, keyed by rule slug</span>
 <a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="n">min-grace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.3"</span><span class="w">  </span><span class="c1"># quoted dotted delta; false switches the rule off (TOML has no null)</span>
-<a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="n">message-required</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="c1"># min-grace = { module = "1.0", class = "0.5" }  # since v0.17: a window per kind, see the policy guide</span>
+<a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a><span class="n">message-required</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 </code></pre></div>
 <p>Each setting resolves independently as <strong>flag → <code>pyproject.toml</code> → built-in default</strong>. The <code>Exclude:</code> header line (printed when the list is non-empty) and the <code>Policy:</code> header line name the source of each value: <code>flag</code>, <code>pyproject.toml</code>, or <code>built-in</code>. The other settings (<code>strict</code>, <code>gate</code>, <code>ignore</code>, <code>baseline</code>) print no source line:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>Exclude: my_package.tests, *._legacy* (pyproject.toml)
@@ -3214,7 +3215,7 @@
 </tr>
 <tr>
 <td><code>min-grace</code></td>
-<td>It takes the dotted delta as a string (<code>"1.0"</code>, <code>"0.3"</code>, <code>"0.0.2"</code>), or a one-key unit table (<code>{ minor = 3 }</code>). Quote the delta (<code>"0.10"</code>, not <code>0.10</code>): a TOML float drops the trailing zero exactly as the shell does.</td>
+<td>A quoted delta (<code>"1.0"</code>, <code>"0.3"</code>, or <code>"0.0.2"</code>), a one-key unit table (<code>{ minor = 3 }</code>), or a per-kind table since v0.17 (<code>{ module = "1.0", instance = false }</code>). The <code>--min-grace</code> flag overrides the file with one window for all kinds.</td>
 </tr>
 </tbody>
 </table>
@@ -3834,7 +3835,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 2, 2026 10:57:07 UTC">2026-12-02</span>
   </span>
 
     

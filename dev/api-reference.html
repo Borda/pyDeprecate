@@ -6617,7 +6617,8 @@ replacement, all at review time instead of in a downstream issue.</p>
               <div class="doc-md-description">
                 <p>A Python module or package to scan — an imported module object or a string module path.
 Also accepts a :class:<code>~deprecate.audit.StaticScanResult</code> without imports or another scan; each rule checks
-only rows whose required settings resolved. Inspect its <code>gaps</code> for incomplete coverage.</p>
+only rows whose required settings resolved. Inspect its <code>gaps</code> for incomplete coverage. An unresolved
+wrapper kind emits a <code>UserWarning</code> when it prevents choosing a grace window.</p>
               </div>
             </td>
             <td>
@@ -6662,11 +6663,7 @@ of :func:<code>~deprecate.audit.find_deprecation_wrappers</code>.</p>
                 <code>min_grace</code>
             </td>
             <td>
-                  <code><span title="typing.Optional">Optional</span>[<a class="autorefs autorefs-internal" title="            deprecate.audit.GraceWindowSpec = Union[str, float, Mapping[str, int], GraceWindow]
-
-  
-      module-attribute
-   (deprecate.audit._policy.GraceWindowSpec)" href="#deprecate.audit.GraceWindowSpec">GraceWindowSpec</a>]</code>
+                  <code><span title="deprecate.audit._policy._MinGraceArg">_MinGraceArg</span></code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -6678,7 +6675,10 @@ directly. <code>None</code> skips the rule; a bare <code>"1"</code> is rejected 
 <em>clean</em> bump of one
 component with everything below it reset (<code>1.2</code> → <code>1.5</code> or <code>2.0</code>, never <code>2.3</code>); a coarser bump
 always satisfies the window regardless of the count (<code>1.2</code> → <code>2.0</code> clears <code>"0.3"</code>), a finer one
-never does. The count restricts distance only within its own component.</p>
+never does. The count restricts distance only within its own component. A table keyed by kind --
+<code>"function"</code>, <code>"class"</code>, <code>"instance"</code>, <code>"module"</code> -- gives each kind its own window (since v0.17):
+<code>{"module": "1.0", "instance": None}</code>. A kind left out keeps <code>"0.3"</code>, <code>None</code> switches that kind off,
+and any other key raises :class:<code>ValueError</code>.</p>
               </div>
             </td>
             <td>

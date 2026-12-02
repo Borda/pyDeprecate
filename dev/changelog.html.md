@@ -1,5 +1,13 @@
 # Changelog
 
+## [UnReleased] - 2026-MM-DD
+
+### Added
+
+**Audit API**
+
+- **`min-grace` takes a window per kind of deprecated API.** `pydeprecate policy` and `validate_deprecation_policy(min_grace=...)` accept a table keyed by `function`, `class`, `instance` or `module`, such as `min-grace = { module = "1.0", class = "0.5" }`, so a module removal can need a longer window than a function removal. A kind left out keeps the `0.3` default, `false` (`None` in Python) switches that kind off, and any other key raises `ValueError`. The single-window spelling and the `--min-grace` flag are unchanged. ([#281](https://github.com/Borda/pyDeprecate/pull/281))
+
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates
 
 ### Added
