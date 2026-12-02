@@ -38,6 +38,7 @@ jobs:
         with:
           # default args: "--verbose --no-progress './**/*.md' './**/*.html' './**/*.rst'"
           # TODO(v0.16.0): drop both `stable/` excludes below (`limitations.html` and the guide pages split out in v0.16: audit-policy, ci-integration, testing, attributes, lifecycle, docs-integration) once the v0.16.0 docs are published to /stable/; until then those pages exist only on /latest/
+          # github.com answers bursts of `blob/` checks with transient 503s: throttle that host, retry with a longer wait, never cache a 5xx
           # the `pkg.py` file URIs are illustrative SARIF locations outside a repository (a doctest and unit tests)
           # These two README targets appear on main when this PR merges. Check them on pushes and scheduled runs.
           args: |
@@ -46,7 +47,11 @@ jobs:
             --cache
             --max-cache-age 1d
             --accept '100..=103,200..=299,408,429'
-            --cache-exclude-status 429
+            --cache-exclude-status '429,500..=599'
+            --host-concurrency 4
+            --host-request-interval 250ms
+            --max-retries 5
+            --retry-wait-time 5
             './**/*.md'
             './**/*.rst'
             './**/*.py'
