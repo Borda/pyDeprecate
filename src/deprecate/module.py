@@ -14,6 +14,8 @@ Three deprecation modes are supported:
   invokes its :class:`FutureWarning` path, subject to the configured warning filter's display policy.
 * **Mode 2 — redirect**: only missing public attribute access is forwarded to a replacement module; every public
   attribute access invokes its :class:`FutureWarning` path, subject to the configured warning filter's display policy.
+  A module without ``__all__`` gets the target's exported names as its ``__all__``, and a private name counts as
+  public only when ``__all__`` lists it.
 * **Mode 3 — parent alias**: use :func:`~deprecate.proxy.deprecated_instance` on the parent package's
   ``__init__.py`` to expose the deprecated module name as an attribute.  No new API needed; documented
   as a usage pattern.
@@ -24,6 +26,7 @@ import enum
 import sys
 import threading
 import types
+import typing
 import warnings
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -185,6 +188,123 @@ def _emit_module_warning(
         warnings.warn(warn_msg, FutureWarning, stacklevel=_caller_stacklevel())
 
 
+def _is_exported_private(name: str, d: dict[str, Any]) -> bool:
+    """Tell whether a private name is listed in the module's ``__all__`` and so counts as a public attribute.
+
+    Dunder names never count: import machinery and introspection read them on every module, and they describe the
+    module itself. Only a single-underscore name that ``__all__`` lists explicitly is part of the exported surface.
+
+    Args:
+        name: Attribute name that starts with an underscore.
+        d: The module's ``__dict__``.
+
+    Returns:
+        ``True`` when ``name`` is not a dunder and appears in a list or tuple ``__all__``.
+
+    Example:
+        >>> _is_exported_private("_helper", {"__all__": ["_helper"]})
+        True
+        >>> _is_exported_private("__name__", {"__all__": ["__name__"]})
+        False
+
+    """
+    if name.startswith("__") and name.endswith("__"):
+        return False
+    exported = d.get("__all__")
+    return isinstance(exported, (list, tuple)) and name in exported
+
+
+def _target_public_names(target: types.ModuleType) -> list[str]:
+    """Return the names a star import of ``target`` would bind: its ``__all__``, else its non-underscore names.
+
+    Args:
+        target: The replacement module of a redirect deprecation.
+
+    Returns:
+        A new list, so later edits to the target's ``__all__`` do not change the shim's exports.
+
+    Example:
+        >>> _demo = types.ModuleType("demo_target")
+        >>> _demo.__dict__.update(value=1, _hidden=2)
+        >>> _target_public_names(_demo)
+        ['value']
+
+    """
+    exported = vars(target).get("__all__")
+    if exported is not None:
+        return list(exported)
+    return [name for name in vars(target) if not name.startswith("_")]
+
+
+#: Modules whose objects a deprecated module imports as tooling, never as part of what it exports.
+_TOOLING_MODULES: Final = frozenset({"__future__", "typing", "typing_extensions", "deprecate"})
+
+#: Sentinel for a name that ``typing`` does not define.
+_MISSING_NAME: Final = object()
+
+
+def _is_tooling_name(name: str, value: Any) -> bool:  # noqa: ANN401
+    """Tell whether a name in a deprecated module is a tooling import rather than one of its own exports.
+
+    Imported modules, ``from __future__`` features, ``typing`` objects (including ``TYPE_CHECKING``) and
+    pyDeprecate's own functions such as ``deprecated_module`` are tooling. Everything else, a local function, class or
+    constant included, is the module's own name.
+
+    Args:
+        name: The attribute name in the deprecated module.
+        value: The object bound to ``name``.
+
+    Returns:
+        ``True`` when the name should stay out of the module's derived ``__all__``.
+
+    Example:
+        >>> _is_tooling_name("TYPE_CHECKING", False)
+        True
+        >>> _is_tooling_name("LIMIT", 5)
+        False
+
+    """
+    if isinstance(value, types.ModuleType):
+        return True
+    # Identity with the same name in `typing` catches `TYPE_CHECKING`, a plain bool with no origin module.
+    if value is getattr(typing, name, _MISSING_NAME):
+        return True
+    origin = getattr(value, "__module__", None)
+    if not isinstance(origin, str):
+        return False
+    return origin.split(".", 1)[0] in _TOOLING_MODULES
+
+
+def _derived_all(module_dict: dict[str, Any], target: types.ModuleType) -> list[str]:
+    """Return the ``__all__`` a redirect module gets: the target's exports, then the module's own public names.
+
+    The module's own names keep their star-import export from before the derivation existed; tooling imports such
+    as ``deprecated_module`` or the imported target module are left out (see :func:`_is_tooling_name`).
+
+    Args:
+        module_dict: The deprecated module's ``__dict__``.
+        target: The replacement module.
+
+    Returns:
+        A new list with the target's names first, each name once.
+
+    Example:
+        >>> _target = types.ModuleType("demo_new")
+        >>> _target.__dict__.update(add=len)
+        >>> _derived_all({"legacy": 1, "_target": _target, "deprecate": types}, _target)
+        ['add', 'legacy']
+
+    """
+    names = _target_public_names(target)
+    known = set(names)
+    names += [
+        name
+        for name, value in module_dict.items()
+        if not name.startswith("_") and name not in known and not _is_tooling_name(name, value)
+    ]
+    return names
+
+
 def _resolve_missing_attr(
     name: str,
     d: dict[str, Any],
@@ -271,9 +391,12 @@ class _DeprecatedModuleWrapper(types.ModuleType):
     def __getattribute__(self, name: str) -> Any:  # noqa: ANN401
         """Return a module attribute after applying its deprecation behavior."""
         d = object.__getattribute__(self, "__dict__")
-        config = get_deprecation_config(self) if not name.startswith("_") else None
+        # A private name counts as public only when the module's ``__all__`` lists it (never a dunder): it is then
+        # part of the exported surface, so it warns and is forwarded to the redirect target like any public name.
+        public = not name.startswith("_") or _is_exported_private(name, d)
+        config = get_deprecation_config(self) if public else None
 
-        # Invoke the warning path for every non-private attribute access (real or missing).
+        # Invoke the warning path for every public attribute access (real or missing).
         if config is not None:
             _emit_module_warning(
                 config,
@@ -286,8 +409,9 @@ class _DeprecatedModuleWrapper(types.ModuleType):
             # below. A rename/removal marker must win even when the old body still lives in
             # __dict__ (the normal transition state), otherwise `{"old": "new"}` would silently
             # return the stale local and `{"old": None}` would silently return the real attr
-            # instead of raising. The metadata lookup above returns ``None`` for private names, so
-            # every dunder remains outside this routing path. Only names actually in the mapping
+            # instead of raising. The metadata lookup above is skipped for private names not listed in
+            # ``__all__``, so every dunder, and any unlisted ``_name`` key, stays outside this routing
+            # path. Only names actually in the mapping
             # are rerouted; unmapped real attrs still fall through to the fast path below.
             attrs_mapping = config.attrs_mapping
             if attrs_mapping is not None and name in attrs_mapping:
@@ -298,9 +422,9 @@ class _DeprecatedModuleWrapper(types.ModuleType):
         if name in d:
             return d[name]
 
-        # Private names absent from __dict__: delegate to the standard ModuleType resolution
-        # (covers class-level attrs like __class__, __doc__, __name__ when not in __dict__).
-        if name.startswith("_"):
+        # Private names absent from __dict__ and not listed in __all__: delegate to the standard ModuleType
+        # resolution (covers class-level attrs like __class__, __doc__, __name__ when not in __dict__).
+        if not public:
             return super().__getattribute__(name)
 
         # Public attribute missing from __dict__: apply redirect / raise logic.
@@ -408,7 +532,13 @@ def deprecated_module(
             module body — not from a helper function (which would deprecate the helper's module) and not from a
             script run as ``__main__`` (which would deprecate ``"__main__"``).  Pass ``name`` explicitly to
             avoid both pitfalls.
-        target: Optional replacement module.  When given, missing-attribute access is forwarded to this module (Mode 2).
+        target: Optional replacement module.  When given, missing-attribute access is forwarded to this module (Mode 2),
+            and the default warning names it as the replacement ("in favor of ``new.module``"), even when every
+            name is already imported into the deprecated module.  When the deprecated module defines no
+            ``__all__``, it gets one copied from ``target``: the target's ``__all__``, else its names without a
+            leading underscore, so ``from old_module import *`` binds the target's names.  A private name is
+            forwarded and warns only when the module's ``__all__`` lists it; other underscore names keep normal
+            module lookup and never reach ``target``.
         attrs_mapping: Optional per-attribute mapping ``{"old_name": "new_name"}`` or ``{"old_name": None}`` to
             raise :class:`AttributeError` for that attribute.  The mapping takes precedence for listed names even when
             the old name still exists in the module's ``__dict__`` (the normal transition state where old and new
@@ -578,7 +708,7 @@ def deprecated_module(
     # attributes already in __dict__ that PEP 562 __getattr__ cannot reach.
     mod.__class__ = _DeprecatedModuleWrapper
 
-    # Class swap succeeded: attach metadata. Underscore-prefixed names never trigger the wrapper's
+    # Class swap succeeded: attach metadata. Dunder names never trigger the wrapper's
     # warning (see _DeprecatedModuleWrapper.__getattribute__), so ordering here is warning-free and
     # static scanners (e.g. find_deprecation_wrappers) read __deprecation_config__ cleanly.
     vars(mod)["__deprecated_stream__"] = emit_stream
@@ -591,6 +721,14 @@ def deprecated_module(
             stacklevel=_caller_stacklevel(),
         )
         vars(mod)["__deprecated_existing_getattr__"] = existing_getattr
+    # A redirect shim stands for its target, so without an `__all__` of its own it exports what the target exports,
+    # plus the names it still defines itself. Otherwise `from old_path import *` would bind the shim's tooling imports
+    # (`deprecated_module`, the imported target module) and miss every name that reaches callers only through
+    # forwarding. An existing `__all__` is the module author's explicit choice and is kept as written. Only a module
+    # target has names to export; any other object passed as `target` is never forwarded to (see
+    # _resolve_missing_attr) and only names the replacement.
+    if isinstance(target, types.ModuleType) and "__all__" not in vars(mod):
+        vars(mod)["__all__"] = _derived_all(vars(mod), target)
     mod.__deprecation_config__ = new_config  # type: ignore[attr-defined]
     # PEP-702-conformant string: modules aren't covered by PEP 702, but ``__deprecated__`` mirrors the
     # convention for consistency with function/class/proxy wrappers. `warn_msg` is already the fully
