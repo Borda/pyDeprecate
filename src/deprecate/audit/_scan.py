@@ -98,7 +98,12 @@ def _scan_callable(
         # A rename still has an effect. An alias of an in-place proxy keeps the self-reference finding.
         if info.self_reference and _is_renamed_class_proxy(obj, qualified_name.rpartition(".")[2], bindings):
             info = replace(info, self_reference=False, no_effect=False)
-        return replace(info, module=module_name, function=qualified_name, api_type=api_type)
+        policy_types = (
+            (_classify_wrapper_api_type(obj, info),) if member_name and isinstance(obj, _DeprecatedProxy) else ()
+        )
+        return replace(
+            info, module=module_name, function=qualified_name, api_type=api_type, _policy_api_types=policy_types
+        )
     return None
 
 

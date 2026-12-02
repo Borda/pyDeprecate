@@ -1,6 +1,5 @@
 """Unit tests for private helpers in :mod:`deprecate.audit._policy`."""
 
-import importlib.util
 import sys
 import types
 import warnings
@@ -33,12 +32,12 @@ from deprecate.audit._policy import (
     _check_policy_for_callables,
     _has_migration_guidance,
     _policy_findings,
+    _PolicyKind,
     _satisfies_grace_window,
 )
+from deprecate.audit._wrappers import _ApiType
+from tests._helpers import _requires_packaging
 from tests.collections.api_current.core import RaisingEqualityData, ThemeSettings
-
-_PACKAGING_AVAILABLE = importlib.util.find_spec("packaging") is not None
-_requires_packaging = pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging library")
 
 _DEPRS_CASE_STD_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "2.0"}
 #: Constructor-argument rename for the class proxies; ``ThemeSettings`` takes no arguments, so it is never exercised.
@@ -146,6 +145,167 @@ class TestBuildPolicySpec:
         spec = _build_policy_spec(None, False)
         assert spec.grace is None
         assert spec.message_required is False
+
+
+def _typed_info(api_type: str) -> DeprecationWrapperInfo:
+    """Build a wrapper row carrying only the ``api_type`` the per-kind window lookup reads."""
+    return DeprecationWrapperInfo(module="pkg", function="old_api", api_type=api_type)
+
+
+#: One distinct window per kind, none equal to the ``0.3`` default, so a wrapper that falls through to the
+#: default window — or to the wrong kind — is told apart from the kind it should have matched.
+_WINDOW_BY_KIND: dict[_PolicyKind, GraceWindow] = {
+    _PolicyKind.FUNCTION: GraceWindow(1, VersionBump.MINOR),
+    _PolicyKind.CLASS: GraceWindow(2, VersionBump.MINOR),
+    _PolicyKind.INSTANCE: GraceWindow(4, VersionBump.MINOR),
+    _PolicyKind.MODULE: GraceWindow(1, VersionBump.MAJOR),
+}
+_KIND_TABLE: dict[str, str] = {"function": "0.1", "class": "0.2", "instance": "0.4", "module": "1.0"}
+_EXPECTED_KIND_BY_API_TYPE: dict[_ApiType, _PolicyKind] = {
+    _ApiType.CALLABLE: _PolicyKind.FUNCTION,
+    _ApiType.ARGS: _PolicyKind.FUNCTION,
+    _ApiType.CLASS_CONSTRUCTOR: _PolicyKind.FUNCTION,
+    _ApiType.CLASS_CONSTRUCTOR_ARGS: _PolicyKind.FUNCTION,
+    _ApiType.CLASS_METHOD: _PolicyKind.FUNCTION,
+    _ApiType.CLASS_METHOD_ARGS: _PolicyKind.FUNCTION,
+    _ApiType.CLASSMETHOD: _PolicyKind.FUNCTION,
+    _ApiType.CLASSMETHOD_ARGS: _PolicyKind.FUNCTION,
+    _ApiType.STATICMETHOD: _PolicyKind.FUNCTION,
+    _ApiType.STATICMETHOD_ARGS: _PolicyKind.FUNCTION,
+    _ApiType.CLASS: _PolicyKind.CLASS,
+    _ApiType.DATACLASS: _PolicyKind.CLASS,
+    _ApiType.DATACLASS_ATTRIBUTES: _PolicyKind.CLASS,
+    _ApiType.DATA: _PolicyKind.INSTANCE,
+    _ApiType.MODULE: _PolicyKind.MODULE,
+}
+
+
+class TestPolicyKindWindows:
+    """Per-kind ``min_grace`` windows: how a kind table is parsed and which window each wrapper receives."""
+
+    @pytest.mark.parametrize("api_type", list(_ApiType), ids=lambda member: member.value)
+    def test_every_api_type_resolves_to_its_kind_window(self, api_type: _ApiType) -> None:
+        """Each deprecated API shape is judged by the window of the entry point that produced it.
+
+        A maintainer sets a longer window for modules than for functions and expects every kind of wrapper to
+        land in exactly one bucket: a method or constructor wrapped by ``deprecated()`` is a *function*, a
+        dataclass or enum proxy is a *class*, a constant is an *instance*. The windows differ per kind, so a
+        wrapper that fell through to the default window, or to the wrong kind, would be told apart here. Looping
+        over every ``api_type`` also makes a newly added label fail until it is mapped.
+        """
+        spec = _build_policy_spec(_KIND_TABLE, True)
+        assert spec.grace_for(_typed_info(api_type.value)) == _WINDOW_BY_KIND[_EXPECTED_KIND_BY_API_TYPE[api_type]]
+
+    def test_unlisted_kind_keeps_the_default_window(self) -> None:
+        """A kind the table does not name is judged by the built-in default, not left unchecked.
+
+        A team that only tightens module removals still wants functions held to the usual three-minor window.
+        """
+        spec = _build_policy_spec({"module": "1.0"}, True)
+        assert spec.grace_for(_typed_info(_ApiType.MODULE.value)) == GraceWindow(1, VersionBump.MAJOR)
+        assert spec.grace_for(_typed_info(_ApiType.CALLABLE.value)) == GraceWindow(3, VersionBump.MINOR)
+
+    def test_kind_set_to_none_or_false_switches_only_that_kind_off(self) -> None:
+        """``None`` (Python) and ``false`` (TOML has no null) disable the window for one kind, nothing else.
+
+        A project whose constants are never removed on a schedule turns the check off for instances alone.
+        """
+        spec = _build_policy_spec({"instance": None, "class": False}, True)
+        assert spec.grace_for(_typed_info(_ApiType.DATA.value)) is None
+        assert spec.grace_for(_typed_info(_ApiType.CLASS.value)) is None
+        assert spec.grace_for(_typed_info(_ApiType.CALLABLE.value)) == GraceWindow(3, VersionBump.MINOR)
+        assert spec.checks_grace is True
+
+    def test_all_windows_off_means_the_rule_does_not_run(self) -> None:
+        """A table that switches every kind off leaves nothing to parse versions for.
+
+        ``checks_grace`` is what lets the CLI skip the ``packaging`` requirement, so it must go false only when
+        no kind keeps a window.
+        """
+        off = dict.fromkeys(_KIND_TABLE)
+        assert _build_policy_spec(off, True).checks_grace is False
+        assert _build_policy_spec(None, True).checks_grace is False
+        assert _build_policy_spec("0.3", True).checks_grace is True
+
+    def test_kind_value_accepts_the_unit_table_spelling(self) -> None:
+        """A kind value takes any spelling the global ``min_grace`` takes, including a one-key unit table."""
+        spec = _build_policy_spec({"class": {"minor": 5}}, True)
+        assert spec.grace_for(_typed_info(_ApiType.CLASS.value)) == GraceWindow(5, VersionBump.MINOR)
+
+    def test_plain_unit_table_is_not_a_kind_table(self) -> None:
+        """The existing ``{"minor": 3}`` spelling keeps meaning one global window.
+
+        Unit names and kind names never overlap, so a table of units must not be mistaken for a kind table.
+        """
+        spec = _build_policy_spec({"minor": 3}, True)
+        assert spec.grace == GraceWindow(3, VersionBump.MINOR)
+        assert spec.grace_for(_typed_info(_ApiType.MODULE.value)) == GraceWindow(3, VersionBump.MINOR)
+
+    @pytest.mark.parametrize(
+        "table",
+        [
+            pytest.param({"class": "1.0", "minor": 3}, id="kind-and-unit-mixed"),
+            pytest.param({"class": "1.0", "klass": "0.1"}, id="misspelt-kind"),
+        ],
+    )
+    def test_rejects_a_table_that_is_not_purely_kinds(self, table: dict[str, Any]) -> None:
+        """A table naming one kind may only name kinds, so a typo fails at configuration time.
+
+        Silently ignoring ``klass`` would leave classes on the default window while the author believes they
+        are tightened.
+        """
+        with pytest.raises(ValueError, match="kind"):
+            _build_policy_spec(table, True)
+
+    def test_rejects_an_invalid_kind_value(self) -> None:
+        """A kind value the global spelling would refuse is refused too, with the usual message."""
+        with pytest.raises(ValueError, match="Invalid `min_grace` specification"):
+            _build_policy_spec({"class": "1"}, True)
+
+    @_requires_packaging
+    def test_module_wrapper_is_judged_by_the_module_window(self) -> None:
+        """A deprecated module scheduled one major out passes the default but fails a two-major module window.
+
+        ``deprecated_module()`` wrappers never appear in the shared policy collection, so the row is built
+        directly: a module deprecated in ``1.0`` and removed in ``2.0`` under ``{"module": "2.0"}``.
+        """
+        config = DeprecationConfig(message_template="use `pkg.new_mod` instead", **_MODULE_IDENTITY)
+        info = DeprecationWrapperInfo(module="pkg.old_mod", deprecated_info=config, api_type="module")
+        assert _check_policy_for_callables([info], _build_policy_spec("0.3", True)) == []
+        violations = _check_policy_for_callables([info], _build_policy_spec({"module": "2.0"}, True))
+        assert len(violations) == 1
+        assert violations[0].startswith("[min-grace]")
+
+    @_requires_packaging
+    @pytest.mark.parametrize(
+        ("kind", "flagged", "clean"),
+        [
+            pytest.param("class", "AttrsMappingOnlyGuidance", "compliant_forward", id="class"),
+            pytest.param("instance", "warns_with_template_instance", "compliant_forward", id="instance"),
+            pytest.param("function", "compliant_forward", "AttrsMappingOnlyGuidance", id="function"),
+        ],
+    )
+    def test_collection_scan_flags_only_the_tightened_kind(self, kind: str, flagged: str, clean: str) -> None:
+        """A stricter window on one kind reports that kind's wrappers and leaves the others on the default.
+
+        The shared policy collection schedules each compliant wrapper one major out (``1.0`` to ``2.0``), which
+        clears every window up to ``"1.0"``. Asking one kind for two majors therefore flags exactly that kind's
+        wrapper — a class proxy, a constant, or a function — while the wrapper of another kind stays clean.
+        """
+        violations = validate_deprecation_policy("tests.collections.policy", recursive=False, min_grace={kind: "2.0"})
+        matching = [v for v in violations if flagged in v]
+        assert len(matching) == 1
+        assert matching[0].startswith("[min-grace]")
+        assert not [v for v in violations if clean in v]
+
+    @_requires_packaging
+    def test_collection_scan_with_a_kind_off_skips_its_wrappers(self) -> None:
+        """Switching functions off drops their ``min-grace`` findings while other rules and kinds stay active."""
+        violations = validate_deprecation_policy(
+            "tests.collections.policy", recursive=False, min_grace={"function": None}
+        )
+        assert not [v for v in violations if "no_grace_window" in v]
+        assert [v for v in violations if "warns_without_replacement" in v]
 
 
 class TestSatisfiesGraceWindow:

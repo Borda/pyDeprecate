@@ -1,6 +1,16 @@
 # Changelog
 
-## [UnReleased]
+## [UnReleased] - 2026-MM-DD
+
+### Added
+
+**Audit API**
+
+- **`min-grace` takes a window per kind of deprecated API.** `pydeprecate policy` and `validate_deprecation_policy(min_grace=...)` accept a table keyed by `function`, `class`, `instance` or `module`, such as `min-grace = { module = "1.0", class = "0.5" }`, so a module removal can need a longer window than a function removal. A kind left out keeps the `0.3` default, `false` (`None` in Python) switches that kind off, and any other key raises `ValueError`. The single-window spelling and the `--min-grace` flag are unchanged. ([#281](https://github.com/Borda/pyDeprecate/pull/281))
+
+**Docs**
+
+- **Typed redirect shims.** The module guide shows a star import of the new module plus `target=`, which keeps real types under mypy `--strict` and pyright, and covers stale copies, `mock.patch` on the old path, and old-path pickles under warnings-as-errors. The `target` docstring now says it also names the replacement in the warning.
 
 ### Changed
 
@@ -8,12 +18,6 @@
 
 - **A redirect module without `__all__` gets one from its target.** `deprecated_module(..., target=new_module)` sets the old module's `__all__` to the target's `__all__` (else its names without a leading underscore), followed by the names the old module still defines itself, leaving out imported modules, `__future__` and `typing` names, and `deprecated_module`. `from old_module import *` now binds the replacement's names, including ones that reach callers only through forwarding, instead of the old module's tooling imports. A module that defines `__all__` keeps it, and a `target` that is not a module adds none.
 - **A private name listed in `__all__` warns and is forwarded like a public name.** On a deprecated module, `_name` takes the warning path, `attrs_mapping` and `target` forwarding only when the module's `__all__` lists it; other underscore names keep normal module lookup, and dunders never warn.
-
-### Added
-
-**Docs**
-
-- **Typed redirect shims.** The module guide shows a star import of the new module plus `target=`, which keeps real types under mypy `--strict` and pyright, and covers stale copies, `mock.patch` on the old path, and old-path pickles under warnings-as-errors. The `target` docstring now says it also names the replacement in the warning.
 
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates
 

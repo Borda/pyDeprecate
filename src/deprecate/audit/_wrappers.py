@@ -169,6 +169,8 @@ class DeprecationWrapperInfo:
     pep702_message: Optional[str] = field(repr=False, default=None)
     source_file: Optional[str] = field(default=None, repr=False, compare=False)
     source_line: Optional[int] = field(default=None, repr=False, compare=False)
+    # Policy uses the wrapped API shape even when the report labels it as a class member.
+    _policy_api_types: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Derive ``empty_deprecated_in`` from ``deprecated_info`` and keep ``api_type`` a plain string."""

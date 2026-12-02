@@ -39,11 +39,9 @@ from deprecate.audit import (
     validate_mapping_compatibility,
 )
 from deprecate.audit._lifecycle import _check_expiry_for_callables, _get_package_version, _parse_version
-from tests._helpers import captured_warnings, write_pkg
+from tests._helpers import _requires_packaging, captured_warnings, write_pkg
 
 # Check if packaging is available for version comparison tests
-_PACKAGING_AVAILABLE = importlib.util.find_spec("packaging") is not None
-_requires_packaging = pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging library")
 
 # Source for a healthy submodule of a scan-target package (one-off mechanical fixture written to tmp_path).
 _GOOD_SUBMODULE_SRC = """\

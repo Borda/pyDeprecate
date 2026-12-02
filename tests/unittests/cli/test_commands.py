@@ -1,6 +1,5 @@
 """Unit tests for :mod:`deprecate._cli.commands`: the subcommands (all external calls fully mocked)."""
 
-import importlib.util
 import inspect
 import json
 import sys
@@ -27,12 +26,8 @@ from deprecate._cli.scan import _ScanError
 from deprecate._gaps import _GapKind
 from deprecate._types import DeprecationConfig, TargetMode
 from deprecate.audit import ChainType, DeprecationWrapperInfo, PolicyRule, TableStyle, validate_deprecation_policy
-from tests._helpers import write_pkg
+from tests._helpers import _requires_packaging, write_pkg
 from tests.unittests.cli._helpers import _EXPIRED_FINDING, _MESSAGE_REQUIRED_FINDING, _POLICY_VIOLATION, _scanned
-
-_requires_packaging = pytest.mark.skipif(
-    importlib.util.find_spec("packaging") is None, reason="requires packaging (pip install 'pyDeprecate[audit]')"
-)
 
 
 @pytest.fixture(autouse=True)
@@ -2233,7 +2228,6 @@ class TestStaticUnsettledGaps:
 # Several paths in one run, and `all --gate`
 # ---------------------------------------------------------------------------
 
-_PACKAGING_AVAILABLE = importlib.util.find_spec("packaging") is not None
 # One wrapper scheduled for removal in 2.0, so whether it is expired depends on the version of its own package.
 _REMOVED_IN_TWO = """\
 from deprecate import deprecated
@@ -2276,7 +2270,7 @@ def _plain_dir(root: Path, main: str, pyproject: str) -> Path:
 class TestMultiPath:
     """Several paths in one run: one preflight before any import, one scan each, one exit code over all of them."""
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     def test_each_path_expires_against_its_own_version(self, tmp_path: Path) -> None:
         """Two packages of a monorepo released at different versions are each checked against their own version.
 
@@ -2538,7 +2532,7 @@ class TestMultiPath:
         assert "No such path or importable module: 'parentpkg.nosuch'" in captured.err
         assert "already audited" not in captured.err
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_src_layout_subpackage_inherits_root_settings(
         self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -2627,7 +2621,7 @@ class TestMultiPath:
         assert result == expected
         assert ("has its own version (from the distribution 'ownpkg-component')" in err) is (expected == 2)
 
-    @pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+    @_requires_packaging
     @pytest.mark.parametrize(
         "order",
         [
@@ -2909,7 +2903,7 @@ def _pkg_with_files(pkg: Path, files: dict[str, str]) -> Path:
     return pkg
 
 
-@pytest.mark.skipif(not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')")
+@_requires_packaging
 class TestStaleBaselineScope:
     """A baseline id reads as stale only for a rule the run evaluated in a module the run audited."""
 
