@@ -16,6 +16,7 @@ import threading
 import time
 import types
 import warnings
+from collections import UserList
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Callable
@@ -34,6 +35,7 @@ from deprecate import (
     DeprecatedError,
     TargetMode,
     assert_no_warnings,
+    deprecated_instance,
     find_deprecation_wrappers,
     validate_deprecation_expiry,
     validate_deprecation_wrapper,
@@ -42,7 +44,12 @@ from deprecate._types import DeprecationConfig
 from deprecate.audit._wrappers import _format_report_symbol
 from deprecate.module import _STREAM_DEFAULT, _redirect_guard, _RedirectResolution, deprecated_module
 from tests._helpers import captured_warnings, run_isolated_python
-from tests.collections.api_current.core import ContextCapturingLookup, InheritedContextLookup, _SlottedModuleType
+from tests.collections.api_current.core import (
+    ContextCapturingLookup,
+    InheritedContextLookup,
+    _SlottedModuleType,
+    make_module_raising_class,
+)
 from tests.collections.streams import FlakyTypeErrorStream, KeywordTypeErrorStream, RecordingStream
 
 # Shared version kwargs for module deprecation call sites (see AGENTS.md Unification pattern).
@@ -244,7 +251,9 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 class TestDerivedAll:
     """A redirect shim without its own ``__all__`` exports exactly the target's names."""
 
-    @pytest.mark.parametrize("shim", [old_sinks, old_sinks_lazy], ids=["star_import", "type_checking_import"])
+    @pytest.mark.parametrize(
+        "shim", [pytest.param(old_sinks, id="star-import"), pytest.param(old_sinks_lazy, id="type-checking-import")]
+    )
     def test_star_import_of_shim_binds_target_names(self, shim: types.ModuleType) -> None:
         """``from old_path import *`` binds the target's ``__all__`` names, identical to the new objects.
 
@@ -338,9 +347,214 @@ class TestDerivedAll:
         """
         assert "__all__" not in vars(old_math)
 
+    @pytest.mark.parametrize(
+        ("hidden", "mapping"),
+        [
+            pytest.param("removed", {"removed": None}, id="removed-by-mapping"),
+            pytest.param("__version__", {}, id="target-only-dunder"),
+        ],
+    )
+    def test_skips_unavailable_exports(
+        self, make_tmp_module: Callable[..., types.ModuleType], hidden: str, mapping: dict[str, str | None]
+    ) -> None:
+        """Unavailable exports do not abort a redirect shim's star import.
+
+        A replacement may still export a name deliberately removed from the shim or a dunder that describes the
+        replacement alone. A consumer importing the old module's public surface still needs the remaining names.
+        """
+        shim = make_tmp_module("_test_unavailable_export_old")
+        target = make_tmp_module("_test_unavailable_export_new")
+        vars(target).update({"__all__": [hidden, "live"], hidden: 1, "live": 2})
+        vars(shim)["legacy"] = 3
+        deprecated_module(shim.__name__, target=target, attrs_mapping=mapping, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+
+        namespace: dict[str, object] = {}
+        exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
+        assert {k: v for k, v in namespace.items() if k != "__builtins__"} == {"live": 2, "legacy": 3}
+        assert not hasattr(shim, hidden)
+
+    def test_loads_declared_package_child(
+        self, make_tmp_module: Callable[..., types.ModuleType], tmp_path: Path
+    ) -> None:
+        """A plain shim can star-import an unloaded child from its replacement package.
+
+        Package authors can list submodules without importing them in the package body. Redirect registration
+        should stay lazy, and the first star import through the old module should load the declared child.
+        """
+        shim = make_tmp_module("_test_package_export_old")
+        target = make_tmp_module("_test_package_export_new")
+        vars(target).update(__path__=[str(tmp_path)], __all__=["child"])
+        (tmp_path / "child.py").write_text("value = 42\n", encoding="utf-8")
+        child_name = f"{target.__name__}.child"
+        deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+        assert child_name not in sys.modules
+
+        namespace: dict[str, object] = {}
+        try:
+            exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
+            assert namespace["child"] is sys.modules[child_name]
+            assert getattr(namespace["child"], "value") == 42
+        finally:
+            sys.modules.pop(child_name, None)
+
+    def test_child_error_does_not_fall_back_to_shim(
+        self, make_tmp_module: Callable[..., types.ModuleType], tmp_path: Path
+    ) -> None:
+        """An error inside a declared child remains visible to the caller.
+
+        A faulty replacement child can raise AttributeError during import. Returning a stale value from the shim's
+        own fallback hook would hide the actual failure and make the result depend on which path the caller used.
+        """
+        shim = make_tmp_module("_test_package_error_old")
+        target = make_tmp_module("_test_package_error_new")
+        vars(target).update(__path__=[str(tmp_path)], __all__=["child"])
+        vars(shim)["__getattr__"] = new_sinks.LazyExports(child="stale")
+        (tmp_path / "child.py").write_text('raise AttributeError("child initialization failed")\n', encoding="utf-8")
+        with pytest.warns(UserWarning, match="chaining"):
+            deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+
+        with pytest.raises(AttributeError, match="child initialization failed"):
+            getattr(shim, "child")
+        assert f"{target.__name__}.child" not in sys.modules
+
+    def test_defers_the_target_export_hook(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
+        """A replacement's dynamic export list participates when the shim is used.
+
+        Some modules use PEP 562 to delay loading exports. Registering the redirect does not run that hook.
+        An explicitly exported private name can still be resolved before anyone reads the shim's export list.
+        """
+        shim = make_tmp_module("_test_lazy_target_old")
+        target = make_tmp_module("_test_lazy_target_new")
+        lookup = new_sinks.LazyExports(_private=42)
+        vars(target)["__getattr__"] = lookup
+        deprecated_module(shim.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)
+        assert lookup.lookups == []
+
+        with pytest.warns(FutureWarning, match=shim.__name__):
+            assert getattr(shim, "_private") == 42
+        assert getattr(shim, "__all__") == ["_private"]
+        assert lookup.lookups == ["__all__", "_private"]
+
+    def test_preserves_the_shims_export_hook(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
+        """A shim that provides its own export list dynamically keeps that list.
+
+        A module may serve just its legacy value through an export hook even when the replacement offers more
+        names. No hook needs to run during installation. A star import should honor the explicit list.
+        """
+        shim = make_tmp_module("_test_lazy_source_old")
+        target = make_tmp_module("_test_lazy_source_new")
+        lookup = new_sinks.LazyExports(legacy=42)
+        vars(shim)["__getattr__"] = lookup
+        vars(target)["live"] = 3
+        with pytest.warns(UserWarning, match="chaining"):
+            deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+        assert lookup.lookups == []
+
+        namespace: dict[str, object] = {}
+        exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
+        assert {k: v for k, v in namespace.items() if k != "__builtins__"} == {"legacy": 42}
+
+    def test_export_hook_can_read_private_storage(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
+        """An export hook can read the shim's private export-list storage.
+
+        A module may return a list stored on itself from its dynamic export hook. Resolving those private storage
+        attributes must not call that same hook again to decide which names are public.
+        """
+        shim = make_tmp_module("_test_export_storage_old")
+        target = make_tmp_module("_test_export_storage_new")
+        exports = ["legacy"]
+        vars(shim).update(__getattr__=new_sinks.LocalExportList(shim), _export_names=exports, legacy=42)
+        with pytest.warns(UserWarning, match="chaining"):
+            deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+
+        assert getattr(shim, "__all__") is exports
+        assert getattr(shim, "_export_names") is exports
+
+    def test_derives_index_only_target_exports(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
+        """Derived exports follow Python's index-based star-import protocol.
+
+        The replacement uses an export sequence with an indexing method but no iterator. Python can import its
+        declared public name, and the redirect shim should expose the same value.
+        """
+        shim = make_tmp_module("_test_index_only_target_old")
+        target = make_tmp_module("_test_index_only_target_new")
+        vars(target).update(__all__=new_sinks.IndexedExports(["live"]), live=42)
+        deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+
+        namespace: dict[str, object] = {}
+        exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
+        assert namespace["live"] == 42
+
+    def test_keeps_legacy_values_without_probing_them(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
+        """Legacy values remain exportable even when origin lookup would execute code.
+
+        The old module still owns a class with a metaclass that refuses dynamic origin lookups and a deprecated
+        constant proxy. Both remain accessible through a star import while the imported factory stays hidden.
+        """
+        shim = make_tmp_module("_test_legacy_exports_old")
+        target = make_tmp_module("_test_legacy_exports_new")
+        legacy_class = make_module_raising_class(new_sinks.OpaqueExportMeta)
+        legacy_proxy = deprecated_instance(["row"], **_DEPRS_CASE_MOD_ARGS)
+        vars(shim).update(Legacy=legacy_class, LEGACY=legacy_proxy, deprecated_module=deprecated_module)
+        deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+
+        namespace: dict[str, object] = {}
+        exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
+        assert namespace["Legacy"] is legacy_class
+        assert namespace["LEGACY"] is legacy_proxy
+        assert "deprecated_module" not in namespace
+
+    def test_chaining_warning_error_leaves_shim_unmodified(
+        self, make_tmp_module: Callable[..., types.ModuleType]
+    ) -> None:
+        """A failed installation leaves the module ready for a clean retry.
+
+        Treat the advisory about chaining an existing hook as an error. The original module class and dictionary
+        should still be intact so a caller can retry with the intended warning policy.
+        """
+        shim = make_tmp_module("_test_chain_error_old")
+        target = make_tmp_module("_test_chain_error_new")
+        vars(shim)["__getattr__"] = new_sinks.LazyExports(legacy=42)
+        before = vars(shim).copy()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            with pytest.raises(UserWarning, match="chaining"):
+                deprecated_module(shim.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)
+        assert type(shim) is types.ModuleType
+        assert vars(shim) == before
+
+        with pytest.warns(UserWarning, match="chaining"):
+            deprecated_module(shim.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)
+        assert isinstance(vars(shim)["__deprecation_config__"], DeprecationConfig)
+
 
 class TestPrivateNamesListedInAll:
     """A private name is forwarded and warns only when the shim's ``__all__`` lists it."""
+
+    @pytest.mark.parametrize(
+        "sequence",
+        [pytest.param(UserList, id="user-list"), pytest.param(new_sinks.IndexedExports, id="index-only")],
+    )
+    def test_preserves_explicit_sequences(
+        self, make_tmp_module: Callable[..., types.ModuleType], sequence: Callable[[list[str]], object]
+    ) -> None:
+        """Private routing honors the sequence protocols that Python accepts for star import.
+
+        A module can expose a sequence wrapper or an index-only object instead of using a built-in list. The
+        redirect should keep the exact sequence and still warn and forward the listed private name.
+        """
+        shim = make_tmp_module("_test_sequence_exports_old")
+        target = make_tmp_module("_test_sequence_exports_new")
+        exported = sequence(["_helper"])
+        vars(shim)["__all__"] = exported
+        vars(target)["_helper"] = 42
+        deprecated_module(shim.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)
+        assert getattr(shim, "__all__") is exported
+
+        namespace: dict[str, object] = {}
+        with pytest.warns(FutureWarning, match=shim.__name__):
+            exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
+        assert namespace["_helper"] == 42
 
     def test_listed_private_name_forwards_and_warns(self) -> None:
         """``old_sinks_lazy._format_row`` resolves on the target and warns like a public name.
@@ -364,7 +578,9 @@ class TestPrivateNamesListedInAll:
         assert helper is new_sinks._format_row
         assert [w.category for w in caught] == [FutureWarning]
 
-    @pytest.mark.parametrize("shim", [old_sinks, old_sinks_lazy], ids=["star_import", "type_checking_import"])
+    @pytest.mark.parametrize(
+        "shim", [pytest.param(old_sinks, id="star-import"), pytest.param(old_sinks_lazy, id="type-checking-import")]
+    )
     def test_unlisted_private_name_is_not_forwarded(self, shim: types.ModuleType) -> None:
         """``_escape_cell`` is not in ``__all__``, so the shim raises ``AttributeError`` without a warning.
 
@@ -390,6 +606,7 @@ class TestPrivateNamesListedInAll:
         assert caught == []
 
 
+@pytest.mark.subprocess
 class TestOldPathPickles:
     """A pickle that names a class by its old module path loads through the shim."""
 
