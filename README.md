@@ -24,6 +24,8 @@ Keep the old entry point *temporarily*, tell users what changed, and forward cal
 
 ![Deprecation lifecycle: warn, migrate callers, audit deadlines, then remove the old API](docs/assets/images/pydeprecate-lifecycle.svg)
 
+https://github.com/user-attachments/assets/653658bd-6a90-4389-9a24-a3a1d1cfe72d
+
 The usual migration has four steps (the [lifecycle guide](https://borda.github.io/pyDeprecate/stable/usage/lifecycle.html) walks through the full six-step flow):
 
 1. **Publish** the replacement API.
@@ -648,6 +650,8 @@ def test_no_expired_deprecations():
 ```
 
 `find_deprecation_wrappers(my_package)` lists every wrapper and its configuration, and `generate_deprecation_table(my_package)` renders the release-planning table.
+
+Since v0.17, `validate_deprecation_policy(my_package, min_grace={"module": "1.0", "instance": None})` can set a different minimum grace window for each kind of API. Omitted kinds use the default window of three minor releases. In `pyproject.toml`, use `min-grace = { module = "1.0", instance = false }` under `[tool.pydeprecate.policy]`. The CLI flag `--min-grace` overrides that table with one window for every kind.
 
 The [audit guide](https://borda.github.io/pyDeprecate/stable/audit/index.html) covers the Python API, deprecation tables, [policy checks](https://borda.github.io/pyDeprecate/stable/audit/policy.html#enforcing-a-deprecation-policy) and [chain detection](https://borda.github.io/pyDeprecate/stable/audit/index.html#detecting-deprecation-chains).
 

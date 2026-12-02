@@ -1,5 +1,6 @@
 """Shared helpers for test modules in more than one test package (``unittests/*`` and ``integration``)."""
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -7,6 +8,14 @@ import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+import pytest
+
+_PACKAGING_AVAILABLE = importlib.util.find_spec("packaging") is not None
+#: Skip a test that needs the optional ``packaging`` library (``pip install 'pyDeprecate[audit]'``).
+_requires_packaging = pytest.mark.skipif(
+    not _PACKAGING_AVAILABLE, reason="requires packaging (pip install 'pyDeprecate[audit]')"
+)
 
 
 @contextmanager

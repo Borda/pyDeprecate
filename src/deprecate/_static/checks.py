@@ -43,6 +43,15 @@ def _resolved(wrappers: Sequence[DeprecationWrapperInfo], keywords: Sequence[str
     return [info for info in wrappers if not any(key in _unresolved(info) for key in keywords)]
 
 
+def _unresolved_grace_kind(info: DeprecationWrapperInfo, spec: _PolicySpec) -> bool:
+    """Check whether an unresolved wrapper kind prevents choosing a needed window."""
+    if not spec.kind_is_unresolved(info):
+        return False
+    config = info.deprecated_info
+    unresolved = _unresolved(info)
+    return all(getattr(config, key) or key in unresolved for key in _GRACE_KEYWORDS)
+
+
 def _static_policy_findings(
     wrappers: list[DeprecationWrapperInfo],
     spec: _PolicySpec,
@@ -56,11 +65,11 @@ def _static_policy_findings(
 
     """
     findings: list[_Finding] = []
-    if spec.grace is not None:
+    if spec.checks_grace:
         findings += _policy_findings(
             _resolved(wrappers, _GRACE_KEYWORDS), replace(spec, message_required=False), on_unparsable=on_unparsable
         )
     if spec.message_required:
-        findings += _policy_findings(_resolved(wrappers, _GUIDANCE_KEYWORDS), replace(spec, grace=None))
+        findings += _policy_findings(_resolved(wrappers, _GUIDANCE_KEYWORDS), spec.without_grace())
     order = {(info.module, info.function): index for index, info in enumerate(wrappers)}
     return sorted(findings, key=lambda f: (order.get((f.module, f.symbol), 0), f.rule is _Rule.MESSAGE_REQUIRED))

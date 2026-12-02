@@ -129,6 +129,7 @@ class _SourceWrapper:
     source_file: Optional[str] = None
     #: First line of that definition, its first decorator included; ``None`` with no ``source_file`` and for a module.
     source_line: Optional[int] = None
+    policy_api_types: tuple[str, ...] = ()
 
 
 #: A definition the source shows and the import scan places a wrapper at.

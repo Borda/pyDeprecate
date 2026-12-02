@@ -217,6 +217,26 @@ Mixed bumps miss the release boundaries on which projects promise removals.
 
     `min_grace="1.0"` enforces the strict policy of removals only at a major.
 
+#### Per-kind windows
+
+*Since v0.17.* Removing a module or class breaks more callers than removing a function, so `min-grace` also takes a table keyed by *kind*. A kind you leave out keeps the built-in `"0.3"` window:
+
+```toml
+[tool.pydeprecate.policy]
+min-grace = { module = "1.0", class = "0.5", instance = false }
+```
+
+| Kind       | Wrappers it covers                                                                                                |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `function` | Deprecated callables, including methods and constructors wrapped as functions.                                    |
+| `class`    | Proxies for class objects, enums and dataclasses. This includes `deprecated` when it dispatches to a class proxy. |
+| `instance` | Proxies for objects and constants, including those held as class attributes.                                      |
+| `module`   | `deprecated_module` wrappers.                                                                                     |
+
+A kind value takes any spelling `min-grace` takes, such as `"1.0"` or `{"minor": 3}`, or `false` to switch the rule off for that kind. **A table may only name kinds**: a typo such as `klass`, or a kind mixed with a unit, fails with `ValueError` (exit `2` on the CLI) instead of being ignored. The Python function takes the same table as `min_grace={"module": "1.0", "instance": None}`. The `--min-grace` flag takes one window for every kind and beats the table.
+
+A static scan skips grace checks for a disabled kind, even when its versions are computed. If the source leaves a wrapper’s kind unresolved and the possible kinds have different windows, the CLI reports a static policy gap. With `--strict` that gap fails the run. The Python validator emits a `UserWarning` for the same skipped check.
+
 #### Migration guidance
 
 `message_required` accepts these forms of guidance:
