@@ -805,9 +805,9 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - There are three modes. Mode 1 (no `target`) invokes its configured warning path on every public attribute access, including real attributes already in `__dict__`. Standard warning filters can suppress repeated display.
     - Mode 2 (`target=new_module`) additionally forwards missing-attr access to the replacement module, optionally with `attrs_mapping` for per-name redirects.
     - `target` also names the replacement in the default message ("in favor of `new_module`"), even when every name is already imported into the old module.
-    - **Derived `__all__` (unreleased)**: a Mode 2 module without its own `__all__` gets the target's `__all__` (else its non-underscore names) plus the module's own public names, minus tooling imports (modules, `__future__`/`typing` names, `deprecated_module`). An existing `__all__` is kept. Check `"__all__" in vars(old_module)` on an installed release before relying on it.
-    - A `_name` is forwarded and warns only when the module's `__all__` lists it (unreleased; before, never); other `_name` lookups raise `AttributeError`; dunders never warn.
-    - **Typed shim**: `import new_module as _new`, then `from new_module import *  # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)`. mypy `--strict` and pyright see real types for names in the target's `__all__`; a `target`-only shim is `Any` to both.
+    - **Derived `__all__` (unreleased)**: preserve the shim's own list, including one supplied by a module lookup hook. Otherwise combine target exports and the shim's public names, including deprecated aliases. Exclude shim tooling imports, explicit removals and target-only dunders. Declared replacement package children load on demand. A dynamic list can be absent from `vars(old_module)` until read.
+    - A listed `_name` warns and can be forwarded (unreleased). An unlisted private name uses the shim's local bindings or its original module lookup hook. It raises `AttributeError` when neither supplies it. Dunders stay local and silent.
+    - **Typed shim**: `import new_module as _new`, then `from new_module import *  # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)`. Static type checkers see the re-exported names. Use `from new_module import fn as fn` for a public name outside the replacement's export list.
     - The star import copies values once; when the new module rebinds module globals, put the star import under `if TYPE_CHECKING:` so runtime lookups forward.
     - For Mode 3, use `deprecated_instance()` on the parent `__init__.py` (no new API).
     - It attaches `__deprecation_config__` to the module object (mirrored to `__deprecated__` as a plain message string) so `find_deprecation_wrappers` discovers it.
@@ -933,7 +933,7 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
 - Do not expect deprecated modules to stay quiet under attribute-introspection tools such as pytest collection, Sphinx autodoc, or IDE completion.
     - `deprecated_module()` invokes its warning path on every public attribute probe in Mode 1 and Mode 2 (with the default `num_warns=-1`). Standard warning filters can suppress repeated display.
     - If that noise is expected in tests, scope it with `warnings.filterwarnings` in test config, or pass `num_warns=N` to cap it.
-- Do not `mock.patch` a deprecated module's old path, such as `old_module.fn`. It replaces the name on the shim only; code importing from `new_module` keeps the original. Patch `new_module.fn`.
+- Patch the binding the caller reads. Use `old_module.fn` for a copied shim binding, `new_module.fn` for live forwarding, or the consumer's own binding after a `from` import.
 - Do not expect old-path pickles to load under warnings-as-errors. Unpickling reads the class from the deprecated module and emits its `FutureWarning`; ignore that warning around the load or re-save the data under the new path.
 - `attrs_mapping` keys must be the original names callers use today — never a meta-name like `legacy_X` or `deprecated_X`.
     - If a function was introduced as `compute` and is now renamed to `add`, write `attrs_mapping={"compute": "add"}`, not `{"legacy_compute": "add"}`.

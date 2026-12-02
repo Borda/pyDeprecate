@@ -458,7 +458,7 @@ from deprecate import deprecated_module
 deprecated_module(__name__, target=new_calculator, deprecated_in="2.0", remove_in="3.0")
 ```
 
-Names missing from `old_calculator` are forwarded to `new_calculator`, so `old_calculator.add(1, 2)` keeps working with a `FutureWarning`. Leave out `target` to keep the module in place and only warn. Add `from new_calculator import *` above the call so type checkers see the old names with real types. See [module deprecation](https://borda.github.io/pyDeprecate/stable/usage/modules.html) for attribute renames during the redirect and for typed redirect shims.
+Missing public names on `old_calculator` are forwarded to `new_calculator`, so `old_calculator.add(1, 2)` keeps working with a `FutureWarning`. Leave out `target` to keep the module in place and only warn. Add `from new_calculator import *` above the call so type checkers see its re-exported names. See [module deprecation](https://borda.github.io/pyDeprecate/stable/usage/modules.html) for export lists, attribute mappings, and typed redirect shims.
 
 ### ➕ More patterns
 

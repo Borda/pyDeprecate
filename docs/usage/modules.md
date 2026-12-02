@@ -111,7 +111,7 @@ deprecated_module(
 
 ## Typed redirect shims
 
-A type checker never runs `deprecated_module()`, so it cannot see names that reach callers only through `target`. A shim made of `target=` alone works at runtime, but mypy reports `Module "old_calculator" has no attribute "add"`, pyright reports an unknown import symbol, and both type the name as `Any`. To keep real types, *re-export* the new module with a star import and keep `target=`:
+A type checker does not run `deprecated_module()`, so it cannot discover names supplied solely by runtime forwarding. To expose types to callers, *re-export* the new module with a star import and keep `target=`:
 
 ```python
 # phmdoctest:skip — CI template; new_calculator is not installed
@@ -128,9 +128,9 @@ deprecated_module(__name__, target=_new_calculator, deprecated_in="2.0", remove_
 
 Each part has one job:
 
-- **The star import gives types.** mypy, even with `--strict`, and pyright treat names from `from m import *` as re-exported, so `from old_calculator import add` is typed as `new_calculator.add`. The old name is the *same object* as the new one, so `isinstance` checks and pickles saved under the old path keep working.
-- **`target=` names the replacement and forwards the rest.** The default warning reads "deprecated since v2.0 in favor of `new_calculator`", and any name the star import did not copy is looked up in `new_calculator`. When every name is already imported, `target=` only changes the message.
-- **`__all__` comes from the target.** A shim without its own `__all__` gets the target's `__all__`, or the target's names without a leading underscore when it has none, followed by the names the shim still defines itself. Tooling imports stay out: imported modules, `from __future__` features, `typing` names such as `TYPE_CHECKING`, and `deprecated_module`. `from old_calculator import *` then binds the new module's names plus any legacy-only names the shim keeps. A shim that defines `__all__` keeps it.
+- **The star import gives types.** It exposes the replacement's exported names to type checkers. With no mapping overriding a copied name, the old binding points to the *same object* as the new one, so identity checks and pickles saved under the old path keep working.
+- **`target=` names the replacement and forwards eligible missing names.** The default warning reads "deprecated since v2.0 in favor of `new_calculator`". Missing public names and explicitly exported private names can be forwarded. An explicit `attrs_mapping` takes precedence over a copied binding.
+- **`__all__` can come from the target.** A shim without its own list derives it from the target's `__all__`, or from its public names if it has no list, followed by the shim's own public names. The derived list leaves out shim tooling imports, names removed by a mapping, and dunders available only on the target. Explicit lists supplied by a module lookup hook also count. A declared package child loads on demand.
 
 Ruff reports `F403` for the star import; the `# noqa: F403` comment silences it. A fixture shim built this way:
 
@@ -158,16 +158,16 @@ True
 ### What the shim exports
 
 - **Give the new module an `__all__`.** Without one, the star import copies every name without a leading underscore, including modules the new module imported, and the shim re-exports them too.
-- **Only names in the target's `__all__` are typed.** A name left out of it still works at runtime through forwarding, but type checkers report it as missing. Import it explicitly in the shim to type it.
-- **Private names are forwarded only when `__all__` lists them.** A name with a leading underscore is forwarded to the target, and warns, only when the shim's `__all__` lists it. Any other `_name` keeps normal module lookup and raises `AttributeError` on the shim. If callers still use one, list it in the target's `__all__`, or import it explicitly in the shim, where it is served without a warning. The same rule covers an `attrs_mapping` key: `{"_old": "_new"}` applies only when `__all__` lists `_old`. Dunder names such as `__name__` and `__file__` always describe the shim itself.
+- **The star import exposes the target's declared exports to type checkers.** A missing public name outside the list can still be forwarded at runtime. To re-export that name for type checkers, use an explicit alias such as `from new_calculator import subtract as subtract`.
+- **Private names are forwarded only when the shim's `__all__` lists them.** Listed private names warn and participate in `attrs_mapping`, so `{"_old": "_new"}` applies when the list includes `_old`. An unlisted private name can resolve silently through a local binding or the shim's original module lookup hook. It raises `AttributeError` when neither supplies it. Dunder names such as `__name__` and `__file__` always describe the shim itself.
 
 ### Copies, patches and pickles
 
-**The star import copies each value once.** If the new module rebinds a module-level name after import, such as a cache or a setting, the shim keeps the old value. For such a module, put the star import under `if TYPE_CHECKING:` (imported from `typing`). Type checkers still see the names, and at runtime every name is forwarded to the target, so callers get the current value. The cost is that forwarded names are missing from `dir(old_calculator)` and `vars(old_calculator)`, so interactive completion that reads them shows nothing; the same holds for a `target=`-only shim.
+**The star import copies each value once.** If the new module rebinds a module-level name after import, such as a cache or a setting, the shim keeps the old value. Putting the star import under `if TYPE_CHECKING:` (imported from `typing`) exposes the names to type checkers and lets eligible runtime lookups get current values through forwarding. Forwarded names remain absent from `dir(old_calculator)` and `vars(old_calculator)` until bound locally.
 
-!!! warning "Patch the new path in tests"
+!!! warning "Patch the binding the caller reads"
 
-    `mock.patch("old_calculator.add")` replaces the name on the shim only. Code that imports `add` from `new_calculator` keeps calling the original, so the test passes without exercising the patch. Patch `new_calculator.add` instead.
+    Patch `old_calculator.add` when the caller reads a name copied onto the shim. Patch `new_calculator.add` when the caller reads the replacement directly or through live forwarding. If the caller already used `from ... import add`, patch its own `add` binding.
 
 **Old pickles load but warn.** A pickle saved before the move names the class by its old path, for example `old_calculator.Result`. Loading it imports the shim and reads `Result` from it, so it loads as `new_calculator.Result`. That read is a use of the old path, so it emits the `FutureWarning`, and under warnings-as-errors (`pytest -W error`, or `filterwarnings = ["error"]`) the load <u>raises instead of loading</u>. Ignore that `FutureWarning` around such loads, or save the data again under the new path.
 
@@ -243,7 +243,7 @@ Star imports (`from old_calculator import *`) **still trigger** the deprecation 
 
 A `FutureWarning` therefore fires once per pulled-in public name, exactly as it would for `old_calculator.add(1, 2)`. A PEP 562 module-level `__getattr__` hook fires only for missing names. Star imports can invoke it for dynamic names listed in `__all__`, but not for existing attributes.
 
-For a redirect shim without its own `__all__`, the pulled-in names are the target's, from the `__all__` that `deprecated_module()` copies from it (see [Typed redirect shims](#typed-redirect-shims)).
+For a redirect shim without its own `__all__`, star import uses the derived replacement exports and the shim's eligible public names. See [Typed redirect shims](#typed-redirect-shims).
 
 ## Audit integration
 

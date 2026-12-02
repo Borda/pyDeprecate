@@ -10,13 +10,13 @@
 
 **Docs**
 
-- **Typed redirect shims.** The module guide shows a star import of the new module plus `target=`, which keeps real types under mypy `--strict` and pyright, and covers stale copies, `mock.patch` on the old path, and old-path pickles under warnings-as-errors. The `target` docstring now says it also names the replacement in the warning. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+- **Typed redirect shims.** The module guide covers typed re-exports, copied and forwarded bindings, how to patch the binding a caller uses, and old-path pickles under warnings-as-errors. The `target` docstring now says it also names the replacement in the warning. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 
 ### Changed
 
 **Modules**
 
-- **A redirect module without `__all__` gets one from its target.** `deprecated_module(..., target=new_module)` sets the old module's `__all__` to the target's `__all__` (else its names without a leading underscore), followed by the names the old module still defines itself, leaving out imported modules, `__future__` and `typing` names, and `deprecated_module`. `from old_module import *` now binds the replacement's names, including ones that reach callers only through forwarding, instead of the old module's tooling imports. A module that defines `__all__` keeps it, and a `target` that is not a module adds none. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+- **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. It excludes tooling imports from the shim, names removed by a mapping and dunders available only on the replacement. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 - **A private name listed in `__all__` warns and is forwarded like a public name.** On a deprecated module, `_name` takes the warning path, `attrs_mapping` and `target` forwarding only when the module's `__all__` lists it; other underscore names keep normal module lookup, and dunders never warn. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates
