@@ -47,6 +47,7 @@ from tests._helpers import captured_warnings, run_isolated_python
 from tests.collections.api_current.core import (
     ContextCapturingLookup,
     InheritedContextLookup,
+    ModuleRaisingGetattributeMeta,
     _SlottedModuleType,
     make_module_raising_class,
 )
@@ -493,7 +494,7 @@ class TestDerivedAll:
         """
         shim = make_tmp_module("_test_legacy_exports_old")
         target = make_tmp_module("_test_legacy_exports_new")
-        legacy_class = make_module_raising_class(new_sinks.OpaqueExportMeta)
+        legacy_class = make_module_raising_class(ModuleRaisingGetattributeMeta)
         legacy_proxy = deprecated_instance(["row"], **_DEPRS_CASE_MOD_ARGS)
         vars(shim).update(Legacy=legacy_class, LEGACY=legacy_proxy, deprecated_module=deprecated_module)
         deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
@@ -1907,6 +1908,27 @@ class TestRedirectCycle:
             warnings.simplefilter("ignore")
             with pytest.raises(AttributeError):
                 _ = sys.modules["_test_cycle_a_tmp"].ghost  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize("name", ["helper", "_helper"])
+    def test_mutual_mapped_redirect_raises_attribute_error(
+        self, make_tmp_module: Callable[..., types.ModuleType], name: str
+    ) -> None:
+        """Two shims whose ``attrs_mapping`` points the same name at each other raise ``AttributeError``.
+
+        Each module lists the name in ``__all__`` and maps it onto the other module, as two teams might when each
+        renames toward the other. A mapped lookup used to bounce between the shims until ``RecursionError``; it
+        must hit the same cycle guard as an unmapped redirect, for a public name and for a listed private one.
+        """
+        a = make_tmp_module(f"_test_mapped_cycle_a{name}_tmp")
+        b = make_tmp_module(f"_test_mapped_cycle_b{name}_tmp")
+        vars(a)["__all__"] = [name]
+        vars(b)["__all__"] = [name]
+        deprecated_module(a.__name__, target=b, attrs_mapping={name: name}, **_DEPRS_CASE_MOD_ARGS)
+        deprecated_module(b.__name__, target=a, attrs_mapping={name: name}, **_DEPRS_CASE_MOD_ARGS)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(AttributeError, match=name):
+                getattr(a, name)
 
     def test_normal_redirect_unaffected_by_cycle_guard(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """A non-cyclic redirect still forwards correctly after the guard clears its context-local state.

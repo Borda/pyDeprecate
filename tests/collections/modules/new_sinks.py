@@ -77,13 +77,3 @@ class LocalExportList:
         if name != "__all__":
             raise AttributeError(name)
         return getattr(self.module, "_export_names")
-
-
-class OpaqueExportMeta(type):
-    """Prevent normal attribute lookup of an exported class's origin."""
-
-    def __getattribute__(cls, name: str) -> object:
-        """Reject name probes that can invoke a metaclass during export discovery."""
-        if name in {"__module__", "__dict__"}:
-            raise RuntimeError(f"refused origin probe: {name}")
-        return super().__getattribute__(name)

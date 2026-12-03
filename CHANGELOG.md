@@ -16,8 +16,12 @@
 
 **Modules**
 
-- **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. It excludes tooling imports from the shim, names removed by a mapping and dunders available only on the replacement. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+- **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. It excludes names bound to modules, `typing` and `__future__` names, pyDeprecate functions, names removed by a mapping and dunders available only on the replacement; imported classes stay listed. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 - **A private name listed in `__all__` warns and is forwarded like a public name.** On a deprecated module, `_name` takes the warning path, `attrs_mapping` and `target` forwarding only when the module's `__all__` lists it; other underscore names keep normal module lookup, and dunders never warn. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+
+### Fixed
+
+- **Two deprecated modules whose `attrs_mapping` sends a name to each other raise `AttributeError`.** A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until `RecursionError`. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates
 

@@ -427,13 +427,15 @@ def _resolve_mapped(
     if mapped is None:
         raise AttributeError(f"module {module_name!r} has no attribute {name!r}")
     if target is not None:
-        try:
-            return getattr(target, mapped)
-        except AttributeError:
-            child = _load_declared_child(target, mapped)
-            if child is None:
-                raise
-            return child
+        # Two shims mapping a name onto each other would bounce forever; the guard turns the repeat into AttributeError.
+        with _guard_redirect(module_name, name):
+            try:
+                return getattr(target, mapped)
+            except AttributeError:
+                child = _load_declared_child(target, mapped)
+                if child is None:
+                    raise
+                return child
     # No redirect target: read the new name from this module's dict directly to avoid
     # re-triggering __getattribute__ and double-counting the warning.
     if mapped in d:
@@ -625,7 +627,8 @@ def deprecated_module(
             and the default warning names it as the replacement ("in favor of ``new.module``"), even when every
             name is already imported into the deprecated module.  When the deprecated module defines no
             ``__all__``, its derived list combines the target's exports and the deprecated module's public names.
-            It omits shim tooling imports, explicit removals, and target-only dunders. An explicit list supplied by
+            It omits names bound to modules, ``typing`` and ``__future__`` names, pyDeprecate functions, explicit
+            removals, and target-only dunders; imported classes stay listed. An explicit list supplied by
             a module lookup hook is preserved. Declared replacement package children are imported when requested.
             A listed private name warns and can be forwarded. Other underscore names use ordinary local lookup.
         attrs_mapping: Optional per-attribute mapping ``{"old_name": "new_name"}`` or ``{"old_name": None}`` to
