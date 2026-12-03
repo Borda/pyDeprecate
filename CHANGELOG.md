@@ -16,7 +16,7 @@
 
 **Modules**
 
-- **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. It excludes names bound to modules, `typing` and `__future__` names, pyDeprecate functions, names removed by a mapping and dunders available only on the replacement; imported classes stay listed. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+- **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. Replacement names keep the replacement's listing; the shim's own names exclude names bound to modules, `typing` and `__future__` names and pyDeprecate functions, while imported classes stay listed. Names removed by a mapping and dunders available only on the replacement drop from both sides. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 - **A private name listed in `__all__` warns and is forwarded like a public name.** On a deprecated module, `_name` takes the warning path, `attrs_mapping` and `target` forwarding only when the module's `__all__` lists it; other underscore names keep normal module lookup, and dunders never warn. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 
 ### Fixed

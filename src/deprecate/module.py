@@ -627,9 +627,11 @@ def deprecated_module(
             and the default warning names it as the replacement ("in favor of ``new.module``"), even when every
             name is already imported into the deprecated module.  When the deprecated module defines no
             ``__all__``, its derived list combines the target's exports and the deprecated module's public names.
-            It omits names bound to modules, ``typing`` and ``__future__`` names, pyDeprecate functions, explicit
-            removals, and target-only dunders; imported classes stay listed. An explicit list supplied by
-            a module lookup hook is preserved. Declared replacement package children are imported when requested.
+            Target names keep the target's listing, module values included. Among the deprecated module's own
+            names it omits names bound to modules, ``typing`` and ``__future__`` names, and pyDeprecate functions;
+            imported classes stay listed. Explicit removals and target-only dunders drop from both sides.
+            An explicit list supplied by a module lookup hook is preserved. Declared replacement package children
+            are imported when requested.
             A listed private name warns and can be forwarded. Other underscore names use ordinary local lookup.
         attrs_mapping: Optional per-attribute mapping ``{"old_name": "new_name"}`` or ``{"old_name": None}`` to
             raise :class:`AttributeError` for that attribute.  The mapping takes precedence for listed names even when
