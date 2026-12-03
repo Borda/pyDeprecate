@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 import pytest
 
-from deprecate import DeprecatedError, get_deprecation_config
+from deprecate import DeprecatedError, assert_no_warnings, get_deprecation_config
 from deprecate._types import DeprecationConfig, _ProxyConfig
 from deprecate.proxy import (
     _DeprecatedProxy,
@@ -740,21 +740,14 @@ class TestInPlaceClassInstances:
 
         assert restored == {"level": 5}
 
-    @pytest.mark.parametrize(
-        "alias",
-        [
-            pytest.param(DeprecatedEnum, id="enum-own-reduce-ex"),
-            pytest.param(RedirectedDataClass, id="redirect-to-target"),
-        ],
-    )
-    def test_registers_no_reducer(self, alias: Any) -> None:  # noqa: ANN401
-        """No reducer is registered for a class deciding ``__reduce_ex__`` itself or for a redirect to another class.
+    def test_registers_no_reducer_for_redirect(self) -> None:
+        """No reducer is registered for a redirect alias: it builds instances of its target, which pickle by name.
 
-        A class overriding ``__reduce_ex__`` (every ``Enum``) must keep its own pickling, because the dispatch table
-        would take precedence over it, and a redirect alias builds instances of its target, so the wrapped class needs
-        no reducer at all.
+        The wrapped class of a redirect is never instantiated through the alias, so a reducer for it would buy
+        nothing and keep the class in the process-global dispatch table.
 
         """
+        alias: Any = RedirectedDataClass
         assert alias.__wrapped__ not in copyreg.dispatch_table
 
     def test_local_class_is_not_retained(self) -> None:
@@ -776,20 +769,38 @@ class TestInPlaceClassInstances:
 
         assert (registered, source_ref()) == (False, None)
 
-    def test_enum_member_stays_unpicklable(self) -> None:
-        """Pickling a member of a deprecated ``Enum`` still raises ``PicklingError``, as documented.
+    @pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+    def test_enum_member_round_trips_to_the_same_member(self, protocol: int) -> None:
+        """A member of an ``Enum`` deprecated in place pickles and loads back as the very same member, silently.
 
-        An ``Enum`` member reduces to ``(EnumClass, (value,))``, which pickle saves by reference to the class; the
-        module-level name holds the proxy, so that reference cannot be resolved. Unlike plain in-place classes, enums
-        get no rebuild helper, so a user caching a member still gets this error. The member is read from the wrapped
-        class because iterating or indexing the proxy itself would emit the deprecation warning.
+        A service caches ``Status.ACTIVE`` with pickle (a task queue payload, a ``multiprocessing`` argument) and later
+        deprecates ``Status`` in place. The member reduces to ``(Status, (value,))`` through the enum's own
+        ``__reduce_ex__``; the module-level name now holds the proxy, so the class reference is swapped for a rebuild
+        helper that looks the value up on the real class. Loading must return the identical member and warn nothing,
+        because the caller never touched the deprecated name. The member is read from the wrapped class because
+        reading it through the proxy would emit the deprecation warning.
 
         """
         alias: Any = DeprecatedEnum
         member = alias.__wrapped__.ALPHA
 
-        with pytest.raises(pickle.PicklingError):
-            pickle.dumps(member)
+        with assert_no_warnings(FutureWarning):
+            restored = pickle.loads(pickle.dumps(member, protocol=protocol))  # noqa: S301 - payload produced in this test
+
+        assert restored is member
+
+    def test_enum_copy_keeps_the_member(self) -> None:
+        """``copy.copy`` and ``copy.deepcopy`` of a member of an ``Enum`` deprecated in place return the member itself.
+
+        ``Enum`` defines ``__copy__`` and ``__deepcopy__``, which the copy module consults before the dispatch table,
+        so registering the pickle reducer must not change copying into a rebuild.
+
+        """
+        alias: Any = DeprecatedEnum
+        member = alias.__wrapped__.BETA
+
+        assert (copy.copy(member), copy.deepcopy(member)) == (member, member)
+        assert copy.deepcopy(member) is member
 
     def test_subclass_is_unaffected(self) -> None:
         """A subclass of the wrapped class gets no reducer of its own: ``copyreg`` dispatch is keyed on the exact type.

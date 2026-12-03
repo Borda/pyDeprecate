@@ -782,7 +782,7 @@ The same rule applies to `@staticmethod`.
 
 Define a plain `def` or `async def` with the desired public signature and decorate that named function.
 
-**Async detection.** For async targets, pyDeprecate follows `inspect.iscoroutinefunction` on the supported Python runtime. An async callable instance returning an awaitable is a distinct kind and might not be recognized as a coroutine function.
+**Async detection.** An `async def` source awaits whatever awaitable its target returns, so a `functools.partial` over an `async def` and an object whose `__call__` is `async def` both work as targets. Any other source kind with such a target raises `TypeError` at decoration.
 
 **Object aliases.** `deprecated_instance` deprecates an object alias. It does not substitute for a decorated function source.
 
@@ -2307,7 +2307,7 @@ Copy operations are silent because the protocol methods rebuild the proxy direct
     - A `deprecated_class` alias itself commonly raises `PicklingError` when its proxy replaces the original class's module-level name. Pickle cannot find the original class by reference.
     - Instances of a class deprecated in place pickle and load as instances of the original class. Neither step warns.
     - This includes exception and `OrderedDict` subclasses. An exception raised in a process-pool worker therefore still reaches the parent.
-    - A class with its own `__reduce_ex__` keeps its own pickling. Members of an Enum deprecated in place therefore still raise `PicklingError`.
+    - Members of an Enum deprecated in place pickle and load back as the same member. Any other class with its own `__reduce_ex__` keeps its own pickling.
 
 ```python
 import copy

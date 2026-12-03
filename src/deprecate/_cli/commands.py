@@ -326,6 +326,8 @@ class _RunOptions:
     #: Whether each path is judged against its own auto-detected version (``expiry``, ``all`` and ``status`` without a
     #: typed ``--version``), so a covered path with a version of its own cannot be folded into another path's scan.
     own_versions: bool = False
+    #: Also list symbols deprecated only with PEP 702 (``status --include-pep702``); never set for a gating subcommand.
+    include_pep702: bool = False
 
 
 @dataclass(frozen=True)
@@ -490,6 +492,7 @@ def _worker_scan(
         "wants_report": bool(active and active.wants_report),
         "recursive": options.recursive,
         "include_members": options.include_members,
+        "include_pep702": options.include_pep702,
         "version": version,
         "resolve_version": resolve_version,
         "covered": list(plan.covered),
@@ -598,6 +601,7 @@ def _scan_plans(
             record=record,
             static=options.static,
             covered=plan.covered,
+            include_pep702=options.include_pep702,
         )
         if scan is None:
             return None
@@ -1439,6 +1443,7 @@ def cmd_status(
     include_members: bool = True,
     output: Optional[str] = None,
     exclude: _ConfigFlag = _FROM_PYPROJECT,
+    include_pep702: bool = False,
 ) -> int:
     """Print a markdown deprecation status table to stdout.
 
@@ -1462,6 +1467,9 @@ def cmd_status(
             (``--exclude='my_package.tests,*._legacy*'``), or a list in a direct call; the scan itself never imports
             a matching package nor descends into it. Default: the ``exclude`` list of ``[tool.pydeprecate]`` in the
             nearest ``pyproject.toml``, else nothing.
+        include_pep702: Also list symbols deprecated only with PEP 702 (``warnings.deprecated`` or
+            ``typing_extensions.deprecated``), which carry no versions (default False). Pass ``--include-pep702`` for
+            a full inventory; only ``status`` takes it, because the gates evaluate a schedule those symbols lack.
 
     Returns:
         0 once the table is rendered — status is not a pass/fail gate; 2 for a usage error on any path, before anything
@@ -1481,7 +1489,9 @@ def cmd_status(
         valid = ", ".join(s.value for s in TableStyle)
         _print(f"Invalid `--style` {style!r}; expected one of: {valid}.", stderr=True)
         return 2
-    options = _RunOptions(recursive, exclude, include_members, gating=False, own_versions=version is None)
+    options = _RunOptions(
+        recursive, exclude, include_members, gating=False, own_versions=version is None, include_pep702=include_pep702
+    )
     plans = _plan_paths(_as_paths(path), options)
     if plans is None:
         return 2

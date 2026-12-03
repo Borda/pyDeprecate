@@ -29,7 +29,6 @@ from deprecate._types import (
 )
 from deprecate._validate import _MAJOR_BREAK_VERSION, _classmethod_target_error, _warn_target_positional_only
 from deprecate.messaging import (
-    _callable_display_name,
     _consume_argument_warn_budget,
     _consume_warn_budget,
     _raise_warn_arguments,
@@ -1374,35 +1373,24 @@ async def _invoke_async(ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, 
         pos_args, kw_args = _resolve_source_call_shape(ctx, plan, args)
         return await ctx.source(*pos_args, **kw_args)
     pos_args, kw_args = _resolve_target_call_shape(ctx, plan, args)
-    # Sync target under async source: invoke directly so callers can migrate without forcing
-    # every legacy target to be redeclared ``async def``.
-    if inspect.iscoroutinefunction(plan.target_func):
-        return await plan.target_func(*pos_args, **kw_args)
-    return plan.target_func(*pos_args, **kw_args)
+    result = plan.target_func(*pos_args, **kw_args)
+    # Await whatever the target hands back as awaitable, not only what ``iscoroutinefunction`` flags: an object whose
+    # ``__call__`` is ``async def`` returns a coroutine too. A sync target's plain value is returned as is, so callers
+    # can migrate without forcing every legacy target to be redeclared ``async def``.
+    if inspect.isawaitable(result):
+        return await result
+    return result
 
 
 def _invoke_sync(ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]) -> Any:  # noqa: ANN401
     """Dispatch sync call after :func:`_build_call_plan` has resolved the outcome.
 
-    A coroutine function target raises :class:`TypeError`, since nothing here awaits it; the advice names the fix that
-    fits the source, which for an async generator source is a target returning an async iterable.
+    A target returning a coroutine never reaches here: decoration rejects it for every source that is not ``async def``
+    (:func:`~deprecate.routine._reject_async_target`), since nothing here could await it.
 
     """
     if plan.short_circuit or plan.target_func is None:
         pos_args, kw_args = _resolve_source_call_shape(ctx, plan, args)
         return ctx.source(*pos_args, **kw_args)
-    if inspect.iscoroutinefunction(plan.target_func):
-        target_name = _callable_display_name(plan.target_func)[0]
-        # An async generator source is already ``async def``; its target must return an async iterable instead.
-        if inspect.isasyncgenfunction(ctx.source):
-            raise TypeError(
-                f"Coroutine function target `{target_name}` cannot replace async generator `{ctx.source.__name__}`:"
-                " an async generator's target must return an async iterable. Make the target an async generator"
-                " function, or a callable that returns an async iterator."
-            )
-        raise TypeError(
-            f"Async target `{target_name}` cannot be invoked from a sync wrapper."
-            f" Declare `{ctx.source.__name__}` as `async def`, or replace the target with a sync callable."
-        )
     pos_args, kw_args = _resolve_target_call_shape(ctx, plan, args)
     return plan.target_func(*pos_args, **kw_args)

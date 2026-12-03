@@ -32,7 +32,6 @@ from tests.collections.api_current.core import (
     legacy_host_scale,
     make_module_raising_class,
     nested_partial_target,
-    partial_async_target,
     partial_new_cls_target,
     partial_target,
     positional_default_keywords,
@@ -862,12 +861,6 @@ def depr_non_string_name_target(x: int) -> int:
 def depr_builtin_max_target(a: int, b: int) -> int:
     """Name the C builtin ``max`` as the replacement (only the static ``__deprecated__`` text is exercised)."""
     return void(a, b)
-
-
-@deprecated(target=partial_async_target, **_DEPRS_CASE_STD_ARGS)
-def depr_sync_over_partial_async(x: int) -> int:
-    """Sync source forwarding to ``partial(async_target)`` — the dispatcher refuses to call it."""
-    return void(x)
 
 
 @deprecated_class(target=partial_new_cls_target, **_DEPRS_CASE_STD_ARGS)

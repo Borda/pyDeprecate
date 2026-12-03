@@ -23,8 +23,21 @@ from deprecate.routine import (
     _WrapperKind,
 )
 from tests._helpers import captured_warnings
-from tests.collections.api_current.core import NewCls, Pep702StaticTarget, async_target, double_value, pep702_target
-from tests.collections.api_current.forwarding import async_gen_target, gen_target, generator_based_double
+from tests.collections.api_current.core import (
+    NewCls,
+    Pep702StaticTarget,
+    async_non_cycle_double,
+    async_target,
+    double_value,
+    partial_async_target,
+    pep702_target,
+)
+from tests.collections.api_current.forwarding import (
+    AsyncCallableObject,
+    async_gen_target,
+    gen_target,
+    generator_based_double,
+)
 from tests.collections.api_deprecated.forwarding import pep702_stacked
 
 #: Version kwargs shared by every ``_build_callable_config`` call below.
@@ -518,6 +531,71 @@ class TestValidateCallableSource:
             pytest.raises(TypeError, match="proxy-only"),
         ):
             _validate(double_value, TargetMode.ATTRS_REMAP, deprecated_in="")
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            pytest.param(async_target, id="async-def"),
+            pytest.param(AsyncCallableObject(), id="async-call-object"),
+            pytest.param(partial_async_target, id="partial-async"),
+            pytest.param(classmethod(async_target), id="classmethod-async"),  # type: ignore[arg-type]
+        ],
+    )
+    def test_rejects_async_target_on_sync_source(self, target: Any) -> None:  # noqa: ANN401
+        """A plain function forwarding to an awaitable target fails at decoration and names both fixes.
+
+        A team forwards a legacy sync helper to a new coroutine function. The sync wrapper cannot await what the target
+        returns, so every call would fail; both callables are known when the decorator runs, so the error is raised at
+        import time instead of on the first call in production.
+        """
+        with pytest.raises(TypeError, match=r"Async target `.+` cannot be invoked from a sync wrapper") as err:
+            _validate(double_value, target)
+        assert "Declare `double_value` as `async def`, or replace the target with a sync callable" in str(err.value)
+
+    def test_rejects_async_target_on_generator_source(self) -> None:
+        """A generator function forwarding to a coroutine function fails at decoration with generator advice.
+
+        A generator wrapper yields the items of what its target returns; a coroutine is not iterable, so the advice
+        asks for a target that returns an iterable instead of telling the author to make the generator ``async def``.
+        """
+        with pytest.raises(
+            TypeError, match=r"Async target `.*async_target` cannot replace generator `gen_target`"
+        ) as e:
+            _validate(gen_target, async_target)
+        assert "Declare" not in str(e.value)
+
+    @pytest.mark.parametrize(
+        "target",
+        [pytest.param(async_target, id="async-def"), pytest.param(AsyncCallableObject(), id="async-call-object")],
+    )
+    def test_rejects_coroutine_target_on_async_generator_source(self, target: Any) -> None:  # noqa: ANN401
+        """An async generator forwarding to a coroutine-returning target fails at decoration with matching advice.
+
+        The source is already ``async def``, so the advice given to a sync source does not apply; the error must say
+        that an async generator's target has to return an async iterable, and it must do so before the first step.
+        """
+        with pytest.raises(TypeError, match=r"cannot replace async generator `async_gen_target`") as err:
+            _validate(async_gen_target, target)
+        assert "Declare" not in str(err.value)
+
+    @pytest.mark.parametrize(
+        ("source", "target"),
+        [
+            pytest.param(async_non_cycle_double, async_target, id="coroutine-to-async-def"),
+            pytest.param(async_non_cycle_double, AsyncCallableObject(), id="coroutine-to-async-call-object"),
+            pytest.param(async_non_cycle_double, double_value, id="coroutine-to-sync"),
+            pytest.param(async_gen_target, async_gen_target, id="async-generator-to-async-generator"),
+            pytest.param(double_value, generator_based_double, id="sync-to-generator-based-coroutine"),
+        ],
+    )
+    def test_accepts_target_the_wrapper_can_run(self, source: Callable[..., Any], target: Any) -> None:  # noqa: ANN401
+        """A target whose result the source's wrapper kind can return or await passes the guard.
+
+        An ``async def`` source awaits a coroutine target and returns a sync target's result directly; an async
+        generator iterates another async generator; a ``@types.coroutine`` generator target is not a coroutine
+        function, so a sync wrapper keeps returning its awaitable as before.
+        """
+        _validate(source, target)  # must not raise
 
 
 class TestBuildCallableConfig:

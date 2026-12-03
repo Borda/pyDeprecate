@@ -29,6 +29,7 @@ import pytest
 
 from deprecate import DeprecatedError, as_exceptions, deprecated, find_deprecation_wrappers
 from tests._helpers import captured_warnings
+from tests.collections.api_current.core import async_target
 from tests.collections.api_current.forwarding import walk_down
 from tests.collections.api_deprecated import forwarding as api_deprecated_forwarding
 from tests.collections.api_deprecated.core import decorated_sum_calls_inf, make_async_stacked_notify
@@ -36,13 +37,13 @@ from tests.collections.api_deprecated.forwarding import (
     MultiplesReader,
     async_args_remap,
     async_callable,
+    async_callable_object,
     async_gen_args_remap,
     async_gen_callable,
     async_gen_notify,
     async_gen_stacked,
     async_notify,
     deprecated_ask_once,
-    deprecated_async_gen_to_coroutine,
     deprecated_async_parse_rows,
     deprecated_async_positional_only_to_sync,
     deprecated_async_running_total,
@@ -1184,19 +1185,35 @@ async def test_async_generator_with_sync_iterable_target_raises_curated_type_err
     assert "`list`, which is not an async iterable" in str(err.value)
 
 
-@pytest.mark.asyncio
-async def test_async_generator_with_coroutine_target_raises_matching_advice() -> None:
-    """An async generator forwarded to an ``async def`` coroutine function gets advice that fits an async generator.
+def test_async_generator_with_coroutine_target_raises_matching_advice() -> None:
+    """An async generator forwarded to an ``async def`` coroutine function fails at decoration with fitting advice.
 
     The source is already declared ``async def``, so the advice given to a sync source (declare it ``async def``) does
-    not apply. The error raised on the first step must instead say that the target has to return an async iterable.
+    not apply. The error, raised when the module defining the wrapper is imported, must instead say that the target
+    has to return an async iterable.
 
     """
-    with captured_warnings():
-        agen = deprecated_async_gen_to_coroutine(3)
-        with pytest.raises(TypeError, match=r"cannot replace async generator `async_gen_coroutine_source`") as err:
-            await agen.__anext__()
+    with pytest.raises(TypeError, match=r"cannot replace async generator `async_gen_coroutine_source`") as err:
+
+        @deprecated(target=async_target, deprecated_in="1.0", remove_in="2.0")
+        async def async_gen_coroutine_source(x: int) -> AsyncIterator[int]:
+            yield x
+
     assert "Declare" not in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_async_source_awaits_async_callable_object_target() -> None:
+    """An ``async def`` source forwarded to an object whose ``__call__`` is ``async def`` returns the awaited result.
+
+    A service swaps a legacy coroutine for a configurable callable object with an async ``__call__``.
+    :func:`inspect.iscoroutinefunction` is ``False`` for such an instance, yet calling it returns a coroutine; the
+    wrapper must await it so the caller gets the value, not a bare coroutine object that never runs.
+
+    """
+    with pytest.warns(FutureWarning, match="async_source_callable_object"):
+        result = await async_callable_object(x=3)
+    assert result == 3
 
 
 @pytest.mark.asyncio

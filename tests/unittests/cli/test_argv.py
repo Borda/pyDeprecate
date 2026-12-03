@@ -151,7 +151,7 @@ class TestCliCommand:
             ),
             pytest.param("chains", {"exit_zero", "include_members", "recursive", "strict"}, id="chains"),
             pytest.param("all", {"exit_zero", "include_members", "recursive", "strict"}, id="all"),
-            pytest.param("status", {"include_members", "recursive"}, id="status"),
+            pytest.param("status", {"include_members", "include_pep702", "recursive"}, id="status"),
         ],
     )
     def test_cli_visible_boolean_flags(self, name: str, expected: set[str]) -> None:

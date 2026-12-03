@@ -93,6 +93,7 @@ def _run(request: dict[str, Any]) -> dict[str, Any]:
                     version_explicit=request["version"] is not None,
                     resolve_version=request["resolve_version"],
                     covered=request["covered"],
+                    include_pep702=request["include_pep702"],
                 )
         except _ScanError as exc:
             phases["scan"] = captured

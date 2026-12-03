@@ -264,7 +264,9 @@ def _validate_callable_source(
     Raises:
         TypeError: When ``@deprecated`` was applied without parentheses, when *source* is a class, when a method
             source forwards to a method of a different class, when a ``staticmethod`` source forwards to a
-            ``classmethod`` descriptor target, or when *target* is ``TargetMode.ATTRS_REMAP``.
+            ``classmethod`` descriptor target, when *target* is ``TargetMode.ATTRS_REMAP``, or when *target* returns a
+            coroutine that a source other than an ``async def`` function could never await
+            (:func:`_reject_async_target`).
         ValueError: When ``message_template`` is malformed.
 
     Warns:
@@ -323,6 +325,67 @@ def _validate_callable_source(
             "`TargetMode.ATTRS_REMAP` is a proxy-only mode — use "
             "`deprecated_class(attrs_mapping=...)` to deprecate class attribute names."
         )
+    _reject_async_target(source, _guard_target)
+
+
+def _returns_coroutine(target: Any) -> bool:  # noqa: ANN401
+    """Tell whether calling ``target`` hands back a coroutine: an ``async def`` function or an async callable object.
+
+    :func:`inspect.iscoroutinefunction` sees through ``functools.partial`` and ``__wrapped__``, but not through an
+    instance whose ``__call__`` is ``async def``, so that method is checked as well. A class is called to build an
+    instance, which is synchronous, so it never counts.
+
+    Examples:
+        >>> async def coro(): ...
+        >>> class AsyncCallable:
+        ...     async def __call__(self): ...
+        >>> _returns_coroutine(coro), _returns_coroutine(AsyncCallable()), _returns_coroutine(AsyncCallable)
+        (True, True, False)
+        >>> _returns_coroutine(len), _returns_coroutine(TargetMode.NOTIFY)
+        (False, False)
+
+    """
+    if inspect.iscoroutinefunction(target):
+        return True
+    return not inspect.isclass(target) and inspect.iscoroutinefunction(getattr(type(target), "__call__", None))
+
+
+def _reject_async_target(source: Callable[..., Any], target: Any) -> None:  # noqa: ANN401
+    """Refuse a target returning a coroutine that the wrapper picked for ``source`` could never await.
+
+    Only an ``async def`` source gets a wrapper that awaits; every other wrapper would hand the coroutine back
+    unawaited, or try to iterate it, on every call. Both callables are known here, so the error is raised at
+    decoration, with the fix that fits the source kind.
+
+    Args:
+        source: The decorated callable.
+        target: The target, unwrapped from a ``staticmethod``/``classmethod`` descriptor.
+
+    Raises:
+        TypeError: When ``target`` returns a coroutine and ``source`` is not an ``async def`` coroutine function.
+
+    """
+    kind = _wrapper_kind(source)
+    if kind is _WrapperKind.COROUTINE or not _returns_coroutine(target):
+        return
+    target_name = _callable_display_name(target)[0]
+    if kind is _WrapperKind.ASYNC_GENERATOR:
+        # the source is already ``async def``; its target must return an async iterable instead
+        raise TypeError(
+            f"Async target `{target_name}` cannot replace async generator `{source.__name__}`:"
+            " an async generator's target must return an async iterable. Make the target an async generator"
+            " function, or a callable that returns an async iterator."
+        )
+    if kind is _WrapperKind.GENERATOR:
+        raise TypeError(
+            f"Async target `{target_name}` cannot replace generator `{source.__name__}`:"
+            " a generator's target must return an iterable. Make the target a generator function, or a sync"
+            " callable that returns an iterable."
+        )
+    raise TypeError(
+        f"Async target `{target_name}` cannot be invoked from a sync wrapper."
+        f" Declare `{source.__name__}` as `async def`, or replace the target with a sync callable."
+    )
 
 
 def _build_callable_config(

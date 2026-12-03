@@ -78,14 +78,18 @@ class TestCmdCheckScanning:
 
         mock_find.return_value = []
         assert cmd_check(path=str(pkg_dir)) == 0
-        mock_find.assert_called_once_with("mypkg", recursive=True, include_members=True, exclude=[])
+        mock_find.assert_called_once_with(
+            "mypkg", recursive=True, include_members=True, exclude=[], include_pep702=False
+        )
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_no_issues_file(self, mock_find: MagicMock) -> None:
         """Scanning an importable module name with no issues exits 0."""
         mock_find.return_value = []
         assert cmd_check(path="some_module") == 0
-        mock_find.assert_called_once_with("some_module", recursive=True, include_members=True, exclude=[])
+        mock_find.assert_called_once_with(
+            "some_module", recursive=True, include_members=True, exclude=[], include_pep702=False
+        )
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_scan_plain_directory(self, mock_find: MagicMock, tmp_path: Path) -> None:
@@ -370,7 +374,9 @@ class TestCmdCheck:
         """``recursive=False`` passes through to find_deprecation_wrappers."""
         mock_find.return_value = []
         assert cmd_check(path="some_module", recursive=False) == 0
-        mock_find.assert_called_once_with("some_module", recursive=False, include_members=True, exclude=[])
+        mock_find.assert_called_once_with(
+            "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
+        )
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_chain_warning_exits_zero(self, mock_find: MagicMock) -> None:
@@ -479,7 +485,9 @@ class TestCmdExpiry:
     def test_no_recursive_threads_flag(self, mock_check: MagicMock, mock_scan: MagicMock) -> None:
         """``recursive=False`` passes through to the scan."""
         cmd_expiry(path="some_module", version="1.0", recursive=False)
-        mock_scan.assert_called_once_with("some_module", recursive=False, include_members=True, exclude=[])
+        mock_scan.assert_called_once_with(
+            "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
+        )
 
     @patch("deprecate._cli.scan._scan_directory", return_value=[])
     def test_plain_directory_scanned(self, mock_scan_dir: MagicMock, tmp_path: Path) -> None:
@@ -646,7 +654,9 @@ class TestCmdChains:
         """``recursive=False`` passes through to find_deprecation_wrappers."""
         mock_scan.return_value = []
         cmd_chains(path="some_module", recursive=False)
-        mock_scan.assert_called_once_with("some_module", recursive=False, include_members=True, exclude=[])
+        mock_scan.assert_called_once_with(
+            "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
+        )
 
     @patch("deprecate._cli.scan._scan_directory", return_value=[])
     def test_plain_directory_scanned(self, mock_scan_dir: MagicMock, tmp_path: Path) -> None:
@@ -797,7 +807,9 @@ class TestCmdAll:
         """``recursive=False`` passes through to find_deprecation_wrappers."""
         mock_find.return_value = []
         cmd_all(path="some_module", version="1.0", recursive=False)
-        mock_find.assert_any_call("some_module", recursive=False, include_members=True, exclude=[])
+        mock_find.assert_any_call(
+            "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
+        )
 
     @patch("deprecate._cli.commands._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
@@ -1397,7 +1409,28 @@ class TestIncludeMembersFlag:
 
         """
         command(path="some_module", include_members=False, **kwargs)
-        mock_find.assert_called_once_with("some_module", recursive=True, include_members=False, exclude=[])
+        mock_find.assert_called_once_with(
+            "some_module", recursive=True, include_members=False, exclude=[], include_pep702=False
+        )
+
+
+class TestIncludePep702Flag:
+    """``status`` forwards ``include_pep702`` to its scan; it is off by default."""
+
+    @pytest.mark.parametrize("include_pep702", [False, True])
+    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
+    def test_flag_reaches_scan(self, mock_find: MagicMock, include_pep702: bool) -> None:
+        """``include_pep702=True`` asks the scan for PEP 702-only symbols; the default leaves them out.
+
+        A team migrating from ``warnings.deprecated`` wants one inventory of everything deprecated, including symbols
+        that carry no pyDeprecate schedule yet. ``status`` is the inventory command, so the opt-in must reach the
+        scan itself rather than filter rows after it.
+
+        """
+        cmd_status(path="some_module", version="1.0", include_pep702=include_pep702)
+        mock_find.assert_called_once_with(
+            "some_module", recursive=True, include_members=True, exclude=[], include_pep702=include_pep702
+        )
 
 
 _LIST_LITERAL_EXCLUDE = '["pkg.tests", "pkg.legacy"]'

@@ -215,7 +215,7 @@ Plain-object `deprecated_instance` proxies, including dicts, lists, and custom o
 
     A `deprecated_class` alias raises `PicklingError` in the common pattern where the proxy replaces the decorated class name. Pickle cannot find the original class by reference. Use `copy.deepcopy` for class alias proxies instead.
 
-    Instances of classes deprecated in place pickle and load as original-class instances without warnings, including exception and `OrderedDict` subclasses. Classes defining their own `__reduce_ex__`, such as Enums, are exceptions.
+    Instances of classes deprecated in place pickle and load as original-class instances without warnings, including exception and `OrderedDict` subclasses and Enum members. Other classes defining their own `__reduce_ex__` are exceptions.
 
 ```python
 from deprecate import deprecated_instance

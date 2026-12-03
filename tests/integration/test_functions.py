@@ -19,7 +19,7 @@ from typing import Any, Callable, cast
 import pytest
 
 import deprecate
-from deprecate import DeprecatedError, as_exceptions, assert_no_warnings, deprecated
+from deprecate import DeprecatedError, as_exceptions, assert_no_warnings, deprecated, void
 from deprecate._types import DeprecationConfig, _DeprecatedCallable
 from tests._helpers import captured_warnings
 from tests.collections.api_current.core import (
@@ -27,6 +27,7 @@ from tests.collections.api_current.core import (
     SignatureNotBuiltError,
     TimerDecorator,
     base_sum_kwargs,
+    partial_async_target,
     sample_function,
     timing_wrapper,
     uncomparable_default,
@@ -99,7 +100,6 @@ from tests.collections.api_deprecated.regressions import (
     depr_scale_partial_every_call,
     depr_scale_partial_no_default,
     depr_scale_partial_renamed,
-    depr_sync_over_partial_async,
     depr_zero_argument_target,
     make_opaque_source_wrapper,
     make_transient_notify_pair,
@@ -957,14 +957,17 @@ class TestCallableKindTargets:
         assert "in favor of `builtins.max`" in message
 
     def test_async_partial_target_error_names_wrapped_function(self) -> None:
-        """A sync source over ``partial(async_fn)`` raises the curated ``TypeError`` naming ``async_target``.
+        """A sync source over ``partial(async_fn)`` fails at decoration with a ``TypeError`` naming ``async_target``.
 
-        ``inspect.iscoroutinefunction`` sees through ``functools.partial``, so the dispatcher refuses the call;
-        the refusal message itself must not crash on the partial's missing ``__name__``.
+        ``inspect.iscoroutinefunction`` sees through ``functools.partial``, so decoration refuses the pairing before
+        any call; the refusal message itself must not crash on the partial's missing ``__name__``.
 
         """
-        with pytest.warns(FutureWarning), pytest.raises(TypeError, match=r"Async target `async_target` cannot"):
-            depr_sync_over_partial_async(1)
+        with pytest.raises(TypeError, match=r"Async target `async_target` cannot be invoked from a sync wrapper"):
+
+            @deprecated(target=partial_async_target, deprecated_in="1.0", remove_in="2.0")
+            def sync_over_partial_async(x: int) -> int:
+                return void(x)
 
     def test_class_partial_target_warns_and_constructs(self) -> None:
         """``deprecated_class`` with ``target=partial(NewCls, d=...)`` warns once and builds a ``NewCls``.

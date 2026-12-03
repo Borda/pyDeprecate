@@ -1578,6 +1578,58 @@ class TestCliIncludeMembers:
         assert "Legacy." not in result.stdout
 
 
+_PEP702_ONLY_SRC = '''\
+from typing_extensions import deprecated as pep702_deprecated
+
+from deprecate import deprecated
+
+
+def fresh(x: int) -> int:
+    return x
+
+
+@deprecated(target=fresh, deprecated_in="1.0", remove_in="2.0")
+def scheduled(x: int) -> int:
+    return x
+
+
+@pep702_deprecated("Use `fresh` instead.")
+def unscheduled(x: int) -> int:
+    """Deprecated with PEP 702 only, so it carries no pyDeprecate schedule."""
+    return x
+'''
+
+
+@pytest.mark.subprocess
+class TestCliStatusIncludePep702:
+    """``status --include-pep702`` adds symbols deprecated only with PEP 702 to the inventory table."""
+
+    @pytest.mark.parametrize("n_paths", [1, 2], ids=["one-path", "two-paths"])
+    @pytest.mark.parametrize(
+        ("flags", "listed"),
+        [pytest.param((), False, id="default"), pytest.param(("--include-pep702",), True, id="opt-in")],
+    )
+    def test_pep702_only_symbol_listed_on_opt_in(
+        self, tmp_path: Path, n_paths: int, flags: tuple[str, ...], listed: bool
+    ) -> None:
+        """A PEP 702-only function shows up in the status table only when ``--include-pep702`` is passed.
+
+        A team migrating from ``warnings.deprecated`` runs ``status`` to see everything still deprecated. The
+        PEP 702-only symbol has no version schedule, so the gates never report it; the inventory table lists it on
+        request, next to the scheduled pyDeprecate wrapper. With two paths each package is scanned in its own worker
+        process, so the flag must travel with the worker request as well.
+
+        """
+        pkgs = [_make_pkg(tmp_path, name=f"pep702pkg{i}", content=_PEP702_ONLY_SRC) for i in range(n_paths)]
+        result = _run_cli(
+            "status", *map(str, pkgs), "--version", "1.0", *flags, env=_cli_env(COLUMNS="1000"), cwd=tmp_path
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.count("scheduled") >= n_paths
+        assert (result.stdout.count("unscheduled") == n_paths) is listed, result.stdout
+        assert ("unscheduled" in result.stdout) is listed
+
+
 @pytest.mark.subprocess
 class TestCliPolicyMessageRequiredFlag:
     """``policy --message-required`` binds like the other boolean flags, wherever it sits beside the path."""

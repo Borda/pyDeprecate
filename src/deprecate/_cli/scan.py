@@ -13,7 +13,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from importlib.machinery import ModuleSpec, all_suffixes
 from pathlib import Path
-from typing import NamedTuple, Optional, Protocol, TypeVar
+from typing import Any, NamedTuple, Optional, Protocol, TypeVar
 
 from deprecate._cli._pkg import _safe_module_name, _select_child_package
 from deprecate._cli.config import _Config, _ConfigFlag, _resolve_exclude, _source_label
@@ -459,7 +459,7 @@ def _root_exit_as_scan_error(path: str) -> Iterator[None]:
 
 
 def _scan_directory(
-    path: str, include_members: bool = True, exclude: Optional[Sequence[str]] = None
+    path: str, include_members: bool = True, exclude: Optional[Sequence[str]] = None, include_pep702: bool = False
 ) -> list[DeprecationWrapperInfo]:
     """Scan a plain directory of top-level Python files.
 
@@ -476,7 +476,11 @@ def _scan_directory(
         try:
             results.extend(
                 find_deprecation_wrappers(
-                    module_name, recursive=False, include_members=include_members, exclude=exclude
+                    module_name,
+                    recursive=False,
+                    include_members=include_members,
+                    exclude=exclude,
+                    include_pep702=include_pep702,
                 )
             )
             # A cached import can resolve json.py or os.py to the CLI's own standard-library module.
@@ -496,32 +500,37 @@ def _scan_directory(
 
 
 def _scan_path(
-    path: str, recursive: bool = True, include_members: bool = True, exclude: Optional[Sequence[str]] = None
+    path: str,
+    recursive: bool = True,
+    include_members: bool = True,
+    exclude: Optional[Sequence[str]] = None,
+    include_pep702: bool = False,
 ) -> list[DeprecationWrapperInfo]:
     """Scan a directory or importable module/package name for deprecated wrappers.
 
     File paths are not accepted because ``find_deprecation_wrappers()`` expects an importable module or package name,
     not a filesystem path. A directory holding two or more packages is ambiguous and raises ``ValueError`` instead of
     scanning one of them or falling back to its top-level modules; a directory holding no package keeps that fallback.
+    ``include_pep702`` also lists symbols deprecated only with PEP 702 (``status --include-pep702``).
 
     """
     pth: Path = Path(path)
+    # the scan scope every branch below passes on unchanged
+    scope: dict[str, Any] = {"include_members": include_members, "exclude": exclude, "include_pep702": include_pep702}
     if pth.is_dir():
         if _is_package_dir(pth):
             # package dir: resolve importable name from directory stem
-            return find_deprecation_wrappers(
-                Path(path).resolve().name, recursive=recursive, include_members=include_members, exclude=exclude
-            )
+            return find_deprecation_wrappers(Path(path).resolve().name, recursive=recursive, **scope)
         # Flat src-layout or project root: find package in direct children or src/ subdir.
         child_pkg = _select_child_package(path)
         if child_pkg is not None:
-            return _scan_path(str(child_pkg), recursive=recursive, include_members=include_members, exclude=exclude)
-        return _scan_directory(path, include_members=include_members, exclude=exclude)
+            return _scan_path(str(child_pkg), recursive=recursive, **scope)
+        return _scan_directory(path, **scope)
     if pth.is_file():
         raise ValueError(
             f"File paths are not supported: {path!r}. Pass an importable module/package name or a directory instead."
         )
-    return find_deprecation_wrappers(path, recursive=recursive, include_members=include_members, exclude=exclude)
+    return find_deprecation_wrappers(path, recursive=recursive, **scope)
 
 
 def _target_package_dir(path: str) -> Optional[Path]:
@@ -635,6 +644,7 @@ def _import_and_scan(
     version_explicit: bool,
     resolve_version: bool,
     record_version: bool = False,
+    include_pep702: bool = False,
 ) -> Optional[tuple[list[DeprecationWrapperInfo], Optional[str], Optional[str]]]:
     """Run the importing half of :func:`_scan_for_command`: version auto-detection, the header and the scan.
 
@@ -661,7 +671,13 @@ def _import_and_scan(
     _print_scan_header(path, version, user_provided=version_explicit, exclude=exclude)
     with _managed_sys_path(path), _hidden_argv(), _root_exit_as_scan_error(path):
         try:
-            wrappers = _scan_path(path, recursive=recursive, include_members=include_members, exclude=exclude[0])
+            wrappers = _scan_path(
+                path,
+                recursive=recursive,
+                include_members=include_members,
+                exclude=exclude[0],
+                include_pep702=include_pep702,
+            )
         except Exception as err:
             if _names_missing_module(err, path):
                 # a typo in the argument, not a package that failed to import
@@ -685,6 +701,7 @@ def _scan_for_command(
     record: bool = True,
     static: bool = False,
     covered: Sequence[str] = (),
+    include_pep702: bool = False,
 ) -> Optional[_ScanRecord]:
     """Run the scan prologue shared by every subcommand and return what it scanned.
 
@@ -708,6 +725,8 @@ def _scan_for_command(
         static: Read the source with ``ast`` instead of importing it (``--static``): nothing from the scanned package is
             imported or executed, the version included (:func:`_static_scan`).
         covered: Explicit module names folded into this scan whose import failures must remain scan errors.
+        include_pep702: Also list symbols deprecated only with PEP 702 (``status --include-pep702``); an importing
+            scan only.
 
     Returns:
         The recorded scan, or ``None`` after printing a usage error (the caller exits 2).
@@ -742,7 +761,7 @@ def _scan_for_command(
         resolve_version=resolve_version,
         record=record,
         record_version=run_record is not None and run_record.wants_report,
-        **({} if static else {"covered": covered}),
+        **({} if static else {"covered": covered, "include_pep702": include_pep702}),
     )
 
 
@@ -759,6 +778,7 @@ def _import_scan(
     record: bool,
     record_version: bool,
     covered: Sequence[str] = (),
+    include_pep702: bool = False,
 ) -> Optional[_ScanRecord]:
     """Run the importing half of :func:`_scan_for_command`: version, header, scan, imported location, record.
 
@@ -779,6 +799,7 @@ def _import_scan(
                 version_explicit=version_explicit,
                 resolve_version=resolve_version,
                 record_version=record_version,
+                include_pep702=include_pep702,
             )
         finally:
             # Unlike the `audit: skipped` warning, these lines survive the audited package's own warnings filters.
