@@ -1581,6 +1581,16 @@ class TestCliIncludeMembers:
 _PEP702_ONLY_SRC = '''\
 from typing_extensions import deprecated as pep702_deprecated
 
+
+@pep702_deprecated("Use `fresh` instead.")
+def unscheduled(x: int) -> int:
+    """Deprecated with PEP 702 only, so it carries no pyDeprecate schedule."""
+    return x
+'''
+
+_PEP702_MIXED_SRC = (
+    _PEP702_ONLY_SRC
+    + """
 from deprecate import deprecated
 
 
@@ -1591,13 +1601,8 @@ def fresh(x: int) -> int:
 @deprecated(target=fresh, deprecated_in="1.0", remove_in="2.0")
 def scheduled(x: int) -> int:
     return x
-
-
-@pep702_deprecated("Use `fresh` instead.")
-def unscheduled(x: int) -> int:
-    """Deprecated with PEP 702 only, so it carries no pyDeprecate schedule."""
-    return x
-'''
+"""
+)
 
 
 @pytest.mark.subprocess
@@ -1620,14 +1625,39 @@ class TestCliStatusIncludePep702:
         process, so the flag must travel with the worker request as well.
 
         """
-        pkgs = [_make_pkg(tmp_path, name=f"pep702pkg{i}", content=_PEP702_ONLY_SRC) for i in range(n_paths)]
+        pkgs = [_make_pkg(tmp_path, name=f"pep702pkg{i}", content=_PEP702_MIXED_SRC) for i in range(n_paths)]
         result = _run_cli(
             "status", *map(str, pkgs), "--version", "1.0", *flags, env=_cli_env(COLUMNS="1000"), cwd=tmp_path
         )
         assert result.returncode == 0, result.stdout + result.stderr
-        assert result.stdout.count("scheduled") >= n_paths
-        assert (result.stdout.count("unscheduled") == n_paths) is listed, result.stdout
-        assert ("unscheduled" in result.stdout) is listed
+        rows = [line.strip("|").split("|") for line in result.stdout.splitlines() if line.startswith("| `")]
+        versions = {cells[0].strip(): (cells[3].strip(), cells[4].strip()) for cells in rows}
+        assert {k: v for k, v in versions.items() if k.endswith(".scheduled`")} == {
+            f"`pep702pkg{i}.scheduled`": ("v1.0", "v2.0") for i in range(n_paths)
+        }
+        assert {k: v for k, v in versions.items() if k.endswith(".unscheduled`")} == (
+            {f"`pep702pkg{i}.unscheduled`": ("—", "—") for i in range(n_paths)} if listed else {}
+        )
+
+    def test_matrix_has_no_version_columns_for_pep702_only(self, tmp_path: Path) -> None:
+        """A matrix with only unscheduled symbols renders a valid three-column table.
+
+        A project migrating from the standard deprecation decorator may have no release schedule at all. The
+        stdout and JSON copies of the matrix need a delimiter for each actual column.
+        """
+        pkg = _make_pkg(tmp_path, name="pep702pkg", content=_PEP702_ONLY_SRC)
+        report = tmp_path / "status.json"
+        result = _run_cli(
+            "status", str(pkg), "--include-pep702", "--style", "matrix", f"--report-json={report}", cwd=tmp_path
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        table_rows = [line for line in result.stdout.splitlines() if line.startswith("|")]
+        assert table_rows == [
+            "| Original API | API Type | New API |",
+            "| :--- | :--- | :--- |",
+            "| `pep702pkg.unscheduled` | callable | `—` |",
+        ]
+        assert json.loads(report.read_text(encoding="utf-8"))["table"].splitlines()[-3:] == table_rows
 
 
 @pytest.mark.subprocess

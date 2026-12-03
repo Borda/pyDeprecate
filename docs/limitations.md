@@ -29,7 +29,7 @@ Do you have a real project where one of these gets in the way? These boundaries 
 
 ### Async and sync targets are not interchangeable in both directions
 
-An `async def` source may forward to a sync target, which is called directly without being awaited. Whatever awaitable the target returns is awaited, so an object whose `__call__` is `async def` works as a target too. A sync source whose target returns a coroutine raises `TypeError` *at decoration*, when the module is imported, because a sync wrapper cannot await it. Declare the source `async def`.
+An `async def` source awaits an async target, including an object with `async def __call__` and partials over either form. A synchronous target's return value is passed through, including a `Future` or coroutine returned by a plain `def`. For an incompatible sync, generator or async generator source, a detectable coroutine target raises `TypeError` at decoration when forwarding is unconditional. A callable `skip_if` defers that error until a call actually forwards. A generator-based coroutine can pass the replacement coroutine to its awaiting caller.
 
 ### A `@types.coroutine` generator keeps the plain wrapper
 
@@ -109,7 +109,7 @@ This covers the class object only. Instances of a class deprecated in place pick
 
     Re-pickling before deprecating does not help. A payload written while the name is still bound to the real class names that class directly. Load such payloads through a `pickle.Unpickler.find_class` override that unwraps the proxy.
 
-    This includes exception and `OrderedDict` subclasses, whose inherited `__reduce__` calls the class. Members of an Enum deprecated in place pickle too and load back as the same member. Any other class that defines its own `__reduce_ex__` keeps its own pickling.
+    This includes exception and `OrderedDict` subclasses, whose inherited `__reduce__` calls the class. Enum members using the standard by-value reducer load back as the same member. Custom `__reduce_ex__` overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise `PicklingError`.
 
 ### Pickled instances of a class deprecated in place load only while the deprecation is in place
 

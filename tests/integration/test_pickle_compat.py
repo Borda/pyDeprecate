@@ -42,6 +42,7 @@ from tests.collections.api_current.core import InPlaceAliasSource
 from tests.collections.api_deprecated import regressions as api_deprecated_regressions
 from tests.collections.api_deprecated.core import DepPositionalOnlyRequired, DeprecatedEnum, RedirectedDataClass
 from tests.collections.api_deprecated.regressions import (
+    ByNameEnum,
     DeprecatedInPlaceHost,
     InPlaceCustomState,
     InPlaceDict,
@@ -55,6 +56,7 @@ from tests.collections.api_deprecated.regressions import (
     InPlaceSettings,
     InPlaceSlots,
     InPlaceUnhashableReduce,
+    ProtocolEnum,
     make_deprecated_in_place_local_class,
     make_pickle_fatal_settings_proxy,
     make_pickle_settings_proxy,
@@ -792,15 +794,41 @@ class TestInPlaceClassInstances:
     def test_enum_copy_keeps_the_member(self) -> None:
         """``copy.copy`` and ``copy.deepcopy`` of a member of an ``Enum`` deprecated in place return the member itself.
 
-        ``Enum`` defines ``__copy__`` and ``__deepcopy__``, which the copy module consults before the dispatch table,
-        so registering the pickle reducer must not change copying into a rebuild.
+        Depending on the Python version, copying a member uses Enum's copy hooks or the registered reducer.
+        Both paths must preserve singleton identity.
 
         """
         alias: Any = DeprecatedEnum
         member = alias.__wrapped__.BETA
 
-        assert (copy.copy(member), copy.deepcopy(member)) == (member, member)
+        assert copy.copy(member) is member
         assert copy.deepcopy(member) is member
+
+    @pytest.mark.parametrize("protocol", [4, 5])
+    def test_custom_enum_reducer_receives_requested_protocol(self, protocol: int) -> None:
+        """A custom Enum reducer keeps the caller's protocol after in-place deprecation.
+
+        A saved member uses its own reconstruction callable and can only be serialized with a newer protocol.
+        Registering the standard Enum adapter for that class would substitute protocol 2 and break its round trip.
+        """
+        alias: Any = ProtocolEnum
+        member = alias.__wrapped__.READY
+        with assert_no_warnings(FutureWarning):
+            restored = pickle.loads(pickle.dumps(member, protocol=protocol))  # noqa: S301 - trusted round trip
+        assert restored is member
+        assert type(member) not in copyreg.dispatch_table
+
+    def test_enum_by_name_keeps_its_custom_reduction(self) -> None:
+        """An Enum that pickles by name remains on its own reduction path.
+
+        This shape passes the real class as an argument to getattr. Pickle cannot resolve that class if its published
+        name now holds the proxy, so the by-value compatibility guarantee does not apply.
+        """
+        alias: Any = ByNameEnum
+        enum_type = alias.__wrapped__
+        assert enum_type not in copyreg.dispatch_table
+        with pytest.raises(pickle.PicklingError):
+            pickle.dumps(enum_type.READY)
 
     def test_subclass_is_unaffected(self) -> None:
         """A subclass of the wrapped class gets no reducer of its own: ``copyreg`` dispatch is keyed on the exact type.

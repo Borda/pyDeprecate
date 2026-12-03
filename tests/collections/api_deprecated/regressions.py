@@ -1288,3 +1288,33 @@ class InPlaceUnhashableReduce:
 #: Alias form ``Alias = deprecated_class(...)(Cls)``: the class keeps its own name in ``api_current``, so its instances
 #: pickle by reference exactly as before.
 InPlaceAlias = deprecated_class(**_DEPRS_CASE_STD_INF_ARGS)(InPlaceAliasSource)
+
+
+def _restore_protocol_enum(name: str) -> Any:  # noqa: ANN401
+    """Restore a member without pickling the shadowed class name."""
+    alias: Any = ProtocolEnum
+    return alias.__wrapped__[name]
+
+
+@deprecated_class(**_DEPRS_CASE_STD_INF_ARGS)
+class ProtocolEnum(Enum):
+    """Enum whose custom reducer needs protocol 4 to save its representation."""
+
+    READY = 1
+
+    def __reduce_ex__(self, protocol: object) -> tuple[Any, ...]:
+        """Select a module-level rebuilder when the pickle protocol supports the format."""
+        if not isinstance(protocol, int) or protocol < 4:
+            raise ValueError(f"Protocol 4 or higher required, got {protocol}")
+        return _restore_protocol_enum, (self.name,)
+
+
+@deprecated_class(**_DEPRS_CASE_STD_INF_ARGS)
+class ByNameEnum(Enum):
+    """Enum with the same reduction shape as enum.pickle_by_enum_name."""
+
+    READY = 1
+
+    def __reduce_ex__(self, protocol: object) -> tuple[Any, ...]:
+        """Pickle by looking up the member name on the class."""
+        return getattr, (type(self), self.name)

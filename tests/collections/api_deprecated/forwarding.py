@@ -482,7 +482,7 @@ async def async_source_callable(x: int = 0) -> int:
 
 async def async_source_callable_object(x: int = 0) -> int:
     """Placeholder async source for ``async_callable_object``; its target is an instance with an async ``__call__``."""
-    return x  # pragma: no cover - unreachable; target forwards every call
+    raise AssertionError("The async replacement must run")
 
 
 #: NOTIFY mode — source body runs unchanged (warning-only). Uses default ``num_warns=1``;
