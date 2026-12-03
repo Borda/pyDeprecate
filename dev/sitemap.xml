@@ -2,126 +2,126 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/index.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/api-reference.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/brand.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/changelog.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/community.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/getting-started.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/how-it-works.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/limitations.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/troubleshooting.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/try-it.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/adoption/agent-recipes.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/adoption/convert-existing.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/audit/index.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/audit/ci-integration.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/audit/cli.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/audit/policy.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/integrations/docs-integration.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/integrations/testing.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/migration/index.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/index.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/advanced.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/async.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/attributes.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/classes.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/customization.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/functions.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/lifecycle.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/modules.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/properties.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
     <url>
          <loc>https://borda.github.io/pyDeprecate/stable/usage/void-helper.html</loc>
-         <lastmod>2026-12-02</lastmod>
+         <lastmod>2026-12-03</lastmod>
     </url>
 </urlset>

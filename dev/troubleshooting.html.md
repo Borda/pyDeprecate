@@ -2014,6 +2014,26 @@ deprecated_module(
 # old_calculator.add(1, 2)  # invokes FutureWarning path + returns new_calculator.add(1, 2)
 ```
 
+### Why does mypy see `Any` for names from a deprecated module?
+
+A type checker does not run `deprecated_module()`, so it cannot see names supplied solely by runtime forwarding. Add a star import of the replacement to expose its re-exported names and keep `target=` for runtime forwarding.
+
+**Q:** I moved `old_calculator` to `new_calculator` and left a shim with `deprecated_module(__name__, target=new_calculator, ...)`. Runtime calls work, but mypy reports `Module "old_calculator" has no attribute "add"` and the type is `Any`. Do I have to list every name twice, once in an import and again in `__all__`?
+
+No. The shim needs three lines:
+
+```python
+# phmdoctest:skip — CI template; new_calculator is not installed
+import new_calculator as _new_calculator
+from new_calculator import *  # noqa: F403
+
+from deprecate import deprecated_module
+
+deprecated_module(__name__, target=_new_calculator, deprecated_in="2.0", remove_in="3.0")
+```
+
+The star import copies the replacement's objects, so identity checks and pickles can use those bindings. `target=` names the replacement in the warning and forwards eligible missing names. A shim without its own `__all__` derives a list from the target and its own eligible public names (unreleased change). An unlisted private name uses normal local lookup. In tests, patch the binding the caller reads, whether it lives on the shim, the replacement, or the consumer. See [Typed redirect shims](usage/modules.md#typed-redirect-shims) for the `if TYPE_CHECKING:` variant.
+
 ### Can a context copied during a module redirect resolve the same name later?
 
 Yes. Redirect guards expire when the original lookup finishes, whether it returns a value or raises. Later work in a copied context can resolve the same name normally.
@@ -2030,7 +2050,7 @@ Yes, `from module import *` still invokes the warning path. CPython's `IMPORT_ST
 
 Each call passes through `_DeprecatedModuleWrapper.__getattribute__`, like any other attribute access. Standard warning filters can suppress repeated display.
 
-This holds for Mode 1 and Mode 2 of `deprecated_module()`. The `__class__` reassignment and `__getattribute__` interception close the star-import gap.
+This holds for Mode 1 and Mode 2 of `deprecated_module()`. In Mode 2 a module without its own `__all__` derives a list from the replacement's exports and the shim's eligible public names (unreleased change). The derived list omits explicitly removed names and dunders found only on the replacement.
 
 A PEP 562 module-level `__getattr__` hook would fire only for missing names. It would miss `IMPORT_STAR` lookups of existing names and leave them unwarned.
 

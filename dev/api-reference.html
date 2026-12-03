@@ -5207,7 +5207,16 @@ avoid both pitfalls.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Optional replacement module.  When given, missing-attribute access is forwarded to this module (Mode 2).</p>
+                <p>Optional replacement module.  When given, missing-attribute access is forwarded to this module (Mode 2),
+and the default warning names it as the replacement ("in favor of <code>new.module</code>"), even when every
+name is already imported into the deprecated module.  When the deprecated module defines no
+<code>__all__</code>, its derived list combines the target's exports and the deprecated module's public names.
+Target names keep the target's listing, module values included. Among the deprecated module's own
+names it omits names bound to modules, <code>typing</code> and <code>__future__</code> names, and pyDeprecate functions;
+imported classes stay listed. Explicit removals and target-only dunders drop from both sides.
+An explicit list supplied by a module lookup hook is preserved. Declared replacement package children
+are imported when requested.
+A listed private name warns and can be forwarded. Other underscore names use ordinary local lookup.</p>
               </div>
             </td>
             <td>

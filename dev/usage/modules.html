@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-11-29"
+  "dateModified": "2026-12-03"
 }
 </script>
 
@@ -724,6 +724,45 @@
       
     </span>
   </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#typed-redirect-shims" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Typed redirect shims
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Typed redirect shims">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-the-shim-exports" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the shim exports
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#copies-patches-and-pickles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copies, patches and pickles
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1733,6 +1772,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#typed-redirect-shims" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Typed redirect shims
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Typed redirect shims">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-the-shim-exports" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the shim exports
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#copies-patches-and-pickles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copies, patches and pickles
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mode-3-parent-alias-via-deprecated_instance" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1909,35 +1987,86 @@
 <a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="p">)</span>
 </code></pre></div>
 <p><code>old_calculator.compute</code> invokes the warning path and forwards to <code>new_calculator.add</code> (the function was renamed). <code>old_calculator.beta_feature</code> invokes it and raises <code>AttributeError</code> (no replacement). Standard filters can suppress repeated display; all other names fall through to <code>new_calculator</code>.</p>
+<h2 id="typed-redirect-shims">Typed redirect shims<a class="headerlink" href="#typed-redirect-shims" title="Permanent link">🔗</a></h2>
+<p>A type checker does not run <code>deprecated_module()</code>, so it cannot discover names supplied solely by runtime forwarding. To expose types to callers, <em>re-export</em> the new module with a star import and keep <code>target=</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># phmdoctest:skip — CI template; new_calculator is not installed</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="c1"># old_calculator.py — DEPRECATED API — typed redirect to new_calculator</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="c1"># NEW API — same functions live in new_calculator.py</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="kn">import</span><span class="w"> </span><span class="nn">new_calculator</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_new_calculator</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="kn">from</span><span class="w"> </span><span class="nn">new_calculator</span><span class="w"> </span><span class="kn">import</span> <span class="o">*</span>  <span class="c1"># noqa: F403</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated_module</span>
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="n">deprecated_module</span><span class="p">(</span><span class="vm">__name__</span><span class="p">,</span> <span class="n">target</span><span class="o">=</span><span class="n">_new_calculator</span><span class="p">,</span> <span class="n">deprecated_in</span><span class="o">=</span><span class="s2">"2.0"</span><span class="p">,</span> <span class="n">remove_in</span><span class="o">=</span><span class="s2">"3.0"</span><span class="p">)</span>
+</code></pre></div>
+<p>Each part has one job:</p>
+<ul>
+<li><strong>The star import gives types.</strong> It exposes the replacement's exported names to type checkers. With no mapping overriding a copied name, the old binding points to the <em>same object</em> as the new one, so identity checks and pickles saved under the old path keep working.</li>
+<li><strong><code>target=</code> names the replacement and forwards eligible missing names.</strong> The default warning reads "deprecated since v2.0 in favor of <code>new_calculator</code>". Missing public names and explicitly exported private names can be forwarded. An explicit <code>attrs_mapping</code> takes precedence over a copied binding.</li>
+<li><strong><code>__all__</code> can come from the target.</strong> A shim without its own list derives it from the target's <code>__all__</code>, or from its public names if it has no list, followed by the shim's own public names. <em>Target</em> names keep the target's listing, module-valued names included. Among the shim's <em>own</em> names, the derived list leaves out every name bound to a module (an imported module, but also a public submodule alias that belongs to the old API), <code>typing</code> and <code>__future__</code> names, and pyDeprecate functions such as <code>deprecated_module</code>. Names removed by a mapping drop from both sides, and a dunder the target lists stays only when the shim defines it. Imported classes stay in the list. <strong>Define <code>__all__</code> yourself</strong> to keep a module-valued shim name or to drop an imported class. Explicit lists supplied by a module lookup hook also count. A declared package child loads on demand.</li>
+</ul>
+<p>Ruff reports <code>F403</code> for the star import; the <code># noqa: F403</code> comment silences it. A fixture shim built this way:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">tests.collections.modules</span><span class="w"> </span><span class="kn">import</span> <span class="n">new_sinks</span><span class="p">,</span> <span class="n">old_sinks</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="nb">print</span><span class="p">(</span><span class="n">old_sinks</span><span class="o">.</span><span class="n">CSVSink</span> <span class="ow">is</span> <span class="n">new_sinks</span><span class="o">.</span><span class="n">CSVSink</span><span class="p">)</span>  <span class="c1"># warns: FutureWarning</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="nb">print</span><span class="p">(</span><span class="n">old_sinks</span><span class="o">.</span><span class="n">__all__</span><span class="p">)</span>
+</code></pre></div>
+<details>
+  <summary>Output: <code>old_sinks.__all__</code></summary>
+
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>True
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>['BASE_HEADER', 'CSVSink', '_format_row']
+</code></pre></div>
+
+</details>
+
+<div class="admonition info">
+<p class="admonition-title">Changed (unreleased)</p>
+<p>A redirect shim without its own <code>__all__</code> now gets one from its target, and a private name listed in <code>__all__</code> is forwarded and warns like a public name. Before this change, <code>from old_module import *</code> on such a shim bound all of the shim's own names, including <code>deprecated_module</code>, and missed every forwarded name.</p>
+</div>
+<h3 id="what-the-shim-exports">What the shim exports<a class="headerlink" href="#what-the-shim-exports" title="Permanent link">🔗</a></h3>
+<ul>
+<li><strong>Give the new module an <code>__all__</code>.</strong> Without one, the star import copies every name without a leading underscore, including modules the new module imported, and the shim re-exports them too.</li>
+<li><strong>The star import exposes the target's declared exports to type checkers.</strong> A missing public name outside the list can still be forwarded at runtime. To re-export that name for type checkers, use an explicit alias such as <code>from new_calculator import subtract as subtract</code>.</li>
+<li><strong>Private names are forwarded only when the shim's <code>__all__</code> lists them.</strong> Listed private names warn and participate in <code>attrs_mapping</code>, so <code>{"_old": "_new"}</code> applies when the list includes <code>_old</code>. An unlisted private name can resolve silently through a local binding or the shim's original module lookup hook. It raises <code>AttributeError</code> when neither supplies it. Dunder names such as <code>__name__</code> and <code>__file__</code> always describe the shim itself.</li>
+</ul>
+<h3 id="copies-patches-and-pickles">Copies, patches and pickles<a class="headerlink" href="#copies-patches-and-pickles" title="Permanent link">🔗</a></h3>
+<p><strong>The star import copies each value once.</strong> If the new module rebinds a module-level name after import, such as a cache or a setting, the shim keeps the old value. Putting the star import under <code>if TYPE_CHECKING:</code> (imported from <code>typing</code>) exposes the names to type checkers and lets eligible runtime lookups get current values through forwarding. Forwarded names remain absent from <code>dir(old_calculator)</code> and <code>vars(old_calculator)</code> until bound locally.</p>
+<div class="admonition warning">
+<p class="admonition-title">Patch the binding the caller reads</p>
+<p>Patch <code>old_calculator.add</code> when the caller reads a name copied onto the shim. Patch <code>new_calculator.add</code> when the caller reads the replacement directly or through live forwarding. If the caller already used <code>from ... import add</code>, patch its own <code>add</code> binding.</p>
+</div>
+<p><strong>Old pickles load but warn.</strong> A pickle saved before the move names the class by its old path, for example <code>old_calculator.Result</code>. Loading it imports the shim and reads <code>Result</code> from it, so it loads as <code>new_calculator.Result</code>. That read is a use of the old path, so it emits the <code>FutureWarning</code>, and under warnings-as-errors (<code>pytest -W error</code>, or <code>filterwarnings = ["error"]</code>) the load <u>raises instead of loading</u>. Ignore that <code>FutureWarning</code> around such loads, or save the data again under the new path.</p>
 <h2 id="mode-3-parent-alias-via-deprecated_instance">Mode 3 — parent alias via <code>deprecated_instance</code><a class="headerlink" href="#mode-3-parent-alias-via-deprecated_instance" title="Permanent link">🔗</a></h2>
 <p>When reorganising a package, use <a href="classes.html#constants-and-instances"><code>deprecated_instance()</code></a> in the parent <code>__init__.py</code> to keep the old sub-module name accessible as a parent-package attribute. This does not require a new API; it reuses the existing proxy mechanism.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># phmdoctest:skip — CI template; my_package is not installed</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="c1"># my_package/__init__.py</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="kn">import</span><span class="w"> </span><span class="nn">my_package.new_calculator</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_new_calculator</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated_instance</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>
-<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="c1"># DEPRECATED API — expose `old_utils` as a package attribute pointing to new_calculator</span>
-<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="n">old_utils</span> <span class="o">=</span> <span class="n">deprecated_instance</span><span class="p">(</span>
-<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>    <span class="n">_new_calculator</span><span class="p">,</span>
-<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>    <span class="n">name</span><span class="o">=</span><span class="s2">"old_utils"</span><span class="p">,</span>
-<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>    <span class="n">deprecated_in</span><span class="o">=</span><span class="s2">"2.0"</span><span class="p">,</span>
-<a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>    <span class="n">remove_in</span><span class="o">=</span><span class="s2">"3.0"</span><span class="p">,</span>
-<a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>    <span class="n">message_template</span><span class="o">=</span><span class="s2">"Use `my_package.new_calculator` instead."</span><span class="p">,</span>
-<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1"># phmdoctest:skip — CI template; my_package is not installed</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="c1"># my_package/__init__.py</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="kn">import</span><span class="w"> </span><span class="nn">my_package.new_calculator</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">_new_calculator</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated_instance</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="c1"># DEPRECATED API — expose `old_utils` as a package attribute pointing to new_calculator</span>
+<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="n">old_utils</span> <span class="o">=</span> <span class="n">deprecated_instance</span><span class="p">(</span>
+<a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>    <span class="n">_new_calculator</span><span class="p">,</span>
+<a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>    <span class="n">name</span><span class="o">=</span><span class="s2">"old_utils"</span><span class="p">,</span>
+<a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>    <span class="n">deprecated_in</span><span class="o">=</span><span class="s2">"2.0"</span><span class="p">,</span>
+<a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>    <span class="n">remove_in</span><span class="o">=</span><span class="s2">"3.0"</span><span class="p">,</span>
+<a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a>    <span class="n">message_template</span><span class="o">=</span><span class="s2">"Use `my_package.new_calculator` instead."</span><span class="p">,</span>
+<a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a><span class="p">)</span>
 </code></pre></div>
 <p><code>import my_package; my_package.old_utils.add(1, 2)</code> invokes the <code>FutureWarning</code> path on the first attribute access and forwards to <code>new_calculator</code>; standard filters can suppress display.</p>
 <h2 id="limiting-warning-volume-with-num_warns">Limiting warning volume with <code>num_warns</code><a class="headerlink" href="#limiting-warning-volume-with-num_warns" title="Permanent link">🔗</a></h2>
 <p>By default <code>deprecated_module()</code> delivers a warning on <strong>every</strong> public attribute access, matching its behavior before <code>num_warns</code> existed. Standard warning filters can still suppress repeated <em>display</em> at the same location.</p>
 <p>Pass <code>num_warns</code> to cap deliveries with the same semantics as <code>@deprecated</code>'s <code>num_warns</code>. The default is <code>-1</code> (unlimited) instead of <code>1</code> until v1.0. It then becomes <code>1</code> like everywhere else (see the box below).</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># phmdoctest:skip — old_calculator.py in-place warn template, budgeted variant</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated_module</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>
-<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="n">deprecated_module</span><span class="p">(</span>
-<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>    <span class="n">deprecated_in</span><span class="o">=</span><span class="s2">"2.0"</span><span class="p">,</span>
-<a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>    <span class="n">remove_in</span><span class="o">=</span><span class="s2">"3.0"</span><span class="p">,</span>
-<a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>    <span class="n">num_warns</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>  <span class="c1"># warn once per process, then stay silent</span>
-<a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="c1"># phmdoctest:skip — old_calculator.py in-place warn template, budgeted variant</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated_module</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="n">deprecated_module</span><span class="p">(</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>    <span class="n">deprecated_in</span><span class="o">=</span><span class="s2">"2.0"</span><span class="p">,</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>    <span class="n">remove_in</span><span class="o">=</span><span class="s2">"3.0"</span><span class="p">,</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>    <span class="n">num_warns</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>  <span class="c1"># warn once per process, then stay silent</span>
+<a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="p">)</span>
 </code></pre></div>
 <table>
 <thead>
@@ -1979,14 +2108,15 @@
 <h2 id="star-imports-also-warn">Star imports also warn<a class="headerlink" href="#star-imports-also-warn" title="Permanent link">🔗</a></h2>
 <p>Star imports (<code>from old_calculator import *</code>) <strong>still trigger</strong> the deprecation warning. CPython's <code>IMPORT_STAR</code> bytecode calls <code>getattr(module, name)</code> for each public name being pulled in. That call routes through the same <code>__getattribute__</code> interception installed by <code>deprecated_module()</code>.</p>
 <p>A <code>FutureWarning</code> therefore fires once per pulled-in public name, exactly as it would for <code>old_calculator.add(1, 2)</code>. A PEP 562 module-level <code>__getattr__</code> hook fires only for missing names. Star imports can invoke it for dynamic names listed in <code>__all__</code>, but not for existing attributes.</p>
+<p>For a redirect shim without its own <code>__all__</code>, star import uses the derived replacement exports and the shim's eligible public names. See <a href="#typed-redirect-shims">Typed redirect shims</a>.</p>
 <h2 id="audit-integration">Audit integration<a class="headerlink" href="#audit-integration" title="Permanent link">🔗</a></h2>
 <p><code>find_deprecation_wrappers()</code> discovers modules marked with <code>deprecated_module()</code> the same way it discovers function and class wrappers — by reading the <code>__deprecation_config__</code> attribute attached to the module object:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="c1"># phmdoctest:skip — CI template: replace my_package with your actual package</span>
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">my_package</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_deprecation_wrappers</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="n">deprecated_items</span> <span class="o">=</span> <span class="n">find_deprecation_wrappers</span><span class="p">(</span><span class="n">my_package</span><span class="p">)</span>
-<a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="n">module_items</span> <span class="o">=</span> <span class="p">[</span><span class="n">r</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">deprecated_items</span> <span class="k">if</span> <span class="n">r</span><span class="o">.</span><span class="n">api_type</span> <span class="o">==</span> <span class="s2">"module"</span><span class="p">]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="c1"># phmdoctest:skip — CI template: replace my_package with your actual package</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">my_package</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_deprecation_wrappers</span>
+<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>
+<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="n">deprecated_items</span> <span class="o">=</span> <span class="n">find_deprecation_wrappers</span><span class="p">(</span><span class="n">my_package</span><span class="p">)</span>
+<a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a><span class="n">module_items</span> <span class="o">=</span> <span class="p">[</span><span class="n">r</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">deprecated_items</span> <span class="k">if</span> <span class="n">r</span><span class="o">.</span><span class="n">api_type</span> <span class="o">==</span> <span class="s2">"module"</span><span class="p">]</span>
 </code></pre></div>
 <h2 id="fatal-deprecations">Fatal deprecations<a class="headerlink" href="#fatal-deprecations" title="Permanent link">🔗</a></h2>
 <p><code>deprecated_module(..., as_exception=True)</code> turns every public attribute access on the module into a raised <code>DeprecatedError</code> — see <a href="functions.html#fatal-deprecations">Fatal deprecations</a> for the full contract, including the process-wide <code>DEPRECATE_AS_EXCEPTIONS</code> switch. It ignores <code>num_warns</code> (every access raises, not just the first) and does not depend on <code>stream</code>.</p>
@@ -2027,7 +2157,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 29, 2026 22:36:36 UTC">2026-11-29</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 3, 2026 12:21:24 UTC">2026-12-03</span>
   </span>
 
     
