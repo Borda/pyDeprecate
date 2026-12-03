@@ -464,7 +464,12 @@ def _is_exported_private(shim: types.ModuleType, d: dict[str, Any], name: str) -
         key = (d.get("__name__", "?"), "__all__", threading.get_ident())
         if any(entry.active and entry.key == key for entry in (_redirect_guard.get() or ())):
             return False
-    return _is_listed_export(shim, name)
+    try:
+        return _is_listed_export(shim, name)
+    except Exception:
+        # A lookup hook on the shim or the target can raise anything while the list is read or derived. With no
+        # usable list nothing is listed, so the private name keeps ordinary lookup; a star import still reports it.
+        return False
 
 
 class _DeprecatedModuleWrapper(types.ModuleType):

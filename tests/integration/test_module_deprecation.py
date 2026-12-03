@@ -50,6 +50,7 @@ from tests.collections.api_current.core import (
     ModuleRaisingGetattributeMeta,
     _SlottedModuleType,
     make_module_raising_class,
+    refuse_module_attribute,
 )
 from tests.collections.streams import FlakyTypeErrorStream, KeywordTypeErrorStream, RecordingStream
 
@@ -591,6 +592,30 @@ class TestPrivateNamesListedInAll:
         with captured_warnings() as caught, pytest.raises(AttributeError):
             _ = shim._escape_cell
         assert caught == []
+
+    def test_unlisted_private_name_survives_failing_export_derivation(
+        self, make_tmp_module: Callable[..., types.ModuleType]
+    ) -> None:
+        """An unlisted private read keeps its local value when the target's export list cannot be read.
+
+        A redirect shim without ``__all__`` derives its export list from the target on demand. When the target's
+        module ``__getattr__`` raises something other than ``AttributeError`` for ``__all__``, the shim has no usable
+        list, so no private name is listed: ``shim._cache`` must keep the ordinary lookup it had before the shim
+        derived exports. A star import still needs the list and still reports the failure.
+        """
+        shim = make_tmp_module("_test_failing_exports_old")
+        target = make_tmp_module("_test_failing_exports_new")
+        vars(shim)["_cache"] = 7
+        vars(target)["__getattr__"] = refuse_module_attribute
+        deprecated_module(shim.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)
+
+        with captured_warnings() as caught:
+            assert shim._cache == 7  # type: ignore[attr-defined]
+        assert caught == []
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(RuntimeError, match="__all__"):
+                exec(f"from {shim.__name__} import *", {})  # noqa: S102 -- exercise Python's import protocol
 
     def test_dunder_lookups_stay_silent(self) -> None:
         """Dunder lookups never warn and never reach the target.
