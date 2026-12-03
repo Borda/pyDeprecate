@@ -850,6 +850,11 @@ class ModuleRaisingPropertyMeta(type):
         raise RuntimeError("dynamic __module__ lookup refused")
 
 
+def refuse_module_attribute(name: str) -> Any:  # noqa: ANN401
+    """Module ``__getattr__`` hook that fails every lookup with ``RuntimeError`` instead of ``AttributeError``."""
+    raise RuntimeError(f"module lookup of {name!r} refused")
+
+
 def make_module_raising_class(metaclass: type) -> type:
     """Build a fresh ``ModuleRaisingTarget`` class under *metaclass*, whose ``__module__`` lookup raises.
 

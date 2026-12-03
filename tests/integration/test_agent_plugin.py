@@ -14,6 +14,7 @@ from deprecate import (
     deprecated,
     deprecated_class,
     deprecated_instance,
+    deprecated_module,
     find_deprecation_wrappers,
     validate_deprecation_expiry,
     validate_deprecation_policy,
@@ -66,6 +67,7 @@ _SKILL_PATHS = tuple(_PLUGIN / "skills" / name / "SKILL.md" for name in ("sunset
 _SKILL_SKIP_TOKENS = frozenset(
     {
         "__deprecated__",
+        "__all__",
         "DeprecationWarning",
         "FutureWarning",
         "convert",
@@ -90,6 +92,7 @@ _SKILL_CALLABLES = {
         deprecated,
         deprecated_class,
         deprecated_instance,
+        deprecated_module,
         find_deprecation_wrappers,
         find_deprecation_wrappers_static,
         generate_deprecation_table,

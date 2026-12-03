@@ -8,6 +8,21 @@
 
 - **`min-grace` takes a window per kind of deprecated API.** `pydeprecate policy` and `validate_deprecation_policy(min_grace=...)` accept a table keyed by `function`, `class`, `instance` or `module`, such as `min-grace = { module = "1.0", class = "0.5" }`, so a module removal can need a longer window than a function removal. A kind left out keeps the `0.3` default, `false` (`None` in Python) switches that kind off, and any other key raises `ValueError`. The single-window spelling and the `--min-grace` flag are unchanged. ([#281](https://github.com/Borda/pyDeprecate/pull/281))
 
+**Docs**
+
+- **Typed redirect shims.** The module guide covers typed re-exports, copied and forwarded bindings, how to patch the binding a caller uses, and old-path pickles under warnings-as-errors. The `target` docstring now says it also names the replacement in the warning. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+
+### Changed
+
+**Modules**
+
+- **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. Replacement names keep the replacement's listing; the shim's own names exclude names bound to modules, `typing` and `__future__` names and pyDeprecate functions, while imported classes stay listed. Names removed by a mapping and dunders available only on the replacement drop from both sides. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+- **A private name listed in `__all__` warns and is forwarded like a public name.** On a deprecated module, `_name` takes the warning path, `attrs_mapping` and `target` forwarding only when the module's `__all__` lists it; other underscore names keep normal module lookup, and dunders never warn. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+
+### Fixed
+
+- **Two deprecated modules whose `attrs_mapping` sends a name to each other raise `AttributeError`.** A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until `RecursionError`. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates
 
 ### Added
