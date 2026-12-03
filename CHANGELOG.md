@@ -6,6 +6,7 @@
 
 **Audit API**
 
+- **`pydeprecate status --include-pep702` lists symbols deprecated only with PEP 702.** The inventory table then also shows functions and classes marked with `warnings.deprecated` or `typing_extensions.deprecated`, with empty version cells, also in a run over several paths. The gating subcommands do not take the flag, because they evaluate a schedule those symbols lack. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **`min-grace` takes a window per kind of deprecated API.** `pydeprecate policy` and `validate_deprecation_policy(min_grace=...)` accept a table keyed by `function`, `class`, `instance` or `module`, such as `min-grace = { module = "1.0", class = "0.5" }`, so a module removal can need a longer window than a function removal. A kind left out keeps the `0.3` default, `false` (`None` in Python) switches that kind off, and any other key raises `ValueError`. The single-window spelling and the `--min-grace` flag are unchanged. ([#281](https://github.com/Borda/pyDeprecate/pull/281))
 
 **Docs**
@@ -14,6 +15,10 @@
 
 ### Changed
 
+**Call forwarding & decoration**
+
+- **An async target on a function that cannot await it fails at decoration.** A sync, generator or async generator function whose target returns a coroutine (an `async def` function, a `functools.partial` over one, an object with `async def __call__`, or a `classmethod` over one) now raises `TypeError` when the module is imported, instead of on every call. The message gives the fix for that kind of function. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
+
 **Modules**
 
 - **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. Replacement names keep the replacement's listing; the shim's own names exclude names bound to modules, `typing` and `__future__` names and pyDeprecate functions, while imported classes stay listed. Names removed by a mapping and dunders available only on the replacement drop from both sides. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
@@ -21,6 +26,8 @@
 
 ### Fixed
 
+- **An `async def` function forwarding to an object with `async def __call__` returns the awaited value.** It used to return the bare coroutine, which never ran; any awaitable a target returns is now awaited. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
+- **Members of an Enum deprecated in place pickle.** They load back as the very same member, on every pickle protocol, without a warning; they used to raise `PicklingError`. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Two deprecated modules whose `attrs_mapping` sends a name to each other raise `AttributeError`.** A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until `RecursionError`. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates
