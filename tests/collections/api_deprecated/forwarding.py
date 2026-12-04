@@ -55,6 +55,7 @@ from tests.collections.api_current.core import (
     var_positional_target,
 )
 from tests.collections.api_current.forwarding import (
+    AsyncCallableObject,
     DataBatch,
     ask_once,
     async_fetch_page,
@@ -479,6 +480,11 @@ async def async_source_callable(x: int = 0) -> int:
     return x  # pragma: no cover - unreachable; target forwards every call
 
 
+async def async_source_callable_object(x: int = 0) -> int:
+    """Placeholder async source for ``async_callable_object``; its target is an instance with an async ``__call__``."""
+    raise AssertionError("The async replacement must run")
+
+
 #: NOTIFY mode — source body runs unchanged (warning-only). Uses default ``num_warns=1``;
 #: warning fires once per call. Tests reset ``warned_calls`` between parametrize cases.
 async_notify = deprecated(target=TargetMode.NOTIFY, **_DEPRS_CASE_STD_ARGS)(async_source_notify)
@@ -488,6 +494,8 @@ async_args_remap = deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old_x
 )
 #: Callable-target mode — call forwarded to ``async_target``; source body never executes.
 async_callable = deprecated(target=async_target, **_DEPRS_CASE_STD_ARGS)(async_source_callable)
+#: Callable-target mode over an object whose ``__call__`` is ``async def``: the wrapper must await what it returns.
+async_callable_object = deprecated(target=AsyncCallableObject(), **_DEPRS_CASE_STD_ARGS)(async_source_callable_object)
 
 
 # ========== async generator callable kind fixtures ==========
@@ -633,12 +641,6 @@ async def async_squares_source(n: int) -> AsyncGenerator[int, None]:
         yield n
 
 
-async def async_gen_coroutine_source(x: int) -> AsyncGenerator[int, None]:
-    """Placeholder async generator source for ``deprecated_async_gen_to_coroutine``; its target is a coroutine."""
-    if False:  # pragma: no cover - unreachable; declares this as an async generator
-        yield x
-
-
 def gen_source_stacked(x: int = 0) -> Iterator[int]:
     """Placeholder generator source for the inner layer of ``gen_stacked``; the target forwards every call."""
     if False:  # pragma: no cover - unreachable; declares this as a generator
@@ -681,10 +683,6 @@ deprecated_sync_stopping = deprecated(target=sync_stopping_stream, **_DEPRS_CASE
 deprecated_load_batches = deprecated(target=load_batches, **_DEPRS_CASE_STD_INF_ARGS)(batches_source)
 #: Misconfigured: an async generator source forwarded to ``squares_list``, which returns a list, not an async iterable.
 deprecated_async_squares = deprecated(target=squares_list, **_DEPRS_CASE_STD_INF_ARGS)(async_squares_source)
-#: Misconfigured: an async generator source forwarded to the coroutine function ``async_target``.
-deprecated_async_gen_to_coroutine = deprecated(target=async_target, **_DEPRS_CASE_STD_INF_ARGS)(
-    async_gen_coroutine_source
-)
 #: NOTIFY over a ``@types.coroutine`` generator: it keeps the plain wrapper, so the call warns and stays awaitable.
 deprecated_generator_based_double = deprecated(target=TargetMode.NOTIFY, **_DEPRS_CASE_STD_INF_ARGS)(
     generator_based_double

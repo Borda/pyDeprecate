@@ -6,12 +6,13 @@ import re
 import warnings
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from typing import Any, Callable, Optional, Union
 
 import pytest
 import typing_extensions
 
-from deprecate import TargetMode, deprecated
+from deprecate import DeprecatedError, TargetMode, deprecated
 from deprecate._dispatch import _build_call_facts, _WrapperContext
 from deprecate._types import _WrapperState
 from deprecate.proxy import _DeprecatedProxy
@@ -23,8 +24,21 @@ from deprecate.routine import (
     _WrapperKind,
 )
 from tests._helpers import captured_warnings
-from tests.collections.api_current.core import NewCls, Pep702StaticTarget, async_target, double_value, pep702_target
-from tests.collections.api_current.forwarding import async_gen_target, gen_target, generator_based_double
+from tests.collections.api_current.core import (
+    NewCls,
+    Pep702StaticTarget,
+    async_non_cycle_double,
+    async_target,
+    double_value,
+    partial_async_target,
+    pep702_target,
+)
+from tests.collections.api_current.forwarding import (
+    AsyncCallableObject,
+    async_gen_target,
+    gen_target,
+    generator_based_double,
+)
 from tests.collections.api_deprecated.forwarding import pep702_stacked
 
 #: Version kwargs shared by every ``_build_callable_config`` call below.
@@ -518,6 +532,154 @@ class TestValidateCallableSource:
             pytest.raises(TypeError, match="proxy-only"),
         ):
             _validate(double_value, TargetMode.ATTRS_REMAP, deprecated_in="")
+
+    @pytest.mark.parametrize(
+        "target",
+        [
+            pytest.param(async_target, id="async-def"),
+            pytest.param(AsyncCallableObject(), id="async-call-object"),
+            pytest.param(partial(AsyncCallableObject()), id="partial-async-call-object"),
+            pytest.param(partial_async_target, id="partial-async"),
+            pytest.param(classmethod(async_target), id="classmethod-async"),  # type: ignore[arg-type]
+        ],
+    )
+    def test_rejects_async_target_on_sync_source(self, target: Any) -> None:  # noqa: ANN401
+        """A plain function forwarding to an awaitable target fails at decoration and names both fixes.
+
+        A team forwards a legacy sync helper to a new coroutine function. The sync wrapper cannot await what the target
+        returns, so every call would fail; both callables are known when the decorator runs, so the error is raised at
+        import time instead of on the first call in production.
+        """
+        with pytest.raises(TypeError, match=r"Async target `.+` cannot be invoked from a sync wrapper") as err:
+            deprecated(target=target, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(double_value)
+        assert "Declare `double_value` as `async def`, or replace the target with a sync callable" in str(err.value)
+
+    def test_rejects_async_target_on_generator_source(self) -> None:
+        """A generator function forwarding to a coroutine function fails at decoration with generator advice.
+
+        A generator wrapper yields the items of what its target returns; a coroutine is not iterable, so the advice
+        asks for a target that returns an iterable instead of telling the author to make the generator ``async def``.
+        """
+        with pytest.raises(
+            TypeError, match=r"Async target `.*async_target` cannot replace generator `gen_target`"
+        ) as e:
+            deprecated(target=async_target, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(gen_target)
+        assert "Declare" not in str(e.value)
+
+    @pytest.mark.parametrize(
+        "target",
+        [pytest.param(async_target, id="async-def"), pytest.param(AsyncCallableObject(), id="async-call-object")],
+    )
+    def test_rejects_coroutine_target_on_async_generator_source(self, target: Any) -> None:  # noqa: ANN401
+        """An async generator forwarding to a coroutine-returning target fails at decoration with matching advice.
+
+        The source is already ``async def``, so the advice given to a sync source does not apply; the error must say
+        that an async generator's target has to return an async iterable, and it must do so before the first step.
+        """
+        with pytest.raises(TypeError, match=r"cannot replace async generator `async_gen_target`") as err:
+            deprecated(target=target, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(async_gen_target)
+        assert "Declare" not in str(err.value)
+
+    @pytest.mark.parametrize(
+        ("source", "target"),
+        [
+            pytest.param(async_non_cycle_double, async_target, id="coroutine-to-async-def"),
+            pytest.param(async_non_cycle_double, AsyncCallableObject(), id="coroutine-to-async-call-object"),
+            pytest.param(async_non_cycle_double, double_value, id="coroutine-to-sync"),
+            pytest.param(async_gen_target, async_gen_target, id="async-generator-to-async-generator"),
+            pytest.param(double_value, generator_based_double, id="sync-to-generator-based-coroutine"),
+        ],
+    )
+    def test_accepts_target_the_wrapper_can_run(self, source: Callable[..., Any], target: Any) -> None:  # noqa: ANN401
+        """A target whose result the source's wrapper kind can return or await passes the guard.
+
+        An ``async def`` source awaits a coroutine target and returns a sync target's result directly; an async
+        generator iterates another async generator; a ``@types.coroutine`` generator target is not a coroutine
+        function, so a sync wrapper keeps returning its awaitable as before.
+        """
+        deprecated(target=target, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(source)
+
+    @pytest.mark.parametrize(
+        "skip_if", [pytest.param(True, id="static-skip"), pytest.param(lambda: True, id="callback-skip")]
+    )
+    def test_async_target_preserves_skipped_sync_source(self, skip_if: Union[bool, Callable[[], bool]]) -> None:
+        """A migration can keep serving the synchronous source whenever it skips forwarding.
+
+        A feature flag disables the replacement for some deployments. Decorating the legacy function must succeed
+        and a skipped call must still return its original result.
+        """
+        wrapper = deprecated(target=async_target, skip_if=skip_if, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(double_value)
+        assert wrapper(3) == 6
+
+    def test_async_target_is_rejected_when_callable_skip_stops_skipping(self) -> None:
+        """An enabled rollout rejects an incompatible target when a call first tries to forward.
+
+        A flag can change after the module imports. Calls that skip the target run the legacy body, while calls
+        that enable forwarding fail before creating an unawaited coroutine.
+        """
+        skip_values = iter((True, False))
+        wrapper = deprecated(
+            target=async_target, skip_if=lambda: next(skip_values), stream=None, **_DEPRS_CASE_CONFIG_ARGS
+        )(double_value)
+        assert wrapper(3) == 6
+        with pytest.raises(TypeError, match="cannot be invoked from a sync wrapper"):
+            wrapper(3)
+
+    def test_constructor_rejects_normalized_async_initializer(self) -> None:
+        """Constructor forwarding validates the initializer selected from the replacement class.
+
+        A class supplied as the target of an old initializer is normalized to its initializer before the wrapper
+        calls it. An async initializer cannot construct the old instance through that sync wrapper.
+        """
+        replacement = type("AsyncInitializer", (), {"__init__": async_target})
+        with pytest.raises(TypeError, match="cannot be invoked from a sync wrapper"):
+
+            class LegacyInitializer:
+                """Legacy constructor that forwards to the replacement initializer."""
+
+                @deprecated(target=replacement, stream=None, **_DEPRS_CASE_CONFIG_ARGS)
+                def __init__(self) -> None:
+                    """Forward construction to the configured target."""
+
+    def test_fatal_deprecation_raises_before_async_forwarding(self) -> None:
+        """A retired sync API configured as fatal still raises DeprecatedError at call time.
+
+        A migration can point users at an async replacement without forwarding their old calls. Fatal mode raises
+        before dispatch and must let the legacy wrapper be defined.
+        """
+        wrapper = deprecated(target=async_target, stream=None, as_exception=True, **_DEPRS_CASE_CONFIG_ARGS)(
+            double_value
+        )
+        with pytest.raises(DeprecatedError, match="async_target"):
+            wrapper(3)
+
+    @pytest.mark.asyncio
+    async def test_generator_based_coroutine_can_forward_to_async_callable(self) -> None:
+        """A caller awaiting a generator-based coroutine can receive the replacement coroutine.
+
+        A migration from types.coroutine to an async callable keeps the existing await at the call site. The
+        wrapper must allow the replacement and leave the coroutine for that caller to await.
+        """
+        wrapper = deprecated(target=AsyncCallableObject(), stream=None, **_DEPRS_CASE_CONFIG_ARGS)(
+            generator_based_double
+        )
+        assert await wrapper(3) == 3
+
+    @pytest.mark.asyncio
+    async def test_async_source_preserves_future_from_sync_target(self) -> None:
+        """An async factory can return a Future for its caller to manage separately.
+
+        The sync replacement returns a Future, so awaiting the factory must yield that same object. The caller
+        can then choose when to await the Future.
+        """
+        future = asyncio.get_running_loop().create_future()
+        future.set_result(42)
+
+        def replacement(x: int) -> asyncio.Future[int]:
+            return future
+
+        wrapper = deprecated(target=replacement, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(async_non_cycle_double)
+        assert await wrapper(3) is future
 
 
 class TestBuildCallableConfig:

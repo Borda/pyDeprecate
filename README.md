@@ -43,7 +43,7 @@ Read [Mastering API Deprecation in Python](https://medium.com/codex/mastering-ap
 
 - **Forward** function and method calls while preserving signatures, annotations, and metadata.
 - Rename, drop, or inject arguments during forwarding.
-- Keep old class, Enum, dataclass, and object names available through proxies.
+- Keep old class, Enum, dataclass, and object names available through proxies. Enum members using standard by-value reduction retain their identity across pickle round trips when deprecated in place.
 - Deprecate an entire module or selected attributes.
 
 See the [use-case decision table](https://borda.github.io/pyDeprecate/stable/usage/index.html#quick-decision-table) to choose a pattern.
@@ -51,7 +51,7 @@ See the [use-case decision table](https://borda.github.io/pyDeprecate/stable/usa
 ### 🧩 Callable support
 
 - Support functions, methods, constructors, generators, and async functions.
-- Warn on generator *iteration* and coroutine *awaiting*.
+- Warn on generator *iteration* and coroutine *awaiting*. Async sources await coroutine targets, including async callable objects, and pass through the values returned by synchronous targets.
 - Deprecate property getters, setters, and deleters, plus `cached_property` getters.
 - Keep the base library free of runtime dependencies.
 
@@ -604,7 +604,7 @@ pydeprecate status path/to/your/package                   # deprecation status t
 pydeprecate all path/to/your/package --version 2.0.0      # every check in one scan, plus the table
 ```
 
-`check` exits `1` on configuration errors and *only reports* advisory findings such as identity mappings. `expiry` exits `1` on any expired wrapper, and `status` *only reports*. See [CLI exit codes](https://borda.github.io/pyDeprecate/stable/audit/cli.html#exit-codes) before making one a required CI gate.
+`check` exits `1` on configuration errors and *only reports* advisory findings such as identity mappings. `expiry` exits `1` on any expired wrapper, and `status` *only reports*, with `--include-pep702` available for an inventory of unscheduled PEP 702 symbols. See [CLI exit codes](https://borda.github.io/pyDeprecate/stable/audit/cli.html#exit-codes) before making one a required CI gate.
 
 ### 🪝 Run on every commit
 

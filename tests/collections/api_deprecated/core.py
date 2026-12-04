@@ -1597,10 +1597,8 @@ _dep_cycle["b"] = dep_cycle_fn_b
 
 # ========== Async circular target cycle fixtures ==========
 # Same A → B → A cycle shape as above, but for async def sources.
-# Targets must be async def (not sync lambdas) because _invoke_async checks
-# inspect.iscoroutinefunction(target) to decide whether to await the call.
-# A sync lambda that returns a coroutine would have its return value returned
-# unawaited, so the cycle guard inside async_wrapped_fn would never fire.
+# Targets are async def so each await re-enters the next wrapper while the
+# cycle guard of async_wrapped_fn is still held.
 
 _dep_async_cycle: dict[str, Any] = {}
 

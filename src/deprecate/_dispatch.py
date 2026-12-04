@@ -513,6 +513,42 @@ def _split_positional_only_kwargs(
     return pos_args, kw_args
 
 
+def _returns_coroutine(target: Union[Callable[..., Any], TargetMode]) -> bool:
+    """Recognize coroutine functions and async callable instances, including partials over either."""
+    layers = _partial_chain(target)
+    if layers:
+        target = layers[-1].func
+    return inspect.iscoroutinefunction(target) or (
+        not inspect.isclass(target) and inspect.iscoroutinefunction(getattr(type(target), "__call__", None))
+    )
+
+
+def _is_generator_coroutine(source: Callable[..., Any]) -> bool:
+    """Recognize a generator function whose result callers can await directly."""
+    return bool(getattr(getattr(source, "__code__", None), "co_flags", 0) & inspect.CO_ITERABLE_COROUTINE)
+
+
+def _async_target_error(source: Callable[..., Any], target: Callable[..., Any]) -> TypeError:
+    """Describe the protocol that an incompatible coroutine target needs to implement."""
+    target_name = _callable_display_name(target)[0]
+    if inspect.isasyncgenfunction(source):
+        return TypeError(
+            f"Async target `{target_name}` cannot replace async generator `{source.__name__}`:"
+            " an async generator's target must return an async iterable. Make the target an async generator"
+            " function, or a callable that returns an async iterator."
+        )
+    if inspect.isgeneratorfunction(source):
+        return TypeError(
+            f"Async target `{target_name}` cannot replace generator `{source.__name__}`:"
+            " a generator's target must return an iterable. Make the target a generator function, or a sync"
+            " callable that returns an iterable."
+        )
+    return TypeError(
+        f"Async target `{target_name}` cannot be invoked from a sync wrapper."
+        f" Declare `{source.__name__}` as `async def`, or replace the target with a sync callable."
+    )
+
+
 @dataclass(frozen=True)
 class _WrapperContext:
     """Everything a ``@deprecated`` wrapper needs at call time, fixed once the callable is decorated.
@@ -554,6 +590,7 @@ class _WrapperContext:
         target_receiver: Derived; for a ``classmethod`` descriptor target, the name of the target's own receiver
             parameter, under which the source's receiver is forwarded (:func:`_forward_receiver_name`); ``None``
             when there is none or the target signature is unreadable.
+        target_returns_coroutine: Derived coroutine classification of the normalized target.
 
     """
 
@@ -574,10 +611,12 @@ class _WrapperContext:
     fast_remap: bool = field(init=False)
     source_receiver: Optional[str] = field(init=False)
     target_receiver: Optional[str] = field(init=False)
+    target_returns_coroutine: bool = field(init=False)
 
     def __post_init__(self) -> None:
         """Derive the per-wrapper flags the call path would otherwise recompute on every call."""
         forwards = callable(self.target)
+        object.__setattr__(self, "target_returns_coroutine", forwards and _returns_coroutine(self.target))
         object.__setattr__(self, "cycle_guarded", forwards)
         object.__setattr__(self, "remap_active", forwards or self.target is TargetMode.ARGS_REMAP)
         object.__setattr__(self, "fast_notify", self.target is TargetMode.NOTIFY and self.cfg.as_exception is not True)
@@ -1374,9 +1413,8 @@ async def _invoke_async(ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, 
         pos_args, kw_args = _resolve_source_call_shape(ctx, plan, args)
         return await ctx.source(*pos_args, **kw_args)
     pos_args, kw_args = _resolve_target_call_shape(ctx, plan, args)
-    # Sync target under async source: invoke directly so callers can migrate without forcing
-    # every legacy target to be redeclared ``async def``.
-    if inspect.iscoroutinefunction(plan.target_func):
+    # A sync factory can deliberately return an awaitable value for its caller to manage.
+    if ctx.target_returns_coroutine:
         return await plan.target_func(*pos_args, **kw_args)
     return plan.target_func(*pos_args, **kw_args)
 
@@ -1384,25 +1422,14 @@ async def _invoke_async(ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, 
 def _invoke_sync(ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]) -> Any:  # noqa: ANN401
     """Dispatch sync call after :func:`_build_call_plan` has resolved the outcome.
 
-    A coroutine function target raises :class:`TypeError`, since nothing here awaits it; the advice names the fix that
-    fits the source, which for an async generator source is a target returning an async iterable.
+    Conditional forwarding checks coroutine compatibility here, after the source fallback had a chance to run. A
+    generator-based coroutine can hand the resulting coroutine straight to its awaiting caller.
 
     """
     if plan.short_circuit or plan.target_func is None:
         pos_args, kw_args = _resolve_source_call_shape(ctx, plan, args)
         return ctx.source(*pos_args, **kw_args)
-    if inspect.iscoroutinefunction(plan.target_func):
-        target_name = _callable_display_name(plan.target_func)[0]
-        # An async generator source is already ``async def``; its target must return an async iterable instead.
-        if inspect.isasyncgenfunction(ctx.source):
-            raise TypeError(
-                f"Coroutine function target `{target_name}` cannot replace async generator `{ctx.source.__name__}`:"
-                " an async generator's target must return an async iterable. Make the target an async generator"
-                " function, or a callable that returns an async iterator."
-            )
-        raise TypeError(
-            f"Async target `{target_name}` cannot be invoked from a sync wrapper."
-            f" Declare `{ctx.source.__name__}` as `async def`, or replace the target with a sync callable."
-        )
+    if ctx.target_returns_coroutine and not _is_generator_coroutine(ctx.source):
+        raise _async_target_error(ctx.source, plan.target_func)
     pos_args, kw_args = _resolve_target_call_shape(ctx, plan, args)
     return plan.target_func(*pos_args, **kw_args)

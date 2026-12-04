@@ -782,7 +782,7 @@ The same rule applies to `@staticmethod`.
 
 Define a plain `def` or `async def` with the desired public signature and decorate that named function.
 
-**Async detection.** For async targets, pyDeprecate follows `inspect.iscoroutinefunction` on the supported Python runtime. An async callable instance returning an awaitable is a distinct kind and might not be recognized as a coroutine function.
+**Async detection.** An `async def` source awaits a coroutine function or an instance with an async `__call__`, including partials over either form. A plain synchronous factory's result is passed through. Detectable coroutine targets raise `TypeError` for incompatible source kinds at decoration when forwarding is unconditional, or at dispatch when a callable `skip_if` permits forwarding. A generator-based coroutine leaves the replacement coroutine for its caller to await.
 
 **Object aliases.** `deprecated_instance` deprecates an object alias. It does not substitute for a decorated function source.
 
@@ -2307,7 +2307,7 @@ Copy operations are silent because the protocol methods rebuild the proxy direct
     - A `deprecated_class` alias itself commonly raises `PicklingError` when its proxy replaces the original class's module-level name. Pickle cannot find the original class by reference.
     - Instances of a class deprecated in place pickle and load as instances of the original class. Neither step warns.
     - This includes exception and `OrderedDict` subclasses. An exception raised in a process-pool worker therefore still reaches the parent.
-    - A class with its own `__reduce_ex__` keeps its own pickling. Members of an Enum deprecated in place therefore still raise `PicklingError`.
+    - Members of an Enum deprecated in place load back as the same member when they use the standard by-value reducer. Custom reducers in place at decoration keep the caller's protocol. Pickle-by-name reductions that reference the hidden class can still raise `PicklingError`.
 
 ```python
 import copy

@@ -28,12 +28,14 @@ from functools import cached_property, partial, wraps
 from typing import Any, Callable, Literal, Optional, TypeVar, Union, cast
 
 from deprecate._dispatch import (
+    _async_target_error,
     _build_call_facts,
     _build_call_plan,
     _enter_cycle_guard,
     _exit_cycle_guard,
     _invoke_async,
     _invoke_sync,
+    _is_generator_coroutine,
     _precompute_forward_defaults,
     _skips_call_plan,
     _WrapperContext,
@@ -443,8 +445,7 @@ def _wrapper_kind(source: Callable) -> _WrapperKind:
     if inspect.isasyncgenfunction(source):
         return _WrapperKind.ASYNC_GENERATOR
     if inspect.isgeneratorfunction(source):
-        code_flags = getattr(getattr(source, "__code__", None), "co_flags", 0)
-        if code_flags & inspect.CO_ITERABLE_COROUTINE:
+        if _is_generator_coroutine(source):
             return _WrapperKind.FUNCTION
         return _WrapperKind.GENERATOR
     if inspect.iscoroutinefunction(source):
@@ -810,6 +811,10 @@ def deprecated_callable(
     so a generator stub must itself contain ``yield``.  A generator-based coroutine (a :func:`types.coroutine`
     generator) keeps the plain wrapper, which warns at call time and stays awaitable.
 
+    A coroutine source awaits detectable coroutine targets, including async callable instances and partials. A
+    synchronous target's result passes through unchanged. An incompatible unconditional coroutine target raises
+    :class:`TypeError` at decoration. A callable ``skip_if`` defers the error until it permits forwarding.
+
     Args:
         target: How to handle the deprecation. Defaults to :attr:`~deprecate.TargetMode.NOTIFY` (warn-only; source
             body executes unchanged) — the strict form always uses an explicit mode and rejects
@@ -1025,17 +1030,18 @@ def deprecated_callable(
             is_stacked=_source_is_stacked,
             forward_defaults=_precompute_forward_defaults(_target, dep_meta.args_mapping),
         )
-        # The wrapper kind follows the source's own ``inspect`` flags.  Known false-negatives of
-        # ``inspect.iscoroutinefunction`` — these sources silently receive the plain sync wrapper, meaning
-        # ``inspect.iscoroutinefunction(wrapper)`` is ``False`` and the warning fires at the call, not the ``await``:
-        #   • async function wrapped by a decorator that does NOT propagate ``__wrapped__`` / use
-        #     ``functools.wraps`` (``inspect.iscoroutinefunction`` walks ``__wrapped__``, not ``__call__``).
-        #   • callable objects whose ``__call__`` is ``async def`` — ``await wrapper(...)`` still works (the call
-        #     returns the bare coroutine), but frameworks dispatching on
-        #     ``iscoroutinefunction`` see a sync callable; use an ``async def`` thin wrapper instead.
-        # Workaround for both: wrap the callable in a plain ``async def my_wrapper(*a, **kw): return
-        # await callable(*a, **kw)`` before applying ``@deprecated``.
-        return _make_wrapper(ctx, kind=_wrapper_kind(source), update_docstring=update_docstring)
+        kind = _wrapper_kind(source)
+        # A callable skip condition belongs to the call site, and a fatal deprecation stops before dispatch.
+        if (
+            skip_if is False
+            and as_exception is not True
+            and kind is not _WrapperKind.COROUTINE
+            and callable(_target)
+            and ctx.target_returns_coroutine
+            and not _is_generator_coroutine(source)
+        ):
+            raise _async_target_error(source, _target)
+        return _make_wrapper(ctx, kind=kind, update_docstring=update_docstring)
 
     # ``packing`` also takes a private ``_is_static`` argument the front door passes; the public
     # contract is the identity signature above.

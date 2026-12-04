@@ -10,6 +10,7 @@ allocated as a cached subclass carrying only the ones its wrapped object support
 import contextlib
 import copy
 import copyreg
+import enum
 import functools
 import importlib
 import inspect
@@ -1159,9 +1160,9 @@ class _DeprecatedProxy:
             proxy (the typical usage), pickle cannot resolve the reference and raises
             :class:`~pickle.PicklingError`.  This applies to the class alias itself only: instances of
             a class deprecated in place pickle through the reducer :func:`_register_class_instance_reducer`
-            installs, unless the class defines or inherits a ``__reduce_ex__`` of its own (every
-            :class:`~enum.Enum` does, so in-place deprecated Enum members still raise). A custom
-            ``__reduce__`` does not opt out: a reduction that names the class is rebuilt through the
+            installs, including members that use the standard by-value :class:`~enum.Enum` reducer. Classes with
+            a custom ``__reduce_ex__`` at decoration keep their own reduction. It can fail if it names the hidden class.
+            A custom ``__reduce__`` does not opt out: a reduction that names the class is rebuilt through the
             same reducer, and one that names another callable passes through unchanged.
 
         """
@@ -1627,9 +1628,9 @@ def _reduce_class_instance(obj: Any) -> Union[str, tuple[Any, ...]]:  # noqa: AN
     - anything else (missing module, a local class, a name rebound to another object): the default reduction, so
       pickle raises its own error instead of loading an instance of the wrong class.
 
-    A class that gained its own ``__reduce_ex__`` after registration gets that method's result back unchanged, because
-    the dispatch table would otherwise hide it from pickle and copy. Any other reduction (a ``__newobj__`` naming
-    another class, a callable that is not the class) passes through unchanged.
+    The standard by-value :class:`~enum.Enum` reducer supplies ``(EnumClass, (value,))``, which rebuilds the same member
+    after the class reference is swapped. A class that gains a custom ``__reduce_ex__`` after registration gets its
+    result back unchanged. Reductions that name another class or rebuild through a different callable also pass through.
     ``copy.copy`` and ``copy.deepcopy`` consult the same dispatch table and rebuild through the same tuple, which yields
     the same object as the default reduction would.  A reducer cannot tell a copy from a pickle, so each copy pays the
     published-name walk here and the import plus walk in the rebuild helper, about a microsecond more per copy. That
@@ -1638,9 +1639,13 @@ def _reduce_class_instance(obj: Any) -> Union[str, tuple[Any, ...]]:  # noqa: AN
 
     """
     cls = type(obj)
-    if cls.__reduce_ex__ is not object.__reduce_ex__:
-        return cast("Union[str, tuple[Any, ...]]", obj.__reduce_ex__(2))
-    reduced = object.__reduce_ex__(obj, 2)
+    reducer = cls.__reduce_ex__
+    if reducer is object.__reduce_ex__:
+        reduced = object.__reduce_ex__(obj, 2)
+    else:
+        reduced = cast("Union[str, tuple[Any, ...]]", obj.__reduce_ex__(2))
+        if reducer is not enum.Enum.__reduce_ex__:
+            return reduced
     if not isinstance(reduced, tuple):
         return reduced
     # The callable is matched by identity, never hashed: a ``__reduce__`` may return an unhashable callable object.
@@ -1664,8 +1669,10 @@ def _register_class_instance_reducer(proxy: _DeprecatedProxy) -> None:
     Registers :func:`_reduce_class_instance` for the wrapped class in :data:`copyreg.dispatch_table`. Skipped when the
     proxy is stacked over another proxy (the inner one registered already), when it redirects to a replacement class
     (instances are the target's, which pickles by its own name), when the class defines or inherits its own
-    ``__reduce_ex__`` (every :class:`~enum.Enum` does; its own protocol keeps deciding), and when a reducer is already
-    registered for it (never replace the caller's). Dispatch is keyed on the exact class, so subclasses are unaffected.
+    custom ``__reduce_ex__``, and when a reducer is already registered for it. Enums that use the standard by-value
+    reducer are registered because their protocol-independent ``(EnumClass, (value,))`` reduction can rebuild from the
+    real class. Custom overrides visible at decoration retain the caller's pickle protocol. Dispatch is keyed on the
+    exact class.
 
     Also skipped for a class that cannot be hashed (its metaclass sets ``__hash__ = None``, which defining ``__eq__``
     without ``__hash__`` does implicitly): it cannot key the table, and registering it would abort the decoration with
@@ -1687,7 +1694,10 @@ def _register_class_instance_reducer(proxy: _DeprecatedProxy) -> None:
     source = proxy._cfg.obj
     if not isinstance(source, type) or proxy._unskipped_active() is not source:
         return
-    if source.__reduce_ex__ is not object.__reduce_ex__ or "<locals>" in source.__qualname__:
+    reducer = source.__reduce_ex__
+    standard_enum = reducer is enum.Enum.__reduce_ex__ and issubclass(source, enum.Enum)
+    # copyreg does not receive the requested protocol, so only register Enum's protocol-independent reducer.
+    if (reducer is not object.__reduce_ex__ and not standard_enum) or "<locals>" in source.__qualname__:
         return
     # An unhashable class cannot key the table; skip it rather than let the decoration fail (see the docstring).
     with contextlib.suppress(TypeError):

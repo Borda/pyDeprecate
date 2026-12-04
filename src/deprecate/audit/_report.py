@@ -179,12 +179,13 @@ def _format_matrix_row(info: DeprecationWrapperInfo, col_idx: dict[str, int], n_
     if rem_in and rem_in in col_idx:
         i = col_idx[rem_in]
         markers[i] = "R" if markers[i] == " " else "D/R"
-    return (
-        "| "
-        f"`{_format_report_symbol(info)}` | "
-        f"{_format_report_api_type(info)} | "
-        f"`{_format_report_target(info.deprecated_info.target)}` | " + " | ".join(markers) + " |"
+    cells = (
+        f"`{_format_report_symbol(info)}`",
+        _format_report_api_type(info),
+        f"`{_format_report_target(info.deprecated_info.target)}`",
+        *markers,
     )
+    return "| " + " | ".join(cells) + " |"
 
 
 def generate_deprecation_table(
@@ -310,9 +311,9 @@ def _render_deprecation_table(
             )
     else:
         version_headers, col_idx = _matrix_columns(wrappers)
-        header_row = "| Original API | API Type | New API | " + " | ".join(version_headers) + " |"
-        divider_row = "| :--- | :--- | :--- | " + " | ".join(":---:" for _ in version_headers) + " |"
         n_versions = len(version_headers)
+        header_row = "| " + " | ".join(("Original API", "API Type", "New API", *version_headers)) + " |"
+        divider_row = "| " + " | ".join((":---", ":---", ":---") + (":---:",) * n_versions) + " |"
         rows = [header_row, divider_row]
 
         for info in wrappers:
