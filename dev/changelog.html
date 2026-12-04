@@ -97,7 +97,7 @@
   "mainEntityOfPage": { "@type": "WebPage", "@id": "https://borda.github.io/pyDeprecate/stable/changelog.html" },
   "author": { "@type": "Person", "name": "Jiri Borovec", "url": "https://github.com/Borda" },
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
-  "dateModified": "2026-12-03"
+  "dateModified": "2026-12-04"
 }
 </script>
 
@@ -3498,6 +3498,7 @@
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">🔗</a></h3>
 <p><strong>Audit API</strong></p>
 <ul>
+<li><strong><code>pydeprecate status --include-pep702</code> lists symbols deprecated only with PEP 702.</strong> The inventory table then also shows functions and classes marked with <code>warnings.deprecated</code> or <code>typing_extensions.deprecated</code>, with no version schedule, including runs over several paths and inventories that contain only PEP 702 rows. The gating subcommands do not take the flag, because they evaluate a schedule those symbols lack. (<a href="https://github.com/Borda/pyDeprecate/pull/283">#283</a>)</li>
 <li><strong><code>min-grace</code> takes a window per kind of deprecated API.</strong> <code>pydeprecate policy</code> and <code>validate_deprecation_policy(min_grace=...)</code> accept a table keyed by <code>function</code>, <code>class</code>, <code>instance</code> or <code>module</code>, such as <code>min-grace = { module = "1.0", class = "0.5" }</code>, so a module removal can need a longer window than a function removal. A kind left out keeps the <code>0.3</code> default, <code>false</code> (<code>None</code> in Python) switches that kind off, and any other key raises <code>ValueError</code>. The single-window spelling and the <code>--min-grace</code> flag are unchanged. (<a href="https://github.com/Borda/pyDeprecate/pull/281">#281</a>)</li>
 </ul>
 <p><strong>Docs</strong></p>
@@ -3505,6 +3506,10 @@
 <li><strong>Typed redirect shims.</strong> The module guide covers typed re-exports, copied and forwarded bindings, how to patch the binding a caller uses, and old-path pickles under warnings-as-errors. The <code>target</code> docstring now says it also names the replacement in the warning. (<a href="https://github.com/Borda/pyDeprecate/pull/282">#282</a>)</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">🔗</a></h3>
+<p><strong>Call forwarding &amp; decoration</strong></p>
+<ul>
+<li><strong>Incompatible coroutine targets fail at decoration for unconditional forwarding.</strong> This includes async callable objects and partials over detectable coroutine targets. A callable <code>skip_if</code> defers the error until forwarding is attempted. Generator-based coroutine sources can pass a coroutine through to their awaiting caller. (<a href="https://github.com/Borda/pyDeprecate/pull/283">#283</a>)</li>
+</ul>
 <p><strong>Modules</strong></p>
 <ul>
 <li><strong>A redirect module without <code>__all__</code> derives it from its target.</strong> The list combines the replacement's exports and the shim's own public names, including deprecated aliases. Replacement names keep the replacement's listing; the shim's own names exclude names bound to modules, <code>typing</code> and <code>__future__</code> names and pyDeprecate functions, while imported classes stay listed. Names removed by a mapping and dunders available only on the replacement drop from both sides. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. (<a href="https://github.com/Borda/pyDeprecate/pull/282">#282</a>)</li>
@@ -3512,6 +3517,8 @@
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">🔗</a></h3>
 <ul>
+<li><strong>An <code>async def</code> function forwarding to an object with <code>async def __call__</code> returns the awaited value.</strong> An ordinary synchronous target still passes its result through, including an awaitable value. (<a href="https://github.com/Borda/pyDeprecate/pull/283">#283</a>)</li>
+<li><strong>Enum members using standard by-value reduction pickle after in-place deprecation.</strong> They load back as the same member, across pickle protocols, without a warning. Custom reducers in place at decoration continue to receive the requested protocol. (<a href="https://github.com/Borda/pyDeprecate/pull/283">#283</a>)</li>
 <li><strong>Two deprecated modules whose <code>attrs_mapping</code> sends a name to each other raise <code>AttributeError</code>.</strong> A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until <code>RecursionError</code>. (<a href="https://github.com/Borda/pyDeprecate/pull/282">#282</a>)</li>
 </ul>
 <h2 id="0160-2026-11-23-import-free-static-audit-sarif-reports-multi-path-ci-gates">[0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, &amp; multi-path CI gates<a class="headerlink" href="#0160-2026-11-23-import-free-static-audit-sarif-reports-multi-path-ci-gates" title="Permanent link">🔗</a></h2>
@@ -4096,7 +4103,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 3, 2026 12:21:24 UTC">2026-12-03</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 4, 2026 08:24:28 UTC">2026-12-04</span>
   </span>
 
     

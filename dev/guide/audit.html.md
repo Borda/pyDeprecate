@@ -495,9 +495,9 @@ pep702_only_function [callable]: Use `pep702_target` instead.
 
 **Overloads are invisible at runtime.** The scan sees only runtime objects. An individual `@overload` decorated with PEP 702 is invisible because implementation functions replace overload stubs. Those stubs never become module or class members. Static checkers still flag calls matching that overload.
 
-!!! tip "PEP 702 needs Python"
+!!! tip "PEP 702 rows in the CLI"
 
-    The `pydeprecate` CLI has no `--include-pep702` flag. Its gates evaluate schedule metadata: `deprecated_in`, `remove_in`, and a replacement. PEP 702 rows lack this metadata, so list them with the Python API.
+    The `pydeprecate` gates never report PEP 702 rows. They evaluate schedule metadata: `deprecated_in`, `remove_in`, and a replacement, which PEP 702 rows lack. List them with the Python API, or in the inventory table with `pydeprecate status --include-pep702`.
 
 ### CLI usage
 

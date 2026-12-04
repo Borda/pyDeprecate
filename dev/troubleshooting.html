@@ -4760,7 +4760,7 @@
 <p><code>@deprecated</code> accepts Python functions, supported descriptors, and classes as sources. Callable wrappers such as <code>functools.partial</code>, <code>functools.partialmethod</code>, and <code>singledispatchmethod</code> raise <code>TypeError</code>, even when their wrapped callable is async.</p>
 <p><strong>Q:</strong> I applied <code>@deprecated</code> to a <code>functools.partial</code>, <code>functools.partialmethod</code>, or <code>singledispatchmethod</code>. Which callable forms can be decorated?</p>
 <p>Define a plain <code>def</code> or <code>async def</code> with the desired public signature and decorate that named function.</p>
-<p><strong>Async detection.</strong> For async targets, pyDeprecate follows <code>inspect.iscoroutinefunction</code> on the supported Python runtime. An async callable instance returning an awaitable is a distinct kind and might not be recognized as a coroutine function.</p>
+<p><strong>Async detection.</strong> An <code>async def</code> source awaits a coroutine function or an instance with an async <code>__call__</code>, including partials over either form. A plain synchronous factory's result is passed through. Detectable coroutine targets raise <code>TypeError</code> for incompatible source kinds at decoration when forwarding is unconditional, or at dispatch when a callable <code>skip_if</code> permits forwarding. A generator-based coroutine leaves the replacement coroutine for its caller to await.</p>
 <p><strong>Object aliases.</strong> <code>deprecated_instance</code> deprecates an object alias. It does not substitute for a decorated function source.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
 <a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
@@ -6015,7 +6015,7 @@
 <li>A <code>deprecated_class</code> alias itself commonly raises <code>PicklingError</code> when its proxy replaces the original class's module-level name. Pickle cannot find the original class by reference.</li>
 <li>Instances of a class deprecated in place pickle and load as instances of the original class. Neither step warns.</li>
 <li>This includes exception and <code>OrderedDict</code> subclasses. An exception raised in a process-pool worker therefore still reaches the parent.</li>
-<li>A class with its own <code>__reduce_ex__</code> keeps its own pickling. Members of an Enum deprecated in place therefore still raise <code>PicklingError</code>.</li>
+<li>Members of an Enum deprecated in place load back as the same member when they use the standard by-value reducer. Custom reducers in place at decoration keep the caller's protocol. Pickle-by-name reductions that reference the hidden class can still raise <code>PicklingError</code>.</li>
 </ul>
 </div>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-98-1" name="__codelineno-98-1" href="#__codelineno-98-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
@@ -6551,7 +6551,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 3, 2026 12:21:24 UTC">2026-12-03</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 4, 2026 08:24:28 UTC">2026-12-04</span>
   </span>
 
     

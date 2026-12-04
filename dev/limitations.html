@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-10-29",
-  "dateModified": "2026-11-20"
+  "dateModified": "2026-12-04"
 }
 </script>
 
@@ -2455,7 +2455,7 @@
 <p>Define a thin <code>async def</code> that awaits the object and decorate that. See <a href="troubleshooting.html#why-cant-i-decorate-a-functoolspartial-or-callable-wrapper">functools.partial and callable wrappers</a>.</p>
 </div>
 <h3 id="async-and-sync-targets-are-not-interchangeable-in-both-directions">Async and sync targets are not interchangeable in both directions<a class="headerlink" href="#async-and-sync-targets-are-not-interchangeable-in-both-directions" title="Permanent link">🔗</a></h3>
-<p>An <code>async def</code> source may forward to a sync target, which is called directly without being awaited. A sync source whose target is a coroutine function raises <code>TypeError</code> on the first call, because a sync wrapper cannot await it. Declare the source <code>async def</code>.</p>
+<p>An <code>async def</code> source awaits an async target, including an object with <code>async def __call__</code> and partials over either form. A synchronous target's return value is passed through, including a <code>Future</code> or coroutine returned by a plain <code>def</code>. For an incompatible sync, generator or async generator source, a detectable coroutine target raises <code>TypeError</code> at decoration when forwarding is unconditional. A callable <code>skip_if</code> defers that error until a call actually forwards. A generator-based coroutine can pass the replacement coroutine to its awaiting caller.</p>
 <h3 id="a-typescoroutine-generator-keeps-the-plain-wrapper">A <code>@types.coroutine</code> generator keeps the plain wrapper<a class="headerlink" href="#a-typescoroutine-generator-keeps-the-plain-wrapper" title="Permanent link">🔗</a></h3>
 <p>A generator-based coroutine is a generator function that <code>await</code> accepts only because its own code object carries the <code>CO_ITERABLE_COROUTINE</code> flag. A generator wrapper lacks that flag, so <code>@deprecated</code> gives it the plain function wrapper.</p>
 <p>The warning fires at the call rather than on the first step. <code>inspect.isgeneratorfunction</code> reports <code>False</code> for the wrapper.</p>
@@ -2501,7 +2501,7 @@
 <summary>Older payloads and the <code>find_class</code> workaround</summary>
 <p>A payload pickled before the in-place deprecation loads only while its recorded <code>module.qualname</code> still names the real class. Once that name is rebound to the proxy, loading fails.</p>
 <p>Re-pickling before deprecating does not help. A payload written while the name is still bound to the real class names that class directly. Load such payloads through a <code>pickle.Unpickler.find_class</code> override that unwraps the proxy.</p>
-<p>This includes exception and <code>OrderedDict</code> subclasses, whose inherited <code>__reduce__</code> calls the class. A class that defines its own <code>__reduce_ex__</code> keeps its own pickling. Members of an Enum deprecated in place therefore still raise <code>PicklingError</code>.</p>
+<p>This includes exception and <code>OrderedDict</code> subclasses, whose inherited <code>__reduce__</code> calls the class. Enum members using the standard by-value reducer load back as the same member. Custom <code>__reduce_ex__</code> overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise <code>PicklingError</code>.</p>
 </details>
 <h3 id="pickled-instances-of-a-class-deprecated-in-place-load-only-while-the-deprecation-is-in-place">Pickled instances of a class deprecated in place load only while the deprecation is in place<a class="headerlink" href="#pickled-instances-of-a-class-deprecated-in-place-load-only-while-the-deprecation-is-in-place" title="Permanent link">🔗</a></h3>
 <p>Their payload names one of pyDeprecate's rebuild helpers instead of the class, so the loading process needs pyDeprecate installed. Once the deprecation is removed, the helpers refuse the plain class with <code>AttributeError</code>.</p>
@@ -2623,7 +2623,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="November 20, 2026 10:30:49 UTC">2026-11-20</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 4, 2026 08:24:28 UTC">2026-12-04</span>
   </span>
 
     

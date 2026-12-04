@@ -100,6 +100,8 @@ b'https://example.com'
 
 </details>
 
+An async source awaits a coroutine function, an async callable object, or a partial over either. A synchronous replacement returns its value directly, including a `Future` for the caller to manage. A generator-based coroutine keeps its plain wrapper and can hand a replacement coroutine to the awaiting caller.
+
 !!! note "Concurrent coroutines and counts"
 
     Warning-budget reservations are protected by a per-wrapper lock. An async wrapper reserves its callable or per-argument budget **before its first `await`**. Concurrent coroutines sharing the wrapper therefore cannot race while reserving those counters.
@@ -166,6 +168,8 @@ async def main() -> list[int]:
 
 asyncio.run(main())
 ```
+
+For unconditional forwarding, a detectable coroutine target raises `TypeError` at decoration. A callable `skip_if` defers validation until the first step that forwards. A target that returns a list fails on the first forwarding step because an async generator requires an async iterable.
 
 **`target=<callable>` — forward to a replacement async generator:**
 
