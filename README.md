@@ -24,8 +24,6 @@ Keep the old entry point *temporarily*, tell users what changed, and forward cal
 
 ![Deprecation lifecycle: warn, migrate callers, audit deadlines, then remove the old API](docs/assets/images/pydeprecate-lifecycle.svg)
 
-https://github.com/user-attachments/assets/653658bd-6a90-4389-9a24-a3a1d1cfe72d
-
 The usual migration has four steps (the [lifecycle guide](https://borda.github.io/pyDeprecate/stable/usage/lifecycle.html) walks through the full six-step flow):
 
 1. **Publish** the replacement API.
@@ -36,6 +34,8 @@ The usual migration has four steps (the [lifecycle guide](https://borda.github.i
 Read the [getting-started guide](https://borda.github.io/pyDeprecate/stable/getting-started.html) for the full walkthrough.
 
 Read [Mastering API Deprecation in Python](https://medium.com/codex/mastering-api-deprecation-in-python-the-pain-points-and-how-pydeprecate-can-help-1dbfd90e2b62) for the motivation and migration pain points.
+
+https://github.com/user-attachments/assets/5c1807a7-6a66-4c63-91e1-b3086a4c818b
 
 ## ✨ Features
 

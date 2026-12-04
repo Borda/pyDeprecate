@@ -152,7 +152,7 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **Video embeds** — never commit a video file; the `check-added-large-files` hook caps a file at 250 KB and the file would stay in git history:
   - upload it as a GitHub `user-attachments` asset and reuse that URL;
   - in `docs/` embed it with `<video controls preload="metadata">`, one `<source>` and a direct link below the player;
-  - in `README.md` put the bare URL on its own line, which GitHub renders as a player and PyPI shows as a link
+  - in `README.md` put the video URL alone on its own line, which GitHub renders as a player and PyPI as a link; before upload, make the thumbnail asset from the [wiki](https://github.com/Borda/pyDeprecate/wiki) for that video its opening frame
 - **Tight lists in every `*.md`** — no blank line between list items or before a nested list; keep blank lines only when an item holds a block that needs them (code block, table, image, admonition); write a follow-on point as a nested bullet, not an indented second paragraph; never nest a single bullet, fold it into its parent item
 - See [Documentation Site](.github/CONTRIBUTING.md#-documentation-site) for the full consistency rules
 
