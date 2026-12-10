@@ -11,7 +11,7 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 ### Changed
 
 - `sunset`: confirm the old API shipped before deprecating it; a scan candidate that is in no release is reported as `needs decision`.
-- `audit`: a wrapper whose old name is in no release is reported as protecting no caller.
+- `audit`: a wrapper whose old name is not found in any release is listed with a question about outside use.
 
 ## [0.7.1] - 2026-11-30
 
