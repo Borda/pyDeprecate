@@ -35,6 +35,8 @@ Return a compact table with these fields:
 
 Recommend `convert` only where the behavior is supported and useful. Keep simple standard-library warning-only patterns when pyDeprecate adds no benefit.
 
+A candidate whose old form is verifiably in no release is `needs decision`: recommend deleting the old form instead of converting it.
+
 Ordinary operational warnings, unavailable source, unknown deadlines, unverified APIs or behavior that cannot be preserved stay `keep`/`needs decision`, with reasons. Never infer release dates from a version-looking string unrelated to the deprecation.
 
 Conclude with prioritized opportunities and required dependency/version decisions. If pyDeprecate is absent, disclose that adoption adds a dependency. Do not install it during a scan.
@@ -45,6 +47,10 @@ Present the proposed conversion set and stop before the first edit. Proceed only
 
 ## Establish the contract
 
+- Confirm the old API or calling form exists in the consumer project's latest release, using the compat-check skill's steps.
+  - If you cannot tell, for example because no tags are fetched, ask; that is not proof it never shipped.
+  - If it never shipped, there is nothing to deprecate: report that, recommend changing it in place, and stop before the first edit.
+  - Add the deprecation only if the user still confirms it after that report, or a written project policy requires it.
 - Identify the source symbol, replacement or warn-only intent, `deprecated_in`, and `remove_in`.
   - Use explicit versions supplied by the user; otherwise derive them from the project's deprecation policy (next section).
   - When deriving versions from policy, ask for any release decision the policy leaves open rather than inventing it.

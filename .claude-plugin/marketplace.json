@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "pydeprecate",
-      "description": "Suggest supported pyDeprecate conversions, add API deprecations, audit existing ones, and prune compatibility due by a release version.",
+      "description": "Suggest supported pyDeprecate conversions, add API deprecations, audit existing ones, prune compatibility due by a release version, and skip compatibility for code that never shipped.",
       "source": "./plugins/pydeprecate"
     }
   ]

@@ -20,12 +20,13 @@ pyDeprecate is a Python deprecation decorator library for API migration. It prov
 - This repository also contains a separate `pydeprecate` plugin for Codex and Claude Code, available from the repository's default branch (early, pre-1.0). `pip` installs the library only. It does not install agent skills.
 - Install from GitHub: Codex `codex plugin marketplace add Borda/pyDeprecate` then `codex plugin add pydeprecate@pydeprecate`. Claude Code `claude plugin marketplace add Borda/pyDeprecate` then `claude plugin install pydeprecate@pydeprecate`.
 - For local development or unpublished changes, use `.` instead of `Borda/pyDeprecate` in the marketplace-add command, running from the repository root. The plugin-install command stays the same.
-- Invoke `$pydeprecate:sunset` / `$pydeprecate:audit` / `$pydeprecate:prune` in Codex or `/pydeprecate:sunset` / `/pydeprecate:audit` / `/pydeprecate:prune` in Claude Code.
+- Invoke `$pydeprecate:sunset` / `$pydeprecate:audit` / `$pydeprecate:prune` / `$pydeprecate:compat-check` in Codex or `/pydeprecate:sunset` / `/pydeprecate:audit` / `/pydeprecate:prune` / `/pydeprecate:compat-check` in Claude Code.
+    - `compat-check` needs no inputs and can be picked up automatically: before a signature or data-format change, it checks that the old form is in a release.
     - A `sunset` request (implementing a deprecation) requires package/module scope plus `deprecated_in` and `remove_in`. `prune` requests require scope plus target release only. An `audit` request requires scope only; it reports first, fixes only a confirmed list, and wires CI only when asked.
     - Example requests: `Sunset old_func in package.module, deprecated_in=1.4, remove_in=2.0.`, `Audit the deprecations in package.module and list what is misconfigured.` and `Prune compatibility due by target release 2.0 from package.module.`
 - Preview is read-only. Removal requires an explicit release deadline: `remove_in <= target release` under PEP 440. Also include a `remove_in` whose base release equals an explicitly requested RC target (`2.0rc1` for `remove_in="2.0"`) only when the user is preparing that final release. It preserves surviving functions/classes for argument/attribute compatibility, and reports incomplete scans as unresolved.
 - Use the consumer environment's existing `pyDeprecate`. Expiry and version-based policy need `packaging` via `[audit]`. On Python 3.9–3.10, applying project TOML settings also requires `tomli` via `[audit]`. The plugin adds no server, hook, runtime dependency, or pip dependency.
-- Plugin source: `plugins/pydeprecate/` with separate host manifests and shared `skills/sunset/`, `skills/audit/` and `skills/prune/` skills.
+- Plugin source: `plugins/pydeprecate/` with separate host manifests and shared `skills/sunset/`, `skills/audit/`, `skills/prune/` and `skills/compat-check/` skills.
 - For adoption, ask: `Scan src/acme for deprecation decorators, warnings, aliases, and shims; suggest supported pyDeprecate conversions without editing.` The scan is read-only, verifies installed or explicitly identified release support, and reports `convert`, `keep`, or `needs decision`. Do not force dependencies or convert operational warnings. PEP 702 static-checker behavior is not equivalent merely by matching runtime metadata.
 
 ## Critical mental model
@@ -911,6 +912,7 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
     - Put the cache above `@deprecated(...)` instead. Cache hits then skip the warning.
     - For `functools.partial`, `functools.partialmethod` and `singledispatchmethod` sources, see "Callable source restriction" in Agent notes.
 - Do not import `pydeprecate`. Import `deprecate`.
+- Do not deprecate or keep compatibility for an API that never shipped and that no stored data or deployed service uses. See "When not to use pyDeprecate".
 - Do not use `template_mgs` (deprecated alias, `FutureWarning`, removed in v1.0). Use `message_template` — the custom-notice parameter on every factory.
 - Do not use `target=None`. Pass an explicit `TargetMode.NOTIFY`.
 - Do not rely on an omitted `target`, and never write `target=TargetMode.AUTO` — `AUTO` is only the front-door default that resolves an omitted `target`. Always pass the explicit mode (`NOTIFY` / `ARGS_REMAP` / `ATTRS_REMAP` / callable).
@@ -1001,6 +1003,12 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
 ## When not to use pyDeprecate
 
 Use `warnings.warn` for a one-off internal warning that does not need API compatibility behavior.
+
+Add no backward compatibility for code that never shipped: no wrapper, shim, alias, fallback or type coercion.
+First: if stored data or a deployed service already uses the old form, ask the user.
+Otherwise look for it in the highest final release tag (`git tag --sort=-v:refname`, skip pre-releases) or the published package.
+Absent, or private (leading underscore, neither exported nor documented): change it in place and delete the old form.
+Cannot tell whether it shipped: ask the user.
 
 ## Troubleshooting summary
 
