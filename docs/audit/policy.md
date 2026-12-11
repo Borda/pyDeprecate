@@ -170,10 +170,10 @@ The Python function takes rules as arguments. It never reads the configuration f
 
 ### The two rules
 
-| Rule slug          | What it checks                                                                     | Default                 | Disable with             |
-| ------------------ | ---------------------------------------------------------------------------------- | ----------------------- | ------------------------ |
-| `min-grace`        | `remove_in` is one clean version bump beyond `deprecated_in`, at least this far    | `min_grace="0.3"`       | `min_grace=None`         |
-| `message-required` | The wrapper provides migration guidance (a target, a mapping, or a custom message) | `message_required=True` | `message_required=False` |
+| Rule slug          | What it checks                                                                  | Default                 | Disable with             |
+| ------------------ | ------------------------------------------------------------------------------- | ----------------------- | ------------------------ |
+| `min-grace`        | `remove_in` is one clean version bump beyond `deprecated_in`, at least this far | `min_grace="0.3"`       | `min_grace=None`         |
+| `message-required` | The wrapper provides [migration guidance](#migration-guidance)                  | `message_required=True` | `message_required=False` |
 
 Every violation message starts with its *rule slug* in square brackets: `[min-grace]` or `[message-required]`. Group or filter CI logs by that stable prefix without parsing the prose.
 
@@ -219,11 +219,11 @@ Mixed bumps miss the release boundaries on which projects promise removals.
 
 #### Per-kind windows
 
-*Since v0.17.* Removing a module or class breaks more callers than removing a function, so `min-grace` also takes a table keyed by *kind*. A kind you leave out keeps the built-in `"0.3"` window:
+**Unreleased.** To allow longer migrations for modules or classes, set `min-grace` by *kind*. On releases without this feature, use one window for all kinds. A kind you leave out keeps the built-in `"0.3"` window:
 
 ```toml
 [tool.pydeprecate.policy]
-min-grace = { module = "1.0", class = "0.5", instance = false }
+min-grace = { module = "1.0", instance = false }
 ```
 
 | Kind       | Wrappers it covers                                                                                                |
@@ -232,6 +232,8 @@ min-grace = { module = "1.0", class = "0.5", instance = false }
 | `class`    | Proxies for class objects, enums and dataclasses. This includes `deprecated` when it dispatches to a class proxy. |
 | `instance` | Proxies for objects and constants, including those held as class attributes.                                      |
 | `module`   | `deprecated_module` wrappers.                                                                                     |
+
+For a deprecation announced in v1.2, this policy allows removal in v2.0 for modules and v1.5 for functions and classes. **Choose instance deadlines separately.** Disabling the grace rule for instances leaves the migration message rule in effect.
 
 A kind value takes any spelling `min-grace` takes, such as `"1.0"` or `{"minor": 3}`, or `false` to switch the rule off for that kind. **A table may only name kinds**: a typo such as `klass`, or a kind mixed with a unit, fails with `ValueError` (exit `2` on the CLI) instead of being ignored. The Python function takes the same table as `min_grace={"module": "1.0", "instance": None}`. The `--min-grace` flag takes one window for every kind and beats the table.
 

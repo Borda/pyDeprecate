@@ -2326,7 +2326,14 @@ class TestCliStatic:
         scan = find_deprecation_wrappers_static(module)
         report = tmp_path / "report.json"
         result = _run_cli(
-            "expiry", module, "--static", "--version=99.0", "--exit-zero", f"--report-json={report}", cwd=collections
+            "expiry",
+            module,
+            "--static",
+            "--version=99.0",
+            "--exit-zero",
+            f"--report-json={report}",
+            cwd=collections,
+            env=_cli_env(GITHUB_WORKSPACE=str(Path(_SRC_DIR).parent)),
         )
         assert result.returncode == 0, result.stdout + result.stderr
         data = json.loads(report.read_text(encoding="utf-8"))

@@ -1,6 +1,6 @@
 {
   "name": "pydeprecate",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "compatible_package_version": ">=0.13",
   "description": "Suggest supported pyDeprecate conversions, add API deprecations, audit existing ones, prune compatibility due by a release version, and skip compatibility for code that never shipped.",
   "author": {

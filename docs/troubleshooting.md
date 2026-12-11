@@ -939,13 +939,13 @@ Both deprecated names forward to the same non-deprecated implementation with no 
 
 ### My `singledispatch` or `__signature__`-patched source receives keyword arguments
 
-`TargetMode.NOTIFY` forwards caller arguments unchanged. `TargetMode.ARGS_REMAP` also does so when no deprecated argument name is used. Positional dispatch therefore keeps working in these cases.
+`TargetMode.NOTIFY` forwards caller arguments unchanged. `TargetMode.ARGS_REMAP` also does so when no deprecated argument name is used and `args_extra` is unset. Positional dispatch therefore keeps working in these cases.
 
 **Q:** My deprecated `functools.singledispatch` source fails with `TypeError: ... requires at least 1 positional argument` or receives unexpected keywords. A source with `__signature__` differing from its real call shape can also reject calls the plain function accepts.
 
 Two cases still differ from calling the source directly:
 
-- **Deprecated names with `TargetMode.ARGS_REMAP`, or any `args_extra`.** Remapping rewrites the whole call into kwargs, whether the old name was passed by keyword or filled positionally. Setting `args_extra` rewrites every call this way. Positional dispatchers then receive keywords. Keep the dispatcher outside the rename: decorate a plain `def` accepting both names, then call the dispatcher positionally.
+- **Deprecated names with `TargetMode.ARGS_REMAP`, or any `args_extra`.** Rewriting can turn positional values into keywords. For a nonempty `*args` tail, the wrapper rebuilds the leading positional values after remapping and preserves the tail in order. Keep the dispatcher outside the rename: decorate a plain `def` accepting both names, then call the dispatcher positionally.
 - **A patched `__signature__` omits accepted positional parameters.** The wrapper checks positional argument count against `inspect.signature(source)`. Calls filling more slots than that signature lists raise `TypeError: ... takes N positional argument(s) but got M positional argument(s)`. This can reject calls the real source accepts. List every positional slot in `__signature__`, or give it a `*args` parameter.
 
 ### Why does a classmethod receiver keyword raise even when mapped to an empty string?
@@ -1454,7 +1454,7 @@ Synchronous data-use operations normally warn only after success. A `KeyError` f
 
     - `next(proxy)` warns before advancing the wrapped iterator, so failed warning delivery loses no item. An exhausting `next()` raising `StopIteration` still spends the budget.
     - `__anext__` and `__await__` warn when they obtain the underlying awaitable, before it runs. Later async failure or exhaustion still consumes the budget.
-    - If warning delivery raises after context entry acquires a resource, the proxy invokes that context's exit method before propagating the error.
+    - If warning delivery raises after context entry acquires a resource, the proxy invokes that context's exit method before propagating the error. Normal exit also uses the object entered, even if `skip_if` changed inside `with` or `async with`.
     - Calling a proxy warns before the call, as `@deprecated` does. A deprecated constructor that raises therefore still reports the deprecation.
     - With `as_exception=True`, the proxy raises `DeprecatedError` before invoking any of these operations: subscripts and iteration, unary and conversion operators, `next()`, `with` and `async with` entry, async iteration and `await`, in-place operators such as `+=`, and `attrs_mapping` attribute reads. A missing key therefore raises `DeprecatedError` instead of `KeyError`, and a `defaultdict` gains no entry.
 
@@ -2704,6 +2704,12 @@ To accept a whole backlog:
 2. Pass that report to later runs with `--baseline`. Only newly added findings fail.
 
 Suppressed findings do not fail the gate. Every run prints their count, and reports list them. They remain visible until fixed.
+
+### Why does a strict expiry check fail before my removal deadline?
+
+A stack of `@deprecated` function decorators can have several schedules. The scan checks the outer deadline and reports a gap for the unchecked inner layer. `--strict` fails on the gap even when every deadline is in the future.
+
+Inspect each decorator’s `remove_in` separately. Also check for [namespace boundaries](limitations.md#audit-tooling) when a Python subdirectory lacks `__init__.py`.
 
 ### How do I make the CI gate fail when part of the audit did not run?
 

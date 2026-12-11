@@ -613,9 +613,7 @@ class _CallPlan:
             lookup) — this is the "migrated caller using the new arg name" fast path before any warning logic runs.
             Such a call needs no rename and no injected extras, so it is always :attr:`verbatim` too and the wrapper
             calls ``source(*args, **original_kwargs)``.
-        original_kwargs: A shallow copy of the wrapper's incoming ``kwargs`` (before positional args were converted to
-            keyword form).  Used by the var-positional branch when no argument-rename reason fired, so that the source
-            sees its original positional/keyword shape.
+        original_kwargs: The wrapper's incoming keyword arguments, preserved for calls that pass through unchanged.
         resolved_kwargs: Final kwargs after positional-to-keyword conversion, defaults injection, ``args_mapping``
             remap, and ``args_extra`` merge when the wrapper rewrites the call.  On a :attr:`verbatim` plan nothing is
             converted, so this holds the caller's keyword arguments unchanged.

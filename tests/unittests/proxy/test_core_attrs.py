@@ -1,6 +1,7 @@
 """Unit tests for proxy attribute forwarding and mapping behavior."""
 
 import warnings
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -36,6 +37,7 @@ from tests.collections.api_deprecated.forwarding import (
     DeprecatedAttrsPaletteNested,
     DeprecatedAttrsPaletteWithStream,
 )
+from tests.collections.api_deprecated.regressions import make_warn_after_success_proxy
 from tests.unittests.proxy._helpers import _P9Config
 
 
@@ -523,6 +525,85 @@ class TestDeprecatedAttrs:
         with pytest.warns(FutureWarning, match="size"):
             del proxy.size  # type: ignore[attr-defined]
         assert not hasattr(Palette, "size")
+
+    def test_deletion_uses_initial_skip_decision(self) -> None:
+        """A flag change during warning delivery must not switch the object being modified.
+
+        A logging callback can change the active migration flag. The mutation that triggered the callback still
+        belongs to the object selected before the warning.
+        """
+        source, target = SimpleNamespace(old=1), SimpleNamespace(old=2)
+        messages: list[str] = []
+        proxy = make_warn_after_success_proxy(
+            source, target=target, attrs_mapping={"old": None}, stream=messages.append, skip_if=lambda: bool(messages)
+        )
+        del proxy.old
+        assert len(messages) == 1
+        assert vars(source) == {"old": 1}
+        assert not hasattr(target, "old")
+
+    def test_refused_deletion_preserves_source(self) -> None:
+        """A target property without a deleter refuses deletion through the old name.
+
+        A migration can leave a writable field on the old object while exposing a computed value on the replacement.
+        The failed deletion must leave the field available to code still using the source.
+        """
+        source = SimpleNamespace(real=1)
+        target = complex(2, 1)
+        proxy = make_warn_after_success_proxy(source, target=target, attrs_mapping={"real": None}, stream=None)
+        with pytest.raises(AttributeError):
+            del proxy.real
+        assert (source.real, proxy.real) == (1, 2)
+
+    @pytest.mark.parametrize("redirect", [False, True])
+    def test_raising_getter_runs_once(self, redirect: bool) -> None:
+        """Propagate a getter error without retrying the lookup.
+
+        A lazy configuration field may be unavailable until initialization completes. Reading a stale source
+        value would hide the failure, and a second lookup on the same instance would repeat initialization.
+        """
+
+        class _Config:
+            reads = 0
+
+            @property
+            def old(self) -> str:
+                self.reads += 1
+                raise AttributeError("not initialized")
+
+        config = _Config()
+        source = SimpleNamespace(old="source") if redirect else config
+        proxy = make_warn_after_success_proxy(
+            source, target=config if redirect else None, attrs_mapping={"old": None}, stream=None
+        )
+        with pytest.raises(AttributeError, match="not initialized"):
+            _ = proxy.old
+        assert config.reads == 1
+
+    def test_write_uses_setter_without_reading_property(self) -> None:
+        """A write can initialize a field whose getter currently raises.
+
+        A replacement may require a credential before its first read. The setter must receive the new value
+        without probing the getter or changing the old configuration.
+        """
+
+        class _Config:
+            reads = 0
+            value = ""
+
+            @property
+            def old(self) -> str:
+                self.reads += 1
+                raise AttributeError("not initialized")
+
+            @old.setter
+            def old(self, value: str) -> None:
+                self.value = value
+
+        source, target = SimpleNamespace(old="source"), _Config()
+        proxy = make_warn_after_success_proxy(source, target=target, attrs_mapping={"old": None}, stream=None)
+        proxy.old = "updated"
+        assert (target.value, target.reads, source.old) == ("updated", 0, "source")
 
     def test_write_on_warn_only_attr_source_only_callable_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Writing a warn-only attr that lives only on the source falls back to the source class.

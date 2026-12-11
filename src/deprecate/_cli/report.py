@@ -15,7 +15,7 @@ from deprecate import __about__
 from deprecate._cli._pkg import _safe_module_name
 from deprecate._cli.findings import _LEVEL_RANK, _GateReason, _Level, _level
 from deprecate._cli.suppress import _Suppressor
-from deprecate._gaps import _FoundGap, _GapKind, _nested_files_gap
+from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _FoundGap, _GapKind, _nested_files_gap
 from deprecate.audit import DeprecationWrapperInfo, TableStyle
 from deprecate.audit._findings import _Finding, _Rule
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
@@ -26,7 +26,7 @@ def _is_package_available(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
-#: Gap kind -> one-sentence remedy, the same for every occurrence.
+#: Default remedy for each gap kind.
 _GAP_HINTS: dict[_GapKind, str] = {
     _GapKind.MODULE_NOT_AUDITED: (
         "install the scanned package's runtime dependencies in the environment that runs the scan"
@@ -57,6 +57,16 @@ class _Gap(NamedTuple):
     subject: Optional[tuple[str, str]] = None
     #: Rules skipped for this subject, or ``None`` when the gap kind supplies the rules.
     rules: Optional[frozenset[str]] = None
+
+    @property
+    def hint(self) -> str:
+        """Give a specific remedy for discovery limits that installing dependencies cannot resolve."""
+        reason = self.detail.rpartition(": ")[2]
+        if reason == _INNER_DEPRECATION:
+            return "inspect each inner decorator's removal deadline separately"
+        if reason == _NAMESPACE_CHILD:
+            return "scan the child directory separately or add an __init__.py for a regular package"
+        return _GAP_HINTS[self.kind]
 
 
 class _SuppressedFinding(NamedTuple):
@@ -663,8 +673,7 @@ def _build_report(record: _RunRecord, exit_code: int) -> dict[str, Any]:
         "exit_code": exit_code,
         "table": _render_recorded_table(record),
         "gaps": [
-            {"kind": gap.kind.value, "detail": gap.detail, "hint": _GAP_HINTS[gap.kind], "path": gap.path}
-            for gap in record.gaps
+            {"kind": gap.kind.value, "detail": gap.detail, "hint": gap.hint, "path": gap.path} for gap in record.gaps
         ],
         "findings": findings,
         "suppressed": suppressed,

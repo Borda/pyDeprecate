@@ -175,18 +175,27 @@ class TestStaticGapOutput:
         ]
         assert gaps == expected
 
-    def test_policy_collection_has_no_gaps(
+    def test_policy_collection_external_proxy_bases(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Literal deprecations produce findings without introducing audit gaps.
+        """Report only the two external bases when auditing members of in-place class proxies.
 
-        The existing policy collection is the settled counterpart to static_forms; pin its empty gap output as well
-        so the seam refactor cannot accidentally introduce diagnostics on a fully readable collection.
+        Scanning the policy fixture alone cannot establish what the imported base classes contribute. Without member
+        scans all policy settings are literal and the same collection must remain free of gaps.
         """
         monkeypatch.syspath_prepend(str(_ROOT / "tests" / "collections"))
         lines, gaps = _run_static_cli(tmp_path, monkeypatch, capsys, "policy", command="policy")
-        assert lines == []
-        assert gaps == []
+        expected = [
+            f"policy.{name}: members inherited from `{base}` (imported from `tests.collections.api_current.core`,"
+            " whose source is not read) are not audited"
+            for name, base in (("AttrsMappingOnlyGuidance", "Palette"), ("WarnOnlyLegacyClass", "NewCls"))
+        ]
+        assert lines == [f"pydeprecate gap: not statically resolvable: {detail}" for detail in expected]
+        assert [gap["detail"] for gap in gaps] == expected
+        assert _run_static_cli(tmp_path, monkeypatch, capsys, "policy", "--no-include-members", command="policy") == (
+            [],
+            [],
+        )
 
     @pytest.mark.parametrize(
         ("lister", "blocked", "expected"),
@@ -1917,3 +1926,269 @@ class TestStaticRegressionBindings:
         )
         assert _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY) == []
         assert "not statically resolvable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(
+            {
+                "__init__.py": "from .impl import _old as public, _old as second\n",
+                "impl.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
+            },
+            ["public"],
+            id="private-reexport",
+        ),
+        pytest.param(
+            {
+                "__init__.py": "from .impl import _old as public\n",
+                "impl.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\nalias = _old\n",
+            },
+            ["alias"],
+            id="defining-alias-wins",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from deprecate import deprecated_class\n"
+                "@deprecated_class(deprecated_in='1', remove_in='4')\nclass Widget:\n"
+                f"    @{_EXPIRED}\n    def old(self): pass\nAlias = Widget\n"
+            },
+            ["Alias", "Alias.old"],
+            id="in-place-class-method",
+        ),
+        pytest.param(
+            {
+                "__init__.py": "from .impl import Widget\n",
+                "impl.py": _DEP + "from deprecate import deprecated_class\n"
+                "@deprecated_class(deprecated_in='1', remove_in='4')\nclass Widget:\n"
+                f"    @{_EXPIRED}\n    def old(self): pass\n",
+            },
+            ["Widget", "Widget.old"],
+            id="reexported-class",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from deprecate import deprecated_class\n"
+                f"class _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n"
+                "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_Widget)\n"
+            },
+            ["Widget", "Widget.old"],
+            id="class-factory",
+        ),
+        pytest.param(
+            {
+                "__init__.py": "from .impl import _Widget\nfrom deprecate import deprecated_class\n"
+                "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_Widget)\n",
+                "impl.py": _DEP + f"class _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n",
+            },
+            ["Widget", "Widget.old"],
+            id="imported-class-factory",
+        ),
+        pytest.param(
+            {
+                "__init__.py": "from . import impl\nfrom deprecate import deprecated_class\n"
+                "Widget = deprecated_class(deprecated_in='1', remove_in='4')(impl._Widget)\n",
+                "impl.py": _DEP + f"class _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n",
+            },
+            ["Widget", "Widget.old"],
+            id="qualified-class-factory",
+        ),
+        pytest.param(
+            {
+                "__init__.py": "from . import impl as source\nfrom deprecate import deprecated_class\n"
+                "_Alias = source._Widget\nWidget = deprecated_class(deprecated_in='1', remove_in='4')(_Alias)\n",
+                "impl.py": _DEP + f"class _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n",
+            },
+            ["Widget", "Widget.old"],
+            id="qualified-class-alias",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from . import impl\n"
+                "Widget = deprecated(deprecated_in='1', remove_in='4')(impl._Widget)\n",
+                "impl.py": _DEP + f"class _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n",
+            },
+            ["Widget", "Widget.old"],
+            id="qualified-front-door",
+        ),
+        pytest.param(
+            {"__init__.py": _DEP + f"@{_EXPIRED}\ndef old(): pass\ndef __dir__(): return []\n"},
+            ["old"],
+            id="curated-directory",
+        ),
+        pytest.param(
+            {"__init__.py": _DEP + f"@{_EXPIRED}\ndef old(): pass\ndef __dir__(): raise ImportError('optional')\n"},
+            ["old"],
+            id="broken-directory",
+        ),
+        pytest.param(
+            {"__init__.py": _DEP + f"@{_EXPIRED}\ndef old(): pass\ndef __dir__(): raise KeyError('optional')\n"},
+            ["old"],
+            id="directory-missing-setting",
+        ),
+    ],
+)
+def test_visible_schedules_survive_discovery(
+    probe_package: Callable[..., Path], files: dict[str, str], expected: list[str]
+) -> None:
+    """Discover each live schedule once under its public binding.
+
+    Packages can expose a private implementation, curate introspection or deprecate a class before its methods expire.
+    Both audit modes must still find the method or function with the earlier deadline.
+    """
+    pkg = probe_package(files)
+    static, gaps = _read_package(pkg)
+    imported = find_deprecation_wrappers(_PKG)
+    assert not gaps
+    assert [row.function for row in imported] == [row.function for row in static] == expected
+    assert imported[-1].deprecated_info.remove_in == static[-1].deprecated_info.remove_in == "2.0"
+    assert imported[-1].source_line == static[-1].source_line
+
+
+_RENAME_FACTORY = "deprecated(TargetMode.ARGS_REMAP, args_mapping={'before':'after'}, deprecated_in='1', remove_in='4')"
+_RENAME_LAYER = f"@{_RENAME_FACTORY}\n"
+
+
+@pytest.mark.parametrize("static", [False, True])
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        pytest.param(
+            {
+                "__init__.py": _DEP
+                + "from deprecate import TargetMode\n"
+                + _RENAME_LAYER
+                + f"@{_EXPIRED}\ndef old(before=None, after=None): pass\n"
+            },
+            "inner deprecation",
+            id="stacked-schedule",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from deprecate import TargetMode\nfrom functools import lru_cache\n"
+                "@lru_cache\n" + _RENAME_LAYER + f"@{_EXPIRED}\ndef old(before=None, after=None): pass\n"
+            },
+            "inner deprecation",
+            id="copied-stack",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from deprecate import TargetMode\n"
+                f"@{_EXPIRED}\ndef _old(before=None, after=None): pass\n"
+                f"public = {_RENAME_FACTORY}(_old)\n"
+            },
+            "inner deprecation",
+            id="factory-stack",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from .impl import _old\nfrom deprecate import TargetMode\n"
+                f"public = {_RENAME_FACTORY}(_old)\n",
+                "impl.py": _DEP + f"@{_EXPIRED}\ndef _old(before=None, after=None): pass\n",
+            },
+            "inner deprecation",
+            id="imported-factory-stack",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from . import impl\nfrom deprecate import TargetMode\n"
+                f"public = {_RENAME_FACTORY}(impl._old)\n",
+                "impl.py": _DEP + f"@{_EXPIRED}\ndef _old(before=None, after=None): pass\n",
+            },
+            "inner deprecation",
+            id="qualified-factory-stack",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from deprecate import TargetMode\nclass Table:\n"
+                f"    @{_EXPIRED}\n    def old(self, before=None, after=None): pass\n"
+                f"    old = {_RENAME_FACTORY}(old)\n"
+            },
+            "inner deprecation",
+            id="method-factory-stack",
+        ),
+        pytest.param(
+            {"__init__.py": "", "nested/impl.py": _DEP + f"@{_EXPIRED}\ndef old(): pass\n"},
+            "nested",
+            id="namespace-child",
+        ),
+    ],
+)
+def test_strict_reports_incomplete_discovery(
+    probe_package: Callable[..., Path],
+    files: dict[str, str],
+    reason: str,
+    static: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Fail strict CI when a reachable schedule was left out of the scan.
+
+    A future outer deadline and an empty parent package would otherwise both look clean to a release job.
+    """
+    pkg = probe_package(files)
+    report = tmp_path / "report.json"
+    args = ["pydeprecate", "expiry", str(pkg), "--strict", "--version=3", f"--report-json={report}"]
+    monkeypatch.setattr(sys, "argv", args + (["--static"] if static else []))
+    with pytest.raises(SystemExit) as exited:
+        cli()
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert exited.value.code == 1
+    assert data["gate"]["reasons"] == ["gaps"]
+    assert len(data["gaps"]) == 1
+    assert reason in data["gaps"][0]["detail"]
+    remedy = "__init__.py" if reason == "nested" else "inner"
+    assert remedy in data["gaps"][0]["hint"]
+
+
+def test_discovery_respects_excluded_and_inert_bindings(probe_package: Callable[..., Path]) -> None:
+    """Keep resource directories, copied metadata and excluded modules out of gap reporting.
+
+    A package caches a decorated function, ships a resource directory and explicitly omits two internal trees.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + "from functools import lru_cache\nfrom .impl import _old as public\n"
+            f"@lru_cache\n@{_EXPIRED}\ndef cached(): pass\n"
+            "from deprecate import TargetMode\n"
+            + _RENAME_LAYER
+            + f"@{_EXPIRED}\ndef _private(before=None, after=None): pass\n",
+            "impl.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
+            "nested/impl.py": _DEP + f"@{_EXPIRED}\ndef old(): pass\n",
+            "data/file.txt": "resource",
+        }
+    )
+    exclude = (f"{_PKG}.impl", f"{_PKG}.nested")
+    rows, gaps = _read_package(pkg, exclude=exclude)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        imported = find_deprecation_wrappers(_PKG, exclude=exclude)
+    assert not gaps
+    assert _rows(rows) == _rows(imported) == [f"{_PKG}:cached"]
+
+
+def test_proxy_reexport_excludes_implementation_members(probe_package: Callable[..., Path]) -> None:
+    """Leave excluded class implementations out of member scans.
+
+    A facade exposes a proxy while the audit deliberately excludes the module defining the class.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": "from .impl import Widget\n",
+            "impl.py": _DEP + "from deprecate import deprecated_class\n"
+            "@deprecated_class(deprecated_in='1', remove_in='4')\nclass Widget:\n"
+            f"    @{_EXPIRED}\n    def old(self): pass\n",
+        }
+    )
+    exclude = (f"{_PKG}.impl",)
+    static, gaps = _read_package(pkg, exclude=exclude)
+    imported = find_deprecation_wrappers(_PKG, exclude=exclude)
+    assert not gaps
+    assert _rows(static) == _rows(imported) == [f"{_PKG}:Widget"]
+    shallow, gaps = _read_package(pkg, recursive=False)
+    assert not gaps
+    assert (
+        _rows(shallow)
+        == _rows(find_deprecation_wrappers(_PKG, recursive=False))
+        == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
+    )

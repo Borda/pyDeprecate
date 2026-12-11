@@ -256,9 +256,26 @@ class _ModuleAnalyzer:
         # ``cast(Type, obj)`` is only a type hint: the name is bound to ``obj`` itself
         if isinstance(value, ast.Call) and _dotted(value.func) in ("cast", "typing.cast") and len(value.args) == 2:
             value = value.args[1]
-        if isinstance(value, ast.Name):
-            return self.bindings.get(value.id)
+        if isinstance(value, (ast.Name, ast.Attribute)):
+            return self._binding(value)
         return self._wrapper_expr(value, attr=None, shadow={})
+
+    def _binding(self, node: ast.expr, members: Optional[Mapping[str, _Value]] = None) -> _Value:
+        """Read a factory input or alias before assignment, respecting class locals and module imports."""
+        if isinstance(node, ast.Name):
+            if members is not None and node.id in members:
+                return members[node.id]
+            return self.bindings.get(node.id)
+        if not isinstance(node, ast.Attribute):
+            return None
+        if isinstance(node.value, ast.Name):
+            owner = self._binding(node.value, members)
+            if isinstance(owner, _PlainClass):
+                return owner.members.get(node.attr)
+            if members is not None and node.value.id in members:
+                return None  # a class-local name shadows the module import
+        module, _, name = (self._qualified(node) or "").rpartition(".")
+        return _ImportRef(module, name) if self.in_tree(module) else None
 
     def _factory_call(
         self, node: ast.expr, kinds: tuple[_Factory, ...], shadow: Mapping[str, list]
@@ -382,7 +399,10 @@ class _ModuleAnalyzer:
         for index, decorator in enumerate(node.decorator_list):  # outermost first; the scan reads its configuration
             factory = self._factory_call(decorator, (_Factory.DEPRECATED, _Factory.CALLABLE), shadow)
             # not a factory decorator, or the outermost one already built the wrapper, or an outer decorator replaced it
-            if factory is None or found is not None or replaced:
+            if factory is None or replaced:
+                continue
+            if found is not None:
+                found.stacked = True
                 continue
             replaced = self._replaced_by_outer(node.decorator_list[:index], decorator)
             if replaced:
@@ -434,7 +454,13 @@ class _ModuleAnalyzer:
                 display_type = _member_api_type(attr, None) if attr is not None else api_type
                 wrapper = self._finish(settings, route, display_type, proxy=True, at=node)
                 wrapper.policy_api_types = (api_type(bool(wrapper.config.args_mapping)),)
+                if attr is None and not callable(wrapper.config.target) and "target" not in wrapper.unresolved:
+                    wrapper.wrapped = self._class_body(node)
                 return wrapper
+        return self._class_body(node)
+
+    def _class_body(self, node: ast.ClassDef) -> _PlainClass:
+        """Read members shared by ordinary classes and proxies that retain the original class."""
         info = _PlainClass(self.parsed.name, {}, list(node.bases))
         body_scope = _scope_events(node.body)
         self._direct_kind_values.update(self._direct_kind_bindings(node.body))
@@ -468,15 +494,17 @@ class _ModuleAnalyzer:
             for target in targets:
                 if isinstance(target, ast.Name):
                     if isinstance(stmt.value, ast.Name):
-                        info.members[target.id] = self._class_alias(info, stmt.value.id, target.id)
+                        info.members[target.id] = self._class_alias(info, stmt.value, target.id)
                     else:
-                        info.members[target.id] = self._wrapper_expr(stmt.value, attr=target.id, shadow=body_scope)
+                        info.members[target.id] = self._wrapper_expr(
+                            stmt.value, attr=target.id, shadow=body_scope, members=info.members
+                        )
         else:
             self._opaque_members(info, stmt)
 
-    def _class_alias(self, info: _PlainClass, source: str, target: str) -> Optional[_SourceWrapper]:
+    def _class_alias(self, info: _PlainClass, source: ast.Name, target: str) -> Optional[_SourceWrapper]:
         """Resolve a class or module binding and classify it under the exposed member name."""
-        member = info.members.get(source) if source in info.members else self.bindings.get(source)
+        member = self._binding(source, info.members)
         if not isinstance(member, _SourceWrapper):
             return None
         descriptor = (
@@ -539,7 +567,12 @@ class _ModuleAnalyzer:
         info.members[stmt.name] = next((slots[s] for s in _ACCESSOR_SLOTS.values() if slots.get(s) is not None), None)
 
     def _wrapper_expr(
-        self, value: ast.expr, *, attr: Optional[str], shadow: Mapping[str, list]
+        self,
+        value: ast.expr,
+        *,
+        attr: Optional[str],
+        shadow: Mapping[str, list],
+        members: Optional[Mapping[str, _Value]] = None,
     ) -> Optional[_SourceWrapper]:
         """Recognize ``factory(...)(obj)`` and ``deprecated_instance(obj, ...)``; any other value is no wrapper."""
         if not isinstance(value, ast.Call) or self._shadowed_factory(value, shadow):
@@ -582,6 +615,8 @@ class _ModuleAnalyzer:
             kind_unresolved = not origin[1]
         at = self._definition(value.args[0], shadow) if module == self.parsed.name else None
         wrapper = self._finish(settings, route, display_type, proxy=proxy, at=at)
+        # A factory assignment may be the only public route to the original function or class.
+        wrapper.wrapped = self._binding(value.args[0], members)
         return replace(
             wrapper,
             module=module,
@@ -651,6 +686,9 @@ class _ModuleAnalyzer:
         if isinstance(node, ast.Lambda):
             return "def", False, here
         node, event = self._definition_binding(node, shadow)
+        if isinstance(node, ast.Attribute) and isinstance(binding := self._binding(node), _ImportRef):
+            kind, is_dataclass = self.imported_kind(binding.module, binding.name)
+            return kind, is_dataclass, binding.module
         if event is not None and isinstance(event.value, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             definition = event.value
             is_dataclass = isinstance(definition, ast.ClassDef) and _is_dataclass(definition, self._qualified)

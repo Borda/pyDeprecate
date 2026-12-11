@@ -295,16 +295,20 @@ Use exclusions to omit test fixtures or a frozen legacy tree from every audit. T
 
 These six functions also accept `include_members`, which defaults to `True`.
 
-| Setting                 | Scope                                                                                                                                   |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `include_members=True`  | Deprecated methods, constructors, properties, other descriptors, and `deprecated_class` proxies bound as class attributes are included. |
-| `include_members=False` | Only module-level wrappers are checked.                                                                                                 |
+| Setting                 | Scope                                                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `include_members=True`  | Includes methods, constructors, properties, other descriptors and proxies on module-level classes, even classes deprecated in place. |
+| `include_members=False` | Only module-level wrappers are checked.                                                                                              |
 
-Every CLI subcommand accepts the matching `--no-include-members` flag.
+Every CLI subcommand accepts the matching `--no-include-members` flag. With member checks on, a class deprecated in place and its methods have **separate deadlines**. Forwarding to a different class does not expose the original class’s methods under the replacement. Scans include inherited members but stop at one level, so check methods of nested plain classes separately.
+
+**Recursive discovery.** When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name. Import mode checks concrete bindings even when `__dir__` omits them and reports incomplete inspection as a gap.
+
+Check [audit limitations](../limitations.md#audit-tooling) for namespace children and stacked schedules. Use `--strict` to fail a CLI gate on recorded gaps.
 
 !!! warning "Recursive scans execute imports"
 
-    Recursive scans import every submodule, so <u>module-level side effects run</u>. Any import exception, not just `ImportError`, skips the submodule. Module-level `sys.exit()` also skips it.
+    Recursive import scans load discovered submodules, so <u>module-level side effects run</u>. Any import exception, not just `ImportError`, skips the submodule. Module-level `sys.exit()` also skips it.
 
     The scan emits `UserWarning: audit: skipped <module>: <exception>` and continues. One broken submodule cannot abort the whole CI gate.
 

@@ -301,13 +301,17 @@ class _TreeReader:
         if parsed is None:
             return None
         try:
-            if module not in self._scopes:
-                self._scopes[module] = _module_scope(parsed)
             imported = functools.partial(self.imported_target, seen=seen | {(module, name)})
-            targets = _TargetClassifier(parsed, self.aliases(parsed), self._scopes[module], self.in_tree, imported)
+            targets = _TargetClassifier(parsed, self.aliases(parsed), self._scope(parsed), self.in_tree, imported)
             return targets.classify(ast.Name(id=name, ctx=ast.Load()), {}, depth=0)
         except (RecursionError, MemoryError):  # a value nested too deeply to unparse settles nothing
             return _SettingValue(("expr", name), f"`target` is `{name}`, whose source is nested too deeply to analyze")
+
+    def _scope(self, parsed: _ParsedModule) -> _ModuleScope:
+        """Share one scan of module bindings across imported targets and repeated base resolution."""
+        if parsed.name not in self._scopes:
+            self._scopes[parsed.name] = _module_scope(parsed)
+        return self._scopes[parsed.name]
 
     def resolve(self, value: _Value) -> tuple[_Value, bool]:
         """Follow in-tree import references to the wrapper or class they name; also tell whether they form a cycle."""
@@ -364,7 +368,7 @@ class _TreeReader:
         # the base must be a name (or attribute chain on one) of a module the reader could analyze
         if not isinstance(root, ast.Name) or facts is None or parsed is None:
             return "not a name the source settles"
-        scope = _module_scope(parsed)
+        scope = self._scope(parsed)
         if scope.unsettled or len(scope.events.get(root.id, [])) > 1:
             return "not a class the source settles after rebinding"
         if isinstance(base, ast.Name):

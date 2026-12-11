@@ -12,6 +12,10 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
+# Shared discovery reasons keep the remedy consistent for imported and source-only scans.
+_INNER_DEPRECATION = "inner deprecation not audited"
+_NAMESPACE_CHILD = "namespace child has Python files but no __init__.py"
+
 
 class _GapKind(str, Enum):
     """A part of the audit that did not run although the scan itself passed.

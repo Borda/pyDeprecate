@@ -376,13 +376,16 @@ from deprecate import validate_deprecation_expiry
 
 
 # pass an importable module name (dotted path), not a directory path like "src"
-validate_deprecation_expiry("my_package", current_version="2.0")
+expired = validate_deprecation_expiry("my_package", current_version="2.0")
+if expired:
+    raise SystemExit("\n".join(expired))
 ```
 
-CLI equivalent (the CLI accepts directory paths and resolves them to packages):
+The CLI accepts directory paths. Use `--strict` for coverage gaps as well as findings:
 
 ```bash
-pydeprecate all src/   # runs check + expiry + policy + chains, then appends a deprecation table
+pydeprecate expiry src/ --version 2.0 --strict   # since v0.16, --strict also fails on recorded gaps
+pydeprecate all src/   # check + expiry + advisory policy + chains, then a deprecation table
 pydeprecate status src/   # standalone deprecation table only (no checks)
 ```
 
@@ -395,6 +398,8 @@ from deprecate import validate_deprecation_policy
 # rules: min_grace="0.3" (remove_in one clean bump beyond deprecated_in, at least three minors),
 #        message_required=True — pass None / False to disable either
 violations = validate_deprecation_policy("my_package")
+if violations:
+    raise SystemExit("\n".join(violations))
 ```
 
 CLI equivalent — `pydeprecate all --gate=policy src/` (since v0.16) gates on it from the one `all` scan. Plain `pydeprecate all` runs this check in advisory mode only, so before v0.16 it must be its own step:
@@ -411,7 +416,7 @@ exclude = ["my_package.tests"]   # module-name globs; all subcommands; the scan 
 
 [tool.pydeprecate.policy]
 min-grace = "0.3"   # quoted dotted delta; false disables
-# min-grace = { module = "1.0", class = "0.5" }   # since v0.17: window per kind; unlisted kinds keep "0.3"
+# min-grace = { module = "1.0", instance = false }   # unreleased alternative to the single window
 message-required = true
 ```
 
@@ -541,7 +546,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - Thus, a later error or async exhaustion still consumes the budget. Calling the proxy is the exception and warns before the call, like `@deprecated`. Structural probes (ordering comparisons, `format`, context exit, truth tests, `==`, `hash()`, `str()`) are silent.
     - **Subclassing via PEP 560**: `class Child(DeprecatedAlias)` works — the proxy's `__mro_entries__` returns the replacement class, so `Child` correctly inherits from it and one `FutureWarning` fires at class-definition time. The exceptions are `ATTRS_REMAP` and `ARGS_REMAP` proxies. They scope deprecation to attribute names or argument names respectively, and do not warn on subclassing.
     - **In-place operators** return the active object's result, not a re-wrapped proxy.
-- **Context entry cleanup**: if warning delivery raises after `__enter__` or `__aenter__` acquires a resource, the proxy calls that same context’s `__exit__` or `__aexit__`. It then propagates the error, regardless of the suppression return value. Failed underlying entry does not call exit.
+- **Context entry cleanup**: `with` and `async with` exit the object that entered, even if `skip_if` changes during the block. If warning delivery raises after `__enter__` or `__aenter__` acquires a resource, the proxy calls that same context’s `__exit__` or `__aexit__`. It then propagates the error, regardless of the suppression return value. Failed underlying entry does not call exit.
 - **Proxy writes never warn. `skip_if` lifts the read-only guard**: item writes and deletes (`proxy[key] = value`, `del proxy[key]`) emit no warning, the same policy as attribute writes outside `attrs_mapping`. With `read_only=True` they raise `AttributeError`, except while `skip_if` evaluates `True` — then item writes, attribute writes and mutator calls all go straight to the wrapped object.
 - **Instance proxy of a function as a class attribute binds like a method**. Given `class C: old_method = deprecated_instance(old_func, ...)`, `C().old_method(x)` calls `old_func(instance, x)` and warns on the call (not on attribute access) against the proxy's one `num_warns` budget. That budget is shared by every instance.
     - `skip_if` and `as_exception` behave as on a direct call.
@@ -559,19 +564,22 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - One broken submodule no longer aborts the whole audit/CI gate.
     - The CLI additionally prints one `pydeprecate gap: module not audited: <module>: <exc>` line on stderr per skipped submodule, even when the audited package silences warnings. Every other unaudited part is a `pydeprecate gap: <kind>:` stderr line too.
     - `pydeprecate all --output FILE` saves the appended table like `status --output`.
+- **Audit scope (development version)**: recursive import and static scans use a public re-export when the scanned defining module has no public binding. An excluded definition stays excluded. Import mode recovers concrete names omitted by `__dir__` and reports incomplete inspection as a gap.
+    - Member scans include methods of a class deprecated in place, separate from its own deadline. Check nested plain classes manually. `--no-include-members` skips member checks.
+    - Check recorded gaps for Python children lacking `__init__.py` and distinct inner `@deprecated` function layers. The outer schedule is still checked. `--strict` fails on these gaps even before any deadline. Check inner dates manually.
 - **`find_deprecation_wrappers(recursive=False)` includes re-exported wrappers (since v0.11)**: when scanning a package with `recursive=False`, wrappers defined in submodules but re-exported through `__init__.py` are reported, attributed to the `__init__` module, not the submodule.
 - **`validate_deprecation_policy(module, recursive=True, include_members=True, *, min_grace="0.3", message_required=True, exclude=None) -> list[str]`** lints *how* deprecations were scheduled, where `validate_deprecation_expiry` lints whether they were removed on time.
     - There are two rules. Disable `min_grace` by passing `None`, and `message_required` by passing `False`. Every returned message is prefixed with the rule's slug: `[min-grace]`, `[message-required]`.
     - `min_grace` is a version-shaped delta **string** with two or three components and at most one non-zero — `"1.0"` one major, `"0.3"` three minors, `"0.0.2"` two patches. Always pass a string (a `float` drops a trailing zero: `0.10` is `0.1`).
     - A bare `"1"` is rejected as ambiguous and a mixed spelling such as `"1.2"` raises `ValueError`.
-    - Since v0.17 `min_grace` also takes a table keyed by kind — `function`, `class`, `instance`, `module` — such as `{"module": "1.0", "instance": None}`. A kind left out keeps `"0.3"`, `None` switches that kind off, and any other key raises `ValueError`.
+    - The development version (unreleased) also accepts `min_grace` as a table keyed by kind — `function`, `class`, `instance`, `module` — such as `{"module": "1.0", "instance": None}`. A kind left out keeps `"0.3"`, `None` switches that kind off, and any other key raises `ValueError`.
     - Internally every spelling is parsed into `deprecate.audit.GraceWindow(count, unit)`. A `GraceWindow` instance (`from deprecate import GraceWindow, VersionBump`) or a one-key unit table (`{"major": 1}`) is also accepted, and `deprecate.audit.GraceWindowSpec` (`Union[str, float, Mapping[str, int], GraceWindow]`) names the accepted union.
     - An all-zero spelling (`"0.0"`, `{"minor": 0}`) is a valid zero-count window. The distance check is effectively off, but a clean bump of that unit or coarser is still required. Thus, `1.2` → `1.2.1` still violates a zero-minor window.
     - `remove_in` must be one **clean bump** of a single component beyond `deprecated_in`, at least `min_grace` far, with everything below reset. Use `1.2` → `1.5` or `2.0`, never `2.3` or `1.3.1`. A coarser bump clears a finer window, so `old_func` deprecated in `1.2` and removed in `2.0` satisfies `"0.3"`, while a finer bump never does.
     - `min_grace="1.0"` is the strict "removals only at a major" policy. A `0.x` project needs no special setting (a bump to `1.0` clears any window).
     - It never reads a current package version.
-    - `message_required` is satisfied by a `target`, a non-empty `args_mapping`/`attrs_mapping`, or a custom `message_template` — an empty mapping (`{}`) renames nothing and does not count. A deprecated *module* satisfies it with a **custom** `message_template`. The auto-rendered text `deprecated_module` stores by default does not count; alternatively, the module needs a non-empty `target`/`attrs_mapping`.
-    - A `deprecated_instance` proxy with no `target` and no mapping likewise needs a custom `message_template`.
+    - `message_required` accepts a callable replacement, an active non-empty `args_mapping`/`attrs_mapping`, or a custom `message_template`. A warn-only callable needs the custom message. A deprecated *module* satisfies it with a **custom** `message_template`. The auto-rendered text `deprecated_module` stores by default does not count; alternatively, the module needs a non-empty `target`/`attrs_mapping`.
+    - A `deprecated_instance` serving plain data, even with a replacement object as `target`, needs an active non-empty `attrs_mapping` or custom `message_template`. An inert `args_mapping` does not count.
     - A disabled kind produces no static grace-version gap. When an unsettled kind could choose different windows, static policy reports a gap and `--strict` fails.
     - Wrappers missing `deprecated_in`/`remove_in` are **skipped, not flagged**, by the grace-window rule. An unparsable version string emits one `UserWarning` per skip and the scan continues.
     - `min_grace` requires `packaging` (`pip install 'pyDeprecate[audit]'`). A malformed `min_grace` raises `ValueError`.
@@ -615,6 +623,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - Available flags include `--no-recursive`, `--exit-zero`, plus one per rule (`--min-grace=0.3`, `--message-required=False`; `--min-grace=None` disables the window).
     - Each rule resolves as flag → `[tool.pydeprecate.policy]` in the nearest `pyproject.toml` → built-in default. Lookup covers the scanned path's directory + 2 parents, never a bare module name. Keys are the rule slugs.
     - The value of `min-grace` is a unit table `{ minor = 3 }`, a quoted dotted delta, or `false` to disable. The value of `message-required` is a boolean. The `Policy:` header names each value's source.
+    - Per-kind TOML (unreleased) accepts `function`, `class`, `instance`, `module`. With `min-grace = { module = "1.0", instance = false }` and `deprecated_in="1.2"`, suggest `2.0` for a module and `1.5` for a function or class (unlisted default `"0.3"`). Ask for the instance deadline. `false` disables only its grace check. Older versions and `--min-grace` use one window for all kinds.
     - A malformed file value exits `2` naming the file, unknown keys warn on stderr, and `validate_deprecation_policy()` itself never reads `pyproject.toml`.
 - **`exclude` — every scanning function and every CLI subcommand**: `find_deprecation_wrappers`, `validate_deprecation_expiry`, `validate_deprecation_policy`, `validate_deprecation_chains`, `validate_mapping_compatibility`, `generate_deprecation_table` take keyword-only `exclude: Sequence[str] | None`. These are `fnmatch` globs over the *full dotted* module name (`"my_package.tests"`, `"*._legacy*"`; never a bare `tests`). The scan itself never imports a matching package nor descends into it.
     - A package's own imports still can; its wrappers are filtered either way. No wrapper reported under a matching module is returned.
@@ -807,7 +816,8 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - There are three modes. Mode 1 (no `target`) invokes its configured warning path on every public attribute access, including real attributes already in `__dict__`. Standard warning filters can suppress repeated display.
     - Mode 2 (`target=new_module`) additionally forwards missing-attr access to the replacement module, optionally with `attrs_mapping` for per-name redirects.
     - `target` also names the replacement in the default message ("in favor of `new_module`"), even when every name is already imported into the old module.
-    - **Derived `__all__` (unreleased)**: preserve the shim's own list, including one supplied by a module lookup hook. Otherwise combine target exports and the shim's public names, including deprecated aliases. Target exports come first as the target lists them (its public names when it has no `__all__`), module-valued names included. Among the shim's own names, exclude names bound to modules, `typing`/`__future__` names and pyDeprecate functions such as `deprecated_module`. Both sides drop explicit removals; a listed target dunder stays only when the shim defines it. Other imported classes, `TargetMode` included, stay exported; define `__all__` to drop them or to keep a module-valued shim name. Declared replacement package children load on demand. A dynamic list can be absent from `vars(old_module)` until read.
+    - **In-place removals**: without a replacement module, explicitly list surviving exports in `__all__`. Otherwise a star import can read a still-bound removed name and raise `AttributeError`.
+    - **Derived `__all__` for redirects (unreleased)**: preserve the shim's own list, including one supplied by a module lookup hook. Otherwise combine target exports and the shim's public names, including deprecated aliases. Target exports come first as the target lists them (its public names when it has no `__all__`), module-valued names included. Among the shim's own names, exclude names bound to modules, `typing`/`__future__` names and pyDeprecate functions such as `deprecated_module`. Both sides drop explicit removals; a listed target dunder stays only when the shim defines it. Other imported classes, `TargetMode` included, stay exported; define `__all__` to drop them or to keep a module-valued shim name. Declared replacement package children load on demand. A dynamic list can be absent from `vars(old_module)` until read.
     - A listed `_name` warns and can be forwarded (unreleased). An unlisted private name uses the shim's local bindings or its original module lookup hook. It raises `AttributeError` when neither supplies it. Dunders stay local and silent.
     - **Typed shim**: `import new_module as _new`, then `from new_module import *  # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)`. Static type checkers see the re-exported names. Use `from new_module import fn as fn` for a public name outside the replacement's export list.
     - The star import copies values once; when the new module rebinds module globals, put the star import under `if TYPE_CHECKING:` so runtime lookups forward.
@@ -847,7 +857,7 @@ Warning timing quick reference — all callable kinds:
 
 **An already-deprecated callable used as a decorator warns at decoration time**. Applying it with `@` syntax calls that wrapper immediately with the function as its argument, so the warning occurs when the definition executes. By contrast, `@deprecated(...)` creates a wrapper whose warning follows the callable timing in the table above.
 
-**`num_warns` budget is per-process, not per-deployment-lifetime**: the counter in `_WrapperState` lives for the life of the Python process. A long-running service that hits a deprecated path once at startup exhausts the default `num_warns=1` immediately. It stays silent for the rest of that process's life, even across weeks of steady-state traffic.
+**`num_warns` budgets belong to each wrapper**: whole-call notices share one counter. Argument-only remaps count each deprecated argument independently, and proxy `attrs_mapping` counts each listed name independently. With the default `1`, using one old name at startup leaves other names eligible.
 
 Absence of the warning in production logs does not mean the path is unused. Restart the process to reset the counter, or set `num_warns=-1` to invoke the configured warning path on every call. Standard warning filters can still suppress repeated display.
 
@@ -952,13 +962,15 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
     - To rename an exception class, keep the old name as a real subclass of the new class and decorate its `__init__` with `@deprecated(target=TargetMode.NOTIFY, ...)`. `except OldError:` does not catch a plain `NewError`, so migrate `except` clauses first.
 - **`read_only=True` blocks a fixed set of mutations**: attribute and item writes, in-place operators and the sixteen collection mutators `append`, `extend`, `insert`, `pop`, `remove`, `clear`, `update`, `setdefault`, `add`, `discard`, `sort`, `reverse`, `popitem`, `difference_update`, `intersection_update`, `symmetric_difference_update`. Custom methods with a guarded name are blocked too. Methods outside this set can still mutate the object.
 - **A proxied scalar (`bool`, `int`, `str`) warns only on data-use operations**: `int(flag)` or `value + 1` warn, while truth tests, `==`, `hash()`, `str()` and f-strings stay silent and `flag is True` is `False`. Reading `if OLD_FLAG:` never warns.
-- **Custom `stream` call shape**: a custom `stream` is called once. It is called as `stream(msg, stacklevel=...)` when its signature binds a `stacklevel` keyword next to the message (a keyword parameter or `**kwargs`), otherwise as `stream(msg)`. A `**kwargs` stream must accept or drop `stacklevel` (forward it to `warnings.warn` or `logging.warning`, never `print(msg, **kwargs)`). A bare `(*args, **kwargs)` `functools.wraps` pass-through is judged by the callable it wraps.
+- **Custom `stream` call shape**: a callable collector receives messages even while empty. A custom `stream` is called once per notice. It is called as `stream(msg, stacklevel=...)` when its signature binds a `stacklevel` keyword next to the message (a keyword parameter or `**kwargs`), otherwise as `stream(msg)`. A `**kwargs` stream must accept or drop `stacklevel` (forward it to `warnings.warn` or `logging.warning`, never `print(msg, **kwargs)`). A bare `(*args, **kwargs)` `functools.wraps` pass-through is judged by the callable it wraps.
+- **Warn-only proxy attributes**: `attrs_mapping={"old_attr": None}` uses the source only when the replacement lacks the attribute. An existing descriptor’s `AttributeError` propagates. A refused write or deletion leaves the source untouched.
 - **Warning location**: every pyDeprecate warning reports the first frame outside the `deprecate` package. This covers call-time notices, decoration-time `UserWarning`s, and audit diagnostics. It includes stacked `@deprecated` layers, the `@deprecated` class front door and legacy `target=None/True/False` sentinels.
     - Two exceptions: a pure-Python custom `stream` that forwards `stacklevel` to `warnings.warn` lands one frame short (inside pyDeprecate). Use `warnings.warn`, a `functools.partial` of it, or a bound logger method such as `logging.getLogger().warning`. Module-level `logging.warning` is correct only on Python 3.11+; on 3.9/3.10 it lands one frame short.
     - A `@cached_property` source warns from the `functools` frame that runs the getter.
 - **Positional-dispatch sources under `TargetMode.ARGS_REMAP`**: `TargetMode.NOTIFY` wrappers call the source unchanged. So do `TargetMode.ARGS_REMAP` wrappers whose caller uses no deprecated argument name and that set no `args_extra`. They call the source as `source(*args, **kwargs)` with the caller's arguments unchanged.
     - Thus, `functools.singledispatch` sources, `__signature__`-patched sources and `functools.wraps` forwarders work.
-    - Two residual cases: when the caller passes a deprecated argument name (by keyword or positionally) or `args_extra` is set, an `ARGS_REMAP` wrapper rewrites the call into keyword arguments. Thus, a source that dispatches on positionals receives keywords. Decorate a plain `def old_func(old_arg=None, new_arg=None)` that calls the dispatcher positionally instead.
+    - When a rename or `args_extra` requires rewriting, positional values before a nonempty `*args` tail are remapped and the tail keeps its order. Binding the same positional-or-keyword parameter twice raises `TypeError` before invocation. Supplying old and new names instead keeps the new value and normally emits `UserWarning`.
+    - Rewriting can pass named arguments by keyword, which can break positional dispatch. Decorate a plain `def old_func(old_arg=None, new_arg=None)` that calls the dispatcher positionally instead.
     - And the positional-argument count is checked against `inspect.signature(source)`, so a `__signature__` that under-reports positional slots rejects calls the real source accepts with the curated `TypeError`.
 - **Generator sources spend the budget on the first step** (changed in v0.15; before v0.15 generator wrappers warned at call time and were not generator functions). The deprecated wrapper for a generator (async generator) is itself a generator (async generator) function. It runs the deprecation logic once, on its first `next()` / `async for` step, then delegates.
     - Warnings fire at most `num_warns` times. Later steps emit no further warning. A generator that is never iterated never warns nor spends the budget.

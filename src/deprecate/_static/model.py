@@ -130,6 +130,9 @@ class _SourceWrapper:
     #: First line of that definition, its first decorator included; ``None`` with no ``source_file`` and for a module.
     source_line: Optional[int] = None
     policy_api_types: tuple[str, ...] = ()
+    #: Retain the binding at decoration time. Further assignments can replace the original name.
+    wrapped: "_Value" = None
+    stacked: bool = False
 
 
 #: A definition the source shows and the import scan places a wrapper at.

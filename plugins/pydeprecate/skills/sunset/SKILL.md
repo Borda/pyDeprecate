@@ -83,6 +83,10 @@ Keys are the rule slugs:
 
 No table means the built-in defaults `min-grace = "0.3"` and `message-required = true`. Name the source of each value when reporting.
 
+Per-kind windows are **unreleased**. Verify support in the installed validator before using them. The allowed keys are function (including methods), class, instance and module. Reject unknown kinds. With `min-grace = { module = "1.0", instance = false }` and `deprecated_in="1.2"`, propose `2.0` for a module and `1.5` for a function or class because omitted kinds keep `"0.3"`. Ask for an instance deadline because its window is disabled. Pass `min_grace={"module": "1.0", "instance": None}` in Python.
+
+Older validators and the `--min-grace` flag use one window for all kinds. If the project uses a kind table on an older release, apply each window by hand and report the unsupported check. Never replace the table with a single guessed window.
+
 Apply the policy when filling the contract:
 
 - `deprecated_in` is the release the user names, or the project's next release derived from its current version.
@@ -96,7 +100,7 @@ Apply the policy when filling the contract:
   - With `min-grace = false` the window imposes nothing. Still ask for `remove_in` instead of inventing one.
 - With `message-required = true`, every new wrapper must carry a callable or module `target`, a non-empty `args_mapping`/`attrs_mapping`, or a custom `message_template`.
   - A warn-only `TargetMode.NOTIFY` wrapper therefore needs `message_template` naming the replacement or the reason.
-  - So does a `deprecated_instance` whose `target` is a data object (since v0.16), unless it has an `attrs_mapping`.
+  - So does a `deprecated_instance` whose `target` is a data object (since v0.16), unless it has an active, non-empty `attrs_mapping`.
 
 Present the derived versions with the rule and source behind each before the first edit. The user confirms or overrides them.
 
@@ -124,6 +128,8 @@ Before v0.13 report that the policy was applied by hand and could not be machine
 | Final release before removal | add `as_exception=True` (since v0.14) to the existing wrapper | Body unreachable — the call raises |
 
 Use explicit modes, never legacy `target=True` / `target=None` sentinels. Attribute mappings belong on `deprecated_class`, not `deprecated`. Keep old calling conventions, including positional arguments, defaults and keyword conflicts; a rename must not silently change binding.
+
+For in-place module removals, list the surviving exports in `__all__`. A star import can still try to read a removed name bound in the module dictionary.
 
 For properties, descriptors, async/generators, modules or stacked wrappers, read the relevant installed implementation/release documentation before editing.
 
@@ -195,9 +201,9 @@ To list symbols deprecated with that decorator alone, use `find_deprecation_wrap
 - Add tests in the consumer's style.
   - A nonfatal legacy call still works and warns with the intended migration/deadline; for `as_exception=True`, assert that it raises instead.
   - The replacement works without that warning.
-  - Invalid/conflicting inputs retain intended behavior.
-  - Exercise affected descriptor/async forms.
-- Warning counters are stateful (default one warning); use the installed version's supported test utilities or isolated test setup, not test ordering.
+  - Invalid/conflicting inputs retain intended behavior. For renames, check positional values before variadic arguments, a genuine duplicate binding and the distinct case where the caller supplies old and new names.
+  - Exercise affected descriptor/async forms. For replacement objects, check that a descriptor refusing deletion leaves the source intact and that context exit releases the object entered even if `skip_if` changes.
+- Isolate warning counters with the installed version's supported test utilities or isolated setup. Whole-call notices default to one per wrapper, argument-only remaps to one per deprecated name, mapped proxy attributes to one per listed name and modules to every public access. Check empty callable collectors as well as populated ones.
 - Run relevant tests, lint/types and available wrapper/mapping audits, plus the policy check from the section above. CLI policy and status commands need `pyDeprecate[audit]`; Python expiry and policy helpers need `[audit]`. Verify commands against the loaded version; the `pydeprecate policy` subcommand exists since v0.13 only. Follow the project's dependency workflow if extras are missing.
 - When the package's import fails or must not run, audit from source.
   - `deprecate.audit.find_deprecation_wrappers_static` returns a frozen `StaticScanResult` (both since v0.16, like `pydeprecate policy --static`).

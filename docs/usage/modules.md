@@ -243,6 +243,8 @@ Star imports (`from old_calculator import *`) **still trigger** the deprecation 
 
 A `FutureWarning` therefore fires once per pulled-in public name, exactly as it would for `old_calculator.add(1, 2)`. A PEP 562 module-level `__getattr__` hook fires only for missing names. Star imports can invoke it for dynamic names listed in `__all__`, but not for existing attributes.
 
+For an **in-place removal**, explicitly list the surviving exports. For example, with `attrs_mapping={"subtract": None}` and no `target`, set `__all__ = ["add"]` if `add` is the only remaining export. Otherwise Python can still find `subtract` in the module dictionary and raise `AttributeError` while importing it.
+
 For a redirect shim without its own `__all__`, star import uses the derived replacement exports and the shim's eligible public names. See [Typed redirect shims](#typed-redirect-shims).
 
 ## Audit integration

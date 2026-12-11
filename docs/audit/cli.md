@@ -305,7 +305,7 @@ Each gap is reported as one unwrapped stderr line starting with `pydeprecate gap
 
 | Kind                        | Meaning or reporting detail                                                                                                                                                                                                                      |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `module not audited`        | One line is printed per submodule that failed to import, whatever warnings filters the audited package installs. One additional `<package>.*` line appears when a recursive walk stopped early and left remaining submodules unaudited.          |
+| `module not audited`        | A submodule failed to import, or inspection left part of a module unchecked. An additional `<package>.*` line appears if a walk stopped early. Warnings filters do not hide these lines.                                                         |
 | `version not resolved`      | The version was not resolved.                                                                                                                                                                                                                    |
 | `version not PEP 440`       | The version is not PEP 440.                                                                                                                                                                                                                      |
 | `remove_in not PEP 440`     | A wrapper's own `remove_in` is not a valid PEP 440 version. Its removal deadline (`expiry`) or grace window (`policy`'s `min-grace`) was skipped. One line is printed per wrapper; `all` names each wrapper once.                                |
@@ -315,6 +315,8 @@ Each gap is reported as one unwrapped stderr line starting with `pydeprecate gap
 | `nested files not audited`  | Nested files were not audited.                                                                                                                                                                                                                   |
 | `other copy audited`        | The scanned package's import name was already taken by a copy from another directory, so that copy was audited. It may be the CLI's own `deprecate`, or an editable install of another checkout. Run the scan in the checkout's own environment. |
 | `not statically resolvable` | A `--static` run could not read a wrapper, or a setting one of its rules needs, from the source alone. See [Static mode](#static-mode).                                                                                                          |
+
+Import and static checks report gaps for Python children skipped at namespace boundaries and distinct unchecked inner function deprecations. **The outer schedule is still checked.** See [audit limitations](../limitations.md#audit-tooling) for workarounds.
 
 #### JSON report
 
@@ -386,6 +388,8 @@ It survives moved code, a version bump and reworded messages. It changes only wh
 | Its `__name__` is private (`old = deprecated(...)(_impl)`), or it is a proxy (`deprecated_class`, `deprecated_instance`) | It is reported under the first public name in alphabetical order. A new alias that sorts earlier would rename it. |
 | A subpackage is scanned instead of its package with `--no-recursive`                                                     | A re-export can be reported under another module.                                                                 |
 
+For recursive scans, a public re-export can supply the name when the defining module was scanned but has no public binding. An excluded definition stays excluded.
+
 The rule slugs are `invalid-args`, `misconfigured-target`, `inner-order-property`, `identity-mapping`, `no-effect`, `positional-only-mapping`, `chain`, `expired`, `min-grace` and `message-required`.
 
 The layout is described by the JSON Schema [`docs/schemas/report-1.schema.json`](../schemas/report-1.schema.json). `schema` is bumped *only* when a key is removed or renamed, or its meaning or type changes. Adding a key does not bump it, so readers must ignore keys they do not know.
@@ -438,7 +442,7 @@ The *Default* column is the built-in value. A `[tool.pydeprecate.policy]` table 
 | Flag                        | Default | Rule slug          | Effect                                                                                                                                        |
 | --------------------------- | ------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--min-grace=<delta>`       | `0.3`   | `min-grace`        | Minimum distance between `deprecated_in` and `remove_in` as a version-shaped delta: `1.0` one major, `0.3` three minors, `0.0.2` two patches. |
-| `--message-required=<bool>` | `True`  | `message-required` | Require every wrapper to name a replacement (a `target`, a mapping, or a `message_template`).                                                 |
+| `--message-required=<bool>` | `True`  | `message-required` | Require migration guidance. For plain data, use an active `attrs_mapping` or custom message.                                                  |
 
 The delta has two or three components with at most one non-zero. A bare `1` is rejected as ambiguous (one *what*?), as is a mixed spelling such as `1.2`.
 
@@ -467,7 +471,7 @@ gate = ["policy"]                              # `all` only (since v0.16): also 
 
 [tool.pydeprecate.policy]                      # the `policy` subcommand's rules, keyed by rule slug
 min-grace = "0.3"  # quoted dotted delta; false switches the rule off (TOML has no null)
-# min-grace = { module = "1.0", class = "0.5" }  # since v0.17: a window per kind, see the policy guide
+# min-grace = { module = "1.0", class = "0.5" }  # unreleased per-kind windows, see the policy guide
 message-required = true
 ```
 
@@ -487,7 +491,7 @@ There is **one table per project**: a nested file declaring it replaces the pare
 | Setting     | Accepted values and effect                                                                                                                                                                                                                  |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `exclude`   | Patterns are `fnmatch` globs over the full dotted module name (`my_package.tests`, not `tests`). A pattern matching a package excludes its whole subtree. A string or comma-separated string is accepted in place of the list.              |
-| `min-grace` | A quoted delta (`"1.0"`, `"0.3"`, or `"0.0.2"`), a one-key unit table (`{ minor = 3 }`), or a per-kind table since v0.17 (`{ module = "1.0", instance = false }`). The `--min-grace` flag overrides the file with one window for all kinds. |
+| `min-grace` | A quoted delta (`"1.0"`, `"0.3"`, or `"0.0.2"`), a one-key unit table (`{ minor = 3 }`), or an unreleased per-kind table (`{ module = "1.0", instance = false }`). The `--min-grace` flag overrides the file with one window for all kinds. |
 
 A wrapper is reported *if and only if* the module it is reported under does not match `exclude`. Even when something else in the package imports an excluded module, its wrappers stay out.
 

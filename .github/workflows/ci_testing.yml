@@ -59,11 +59,7 @@ jobs:
       - name: 🧪 Tests
         shell: bash
         run: |
-          python -m phmdoctest README.md -s "phmdoctest:skip" --outfile tests/integration/test_readme.py
-          for md in $(find docs -name "*.md" -not -path "*/_*" | sort); do
-            name="${md#docs/}"; name="${name%.md}"; name="${name//\//_}"; name="${name//-/_}"; \
-            python -m phmdoctest "$md" -s "phmdoctest:skip" --outfile "tests/docs/test_${name}.py"; \
-          done
+          python .github/scripts/generate_docs_tests.py
           # tests marked `without_coverage` (see pyproject.toml) cannot run under subprocess coverage: separate invocation
           python -m pytest . --cov=deprecate -m "not without_coverage"
           python -m pytest . -m without_coverage

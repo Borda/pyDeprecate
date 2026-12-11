@@ -50,6 +50,7 @@ from deprecate.messaging import (
 from deprecate.proxy.resolve import (
     _detect_proxy_positional_only,
     _get_static_attr_owner,
+    _has_static_attribute,
     _is_replacement_target,
     _resolve_proxy_target,
     _validate_attrs_mapping,
@@ -549,7 +550,7 @@ class _DeprecatedProxy:
         here (through :meth:`_activation`) and nowhere else in the operation, and the returned pair carries the
         decision to the operation itself and to :meth:`_deliver`. A ``skip_if`` callable that changes its answer
         between calls therefore cannot serve one object and warn about another, and it is not paid for twice. Calls
-        (``__call__``) and writes (``__setattr__``, ``__setitem__`` and their deletes) still check ``skip_if`` on their
+        (``__call__``) and item writes (``__setitem__`` and ``__delitem__``) still check ``skip_if`` on their
         own before reaching the forwarding helpers, so they may consult it more than once.
 
         This is the single place that refuses a fatal deprecation ahead of the operation. Proxy operations with an
@@ -614,7 +615,7 @@ class _DeprecatedProxy:
             return
         cfg = self._cfg
         stream = cfg.stream
-        if not stream:
+        if stream is None:
             return
         # Lock-free precheck, as in ``_emit_call_warning``: once this key's budget is spent the claim below refuses
         # anyway, so a use past the budget skips building the message and walking ``_proxy_source_path``.  The
@@ -821,9 +822,33 @@ class _DeprecatedProxy:
         try:
             return name, getattr(active, name)
         except AttributeError:
-            # Attribute absent from target — fall back to source. Covers the "being-removed" pattern where
-            # the deprecated attribute still lives on the old class but was dropped from the new target.
+            # A descriptor can raise AttributeError from its getter. Preserve that error and never retry
+            # on the very same object, even if a dynamic attribute disappeared during the lookup.
+            if active is self._cfg.obj or _has_static_attribute(_DeprecatedProxy, active, name):
+                raise
             return name, getattr(self._cfg.obj, name)
+
+    def _attribute_destination(self, name: str, operation: str) -> tuple[Any, str]:
+        """Resolve a write or deletion once so a refused mutation cannot be retried on a different object."""
+        active, live = self._activation()
+        if not live:
+            return active, name
+        self._check_read_only(f"{operation} attribute '{name}'")
+        mapping = self._cfg.attrs_mapping
+        if mapping is None or name not in mapping:
+            return active, name
+        arg_name = f"__attr__:{name}"
+        self._refuse_fatal(arg_name)
+        self._deliver(live, arg_name=arg_name)
+        redirect = mapping[name]
+        if redirect is not None:
+            return active, redirect
+        # Probe dynamic names only when static lookup finds no field or descriptor. A setter may be
+        # usable even while its getter raises, and a missing deleter must leave the source untouched.
+        source = self._cfg.obj
+        if active is source or _has_static_attribute(_DeprecatedProxy, active, name) or hasattr(active, name):
+            return active, name
+        return source, name
 
     def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401
         """Forward attribute mutation to the active object, raising in read-only mode.
@@ -842,26 +867,8 @@ class _DeprecatedProxy:
         if name == "__deprecated__":
             object.__setattr__(self, name, value)
             return
-        # skip_if active — write straight to the wrapped source; no warning, redirect, or read-only guard.
-        if self._shall_skip():
-            setattr(self._cfg.obj, name, value)
-            return
-        self._check_read_only(f"Setting attribute '{name}'")
-        attrs_mapping = self._cfg.attrs_mapping
-        if attrs_mapping is not None and name in attrs_mapping:
-            self._warn(arg_name=f"__attr__:{name}")
-            redirect = attrs_mapping[name]
-            active = self._get_active()
-            attr_name = redirect if redirect is not None else name
-            if redirect is None:
-                # "Being-removed" pattern: attribute may live only on the source class.
-                # Mirror the __getattr__ fallback: prefer active, fall back to source.
-                owner = active if hasattr(active, attr_name) else self._cfg.obj
-                setattr(owner, attr_name, value)
-                return
-            setattr(active, attr_name, value)
-            return
-        setattr(self._get_active(), name, value)
+        owner, attr_name = self._attribute_destination(name, "Setting")
+        setattr(owner, attr_name, value)
 
     def __delattr__(self, name: str) -> None:
         """Forward attribute deletion to the active object, raising in read-only mode.
@@ -877,28 +884,8 @@ class _DeprecatedProxy:
         if name == "__deprecated__":
             object.__delattr__(self, name)
             return
-        # skip_if active — delete straight on the wrapped source; no warning, redirect, or read-only guard.
-        if self._shall_skip():
-            delattr(self._cfg.obj, name)
-            return
-        self._check_read_only(f"Deleting attribute '{name}'")
-        attrs_mapping = self._cfg.attrs_mapping
-        if attrs_mapping is not None and name in attrs_mapping:
-            self._warn(arg_name=f"__attr__:{name}")
-            redirect = attrs_mapping[name]
-            active = self._get_active()
-            attr_name = redirect if redirect is not None else name
-            if redirect is None:
-                # "Being-removed" pattern: attribute may live only on the source class.
-                # Mirror the __getattr__ fallback so delete behaviour is symmetric.
-                try:
-                    delattr(active, attr_name)
-                except AttributeError:
-                    delattr(self._cfg.obj, attr_name)
-                return
-            delattr(active, attr_name)
-            return
-        delattr(self._get_active(), name)
+        owner, attr_name = self._attribute_destination(name, "Deleting")
+        delattr(owner, attr_name)
 
     # ------------------------------------------------------------------
     # Subscript access

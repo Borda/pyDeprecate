@@ -31,9 +31,4 @@ docs-serve: docs-build
 	python3 -m http.server 8000 --directory site --bind 127.0.0.1
 
 docs-tests: install-tests
-	find tests/docs -name "test_*.py" -delete
-	python3 -m phmdoctest README.md -s "phmdoctest:skip" --outfile tests/integration/test_readme.py
-	for md in $$(find docs -name "*.md" -not -path "*/_*" | sort); do \
-		name="$${md#docs/}"; name="$${name%.md}"; name="$${name//\//_}"; name="$${name//-/_}"; \
-		python3 -m phmdoctest "$$md" -s "phmdoctest:skip" --outfile "tests/docs/test_$${name}.py"; \
-	done
+	python3 .github/scripts/generate_docs_tests.py

@@ -196,7 +196,8 @@ def deprecated_class(
             on the target class when ``target`` is provided, or on the wrapped source class otherwise.
             ``None`` values keep the same attribute name but still resolve against the active class, so with
             ``target=SomeClass`` a warn-only mapping such as ``{"size": None}`` reads, writes, and deletes
-            ``SomeClass.size``.
+            ``SomeClass.size``. If the target lacks the name, the operation falls back to the source. Errors
+            from an existing target descriptor propagate without retrying the operation on the source.
             Redirect chains such as ``{"a": "b", "b": "c"}`` are allowed at decoration time and reported by audit as
             :attr:`~deprecate.audit.ChainType.STACKED`. Cycles such as ``{"a": "b", "b": "a"}`` raise
             :class:`ValueError` at decoration time.
@@ -393,8 +394,9 @@ def deprecated_instance(
 
     Returns a :class:`~deprecate.proxy._DeprecatedProxy` that transparently forwards all read access to *obj* while
     emitting a :class:`FutureWarning`.  In *read-only* mode any write attempt through the proxy raises
-    :class:`AttributeError` (unless ``skip_if`` is active); writes never warn.  A proxy over a function stored as a
-    class attribute binds like a method, so ``Model().scale(2)`` passes the instance and warns on the call.
+    :class:`AttributeError` (unless ``skip_if`` is active). Only mapped attribute writes and deletions warn.
+    A proxy over a function stored as a class attribute binds like a method, so ``Model().scale(2)`` passes the
+    instance and warns on the call.
 
     Args:
         obj: The object to deprecate (dict, list, custom object, …).
@@ -419,7 +421,8 @@ def deprecated_instance(
             silently.  Redirect values must exist on *target* when it is given, otherwise on *obj*; a missing name
             raises :class:`ValueError` at creation.  The mapping covers attributes, not the keys of a mapping
             object.  Without a *target* the mode auto-resolves to :attr:`~deprecate._types.TargetMode.ATTRS_REMAP`.
-            See :func:`deprecated_class` for redirect chains and cycles.
+            A warn-only name falls back to the source only when absent from the target. An existing descriptor's
+            errors propagate. See :func:`deprecated_class` for redirect chains and cycles.
         deprecated_in: Version string when *obj* was deprecated.
         remove_in: Version string when *obj* will be removed.
         num_warns: Maximum number of warnings to emit. ``1`` (default) warns once; ``-1`` warns on every access.
@@ -438,7 +441,9 @@ def deprecated_instance(
             returning ``bool``, evaluated at access time.  When it evaluates ``True``, the proxy transparently
             serves *obj* with no warning and no ``read_only`` enforcement.  The condition may be consulted more
             than once per proxy operation; a callable that returns a non-``bool`` raises :class:`TypeError` at
-            access time.  For picklable proxies, use a module-level callable or a plain ``bool`` (same constraint
+            access time. Context managers exit the object entered even if the condition changes inside the block.
+            Pair each entry and exit in the same execution context.
+            For picklable proxies, use a module-level callable or a plain ``bool`` (same constraint
             as *stream*).
         read_only: If ``True``, block attribute and item writes, in-place operators, and calls to methods named
             ``append``, ``clear``, ``discard``, ``extend``, ``insert``, ``pop``, ``remove``, ``setdefault``, ``update``,

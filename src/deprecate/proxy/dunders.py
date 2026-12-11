@@ -14,7 +14,9 @@ import operator
 import os
 import sys
 import types
-from typing import Any, Callable
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
 
 from deprecate.proxy.core import _DeprecatedProxy, _innermost_active, _proxy_sources, _register_protocol_forward
 
@@ -133,6 +135,47 @@ def _close_abandoned(acquired: Any, owner: Any, *exc_info: Any) -> None:  # noqa
     acquired.close()
 
 
+@dataclass
+class _ContextEntry:
+    """Let every inherited stack discard a completed acquisition and its originating context together."""
+
+    acquisition: Optional[tuple[_DeprecatedProxy, Any, "Token[None]"]]
+
+
+# Copy-on-write stacks isolate overlapping tasks without adding unpicklable state to proxy instances.
+# Keep sync and async acquisitions separate for managers supporting both protocols.
+_Entries = tuple[_ContextEntry, ...]
+_sync_entries: ContextVar[_Entries] = ContextVar("_sync_entries", default=())
+_async_entries: ContextVar[_Entries] = ContextVar("_async_entries", default=())
+_entry_owner: ContextVar[None] = ContextVar("_entry_owner", default=None)
+
+
+def _push_context(entries: ContextVar[_Entries], proxy: _DeprecatedProxy, active: object) -> None:
+    """Remember the entered manager after acquisition and warning delivery have both succeeded."""
+    entry = _ContextEntry((proxy, active, _entry_owner.set(None)))
+    entries.set((*entries.get(), entry))
+
+
+def _pop_context(entries: ContextVar[_Entries], proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
+    """Consume the last successful entry for this proxy before running potentially raising cleanup."""
+    stack = entries.get()
+    # Different proxies may exit out of order. Equality and hashing can themselves depend on skip_if.
+    for index in range(len(stack) - 1, -1, -1):
+        acquisition = stack[index].acquisition
+        if acquisition is not None and acquisition[0] is proxy:
+            _, active, token = acquisition
+            # Child tasks inherit a snapshot of the stack, but only the entering context can consume
+            # its token. A separate variable lets different proxies exit without restoring an old stack.
+            try:
+                _entry_owner.reset(token)
+            except (ValueError, RuntimeError) as error:
+                raise RuntimeError("Proxy context exit without matching entry") from error
+            stack[index].acquisition = None
+            entries.set(stack[:index] + stack[index + 1 :])
+            return active
+    raise RuntimeError("Proxy context exit without matching entry")
+
+
 def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     """Enter the active context, unwinding it if warning delivery after acquisition fails."""
     active, live = self._gate()
@@ -140,12 +183,13 @@ def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     # Python will not invoke __exit__ when entry raises. Unwind the context we acquired,
     # even if the stream changed skip state, and never suppress the emission failure.
     self._deliver_or_release(live, _exit_acquired, active)
+    _push_context(_sync_entries, self, active)
     return entered
 
 
 def __exit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
-    """Exit the active object's context without emitting a warning (cleanup half of the pair)."""
-    return self._get_active().__exit__(*exc_info)
+    """Exit the context selected on entry, preserving its exception handling."""
+    return _pop_context(_sync_entries, self).__exit__(*exc_info)
 
 
 async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
@@ -160,12 +204,13 @@ async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
         # __aexit__ returns: its return value is ignored, so a suppressing context cannot swallow the error.
         await active.__aexit__(*sys.exc_info())
         raise
+    _push_context(_async_entries, self, active)
     return entered
 
 
 async def __aexit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
-    """Async-exit the active object's context without emitting a warning (cleanup half of the pair)."""
-    return await self._get_active().__aexit__(*exc_info)
+    """Exit the async context selected on entry, preserving its exception handling."""
+    return await _pop_context(_async_entries, self).__aexit__(*exc_info)
 
 
 def __aiter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807

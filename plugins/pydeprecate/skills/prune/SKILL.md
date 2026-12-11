@@ -38,7 +38,7 @@ Retire only compatibility due in the requested release. An expired record identi
    - Use the project's normal test environment; do not import an unknown package if its side effects cannot be contained.
    - When it cannot be contained, `pydeprecate expiry --static <package_dir> --version "<target_release>"` (since v0.16; earlier releases have no import-free mode) reads the source without importing it.
    - This is a cross-check only: wrappers it cannot settle are `not statically resolvable` gaps, not findings, and are not audited.
-   - Cross-check source decorators/factories, private/conditional definitions, re-exports and stacked layers.
+   - Cross-check source decorators/factories, private/conditional definitions, re-exports and stacked layers. Inspect each inner deadline even when the outer wrapper is current. Check methods on nested classes and classes deprecated in place, and inspect Python subdirectories without package initializers separately.
    - Record failed/skipped imports and unresolved static candidates.
    - Manual warnings and other deprecation libraries require separate analysis, never silent inclusion.
 5. Keep candidates whose `remove_in <= target_release` under PEP 440 ordering.

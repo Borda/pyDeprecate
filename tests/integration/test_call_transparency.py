@@ -21,6 +21,10 @@ from tests.collections.api_deprecated.forwarding import (
 )
 from tests.collections.api_deprecated.regressions import (
     shape_forward_positional_default_keywords,
+    shape_move_prefix,
+    shape_move_prefix_async,
+    shape_move_prefix_async_generator,
+    shape_move_prefix_generator,
     shape_notify_area_dispatch,
     shape_notify_positional_only,
     shape_notify_raw_signature,
@@ -191,6 +195,55 @@ class TestArgsRemapCallShape:
             result = shape_remap_old_new(1)
 
         assert result == (None, 1)
+
+    @pytest.mark.parametrize("tail", [pytest.param((), id="empty"), pytest.param((9, 10), id="multiple-items")])
+    def test_positional_rename_preserves_tail(self, tail: tuple[int, ...]) -> None:
+        """Move a positional argument to a keyword-only replacement.
+
+        A caller still supplies the first option by position. Its slot must revert to the default without
+        pulling any later items out of the variadic tail.
+        """
+        with pytest.warns(FutureWarning, match="`old` -> `new`"):
+            assert shape_move_prefix(8, *tail) == (None, tail, 8)
+
+    def test_explicit_replacement_wins_once(self) -> None:
+        """Keep the caller's new spelling when an old positional value also appears.
+
+        During migration a caller might add the new keyword without removing the old argument. The wrapper must
+        report the collision exactly once, clear the old slot and preserve the caller's options.
+        """
+        options = {"new": 4}
+        with captured_warnings() as caught:
+            result = shape_move_prefix(8, 9, **options)
+        assert result == (None, (9,), 4)
+        assert options == {"new": 4}
+        assert [record.category for record in caught] == [FutureWarning, UserWarning]
+
+    @pytest.mark.asyncio
+    async def test_coroutine_moves_prefix_on_await(self) -> None:
+        """Preserve extra items when awaiting a renamed option.
+
+        The coroutine has a separate invocation path. Its body must see the same arguments as a sync call.
+        """
+        with pytest.warns(FutureWarning, match="`old` -> `new`"):
+            assert await shape_move_prefix_async(8, 9) == (None, (9,), 8)
+
+    def test_generator_moves_prefix_on_iteration(self) -> None:
+        """Restore the old default before the first yield.
+
+        A lazy caller starts iteration after passing its options. The first yielded value exposes the actual binding.
+        """
+        with pytest.warns(FutureWarning, match="`old` -> `new`"):
+            assert list(shape_move_prefix_generator(8, 9)) == [(None, (9,), 8)]
+
+    @pytest.mark.asyncio
+    async def test_async_generator_moves_prefix_on_iteration(self) -> None:
+        """Restore the old default before the first async yield.
+
+        Async iteration opens the source lazily. Its first value must preserve every item after the renamed option.
+        """
+        with pytest.warns(FutureWarning, match="`old` -> `new`"):
+            assert [item async for item in shape_move_prefix_async_generator(8, 9)] == [(None, (9,), 8)]
 
     def test_migrated_caller_keeps_positional_dispatch(self) -> None:
         """A caller already on the new spelling reaches a ``singledispatch`` source with its positional argument.

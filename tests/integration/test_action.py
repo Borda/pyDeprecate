@@ -1582,13 +1582,24 @@ class TestActionOutputSafety:
         assert "::warning title=pyDeprecate::nested files not audited (1): " in result.stdout
 
     @pytest.mark.subprocess
+    def test_stacked_schedule_warns_about_incomplete_coverage(self, tmp_path: Path) -> None:
+        """Annotate unchecked layers even when the ordinary check passes.
+
+        The outer decorators are visible to CI. Their inner schedules still need manual review.
+        """
+        result = _run_action(tmp_path, subcommand="check", path="tests.collections.chains")
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "inner deprecation not audited" in result.stderr
+        assert "::warning title=pyDeprecate::module not audited" in result.stdout
+        assert "inner deprecation" in result.stdout
+
+    @pytest.mark.subprocess
     def test_clean_scan_raises_no_gap_warning(self, tmp_path: Path) -> None:
         """A scan that audited everything prints no gap line and raises no gap warning annotation.
 
-        The negative control of the gap warnings: a maintainer's clean run must not be decorated with gap warnings, or
-        the real ones would be lost among them. Its warning-level findings are annotated on their own lines.
+        A package with no deprecated bindings must stay quiet, so real warnings on stacked wrappers stand out.
         """
-        result = _run_action(tmp_path, subcommand="check", path="tests.collections.chains")
+        result = _run_action(tmp_path, subcommand="check", path="tests.collections.api_current")
         assert result.returncode == 0, result.stdout + result.stderr
         assert "pydeprecate gap:" not in result.stderr
         assert "::warning title=pyDeprecate::" not in result.stdout

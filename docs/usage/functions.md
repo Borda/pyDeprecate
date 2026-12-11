@@ -305,6 +305,8 @@ print(my_sum(1, 2))
 
 Use `TargetMode.ARGS_REMAP` to rename or drop an argument within the same function. The decorator remaps the old argument name *before* the body runs, so your implementation only needs the new name. This is the right pattern when refactoring a signature without moving the function.
 
+An optional deprecated positional parameter before `*args` can move to a keyword-only parameter. Its original slot takes its default and the extra positional values stay in order. **The new name wins** if the caller supplies both names, normally with a `UserWarning`. Passing the same positional-or-keyword parameter twice raises `TypeError` before the source or replacement runs.
+
 Pass `target=TargetMode.ARGS_REMAP` explicitly alongside `args_mapping` for the recommended, self-documenting form.
 
 On `@deprecated`, omitting `target` also works: a bare `args_mapping` auto-resolves via the `TargetMode.AUTO` default. The strict `deprecated_callable()` form always requires the explicit `target`.
@@ -514,6 +516,8 @@ print(any_pow(2, 3))
 <a id="pattern-2-lifecycle-migration-args_remap-notify"></a>
 
 ### Lifecycle migration (ARGS_REMAP + NOTIFY)
+
+**Check the inner deadline manually.** The audit evaluates the outer schedule and reports a gap for a distinct unchecked inner deprecation. A strict check fails on that gap even when both deadlines are in the future.
 
 The most common real-world lifecycle has two stages:
 
