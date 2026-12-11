@@ -903,6 +903,9 @@ class TestValidateDeprecationPolicy:
     ) -> None:
         """A removal that does not sort after its deprecation is flagged, not skipped.
 
+        A release maintainer can set a removal version that precedes the version which introduced the deprecation.
+        The grace check needs to flag the schedule even when the version comparison crosses an epoch.
+
         - Backward epoch change: ``remove_in="2.0"`` sorts *before* ``deprecated_in="1!1.0"`` once the epoch is taken
           into account, so no grace window at all was given. Treating this the same as an unmeasurable forward epoch
           bump would let a removal scheduled for the same release, or an earlier one, pass the ``min-grace`` gate

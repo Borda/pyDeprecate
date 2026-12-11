@@ -731,6 +731,9 @@ class TestCmdAll:
     ) -> None:
         """The findings of the sub-checks, and ``exit_zero``, decide the exit code of ``all``.
 
+        A maintainer can run the aggregate audit as a release gate or an advisory check. The exit code tells CI
+        whether any sub-check failed and whether the caller opted into advisory behavior.
+
         - No issues in any check: exit 0.
         - Invalid args in the check phase: exit 1.
         - Chains detected from wrappers by the cmd_chains phase: exit 1.
@@ -1313,6 +1316,9 @@ class TestCmdPolicy:
         self, config: str, fragments: tuple[str, ...], tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A policy setting in ``pyproject.toml`` that cannot be used exits 2 and says what is wrong.
+
+        A maintainer running the policy check in CI relies on an error to identify a configuration value that
+        prevents the audit from running. The exit code distinguishes the usage error from a policy finding.
 
         - Malformed ``min-grace``: the error names the file it came from. The value did not come from the command line,
           so an error that only quoted the bad delta would send the reader hunting through flags that were never typed.

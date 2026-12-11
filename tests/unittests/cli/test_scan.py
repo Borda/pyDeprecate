@@ -173,10 +173,9 @@ class TestVersionImportArguments:
     """Version resolution and scanning hide arguments and restore the invoking process afterwards."""
 
     @pytest.mark.parametrize("raises", [False, True])
-    @patch("deprecate._cli.scan._resolve_package_version", return_value="3.0")
-    @patch("deprecate._cli.scan._scan_path", return_value=[])
+    @patch("deprecate._cli.scan._scan_path", autospec=True, return_value=[])
     def test_resolver_sees_empty_arguments(
-        self, scan: MagicMock, resolver: MagicMock, monkeypatch: pytest.MonkeyPatch, raises: bool
+        self, scan: MagicMock, monkeypatch: pytest.MonkeyPatch, raises: bool
     ) -> None:
         """A resolver that imports module-level parsers cannot consume the CLI's own flags.
 
@@ -195,15 +194,15 @@ class TestVersionImportArguments:
                 raise RuntimeError("version import failed")
             return "3.0"
 
-        resolver.side_effect = _resolve
-        if raises:
-            with pytest.raises(RuntimeError, match="version import failed"):
-                _scan_for_command("example", recursive=True, exclude=_FROM_PYPROJECT, resolve_version=True)
-            scan.assert_not_called()
-        else:
-            result = _scan_for_command("example", recursive=True, exclude=_FROM_PYPROJECT, resolve_version=True)
-            assert result is not None
-            assert result.version == "3.0"
-            scan.assert_called_once()
+        with patch("deprecate._cli.scan._resolve_package_version", autospec=True, side_effect=_resolve) as resolver:
+            if raises:
+                with pytest.raises(RuntimeError, match="version import failed"):
+                    _scan_for_command("example", recursive=True, exclude=_FROM_PYPROJECT, resolve_version=True)
+                scan.assert_not_called()
+            else:
+                result = _scan_for_command("example", recursive=True, exclude=_FROM_PYPROJECT, resolve_version=True)
+                assert result is not None
+                assert result.version == "3.0"
+                scan.assert_called_once()
         resolver.assert_called_once_with("example", path="example")
         assert sys.argv == original

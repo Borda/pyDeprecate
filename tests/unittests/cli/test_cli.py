@@ -425,7 +425,7 @@ class TestCliCrashExitCode:
     @pytest.mark.parametrize(
         "exit_zero", [pytest.param((), id="gating"), pytest.param(("--exit-zero",), id="advisory")]
     )
-    @patch("deprecate._cli.commands.cmd_check", autospec=True, side_effect=RuntimeError("x"))
+    @patch("deprecate._cli.commands.cmd_check", autospec=True)
     def test_internal_error_exits_three(
         self, mock_check: MagicMock, tmp_path: Path, exit_zero: tuple[str, ...], capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -435,6 +435,7 @@ class TestCliCrashExitCode:
         ``--exit-zero`` never masks a crash. A report from a crashed run would publish stale results, so none exists.
 
         """
+        mock_check.side_effect = RuntimeError("x")
         report = tmp_path / "report.json"
         with (
             patch("sys.argv", ["pydeprecate", "check", "some_module", *exit_zero, f"--report-json={report}"]),

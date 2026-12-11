@@ -267,6 +267,9 @@ class TestPositionalOnlyForwarding:
     def test_deprecated_kwarg_constructs_via_positional_forwarding(self, proxy: Callable[..., Any], value: int) -> None:
         """Calling the proxy with ``old_val`` warns and constructs via positional forwarding.
 
+        A library changing a constructor's parameter name can keep its deprecated keyword accepted through the proxy.
+        These cases check that the replacement receives the value in its positional slot.
+
         - ``DepPositionalOnly``: remapping ``old_val``→``new_val`` must not produce
           ``PositionalOnlyTarget(new_val=7)`` (a ``TypeError``); the proxy reorders the remapped value into the
           constructor's positional slot instead.

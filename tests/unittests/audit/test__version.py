@@ -257,6 +257,9 @@ class TestVersionFromDynamic:
     def test_unusable_package_returns_none(self, tmp_path: Path, pkg_name: str, source: str) -> None:
         """A package that cannot give a string version yields ``None`` instead of propagating an error.
 
+        A CLI user relies on version detection when running an expiry check without an explicit version.
+        When an imported package cannot supply a usable version, the caller needs to try the metadata fallback.
+
         - Import fails: user packages run arbitrary top-level code; an import that blows up must downgrade
           auto-detection to ``None`` (caller then falls back to metadata) rather than crash the whole ``expiry`` check.
         - Version not a string: a package whose ``__version__`` is not a ``str`` (or is absent) resolves to ``None``.

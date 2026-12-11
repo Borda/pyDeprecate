@@ -114,6 +114,9 @@ class TestCallerStacklevel:
     def test_helper_level_depends_on_module(self, module_name: str, expected: int) -> None:
         """A helper's frame is skipped only when its module belongs to the ``deprecate`` package.
 
+        A warning should point at the caller's code even when a helper emits it. The module name determines whether
+        the helper belongs to the library or to the caller.
+
         - ``deprecate.x``: a helper inside it measures ``2``: its own frame, then this test frame. This is the shape
           of every decoration-time warn site: a pyDeprecate function called from the user's decorator line.
         - ``deprecate``: frames of the package module itself are skipped like any submodule.

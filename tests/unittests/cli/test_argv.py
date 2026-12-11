@@ -487,7 +487,7 @@ class TestLegacyPositionalVersion:
             pytest.param("pkg_b", False, id="name"),
         ],
     )
-    @patch("deprecate._cli.argv._parse_version", side_effect=ImportError("No module named 'packaging'"))
+    @patch("deprecate._cli.argv._parse_version", autospec=True, side_effect=ImportError)
     def test_version_shape_stands_in_without_packaging(self, mock_parse: MagicMock, text: str, expected: bool) -> None:
         """Without ``packaging`` a version-shaped token still counts as a version, and a name or path does not.
 

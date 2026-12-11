@@ -75,7 +75,7 @@ def test_functools_rejection_precedes_other_source_guards(source: object, kind: 
 class TestFrontDoorDispatchForwarding:
     """``@deprecated`` forwards each source shape to the right factory with the resolved arguments."""
 
-    @mock.patch("deprecate.deprecation.deprecated_callable")
+    @mock.patch("deprecate.deprecation.deprecated_callable", autospec=True)
     def test_callable_source_forwards_to_deprecated_callable(self, mock_callable: mock.MagicMock) -> None:
         """A function source routes to ``deprecated_callable`` with ``AUTO`` resolved to ``NOTIFY``.
 
@@ -98,7 +98,7 @@ class TestFrontDoorDispatchForwarding:
         assert forwarded["remove_in"] == "2.0"
         assert forwarded["args_mapping"] is None
 
-    @mock.patch("deprecate.deprecation.deprecated_callable")
+    @mock.patch("deprecate.deprecation.deprecated_callable", autospec=True)
     def test_callable_source_with_mapping_resolves_to_args_remap(self, mock_callable: mock.MagicMock) -> None:
         """A function source with a bare ``args_mapping`` routes to ``deprecated_callable`` as ``ARGS_REMAP``.
 
@@ -117,7 +117,7 @@ class TestFrontDoorDispatchForwarding:
         assert forwarded["target"] is TargetMode.ARGS_REMAP
         assert forwarded["args_mapping"] == {"old_arg": "new_arg"}
 
-    @mock.patch("deprecate.proxy.deprecated_class")
+    @mock.patch("deprecate.proxy.deprecated_class", autospec=True)
     def test_class_source_forwards_to_deprecated_class(self, mock_class: mock.MagicMock) -> None:
         """A class source routes to ``deprecated_class`` with ``AUTO`` forwarded as an unset ``target=None``.
 

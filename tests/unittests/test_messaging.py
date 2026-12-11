@@ -641,6 +641,9 @@ class TestStreamAcceptsStacklevel:
     ) -> None:
         """A stream's signature is inspected only on the first emission whenever the decision can be memoised.
 
+        A wrapper that emits repeated warnings can send each one to the same custom stream. A memoized capability
+        check lets those calls reuse the result when the stream can be weakly referenced.
+
         - ``RecordingStream`` (hashable): a wrapper with ``num_warns=-1`` warns on every call, so re-inspecting its
           stream each time would add signature-introspection cost to every deprecated call. The decision is cached per
           stream object.
@@ -713,8 +716,8 @@ class TestEmit:
         lands on the user's line.  Called straight from this test, ``_emit`` measures ``2``: its own frame, then
         this external test frame.
 
-        An unhashable stream that accepts ``stacklevel`` is still called once with it: the memo cache cannot hold
-        such a stream, but the fallback path must deliver the same behaviour.
+        An unhashable stream that accepts ``stacklevel`` also receives it in one call. The memo uses object identity
+        for weak-referenceable streams, including unhashable ones.
         """
         stream = stream_cls()
         _emit(stream, "old is deprecated")

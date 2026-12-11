@@ -235,8 +235,11 @@ class TestFindDeprecationWrappersPep702:
     def test_class_alias_member_rows_listed_once(self, suffix: str, expected: list[str]) -> None:
         """A class bound under two names lists each PEP 702-deprecated member once, under the name that owns it.
 
+        A package can expose a shorter alias for a class while CI reports its deprecated methods by name.
+        A single row per method keeps both the report totals and the canonical search term useful.
+
         - Members reported once: a library that exposes ``ShortName = LongName`` still has one class and one set of
-          members, listed under the first name scanned. Top-level PEP 702 symbols are already de-duplicated by
+          members, listed under the canonical class name. Top-level PEP 702 symbols are already de-duplicated by
           identity; without the same treatment of class members the opt-in audit would list every deprecated method
           twice, once per name, and inflate any count a CI gate builds on it.
         - Alias sorting first: the binding named like the class owns its PEP 702 member rows, even when an alias sorts
