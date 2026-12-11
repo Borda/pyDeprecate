@@ -49,7 +49,7 @@ Present the proposed conversion set and stop before the first edit. Proceed only
 
 - Confirm the old API or calling form shipped in a release the consumer project still supports, using the compat-check skill's steps.
   - If you cannot tell, for example because tags are missing or stale, ask; that is not proof it never shipped.
-  - If no supported release contains it, report that, recommend changing it in place, and stop before the first edit.
+  - If no supported release contains it, report that, ask whether anything outside the repository uses it, such as stored records or an untagged deployment, and stop before the first edit. Recommend changing it in place when nothing does.
   - Add the deprecation only if the user still confirms it after that report, or a written project policy requires it.
 - Identify the source symbol, replacement or warn-only intent, `deprecated_in`, and `remove_in`.
   - Use explicit versions supplied by the user; otherwise derive them from the project's deprecation policy (next section).

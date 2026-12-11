@@ -1006,7 +1006,7 @@ Use `warnings.warn` for a one-off internal warning that does not need API compat
 
 Add no backward compatibility for code that never shipped: no wrapper, shim, alias, fallback or type coercion.
 First: if there are signs of outside use (stored data, migrations, deploys from untagged commits, published docs telling users to write the old form), ask the user.
-Otherwise run `git fetch --tags` and check the latest final release of every supported release line, including the one you are changing (`git tag --sort=-v:refname`, skip pre-releases), or the published package.
+Otherwise run `git fetch --tags` and check the latest final release of every supported release line, including the one you are changing (list with `git tag`; pick by PEP 440 order, not git sort order; skip pre-releases, keep post-releases), or the published package.
 In none of them, or private (leading underscore, neither exported nor documented): change it in place and delete the old form.
 Cannot tell whether it shipped, which lines are supported, or whether the tags are current: ask the user.
 

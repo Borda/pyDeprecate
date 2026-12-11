@@ -23,9 +23,9 @@ git show "<tag>:path/to/file.py"                # compare the exact signature or
 ```
 
 - Check the latest final release of every release line the project still supports, always including the line you are changing. While v1 is maintained next to v2, check both. The old form shipped if any of them contains it. If you cannot tell which lines are supported, ask.
-- The sort lists a release candidate such as v2.0rc1 above v2.0, so skip pre-release and development tags. In a repository with several packages, read the tags of the one you are changing.
+- Pick the latest by PEP 440 order, not by position in the list: git puts v2.0rc1 above v2.0 and v1.0.post1 above v1.0.1. Skip pre-release and development tags; a post-release counts. In a repository with several packages, read the tags of the one you are changing.
 - Compare with the released form, not with your previous edit. A signature changed three times since the release owes compatibility to the released one only.
-- When tags are missing, or you cannot confirm the newest one is the latest release (shallow clone, failed fetch), check the published package, or else the commit that bumped the version for the last release. Missing tags never prove that something is unreleased.
+- When tags are missing, or you cannot confirm the newest one is the latest release (shallow clone, failed fetch), check the published package. Without it, the commit that bumped the version for the last release can only show that a form did ship; a form absent there is still unknown. Missing tags never prove that something is unreleased.
 
 ## Decide
 
