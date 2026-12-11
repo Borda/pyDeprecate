@@ -794,6 +794,8 @@ For local development or unpublished changes, run these commands from the reposi
 
 Use `$pydeprecate:sunset` / `$pydeprecate:audit` / `$pydeprecate:prune` in Codex, or `/pydeprecate:sunset` / `/pydeprecate:audit` / `/pydeprecate:prune` in Claude Code, to implement, audit or retire a deprecation — see the [coding-agent recipes](docs/adoption/agent-recipes.md) for invocation examples, host commands, and workflow boundaries.
 
+The plugin also carries `compat-check`, which your agent can pick up on its own: **no backward compatibility for code that never shipped**. Before adding a shim, it checks that the old form is in a release.
+
 <!-- end skipping PyPI description -->
 
 ## 🤝 Contributing

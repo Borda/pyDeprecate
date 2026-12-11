@@ -1,6 +1,17 @@
 # Changelog
 
-All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit` and `prune` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
+All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
+
+## [0.8.0] - 2026-12-10
+
+### Added
+
+- `compat-check` skill: before an agent changes a signature or data format, or adds a shim, alias, fallback or type coercion, it checks that the old form is in a release. Code that never shipped is changed in place.
+
+### Changed
+
+- `sunset`: confirm the old API shipped before deprecating it; a scan candidate that is in no release is reported as `needs decision`.
+- `audit`: a wrapper whose old name is not found in any release is listed with a question about outside use.
 
 ## [0.7.1] - 2026-11-30
 

@@ -1,8 +1,8 @@
 {
   "name": "pydeprecate",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "compatible_package_version": ">=0.13",
-  "description": "Suggest supported pyDeprecate conversions, add API deprecations, audit existing ones, and prune compatibility due by a release version.",
+  "description": "Suggest supported pyDeprecate conversions, add API deprecations, audit existing ones, prune compatibility due by a release version, and skip compatibility for code that never shipped.",
   "author": {
     "name": "Jiri Borovec"
   },
@@ -13,14 +13,15 @@
   "interface": {
     "displayName": "pyDeprecate",
     "shortDescription": "Deprecate APIs, audit them and retire expired compatibility",
-    "longDescription": "Suggest supported pyDeprecate conversions, add API deprecations, audit existing ones, and prune compatibility due by a release version.",
+    "longDescription": "Suggest supported pyDeprecate conversions, add API deprecations, audit existing ones, prune compatibility due by a release version, and skip compatibility for code that never shipped.",
     "developerName": "Jiri Borovec",
     "category": "Productivity",
     "capabilities": [
       "Assess existing deprecations",
       "Add deprecations",
       "Audit deprecation health",
-      "Prune expired compatibility"
+      "Prune expired compatibility",
+      "Skip compatibility for unshipped code"
     ],
     "defaultPrompt": [
       "Scan my project and suggest supported pyDeprecate conversions.",

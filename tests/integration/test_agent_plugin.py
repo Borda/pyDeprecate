@@ -61,7 +61,7 @@ def test_claude_host_validates_plugin(target: str) -> None:
     assert "Validation passed" in result.stdout, result.stdout
 
 
-_SKILL_PATHS = tuple(_PLUGIN / "skills" / name / "SKILL.md" for name in ("sunset", "audit", "prune"))
+_SKILL_PATHS = tuple(_PLUGIN / "skills" / name / "SKILL.md" for name in ("sunset", "audit", "prune", "compat-check"))
 # Prose words, stdlib/foreign names, environment-variable names, and the wrapper attribute `__deprecated__` the
 # skill bodies also backtick — none of them is a deprecate.* module export.
 _SKILL_SKIP_TOKENS = frozenset(

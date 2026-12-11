@@ -47,6 +47,7 @@ Confirm the installed subcommands and flags with `pydeprecate <command> --help`.
 - Since v0.15, exit `0` means no hard gate error, `1` a failed gate, `2` a usage or configuration error, and `3` a scan or internal error. On v0.15, `--report-json FILE` includes the table and gaps. Use console output for finding details.
 - Since v0.16, add `--strict` to gate subcommands to fail on recorded gaps. `pydeprecate status` is informational and accepts neither `--strict` nor `--report-sarif FILE`. Gate subcommands support SARIF since v0.16.
 - `--report-json FILE` exists since v0.15; before v0.15, read the console findings and gap lines instead. Use a fresh path and verify the current run produced a parseable file. JSON is written on exit `0` or `1` when the write succeeds. A failed report write leaves the audit exit code unchanged. Since v0.16, read the report's active findings, gaps, gate and suppressed records. Each finding has a source location when available.
+- When a wrapper's old name is not found in any release, list that with the findings and ask whether anything outside the releases uses it. Leave the wrapper in place; this skill does not delete it. Missing tags are not proof.
 - Report configured exclusions and inherited ignore or baseline matches separately, including the setting that accepted each suppressed finding. Strict mode fails recorded gaps and leaves configured suppressions in effect. Describe any skipped checks and the scope actually covered before calling an audit clean.
 
 | Rule | Meaning | Usual fix, after confirmation |
