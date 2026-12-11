@@ -100,7 +100,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-05-23",
-  "dateModified": "2026-12-01"
+  "dateModified": "2026-12-11"
 }
 </script>
 
@@ -1774,7 +1774,8 @@
 <a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>claude<span class="w"> </span>plugin<span class="w"> </span>install<span class="w"> </span>pydeprecate@pydeprecate
 </code></pre></div>
 <p>For local development or unpublished changes, run these commands from the repository root with <code>.</code> instead of <code>Borda/pyDeprecate</code> in the marketplace-add command. The plugin-install command stays the same.</p>
-<p>The plugin provides <code>$pydeprecate:sunset</code>, <code>$pydeprecate:audit</code> and <code>$pydeprecate:prune</code> in Codex, and <code>/pydeprecate:sunset</code>, <code>/pydeprecate:audit</code> and <code>/pydeprecate:prune</code> in Claude Code.</p>
+<p>The plugin provides <code>$pydeprecate:sunset</code>, <code>$pydeprecate:audit</code>, <code>$pydeprecate:prune</code> and <code>$pydeprecate:compat-check</code> in Codex, and <code>/pydeprecate:sunset</code>, <code>/pydeprecate:audit</code>, <code>/pydeprecate:prune</code> and <code>/pydeprecate:compat-check</code> in Claude Code.</p>
+<p>You rarely need to call <code>compat-check</code> yourself. The agent can pick it up when a request changes a signature or data format, so it <strong>does not add backward compatibility for code that never shipped</strong>.</p>
 <table>
 <thead>
 <tr>
@@ -1799,6 +1800,11 @@
 <td>It requires scope plus the target release only.</td>
 <td>“Prune compatibility due by target release 2.0 from <code>acme.parsers</code>.”</td>
 </tr>
+<tr>
+<td><code>compat-check</code> guards a change.</td>
+<td>It needs no inputs; it compares with your supported releases.</td>
+<td>“Change the model spec format in <code>acme.models</code>.”</td>
+</tr>
 </tbody>
 </table>
 <p>Preview remains read-only. A removal plan requires an explicit release deadline: <code>remove_in &lt;= target release</code> under PEP 440.</p>
@@ -1807,7 +1813,7 @@
 <p>A plan also includes a <code>remove_in</code> whose base release equals an explicitly requested RC target (<code>2.0rc1</code> for <code>remove_in="2.0"</code>). This applies only when the user is preparing that final release.</p>
 </div>
 <p>The plan keeps surviving functions or classes available for argument and attribute compatibility, and leaves incomplete scans unresolved. Use the consumer project's installed <code>pyDeprecate</code> with <code>[audit]</code> for expiry and version-based policy checks. On Python 3.9–3.10, any audit that reads project settings from TOML also needs <code>tomli</code>, which <code>[audit]</code> supplies.</p>
-<p>The plugin source lives under <code>plugins/pydeprecate/</code>: <code>.codex-plugin/plugin.json</code>, <code>.claude-plugin/plugin.json</code>, <code>skills/sunset/SKILL.md</code>, <code>skills/audit/SKILL.md</code>, and <code>skills/prune/SKILL.md</code>.</p>
+<p>The plugin source lives under <code>plugins/pydeprecate/</code>: <code>.codex-plugin/plugin.json</code>, <code>.claude-plugin/plugin.json</code>, <code>skills/sunset/SKILL.md</code>, <code>skills/audit/SKILL.md</code>, <code>skills/prune/SKILL.md</code>, and <code>skills/compat-check/SKILL.md</code>.</p>
 <p>For adoption scans, ask:</p>
 <blockquote>
 <p>“Scan <code>src/acme</code> for deprecation decorators, warnings, aliases, and shims; suggest supported pyDeprecate conversions without editing.”</p>
@@ -1826,10 +1832,11 @@
 <p>Paste this block into the project's <code>AGENTS.md</code>, <code>CLAUDE.md</code> or the equivalent file, so every coding assistant that works on the repository deprecates the same way.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="gu">## Deprecations</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="k">-</span><span class="w"> </span>Deprecate public APIs with pyDeprecate (<span class="sb">`pip install pyDeprecate`</span>, <span class="sb">`from deprecate import deprecated`</span>). Do not hand-write <span class="sb">`warnings.warn`</span> forwarding shims.
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="k">-</span><span class="w"> </span>Always pass <span class="sb">`deprecated_in`</span>, <span class="sb">`remove_in`</span> and an explicit <span class="sb">`target`</span>. For a function, that is the replacement callable, <span class="sb">`TargetMode.NOTIFY`</span> or <span class="sb">`TargetMode.ARGS_REMAP`</span>; for a module move, it is the replacement module.
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="k">-</span><span class="w"> </span>Pick the decorator for each case from https://borda.github.io/pyDeprecate/llms.txt.
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="k">-</span><span class="w"> </span>After a change that touches deprecations, run <span class="sb">`pydeprecate all src/acme --gate=policy --strict`</span> and fix every finding. Never suppress one with <span class="sb">`--exit-zero`</span> or <span class="sb">`--ignore`</span>.
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="k">-</span><span class="w"> </span>Keep backward compatibility only for what already shipped in a release we still support (fetch tags first). If there are signs that stored data or a deployment uses the old form, or you cannot tell whether it was released, ask. Otherwise, if no supported release contains it, change it in place: no shim, alias, fallback or type coercion.
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="k">-</span><span class="w"> </span>Deprecate public APIs with pyDeprecate (<span class="sb">`pip install pyDeprecate`</span>, <span class="sb">`from deprecate import deprecated`</span>). Do not hand-write <span class="sb">`warnings.warn`</span> forwarding shims.
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="k">-</span><span class="w"> </span>Always pass <span class="sb">`deprecated_in`</span>, <span class="sb">`remove_in`</span> and an explicit <span class="sb">`target`</span>. For a function, that is the replacement callable, <span class="sb">`TargetMode.NOTIFY`</span> or <span class="sb">`TargetMode.ARGS_REMAP`</span>; for a module move, it is the replacement module.
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="k">-</span><span class="w"> </span>Pick the decorator for each case from https://borda.github.io/pyDeprecate/llms.txt.
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="k">-</span><span class="w"> </span>After a change that touches deprecations, run <span class="sb">`pydeprecate all src/acme --gate=policy --strict`</span> and fix every finding. Never suppress one with <span class="sb">`--exit-zero`</span> or <span class="sb">`--ignore`</span>.
 </code></pre></div>
 <p>Replace <code>src/acme</code> with your package path. The last line needs <code>pip install 'pyDeprecate[audit]'</code> in the environment where the agent runs.</p>
 <h2 id="rules-for-agents">Rules for agents<a class="headerlink" href="#rules-for-agents" title="Permanent link">🔗</a></h2>
@@ -1912,7 +1919,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 11, 2026 10:26:46 UTC">2026-12-11</span>
   </span>
 
     

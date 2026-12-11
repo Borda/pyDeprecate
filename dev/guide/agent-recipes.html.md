@@ -26,13 +26,16 @@ claude plugin install pydeprecate@pydeprecate
 
 For local development or unpublished changes, run these commands from the repository root with `.` instead of `Borda/pyDeprecate` in the marketplace-add command. The plugin-install command stays the same.
 
-The plugin provides `$pydeprecate:sunset`, `$pydeprecate:audit` and `$pydeprecate:prune` in Codex, and `/pydeprecate:sunset`, `/pydeprecate:audit` and `/pydeprecate:prune` in Claude Code.
+The plugin provides `$pydeprecate:sunset`, `$pydeprecate:audit`, `$pydeprecate:prune` and `$pydeprecate:compat-check` in Codex, and `/pydeprecate:sunset`, `/pydeprecate:audit`, `/pydeprecate:prune` and `/pydeprecate:compat-check` in Claude Code.
+
+You rarely need to call `compat-check` yourself. The agent can pick it up when a request changes a signature or data format, so it **does not add backward compatibility for code that never shipped**.
 
 | Request                            | Required inputs                                                           | Example                                                                      |
 | ---------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | `sunset` implements a deprecation. | It requires package or module scope plus `deprecated_in` and `remove_in`. | “Sunset `parse_config` in `acme.parsers`, deprecated_in=1.4, remove_in=2.0.” |
 | `audit` checks existing wrappers.  | It requires package or module scope only.                                 | “Audit the deprecations in `acme.parsers` and list what is misconfigured.”   |
 | `prune` removes compatibility.     | It requires scope plus the target release only.                           | “Prune compatibility due by target release 2.0 from `acme.parsers`.”         |
+| `compat-check` guards a change.    | It needs no inputs; it compares with your supported releases.             | “Change the model spec format in `acme.models`.”                             |
 
 Preview remains read-only. A removal plan requires an explicit release deadline: `remove_in <= target release` under PEP 440.
 
@@ -42,7 +45,7 @@ Preview remains read-only. A removal plan requires an explicit release deadline:
 
 The plan keeps surviving functions or classes available for argument and attribute compatibility, and leaves incomplete scans unresolved. Use the consumer project's installed `pyDeprecate` with `[audit]` for expiry and version-based policy checks. On Python 3.9–3.10, any audit that reads project settings from TOML also needs `tomli`, which `[audit]` supplies.
 
-The plugin source lives under `plugins/pydeprecate/`: `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json`, `skills/sunset/SKILL.md`, `skills/audit/SKILL.md`, and `skills/prune/SKILL.md`.
+The plugin source lives under `plugins/pydeprecate/`: `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json`, `skills/sunset/SKILL.md`, `skills/audit/SKILL.md`, `skills/prune/SKILL.md`, and `skills/compat-check/SKILL.md`.
 
 For adoption scans, ask:
 
@@ -70,6 +73,7 @@ Paste this block into the project's `AGENTS.md`, `CLAUDE.md` or the equivalent f
 ```markdown
 ## Deprecations
 
+- Keep backward compatibility only for what already shipped in a release we still support (fetch tags first). If there are signs that stored data or a deployment uses the old form, or you cannot tell whether it was released, ask. Otherwise, if no supported release contains it, change it in place: no shim, alias, fallback or type coercion.
 - Deprecate public APIs with pyDeprecate (`pip install pyDeprecate`, `from deprecate import deprecated`). Do not hand-write `warnings.warn` forwarding shims.
 - Always pass `deprecated_in`, `remove_in` and an explicit `target`. For a function, that is the replacement callable, `TargetMode.NOTIFY` or `TargetMode.ARGS_REMAP`; for a module move, it is the replacement module.
 - Pick the decorator for each case from https://borda.github.io/pyDeprecate/llms.txt.
