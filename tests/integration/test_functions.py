@@ -154,7 +154,30 @@ class TestDeprecationWarnings:
         ):
             assert func(2) == 7
 
-    def test_function_to_class_forwarding(self) -> None:
+    @pytest.mark.parametrize(
+        ("func", "name", "args", "kwargs", "my_c", "my_e"),
+        [
+            pytest.param(depr_make_new_cls, "depr_make_new_cls", (2,), {"e": 0.9}, 2, 0.9, id="forwarding"),
+            pytest.param(
+                depr_make_new_cls_mapped,
+                "depr_make_new_cls_mapped",
+                (),
+                {"old_c": 3, "e": 0.7},
+                3,
+                0.7,
+                id="forwarding-with-args-mapping",
+            ),
+        ],
+    )
+    def test_function_to_class(
+        self,
+        func: Callable,
+        name: str,
+        args: tuple[int, ...],
+        kwargs: dict[str, float],
+        my_c: int,
+        my_e: float,
+    ) -> None:
         """Deprecated function targeting a class should instantiate and return the class.
 
         A library replaces a factory function with a class and keeps the old function as a deprecated forwarder to
@@ -163,35 +186,23 @@ class TestDeprecationWarnings:
         version, and must receive an ``NewCls`` instance built from those arguments, with the keyword default
         (``d="abc"``) applied.
 
+        With ``args_mapping`` (``depr_make_new_cls_mapped``) the old keyword ``old_c`` must also be renamed to
+        ``c`` before forwarding to ``NewCls``.
+
         """
-        cast(_DeprecatedCallable, depr_make_new_cls)._state.warned_calls = 0
+        cast(_DeprecatedCallable, func)._state.warned_calls = 0
         with pytest.warns(
             FutureWarning,
-            match="The `depr_make_new_cls` was deprecated since v0.2 in favor of "
+            match=f"The `{name}` was deprecated since v0.2 in favor of "
             "`tests.collections.api_current.core.NewCls`."
             " It will be removed in v0.4.",
         ):
-            instance = depr_make_new_cls(2, e=0.9)
+            instance = func(*args, **kwargs)
 
         assert isinstance(instance, NewCls)
-        assert instance.my_c == 2
+        assert instance.my_c == my_c
         assert instance.my_d == "abc"
-        assert instance.my_e == 0.9
-
-    def test_function_to_class_forwarding_with_args_mapping(self) -> None:
-        """Deprecated function with args_mapping should rename old_c→c before forwarding to NewCls."""
-        cast(_DeprecatedCallable, depr_make_new_cls_mapped)._state.warned_calls = 0
-        with pytest.warns(
-            FutureWarning,
-            match="The `depr_make_new_cls_mapped` was deprecated since v0.2 in favor of"
-            " `tests.collections.api_current.core.NewCls`. It will be removed in v0.4.",
-        ):
-            instance = depr_make_new_cls_mapped(old_c=3, e=0.7)
-
-        assert isinstance(instance, NewCls)
-        assert instance.my_c == 3
-        assert instance.my_d == "abc"
-        assert instance.my_e == 0.7
+        assert instance.my_e == my_e
 
     @pytest.mark.parametrize(
         "func",
@@ -231,14 +242,21 @@ class TestDeprecationWarnings:
             assert func(3) == 8
 
     @pytest.mark.parametrize(
-        "func",
+        ("func", "warnings_expected"),
         [
-            pytest.param(decorated_sum_calls_2, id="decorated-form"),
-            pytest.param(wrapped_sum_calls_2, id="wrapped-form"),
+            pytest.param(decorated_sum_calls_2, 2, id="limit-decorated-form"),
+            pytest.param(wrapped_sum_calls_2, 2, id="limit-wrapped-form"),
+            pytest.param(decorated_sum_calls_inf, 5, id="inf-decorated-form"),
+            pytest.param(wrapped_sum_calls_inf, 5, id="inf-wrapped-form"),
         ],
     )
-    def test_stream_calls_limit(self, func: Callable) -> None:
-        """Check that the warning is raised only N times."""
+    def test_stream_calls_warning_count(self, func: Callable, warnings_expected: int) -> None:
+        """Check how many of five calls raise the warning.
+
+        With a limit of two the warning is raised only those two times; with an unlimited budget it is raised
+        infinitely, so all five calls warn.
+
+        """
 
         def _call() -> None:
             for _ in range(5):
@@ -246,25 +264,7 @@ class TestDeprecationWarnings:
 
         with pytest.warns(FutureWarning) as record:
             _call()
-        assert len(record) == 2
-
-    @pytest.mark.parametrize(
-        "func",
-        [
-            pytest.param(decorated_sum_calls_inf, id="decorated-form"),
-            pytest.param(wrapped_sum_calls_inf, id="wrapped-form"),
-        ],
-    )
-    def test_stream_calls_inf(self, func: Callable) -> None:
-        """Check that the warning is raised infinitely."""
-
-        def _call() -> None:
-            for _ in range(5):
-                assert func(3) == 8
-
-        with pytest.warns(FutureWarning) as record:
-            _call()
-        assert len(record) == 5
+        assert len(record) == warnings_expected
 
     @pytest.mark.parametrize(
         ("func", "name"),
@@ -420,36 +420,30 @@ class TestArgumentMapping:
             result = depr_args_mapping_empty_keeps_name(level=5)
         assert result == 5
 
-    def test_new_kwarg_wins_when_both_old_and_new_provided_old_first(self) -> None:
-        """When old and new kwarg both passed (old first), the explicit new-name value wins.
+    @pytest.mark.parametrize(
+        ("args", "kwargs"),
+        [
+            pytest.param((), {"old": 5, "new": 6}, id="both-provided-old-first"),
+            pytest.param((), {"new": 6, "old": 5}, id="both-provided-new-first"),
+            pytest.param((5,), {"new": 6}, id="old-passed-positionally"),
+        ],
+    )
+    def test_new_kwarg_wins(self, args: tuple[int, ...], kwargs: dict[str, int]) -> None:
+        """When both the old and the new name are supplied, the explicit new-name value wins.
 
-        ``depr_collision_old_new(old=5, new=6)`` must forward ``new=6`` to the callable target;
+        Old first: ``depr_collision_old_new(old=5, new=6)`` must forward ``new=6`` to the callable target;
         the remapped ``old→new=5`` must not overwrite the explicitly passed ``new=6``.
-        """
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old` \(deprecated\) and `new`"):
-            result = depr_collision_old_new(old=5, new=6)
-        assert result == 6
 
-    def test_new_kwarg_wins_when_both_old_and_new_provided_new_first(self) -> None:
-        """New-name value wins regardless of whether old or new kwarg is listed first in the call.
+        New first: the order in the call does not matter. Before the precedence fix,
+        ``depr_collision_old_new(new=6, old=5)`` returned ``5`` because the dict-comprehension last-write-wins
+        caused the ``old→new`` rename to overwrite the explicitly passed ``new=6``.
 
-        Before the precedence fix, ``depr_collision_old_new(new=6, old=5)`` returned ``5``
-        because the dict-comprehension last-write-wins caused the ``old→new`` rename to
-        overwrite the explicitly passed ``new=6``.
-        """
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old` \(deprecated\) and `new`"):
-            result = depr_collision_old_new(new=6, old=5)
-        assert result == 6
-
-    def test_new_kwarg_wins_when_old_passed_positionally(self) -> None:
-        """New-name value wins when old name passed positionally and new name passed as kwarg.
-
-        ``depr_collision_old_new(5, new=6)`` resolves positional ``5`` to ``old=5`` via
+        Old passed positionally: ``depr_collision_old_new(5, new=6)`` resolves positional ``5`` to ``old=5`` via
         ``_update_kwargs_with_args`` before ``_resolve_forward_kwargs`` computes ``_explicit_new``;
         the fix then fires identically to the kwarg-only collision case.
         """
         with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old` \(deprecated\) and `new`"):
-            result = depr_collision_old_new(5, new=6)
+            result = depr_collision_old_new(*args, **kwargs)
         assert result == 6
 
     def test_args_extra_wins_over_explicit_new_kwarg(self) -> None:
@@ -482,25 +476,19 @@ class TestArgumentMapping:
 @pytest.mark.parametrize(
     "func",
     [
-        pytest.param(decorated_pow_skip_if_true, id="decorated-form"),
-        pytest.param(wrapped_pow_skip_if_true, id="wrapped-form"),
+        pytest.param(decorated_pow_skip_if_true, id="true-decorated-form"),
+        pytest.param(wrapped_pow_skip_if_true, id="true-wrapped-form"),
+        pytest.param(decorated_pow_skip_if_func, id="func-decorated-form"),
+        pytest.param(wrapped_pow_skip_if_func, id="func-wrapped-form"),
     ],
 )
-def test_skip_if_true(func: Callable) -> None:
-    """Test conditional wrapper skip when skip_if=True."""
-    with assert_no_warnings():
-        assert func(2, c1=2) == 2
+def test_skip_if_skips_wrapper(func: Callable) -> None:
+    """Test conditional wrapper skip when skip_if resolves to True.
 
+    Covers both spellings: the literal ``skip_if=True`` and a ``skip_if`` function returning True. In each the
+    call runs silently.
 
-@pytest.mark.parametrize(
-    "func",
-    [
-        pytest.param(decorated_pow_skip_if_func, id="decorated-form"),
-        pytest.param(wrapped_pow_skip_if_func, id="wrapped-form"),
-    ],
-)
-def test_skip_if_func(func: Callable) -> None:
-    """Test conditional wrapper skip when skip_if is a function returning True."""
+    """
     with assert_no_warnings():
         assert func(2, c1=2) == 2
 
@@ -521,23 +509,32 @@ def test_skip_if_mixed(func: Callable) -> None:
 class TestErrorHandling:
     """Test error handling in deprecated functions."""
 
-    def test_incomplete_missing_arg(self) -> None:
-        """Test missing required argument."""
-        with (
-            pytest.warns(FutureWarning, match="`depr_pow_args` >> `base_pow_args`"),
-            pytest.raises(TypeError, match="missing 1 required positional argument: 'b'"),
-        ):
-            depr_pow_args(2)  # type: ignore[call-arg]
-
-    def test_incomplete_missing_target(self) -> None:
-        """Test missing argument in target."""
-        with (
-            pytest.warns(FutureWarning, match="The `depr_pow_wrong` was deprecated"),
-            pytest.raises(
-                TypeError, match=r"Failed mapping of `depr_pow_wrong`, arguments not accepted by target: \['c'\]"
+    @pytest.mark.parametrize(
+        ("func", "warning", "error"),
+        [
+            pytest.param(
+                depr_pow_args,
+                "`depr_pow_args` >> `base_pow_args`",
+                "missing 1 required positional argument: 'b'",
+                id="missing-arg",
             ),
-        ):
-            depr_pow_wrong(2)
+            pytest.param(
+                depr_pow_wrong,
+                "The `depr_pow_wrong` was deprecated",
+                r"Failed mapping of `depr_pow_wrong`, arguments not accepted by target: \['c'\]",
+                id="missing-target",
+            ),
+        ],
+    )
+    def test_incomplete_mapping_raises(self, func: Callable, warning: str, error: str) -> None:
+        """An incomplete call or mapping warns and then raises ``TypeError``.
+
+        Two mistakes are covered: the caller omits a required argument, and the wrapper forwards an argument
+        that is missing in the target's signature.
+
+        """
+        with pytest.warns(FutureWarning, match=warning), pytest.raises(TypeError, match=error):
+            func(2)
 
     def test_incomplete_once(self) -> None:
         """Check that the warning is raised only once per function for incomplete mappings."""
@@ -740,31 +737,29 @@ class TestVarPositionalForwarding:
     that cannot accept it must raise a curated ``TypeError`` instead of losing data.
     """
 
-    def test_surplus_tail_forwarded_to_var_positional_target(self) -> None:
-        """The surplus positional tail reaches the target's ``*args``.
+    @pytest.mark.parametrize(
+        ("func", "args", "expected"),
+        [
+            pytest.param(deprecated_var_positional_forward, (1, 2, 3), 6, id="surplus-tail-to-var-positional-target"),
+            pytest.param(deprecated_var_positional_forward, (4,), 4, id="no-surplus-named-positionals-only"),
+            pytest.param(deprecated_var_positional_to_fixed, (1, 2, 3), 123, id="surplus-fills-fixed-positional-slots"),
+        ],
+    )
+    def test_positionals_reach_target(self, func: Callable, args: tuple[int, ...], expected: int) -> None:
+        """Every positional argument of a ``*args`` source reaches the target.
 
-        A user migrates ``old_sum(1, 2, 3)`` behaviour to ``var_positional_target``:
-        the wrapper must produce ``1 + 2 + 3 == 6``, not silently drop ``(2, 3)``.
+        Surplus tail to a ``*args`` target: a user migrates ``old_sum(1, 2, 3)`` behaviour to
+        ``var_positional_target``; the wrapper must produce ``1 + 2 + 3 == 6``, not silently drop ``(2, 3)``.
+
+        No surplus: calls without a surplus tail keep the plain keyword-forwarding path.
+
+        Fixed slots: a target without ``*args`` absorbs the surplus into its unfilled positional slots.
+        ``trio_positional_target(a, b=0, c=0)`` has two free slots after ``a``; forwarding ``(1, 2, 3)`` must
+        bind ``b=2`` and ``c=3`` — the natural positional call shape.
         """
         with pytest.warns(FutureWarning):
-            result = deprecated_var_positional_forward(1, 2, 3)
-        assert result == 6
-
-    def test_no_surplus_forwards_named_positionals_only(self) -> None:
-        """Calls without a surplus tail keep the plain keyword-forwarding path."""
-        with pytest.warns(FutureWarning):
-            result = deprecated_var_positional_forward(4)
-        assert result == 4
-
-    def test_surplus_fills_target_fixed_positional_slots(self) -> None:
-        """A target without ``*args`` absorbs the surplus into its unfilled positional slots.
-
-        ``trio_positional_target(a, b=0, c=0)`` has two free slots after ``a``; forwarding
-        ``(1, 2, 3)`` must bind ``b=2`` and ``c=3`` — the natural positional call shape.
-        """
-        with pytest.warns(FutureWarning):
-            result = deprecated_var_positional_to_fixed(1, 2, 3)
-        assert result == 123
+            result = func(*args)
+        assert result == expected
 
     def test_surplus_overflow_raises_curated_type_error(self) -> None:
         """A surplus tail the target cannot accept raises loudly instead of being dropped.
@@ -870,16 +865,38 @@ class TestTemplateMgsAliasOnFunctionEntryPoint:
 class TestCallableKindTargets:
     """Targets that are callable but carry no ``__name__`` of their own: ``functools.partial`` and instances."""
 
-    def test_partial_target_warns_and_forwards(self) -> None:
-        """A ``functools.partial`` target warns once, names the wrapped function and forwards the call.
+    @pytest.mark.parametrize(
+        ("func", "arg", "target_name", "expected"),
+        [
+            pytest.param(depr_scale_partial, 2, "new_scale", 10, id="partial-target"),
+            pytest.param(depr_add_callable_instance, 1, "CallableAdder", 11, id="callable-instance-target"),
+            pytest.param(depr_non_string_name_target, 3, "NonStringNameCallable", 3, id="non-string-name"),
+            pytest.param(depr_scale_nested_partial, 1, "new_scale", 5, id="nested-partial"),
+        ],
+    )
+    def test_warning_names_target_and_forwards(self, func: Callable, arg: int, target_name: str, expected: int) -> None:
+        """A target without a usable ``__name__`` still gets a readable name in the warning and receives the call.
 
-        A maintainer redirects ``depr_scale_partial`` to ``partial(new_scale, y=5)`` to preset an argument. The
-        partial object has no ``__name__``, so the warning must name the function it wraps instead of crashing
-        with ``AttributeError`` on the first call (which also used to burn the one-warning budget silently).
+        Partial target: a maintainer redirects ``depr_scale_partial`` to ``partial(new_scale, y=5)`` to preset an
+        argument. The partial object has no ``__name__``, so the warning must name the function it wraps instead of
+        crashing with ``AttributeError`` on the first call (which also used to burn the one-warning budget
+        silently).
+
+        Callable instance: replacing a function with a configured callable object (``CallableAdder(offset=10)``) is
+        a common pattern; the instance has no ``__name__``, so the warning names ``CallableAdder`` by its module
+        path.
+
+        Non-string ``__name__``: objects can expose ``__name__`` as an arbitrary attribute; trusting it would render
+        ``42`` (or crash on concatenation), so only a string ``__name__`` counts as a name and the type name is
+        used instead.
+
+        Nested partial: ``partial(partial(f, ...))`` stays nested when the inner layer carries attributes, so a
+        single ``.func`` step would still land on a partial; the display walks the whole chain to the innermost
+        function.
 
         """
-        with pytest.warns(FutureWarning, match=r"in favor of `tests\.collections\.api_current\.core\.new_scale`"):
-            assert depr_scale_partial(2) == 10
+        with pytest.warns(FutureWarning, match=rf"in favor of `tests\.collections\.api_current\.core\.{target_name}`"):
+            assert func(arg) == expected
 
     def test_partial_target_warns_only_once(self) -> None:
         """After the first warning, the default ``num_warns=1`` budget keeps later calls silent.
@@ -904,57 +921,27 @@ class TestCallableKindTargets:
             first, second = depr_scale_partial_every_call(1), depr_scale_partial_every_call(2)
         assert (first, second, len(record)) == (5, 10, 2)
 
-    def test_callable_instance_target_names_its_class(self) -> None:
-        """A callable-instance target is named by its class and receives the forwarded call.
+    @pytest.mark.parametrize(
+        ("func", "target_path"),
+        [
+            pytest.param(depr_scale_partial, "tests.collections.api_current.core.new_scale", id="partial-target"),
+            pytest.param(depr_builtin_max_target, "builtins.max", id="builtin-target-keeps-builtins-path"),
+        ],
+    )
+    def test_static_message_names_target(self, func: Callable, target_path: str) -> None:
+        """The PEP 702 ``__deprecated__`` string names the target by a readable dotted path.
 
-        Replacing a function with a configured callable object (``CallableAdder(offset=10)``) is a common
-        pattern; the instance has no ``__name__``, so the warning names ``CallableAdder`` by its module path.
+        Partial target: the string names the wrapped function, not the partial's ``repr``. Static checkers and IDEs
+        show ``__deprecated__`` verbatim; ``functools.partial(<function ...>)`` with a memory address is unreadable
+        there and differs between runs.
 
-        """
-        with pytest.warns(FutureWarning, match=r"in favor of `tests\.collections\.api_current\.core\.CallableAdder`"):
-            assert depr_add_callable_instance(1) == 11
-
-    def test_non_string_name_falls_back_to_type_name(self) -> None:
-        """A target whose ``__name__`` is a non-string property is named by its type, not by that value.
-
-        Objects can expose ``__name__`` as an arbitrary attribute; trusting it would render ``42`` (or crash on
-        concatenation), so only a string ``__name__`` counts as a name.
-
-        """
-        with pytest.warns(
-            FutureWarning, match=r"in favor of `tests\.collections\.api_current\.core\.NonStringNameCallable`"
-        ):
-            assert depr_non_string_name_target(3) == 3
-
-    def test_nested_partial_names_innermost_function(self) -> None:
-        """A two-level partial chain is unwrapped to the innermost function for the warning text.
-
-        ``partial(partial(f, ...))`` stays nested when the inner layer carries attributes, so a single ``.func``
-        step would still land on a partial; the display walks the whole chain.
+        Builtin target: a C builtin (``max``) keeps its ``builtins.max`` path. Builtins carry both ``__name__`` and
+        ``__module__``, so the shared display helper must reproduce the message every release before this one
+        rendered for them, byte for byte.
 
         """
-        with pytest.warns(FutureWarning, match=r"in favor of `tests\.collections\.api_current\.core\.new_scale`"):
-            assert depr_scale_nested_partial(1) == 5
-
-    def test_partial_target_static_message(self) -> None:
-        """The PEP 702 ``__deprecated__`` string names the wrapped function, not the partial's ``repr``.
-
-        Static checkers and IDEs show ``__deprecated__`` verbatim; ``functools.partial(<function ...>)`` with a
-        memory address is unreadable there and differs between runs.
-
-        """
-        message = cast(Any, depr_scale_partial).__deprecated__
-        assert "in favor of `tests.collections.api_current.core.new_scale`" in message
-
-    def test_builtin_target_keeps_builtins_path(self) -> None:
-        """A C builtin target (``max``) keeps its ``builtins.max`` path in the static message.
-
-        Builtins carry both ``__name__`` and ``__module__``, so the shared display helper must reproduce the
-        message every release before this one rendered for them, byte for byte.
-
-        """
-        message = cast(Any, depr_builtin_max_target).__deprecated__
-        assert "in favor of `builtins.max`" in message
+        message = cast(Any, func).__deprecated__
+        assert f"in favor of `{target_path}`" in message
 
     def test_async_partial_target_error_names_wrapped_function(self) -> None:
         """A sync source over ``partial(async_fn)`` fails at decoration with a ``TypeError`` naming ``async_target``.
@@ -984,66 +971,59 @@ class TestCallableKindTargets:
 class TestPartialTargetPrecedence:
     """Which value reaches a ``functools.partial`` target: caller > partial-bound keyword > source default."""
 
-    def test_partial_keyword_beats_source_default(self) -> None:
-        """When the caller omits ``y``, the partial's bound ``y=5`` wins over the source default ``y=0``.
-
-        The maintainer chose ``partial(new_scale, y=5)`` precisely to preset ``y``; forwarding the legacy
-        signature's default would silently override that choice and return ``0`` instead of ``5``.
-
-        """
-        with pytest.warns(FutureWarning):
-            assert depr_scale_partial(1) == 5
-
     @pytest.mark.parametrize(
-        ("args", "kwargs"),
-        [pytest.param((1,), {"y": 7}, id="keyword"), pytest.param((1, 7), {}, id="positional")],
+        "func",
+        [
+            pytest.param(depr_scale_partial, id="beats-source-default"),
+            pytest.param(depr_scale_partial_no_default, id="source-without-default"),
+            pytest.param(depr_scale_partial_renamed, id="renamed-default-does-not-override"),
+            pytest.param(depr_scale_nested_partial, id="nested-partial-beats-source-default"),
+        ],
     )
-    def test_caller_value_beats_partial_keyword(self, args: tuple[int, ...], kwargs: dict[str, int]) -> None:
-        """A ``y`` supplied by the caller, by keyword or by position, still overrides the partial's ``y=5``.
+    def test_partial_keyword_applies_when_caller_omits_it(self, func: Callable) -> None:
+        """When the caller omits ``y``, the partial's bound ``y=5`` reaches the target.
 
-        Dropping the source default must not drop the caller's own value: an explicit argument is the strongest
-        signal of intent, so it keeps winning exactly as it would when calling the partial directly.
+        Source default: the partial's bound ``y=5`` wins over the source default ``y=0``. The maintainer chose
+        ``partial(new_scale, y=5)`` precisely to preset ``y``; forwarding the legacy signature's default would
+        silently override that choice and return ``0`` instead of ``5``.
 
-        """
-        with pytest.warns(FutureWarning):
-            assert depr_scale_partial(*args, **kwargs) == 7
+        No source default: a source with no ``y`` parameter forwards nothing for ``y``, so the partial's ``y=5``
+        applies. Characterises the path that already worked: nothing to drop, the partial keyword is the only value.
 
-    def test_source_without_default_uses_partial_keyword(self) -> None:
-        """A source with no ``y`` parameter forwards nothing for ``y``, so the partial's ``y=5`` applies.
+        Renamed default: a renamed argument (``factor`` -> ``y``) whose new name the partial binds keeps the
+        partial's value. The source default ``factor=0`` would be forwarded as ``y=0``; like any other source
+        default, it yields to the keyword the partial binds when the caller did not pass ``factor``.
 
-        Characterises the path that already worked: nothing to drop, the partial keyword is the only value.
-
-        """
-        with pytest.warns(FutureWarning):
-            assert depr_scale_partial_no_default(1) == 5
-
-    def test_renamed_default_does_not_override_partial_keyword(self) -> None:
-        """A renamed argument (``factor`` -> ``y``) whose new name the partial binds keeps the partial's value.
-
-        The source default ``factor=0`` would be forwarded as ``y=0``; like any other source default, it yields to
-        the keyword the partial binds when the caller did not pass ``factor``.
-
-        """
-        with pytest.warns(FutureWarning):
-            assert depr_scale_partial_renamed(1) == 5
-
-    def test_renamed_caller_value_beats_partial_keyword(self) -> None:
-        """A caller passing the old name ``factor=3`` reaches the target as ``y=3``, overriding the partial.
-
-        The caller's value travels through the rename unchanged; only defaults the caller never supplied yield.
-
-        """
-        with pytest.warns(FutureWarning):
-            assert depr_scale_partial_renamed(1, factor=3) == 3
-
-    def test_nested_partial_keyword_beats_source_default(self) -> None:
-        """A keyword bound on the inner layer of a nested partial chain also beats the source default.
-
+        Nested partial: a keyword bound on the inner layer of a nested partial chain also beats the source default.
         The bound-keyword set is collected over every layer of the chain, not only the outermost partial.
 
         """
         with pytest.warns(FutureWarning):
-            assert depr_scale_nested_partial(1) == 5
+            assert func(1) == 5
+
+    @pytest.mark.parametrize(
+        ("func", "args", "kwargs", "expected"),
+        [
+            pytest.param(depr_scale_partial, (1,), {"y": 7}, 7, id="keyword"),
+            pytest.param(depr_scale_partial, (1, 7), {}, 7, id="positional"),
+            pytest.param(depr_scale_partial_renamed, (1,), {"factor": 3}, 3, id="renamed"),
+        ],
+    )
+    def test_caller_value_beats_partial_keyword(
+        self, func: Callable, args: tuple[int, ...], kwargs: dict[str, int], expected: int
+    ) -> None:
+        """A value supplied by the caller still overrides the partial's ``y=5``.
+
+        Keyword or position: dropping the source default must not drop the caller's own value; an explicit argument
+        is the strongest signal of intent, so it keeps winning exactly as it would when calling the partial
+        directly.
+
+        Renamed: a caller passing the old name ``factor=3`` reaches the target as ``y=3``, overriding the partial.
+        The caller's value travels through the rename unchanged; only defaults the caller never supplied yield.
+
+        """
+        with pytest.warns(FutureWarning):
+            assert func(*args, **kwargs) == expected
 
 
 class TestSpentBudgetFastPath:

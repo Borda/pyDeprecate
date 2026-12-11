@@ -576,10 +576,21 @@ class TestArgsExtra:
 class TestProxyArgsMappingBehavior:
     """Conditional warning behavior when args_mapping is provided on a proxy."""
 
-    def test_auto_args_remap_warns_on_old_arg(self) -> None:
-        """Proxy with args_mapping and no explicit target warns when old arg name is used."""
+    @pytest.mark.parametrize(
+        "proxy",
+        [
+            pytest.param(ProxyArgsRemapAuto, id="auto_args_remap"),
+            pytest.param(ProxyCallableWithArgsMapping, id="callable_target_with_args_mapping"),
+        ],
+    )
+    def test_warns_on_old_arg(self, proxy: Callable[..., object]) -> None:
+        """A proxy with ``args_mapping`` warns when the caller supplies the old keyword.
+
+        This holds for a proxy with no explicit target, and for a proxy forwarding to a callable target.
+
+        """
         with pytest.warns(FutureWarning):
-            ProxyArgsRemapAuto(old_key=1)  # type: ignore[call-arg]
+            proxy(old_key=1)
 
     def test_auto_args_remap_silent_on_new_arg(self) -> None:
         """Proxy with args_mapping and no explicit target does NOT warn when new arg name is used."""
@@ -596,11 +607,6 @@ class TestProxyArgsMappingBehavior:
         with pytest.warns(FutureWarning):
             instance = ProxyArgsMappedToEmpty(new_key=3)
         assert instance.new_key == 3
-
-    def test_callable_target_with_args_mapping_warns_on_old_arg(self) -> None:
-        """Proxy forwarding to a callable target warns when the caller supplies an old keyword."""
-        with pytest.warns(FutureWarning):
-            ProxyCallableWithArgsMapping(old_key=1)  # type: ignore[call-arg]
 
     def test_callable_target_with_args_mapping_warns_on_new_arg(self) -> None:
         """Proxy forwarding to callable target always warns (class deprecated) even with new arg name.

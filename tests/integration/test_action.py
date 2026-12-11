@@ -543,8 +543,10 @@ class TestActionInstall:
             ),
         ],
     )
+    @mock.patch.object(action_runner.subprocess, "call", autospec=True, return_value=0)
     def test_warns_on_replaced_or_unreadable_version(
         self,
+        mock_call: mock.MagicMock,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
         before: str,
@@ -559,7 +561,6 @@ class TestActionInstall:
         """
         versions = iter([before, after])
         monkeypatch.setattr(action_runner, "installed_version", lambda python: next(versions))
-        monkeypatch.setattr(action_runner.subprocess, "call", lambda argv: 0)
         code = action_runner.install_package(_REPO_ROOT, sys.executable)
         assert code == 0
         assert warning in capsys.readouterr().out
@@ -571,8 +572,10 @@ class TestActionInstall:
             pytest.param(None, "0.15.0", id="fresh-install"),
         ],
     )
+    @mock.patch.object(action_runner.subprocess, "call", autospec=True, return_value=0)
     def test_silent_when_no_other_version_was_replaced(
         self,
+        mock_call: mock.MagicMock,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
         before: Optional[str],
@@ -586,7 +589,6 @@ class TestActionInstall:
         """
         versions = iter([before, after])
         monkeypatch.setattr(action_runner, "installed_version", lambda python: next(versions))
-        monkeypatch.setattr(action_runner.subprocess, "call", lambda argv: 0)
         code = action_runner.install_package(_REPO_ROOT, sys.executable)
         assert code == 0
         assert "::warning" not in capsys.readouterr().out
@@ -919,10 +921,11 @@ class TestActionSummary:
             pytest.param({"schema": action_runner.REPORT_SCHEMA, "gaps": [], "table": ["| a |"]}, id="table-list"),
         ],
     )
+    @mock.patch.object(action_runner, "run_cli", autospec=True, return_value=0)
     def test_report_without_table_skips_summary(
         self,
+        mock_run_cli: mock.MagicMock,
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
         report: dict[str, Any],
     ) -> None:
@@ -933,7 +936,6 @@ class TestActionSummary:
         """
         report_file = tmp_path / "report.json"
         report_file.write_text(json.dumps(report), encoding="utf-8")
-        monkeypatch.setattr(action_runner, "run_cli", lambda argv: 0)
         inputs = action_runner.read_inputs(
             {"PYDEPRECATE_ACTION_SUBCOMMAND": "check", "PYDEPRECATE_ACTION_SUMMARY": "true"}
         )
@@ -952,8 +954,9 @@ class TestActionSummary:
             pytest.param(json.dumps({"schema": action_runner.REPORT_SCHEMA + 1}).encode(), id="other-layout-version"),
         ],
     )
+    @mock.patch.object(action_runner, "run_cli", autospec=True, return_value=0)
     def test_unusable_report_keeps_gate_result(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], content: bytes
+        self, mock_run_cli: mock.MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str], content: bytes
     ) -> None:
         """An unusable report leaves a passing gate green, skips annotations and the summary, and says so.
 
@@ -962,7 +965,6 @@ class TestActionSummary:
         """
         report_file = tmp_path / "report.json"
         report_file.write_bytes(content)
-        monkeypatch.setattr(action_runner, "run_cli", lambda argv: 0)
         inputs = action_runner.read_inputs(
             {"PYDEPRECATE_ACTION_SUBCOMMAND": "check", "PYDEPRECATE_ACTION_SUMMARY": "true"}
         )
@@ -982,8 +984,9 @@ class TestActionSummary:
             pytest.param(["not a gap", 3, None], id="no-gap-objects"),
         ],
     )
+    @mock.patch.object(action_runner, "run_cli", autospec=True, return_value=0)
     def test_report_with_unusable_gaps_annotates_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], gaps: object
+        self, mock_run_cli: mock.MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str], gaps: object
     ) -> None:
         """Report ``gaps`` that are missing or not objects raise no annotation and leave the gate result alone.
 
@@ -991,7 +994,6 @@ class TestActionSummary:
         """
         report_file = tmp_path / "report.json"
         report_file.write_text(json.dumps({"schema": action_runner.REPORT_SCHEMA, "gaps": gaps}), encoding="utf-8")
-        monkeypatch.setattr(action_runner, "run_cli", lambda argv: 0)
         inputs = action_runner.read_inputs({"PYDEPRECATE_ACTION_SUBCOMMAND": "check"})
         code = action_runner.run_gate(inputs, sys.executable, report_file, {})
         assert code == 0
@@ -1075,8 +1077,13 @@ class TestActionSummary:
 
     @pytest.mark.subprocess
     @pytest.mark.parametrize("summary", [True, False])
+    @mock.patch.object(action_runner, "cli_support", autospec=True, return_value=action_runner.CliSupport.NO_REPORT)
     def test_cli_without_report_option_still_gates(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], summary: bool
+        self,
+        mock_cli_support: mock.MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        summary: bool,
     ) -> None:
         """An installed pyDeprecate older than ``--report-json`` still runs the gate, with a warning about what is lost.
 
@@ -1088,7 +1095,6 @@ class TestActionSummary:
         _set_action_env(
             monkeypatch, subcommand="check", path="tests.collections.chains", install="false", summary=str(summary)
         )
-        monkeypatch.setattr(action_runner, "cli_support", lambda python: action_runner.CliSupport.NO_REPORT)
         code = action_runner.main()
         out = capsys.readouterr().out
         assert code == 0
@@ -1096,8 +1102,9 @@ class TestActionSummary:
         assert ("::warning title=pyDeprecate::no pyDeprecate report is available" in out) is summary
 
     @pytest.mark.subprocess
+    @mock.patch.object(action_runner, "cli_support", autospec=True, return_value=action_runner.CliSupport.NO_REPORT)
     def test_older_cli_says_sarif_is_skipped(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self, mock_cli_support: mock.MagicMock, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """With ``sarif: true`` and a CLI older than ``--report-json``, the warning says no SARIF file is written.
 
@@ -1105,15 +1112,20 @@ class TestActionSummary:
         """
         _use_repo_checkout(monkeypatch)
         _set_action_env(monkeypatch, subcommand="check", path="tests.collections.chains", install="false", sarif="true")
-        monkeypatch.setattr(action_runner, "cli_support", lambda python: action_runner.CliSupport.NO_REPORT)
         code = action_runner.main()
         assert code == 0
         assert "the `sarif` input is skipped (the `sarif-file` output stays empty)" in capsys.readouterr().out
 
     @pytest.mark.subprocess
     @pytest.mark.parametrize("sarif", [True, False])
+    @mock.patch.object(action_runner, "cli_support", autospec=True, return_value=action_runner.CliSupport.REPORT_ONLY)
     def test_cli_without_sarif_option_gates_without_it(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sarif: bool
+        self,
+        mock_cli_support: mock.MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        sarif: bool,
     ) -> None:
         """A CLI that writes ``--report-json`` but not ``--report-sarif`` is never handed the SARIF option.
 
@@ -1129,7 +1141,6 @@ class TestActionSummary:
         output_file = tmp_path / "github_output"
         monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
         monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-        monkeypatch.setattr(action_runner, "cli_support", lambda python: action_runner.CliSupport.REPORT_ONLY)
         run_cli = action_runner.run_cli
         argvs: list[list[str]] = []
 
@@ -1657,15 +1668,15 @@ class TestActionOutputSafety:
         """
         assert action_runner.exit_status(returncode) == (code, description)
 
+    @mock.patch.object(action_runner, "run_cli", autospec=True, return_value=-15)
     def test_signal_killed_gate_exits_like_a_shell(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self, mock_run_cli: mock.MagicMock, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A gate run killed by a signal ends the step with ``128 + N`` and an annotation naming the signal.
 
         The runner's CLI process is terminated mid-scan (a runner shutting down, an OOM kill); the step result and its
         error annotation must use the shell convention instead of a negative return code.
         """
-        monkeypatch.setattr(action_runner, "run_cli", lambda argv: -15)
         inputs = action_runner.read_inputs({"PYDEPRECATE_ACTION_SUBCOMMAND": "check"})
         code = action_runner.run_gate(inputs, sys.executable, None, {})
         assert code == 143

@@ -2,7 +2,6 @@
 
 import inspect
 import json
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -32,57 +31,50 @@ def _called_with(function: Callable[..., int], mock: MagicMock) -> dict[str, obj
 class TestCliEntryPoint:
     """Tests for the cli() entry point."""
 
+    @patch("sys.argv", ["pydeprecate"])
     def test_no_subcommand_shows_help(self) -> None:
         """``cli()`` with no arguments prints help and returns without running a subcommand."""
-        with patch("sys.argv", ["pydeprecate"]):
-            cli()  # no SystemExit — the help is printed and the call returns
+        cli()  # no SystemExit — the help is printed and the call returns
 
+    @patch("sys.argv", ["pydeprecate", "--help"])
     def test_help_exits_zero(self) -> None:
         """``cli()`` with --help exits 0."""
-        with patch("sys.argv", ["pydeprecate", "--help"]), pytest.raises(SystemExit) as exc_info:
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         assert exc_info.value.code == 0
 
-    def test_check_subcommand_dispatches(self) -> None:
+    @patch("sys.argv", ["pydeprecate", "check", "some_module"])
+    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0)
+    def test_check_subcommand_dispatches(self, mock_check: MagicMock) -> None:
         """``cli()`` with check subcommand calls cmd_check and exits with the captured return code."""
-        with (
-            patch("sys.argv", ["pydeprecate", "check", "some_module"]),
-            patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0) as mock_check,
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         mock_check.assert_called_once()
         assert exc_info.value.code == 0
 
-    def test_expiry_subcommand_dispatches(self) -> None:
+    @patch("sys.argv", ["pydeprecate", "expiry", "some_module", "--version", "2.0"])
+    @patch("deprecate._cli.commands.cmd_expiry", autospec=True, return_value=0)
+    def test_expiry_subcommand_dispatches(self, mock_expiry: MagicMock) -> None:
         """``cli()`` with expiry subcommand calls cmd_expiry and exits with the captured return code."""
-        with (
-            patch("sys.argv", ["pydeprecate", "expiry", "some_module", "--version", "2.0"]),
-            patch("deprecate._cli.commands.cmd_expiry", autospec=True, return_value=0) as mock_expiry,
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         mock_expiry.assert_called_once()
         assert exc_info.value.code == 0
 
-    def test_chains_subcommand_dispatches(self) -> None:
+    @patch("sys.argv", ["pydeprecate", "chains", "some_module"])
+    @patch("deprecate._cli.commands.cmd_chains", autospec=True, return_value=0)
+    def test_chains_subcommand_dispatches(self, mock_chains: MagicMock) -> None:
         """``cli()`` with chains subcommand calls cmd_chains and exits with the captured return code."""
-        with (
-            patch("sys.argv", ["pydeprecate", "chains", "some_module"]),
-            patch("deprecate._cli.commands.cmd_chains", autospec=True, return_value=0) as mock_chains,
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         mock_chains.assert_called_once()
         assert exc_info.value.code == 0
 
-    def test_all_subcommand_dispatches(self) -> None:
+    @patch("sys.argv", ["pydeprecate", "all", "some_module"])
+    @patch("deprecate._cli.commands.cmd_all", autospec=True, return_value=0)
+    def test_all_subcommand_dispatches(self, mock_all: MagicMock) -> None:
         """``cli()`` with all subcommand calls cmd_all and exits with the captured return code."""
-        with (
-            patch("sys.argv", ["pydeprecate", "all", "some_module"]),
-            patch("deprecate._cli.commands.cmd_all", autospec=True, return_value=0) as mock_all,
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         mock_all.assert_called_once()
         assert exc_info.value.code == 0
@@ -127,16 +119,15 @@ class TestCliEntryPoint:
         assert "Could not render the deprecation table: table rendering failed" in err
         assert "for the JSON report" not in err
 
-    def test_exit_code_propagated(self) -> None:
+    @patch("sys.argv", ["pydeprecate", "check", "some_module"])
+    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=1)
+    def test_exit_code_propagated(self, mock_check: MagicMock) -> None:
         """``cli()`` propagates the non-zero exit code from the subcommand."""
-        with (
-            patch("sys.argv", ["pydeprecate", "check", "some_module"]),
-            patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=1),
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         assert exc_info.value.code == 1
 
+    @patch("sys.argv", ["pydeprecate", "check", "some_module", "--bogusflag"])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_unknown_flag_exits_nonzero(self, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
         """``cli()`` with an unknown flag exits 2 before anything is scanned.
@@ -145,15 +136,13 @@ class TestCliEntryPoint:
         ignored lets the gate pass with exit 0 on unvalidated input.
 
         """
-        with (
-            patch("sys.argv", ["pydeprecate", "check", "some_module", "--bogusflag"]),
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         assert exc_info.value.code == 2
         mock_find.assert_not_called()
         assert "unrecognized arguments: --bogusflag" in capsys.readouterr().err
 
+    @patch("sys.argv", ["pydeprecate", "expiry", "some_module", "--verison", "2.0"])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_misspelled_value_flag_exits_nonzero(self, mock_expiry: MagicMock) -> None:
         """``cli()`` with a misspelled ``--verison`` flag exits non-zero instead of dropping the value.
@@ -163,10 +152,7 @@ class TestCliEntryPoint:
         report a false pass or false fail with no diagnostic.
 
         """
-        with (
-            patch("sys.argv", ["pydeprecate", "expiry", "some_module", "--verison", "2.0"]),
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         assert exc_info.value.code == 2
 
@@ -197,7 +183,10 @@ class TestCliBoolFlags:
             pytest.param(["--exit-zero", "some_module"], {"exit_zero": True}, id="implicit-check"),
         ],
     )
-    def test_flag_before_path_keeps_path(self, argv: list[str], expected: dict[str, bool]) -> None:
+    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0)
+    def test_flag_before_path_keeps_path(
+        self, mock_check: MagicMock, argv: list[str], expected: dict[str, bool]
+    ) -> None:
         """A bare boolean flag never consumes the path that follows it.
 
         A pre-commit hook builds its command as ``entry + args``, so a config such as ``args: [--exit-zero,
@@ -205,11 +194,7 @@ class TestCliBoolFlags:
         value would bind ``exit_zero='src/mypkg'`` and silently scan the current directory instead (Fire did).
 
         """
-        with (
-            patch("sys.argv", ["pydeprecate", *argv]),
-            patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0) as mock_check,
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with patch("sys.argv", ["pydeprecate", *argv]), pytest.raises(SystemExit) as exc_info:
             cli()
         assert exc_info.value.code == 0
         bound = _called_with(cmd_check, mock_check)
@@ -225,7 +210,8 @@ class TestCliBoolFlags:
             pytest.param("TRUE", True, id="uppercase-true"),
         ],
     )
-    def test_value_token_does_not_leak_into_version(self, literal: str, expected: bool) -> None:
+    @patch("deprecate._cli.commands.cmd_expiry", autospec=True, return_value=0)
+    def test_value_token_does_not_leak_into_version(self, mock_expiry: MagicMock, literal: str, expected: bool) -> None:
         """A boolean literal after ``--exit-zero`` is the flag's value, not the ``version`` positional.
 
         A CI step ``pydeprecate expiry pkg --exit-zero 0`` meant ``exit_zero=False``; when the ``0`` stayed a free
@@ -235,7 +221,6 @@ class TestCliBoolFlags:
         """
         with (
             patch("sys.argv", ["pydeprecate", "expiry", "some_module", "--exit-zero", literal]),
-            patch("deprecate._cli.commands.cmd_expiry", autospec=True, return_value=0) as mock_expiry,
             pytest.raises(SystemExit) as exc_info,
         ):
             cli()
@@ -253,7 +238,10 @@ class TestCliBoolFlags:
             pytest.param(["some_module"], _FROM_PYPROJECT, id="omitted-keeps-pyproject-sentinel"),
         ],
     )
-    def test_policy_message_required_in_any_order(self, argv: list[str], expected: object) -> None:
+    @patch("deprecate._cli.commands.cmd_policy", autospec=True, return_value=0)
+    def test_policy_message_required_in_any_order(
+        self, mock_policy: MagicMock, argv: list[str], expected: object
+    ) -> None:
         """``policy --message-required <path>`` scans ``<path>``; an omitted flag still defers to ``pyproject.toml``.
 
         ``message_required`` is typed as a config-backed boolean rather than a plain ``bool``, so the normalizer
@@ -262,11 +250,7 @@ class TestCliBoolFlags:
         sentinel default, otherwise the ``[tool.pydeprecate.policy]`` value could never apply.
 
         """
-        with (
-            patch("sys.argv", ["pydeprecate", "policy", *argv]),
-            patch("deprecate._cli.commands.cmd_policy", autospec=True, return_value=0) as mock_policy,
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with patch("sys.argv", ["pydeprecate", "policy", *argv]), pytest.raises(SystemExit) as exc_info:
             cli()
         assert exc_info.value.code == 0
         bound = _called_with(cmd_policy, mock_policy)
@@ -322,18 +306,16 @@ class TestCliBoolFlags:
         bound = _called_with(command, mock_command)
         assert {key: bound[key] for key in ("path", *expected)} == {"path": ["some_module"], **expected}
 
-    def test_status_include_members_before_path(self) -> None:
+    @patch("sys.argv", ["pydeprecate", "status", "--no-include-members", "some_module"])
+    @patch("deprecate._cli.commands.cmd_status", autospec=True, return_value=0)
+    def test_status_include_members_before_path(self, mock_status: MagicMock) -> None:
         """The ``status`` subcommand's ``--no-include-members`` flag is normalized like the shared flags.
 
         Every ``bool`` parameter of the dispatched subcommand is covered, not a fixed list of flag names, so a
         subcommand-specific switch placed before the path does not swallow it either.
 
         """
-        with (
-            patch("sys.argv", ["pydeprecate", "status", "--no-include-members", "some_module"]),
-            patch("deprecate._cli.commands.cmd_status", autospec=True, return_value=0) as mock_status,
-            pytest.raises(SystemExit),
-        ):
+        with pytest.raises(SystemExit):
             cli()
         bound = _called_with(cmd_status, mock_status)
         assert (bound["path"], bound["include_members"]) == (["some_module"], False)
@@ -345,18 +327,17 @@ class TestCliBoolFlags:
             pytest.param(["check", "some_module", "--exit-zero=yes"], "expects True or False", id="non-bool-value"),
         ],
     )
-    def test_non_bool_value_exits_two(self, argv: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
+    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0)
+    def test_non_bool_value_exits_two(
+        self, mock_check: MagicMock, argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """A non-boolean value for a boolean flag, or an unknown short flag, is a usage error.
 
         Without this a stray value could make the run pass while scanning something other than what the user named;
         no short flags exist, so ``-r`` is unknown rather than a spelling of ``--recursive``.
 
         """
-        with (
-            patch("sys.argv", ["pydeprecate", *argv]),
-            patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0) as mock_check,
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with patch("sys.argv", ["pydeprecate", *argv]), pytest.raises(SystemExit) as exc_info:
             cli()
         assert exc_info.value.code == 2
         mock_check.assert_not_called()
@@ -394,6 +375,7 @@ class TestCliBoolFlags:
 class TestAllPolicyAdvisory:
     """``all`` runs its policy pass in advisory mode from the command line."""
 
+    @patch("sys.argv", ["pydeprecate", "all", "some_module", "--version=2.0"])
     @patch("deprecate._cli.commands._status_table", return_value="")
     @patch("deprecate._cli.commands._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[_POLICY_VIOLATION])
@@ -406,10 +388,7 @@ class TestAllPolicyAdvisory:
         with the advisory trailer and does not gate the run.
 
         """
-        with (
-            patch("sys.argv", ["pydeprecate", "all", "some_module", "--version=2.0"]),
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         captured = capsys.readouterr()
         assert exc_info.value.code == 0
@@ -420,9 +399,8 @@ class TestAllPolicyAdvisory:
 class TestCliEmptyExceptionMessage:
     """An exception with an empty message must still produce a non-blank stderr exit line."""
 
-    def test_empty_message_exception_exits_with_type_prefix(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    @patch("sys.argv", ["pydeprecate", "check", "."])
+    def test_empty_message_exception_exits_with_type_prefix(self, capsys: pytest.CaptureFixture[str]) -> None:
         """A subcommand raising a message-less exception exits 3 and names the exception type, not a blank line.
 
         ``sys.exit(str(exc))`` on such an exception exited 1 with nothing printed, giving CI no clue what failed and
@@ -432,7 +410,6 @@ class TestCliEmptyExceptionMessage:
         class _SilentError(Exception):
             pass
 
-        monkeypatch.setattr(sys, "argv", ["pydeprecate", "check", "."])
         with (
             patch("deprecate._cli.commands.cmd_check", autospec=True, side_effect=_SilentError),
             pytest.raises(SystemExit) as exc_info,
@@ -448,8 +425,9 @@ class TestCliCrashExitCode:
     @pytest.mark.parametrize(
         "exit_zero", [pytest.param((), id="gating"), pytest.param(("--exit-zero",), id="advisory")]
     )
+    @patch("deprecate._cli.commands.cmd_check", autospec=True, side_effect=RuntimeError("x"))
     def test_internal_error_exits_three(
-        self, tmp_path: Path, exit_zero: tuple[str, ...], capsys: pytest.CaptureFixture[str]
+        self, mock_check: MagicMock, tmp_path: Path, exit_zero: tuple[str, ...], capsys: pytest.CaptureFixture[str]
     ) -> None:
         """An exception escaping a subcommand exits 3 with the type, message and where to report it; no report file.
 
@@ -460,7 +438,6 @@ class TestCliCrashExitCode:
         report = tmp_path / "report.json"
         with (
             patch("sys.argv", ["pydeprecate", "check", "some_module", *exit_zero, f"--report-json={report}"]),
-            patch("deprecate._cli.commands.cmd_check", autospec=True, side_effect=RuntimeError("x")),
             pytest.raises(SystemExit) as exc_info,
         ):
             cli()
@@ -470,6 +447,7 @@ class TestCliCrashExitCode:
         assert "please report this at https://github.com/Borda/pyDeprecate/issues" in err
         assert not report.exists()
 
+    @patch("sys.argv", ["pydeprecate", "check", "some_module"])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", side_effect=ImportError("broken dependency"))
     def test_package_import_failure_is_a_scan_error(
         self, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]
@@ -480,7 +458,7 @@ class TestCliCrashExitCode:
         package rather than asking for a bug report.
 
         """
-        with patch("sys.argv", ["pydeprecate", "check", "some_module"]), pytest.raises(SystemExit) as exc_info:
+        with pytest.raises(SystemExit) as exc_info:
             cli()
         err = capsys.readouterr().err
         assert exc_info.value.code == 3
@@ -531,7 +509,10 @@ class TestCliReportJson:
         assert "unrecognized arguments: --bogus" in capsys.readouterr().err
         assert not report.exists()
 
-    def test_unwritable_report_keeps_gate_exit_code(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=1)
+    def test_unwritable_report_keeps_gate_exit_code(
+        self, mock_check: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """A report path that cannot be created prints an advisory and the run still exits with the gate's code.
 
         The report is a CI artifact; a missing artifact directory (here a parent that is a regular file) must not turn
@@ -543,7 +524,6 @@ class TestCliReportJson:
         report = blocker / "report.json"
         with (
             patch("sys.argv", ["pydeprecate", "check", "some_module", f"--report-json={report}"]),
-            patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=1),
             pytest.raises(SystemExit) as exc_info,
         ):
             cli()

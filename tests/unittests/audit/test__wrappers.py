@@ -615,13 +615,20 @@ class TestDwiCompatInit:
 class TestClassifyMemberApiType:
     """Tests for _classify_member_api_type — labels class-member audit rows."""
 
-    def test_init_without_mapping_returns_class_constructor(self) -> None:
-        """member_name='__init__' with has_mapping=False returns 'class constructor'."""
-        assert _classify_member_api_type("__init__", None, False) == "class constructor"
+    @pytest.mark.parametrize(
+        ("has_mapping", "expected"),
+        [
+            pytest.param(False, "class constructor", id="init-without-mapping-returns-class-constructor"),
+            pytest.param(True, "class constructor args", id="init-with-mapping-returns-class-constructor-args"),
+        ],
+    )
+    def test_init_label_follows_mapping(self, has_mapping: bool, expected: str) -> None:
+        """member_name='__init__' is labelled by whether it maps arguments.
 
-    def test_init_with_mapping_returns_class_constructor_args(self) -> None:
-        """member_name='__init__' with has_mapping=True returns 'class constructor args'."""
-        assert _classify_member_api_type("__init__", None, True) == "class constructor args"
+        Without a mapping it is a 'class constructor'; with ``has_mapping=True`` it is 'class constructor args'.
+
+        """
+        assert _classify_member_api_type("__init__", None, has_mapping) == expected
 
 
 class _AudTargetCls:

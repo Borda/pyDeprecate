@@ -103,29 +103,26 @@ class TestCallerStacklevel:
         """Called straight from user code, the level is ``1`` — the caller itself is already external."""
         assert _caller_stacklevel() == 1
 
-    def test_internal_helper_steps_one_frame(self) -> None:
-        """A helper inside ``deprecate.x`` measures ``2``: its own frame, then this test frame.
+    @pytest.mark.parametrize(
+        ("module_name", "expected"),
+        [
+            pytest.param("deprecate.x", 2, id="internal_helper_steps_one_frame"),
+            pytest.param("deprecate", 2, id="package_root_is_internal"),
+            pytest.param("deprecate_x", 1, id="underscore_sibling_module_is_external"),
+        ],
+    )
+    def test_helper_level_depends_on_module(self, module_name: str, expected: int) -> None:
+        """A helper's frame is skipped only when its module belongs to the ``deprecate`` package.
 
-        This is the shape of every decoration-time warn site: a pyDeprecate function called from the user's
-        decorator line.
-
-        """
-        helper = _namespaced("deprecate.x", _HELPER_SRC, "helper")
-        assert helper() == 2
-
-    def test_package_root_is_internal(self) -> None:
-        """Frames of the ``deprecate`` package module itself are skipped like any submodule."""
-        helper = _namespaced("deprecate", _HELPER_SRC, "helper")
-        assert helper() == 2
-
-    def test_underscore_sibling_module_is_external(self) -> None:
-        """A helper in a user module named ``deprecate_x`` is external, so it measures ``1``.
-
-        A third-party package that happens to start with ``deprecate`` must keep its own warning location.
+        - ``deprecate.x``: a helper inside it measures ``2``: its own frame, then this test frame. This is the shape
+          of every decoration-time warn site: a pyDeprecate function called from the user's decorator line.
+        - ``deprecate``: frames of the package module itself are skipped like any submodule.
+        - ``deprecate_x``: a helper in a user module of that name is external, so it measures ``1``. A third-party
+          package that happens to start with ``deprecate`` must keep its own warning location.
 
         """
-        helper = _namespaced("deprecate_x", _HELPER_SRC, "helper")
-        assert helper() == 1
+        helper = _namespaced(module_name, _HELPER_SRC, "helper")
+        assert helper() == expected
 
     def test_walk_is_bounded(self) -> None:
         """An internal stack deeper than ``_MAX_FRAMES`` stops the walk at ``_MAX_FRAMES``.

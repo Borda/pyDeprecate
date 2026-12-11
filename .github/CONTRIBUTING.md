@@ -852,7 +852,16 @@ def decorated_sum_warn_only(a: int, b: int = 5) -> int:
 - **Avoid redundant naming** — don't repeat class context in test method names (e.g., in `TestDeprecatedWrapper`, use `test_shows_warning` not `test_deprecated_wrapper_shows_warning`).
 - **Use fixtures for independence** — use pytest fixtures to reset state between tests. Add `autouse=True` fixtures when a class needs per-test reset.
 - **One behavior per test** — each test method should verify one specific aspect.
-- **Prefer parametrization for repetitive shapes** — use `pytest.mark.parametrize(...)` when the setup/assertion flow is the same and only inputs/expected outputs differ. This reduces duplication while keeping one behavioral intent per case.
+- **Parametrize look-alike tests** — when tests in one class differ only in inputs or expected values, write one `pytest.mark.parametrize(...)` test with a `pytest.param(..., id=...)` per case, and keep each case's scenario in the docstring. Keep the tests separate when:
+  - they patch different things;
+  - the shared body would need `if`/`else`;
+  - the parameters would be large multi-line literals that read worse than separate tests.
+- **Static mocks are decorators** — when the target and the replacement are known at import time, use `@patch`, `@patch.object` or `@patch.dict` instead of a `with patch(...)` block or a `monkeypatch.setattr`/`setitem`/`setenv` call in the test body. Patch in the body only when:
+  - the value comes from a fixture, a local variable or a test parameter;
+  - the patch must cover only part of the test;
+  - the code under test mutates the replacement, so each run needs a fresh one (a decorator builds it once, at import);
+  - `@patch.dict(sys.modules, ...)` would drop modules the test imports, because it restores the whole dictionary on exit;
+  - you need `monkeypatch.delattr`, `delenv`, `delitem`, `chdir` or `syspath_prepend`.
 - **Assertions on warnings:** Use `pytest.warns(FutureWarning|DeprecationWarning)` to verify deprecation warnings are emitted correctly.
 - **Scenario description in docstrings** — every non-trivial test method must include a prose paragraph after the one-line summary that describes the real-world situation being tested. A one-line summary alone is not sufficient for complex tests.
 

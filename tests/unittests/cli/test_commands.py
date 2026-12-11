@@ -6,7 +6,7 @@ import sys
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
@@ -378,11 +378,22 @@ class TestCmdCheck:
             "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
         )
 
+    @pytest.mark.parametrize(
+        ("wrapper", "expected"),
+        [
+            pytest.param(_TARGET_CHAIN, 0, id="chain-warning-exits-zero"),
+            pytest.param(_INVALID_ARGS, 1, id="invalid-args-exits-one"),
+        ],
+    )
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_chain_warning_exits_zero(self, mock_find: MagicMock) -> None:
-        """Chains in check subcommand are warnings — do not cause exit 1."""
-        mock_find.return_value = [_TARGET_CHAIN]
-        assert cmd_check(path="some_module") == 0
+    def test_finding_exit_code(self, mock_find: MagicMock, wrapper: DeprecationWrapperInfo, expected: int) -> None:
+        """The kind of finding decides whether the check subcommand fails.
+
+        Chains in check subcommand are warnings and do not cause exit 1; invalid args still cause exit 1.
+
+        """
+        mock_find.return_value = [wrapper]
+        assert cmd_check(path="some_module") == expected
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_chain_warning_reported(self, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
@@ -391,12 +402,6 @@ class TestCmdCheck:
         cmd_check(path="some_module")
         captured = capsys.readouterr()
         assert "chain" in captured.out.lower()
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_invalid_args_exits_one(self, mock_find: MagicMock) -> None:
-        """Invalid args still cause exit 1 in check subcommand."""
-        mock_find.return_value = [_INVALID_ARGS]
-        assert cmd_check(path="some_module") == 1
 
 
 # ---------------------------------------------------------------------------
@@ -637,17 +642,23 @@ class TestCmdChains:
         mock_scan.return_value = []
         assert cmd_chains(path="some_module") == 0
 
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({}, 1, id="chains-found-exits-one"),
+            pytest.param({"exit_zero": True}, 0, id="chains-exit-zero-exits-zero"),
+        ],
+    )
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_chains_found_exits_one(self, mock_scan: MagicMock) -> None:
-        """Chains found → exit 1 (user explicitly asked for chain detection)."""
-        mock_scan.return_value = [_TARGET_CHAIN]
-        assert cmd_chains(path="some_module") == 1
+    def test_exit_code_follows_exit_zero(self, mock_scan: MagicMock, kwargs: dict[str, Any], expected: int) -> None:
+        """Found chains fail the run unless ``exit_zero`` asks otherwise.
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_chains_exit_zero_exits_zero(self, mock_scan: MagicMock) -> None:
-        """exit_zero=True overrides exit code to 0 even when chains found."""
+        Chains found exit 1, because the user explicitly asked for chain detection; ``exit_zero=True`` overrides the
+        exit code to 0 even when chains are found.
+
+        """
         mock_scan.return_value = [_TARGET_CHAIN]
-        assert cmd_chains(path="some_module", exit_zero=True) == 0
+        assert cmd_chains(path="some_module", **kwargs) == expected
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_no_recursive_threads_flag(self, mock_scan: MagicMock) -> None:
@@ -665,21 +676,26 @@ class TestCmdChains:
         assert cmd_chains(path=str(tmp_path)) == 0
         mock_scan_dir.assert_called_once()
 
+    @pytest.mark.parametrize(
+        ("wrapper", "label"),
+        [
+            pytest.param(_TARGET_CHAIN, "chain", id="chains-reported-plain"),
+            pytest.param(_STACKED_CHAIN, "stacked", id="stacked-chain-label"),
+        ],
+    )
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_chains_reported_plain(self, mock_scan: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
-        """Chain messages appear in plain-text output."""
-        mock_scan.return_value = [_TARGET_CHAIN]
-        cmd_chains(path="some_module")
-        captured = capsys.readouterr()
-        assert "chain" in captured.out.lower()
+    def test_finding_named_in_output(
+        self, mock_scan: MagicMock, wrapper: DeprecationWrapperInfo, label: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Plain-text output names the chain it found.
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_stacked_chain_label(self, mock_scan: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
-        """STACKED chain type label appears in plain-text output."""
-        mock_scan.return_value = [_STACKED_CHAIN]
+        A target chain shows its chain message; a stacked chain shows the STACKED chain type label.
+
+        """
+        mock_scan.return_value = [wrapper]
         cmd_chains(path="some_module")
         captured = capsys.readouterr()
-        assert "stacked" in captured.out.lower()
+        assert label in captured.out.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -694,19 +710,35 @@ _ALL_TABLE = "| Col |\n| :--- |\n| `fn` |"
 class TestCmdAll:
     """Tests for cmd_all() subcommand — sequential three-check composition."""
 
+    @pytest.mark.parametrize(
+        ("wrappers", "kwargs", "expected"),
+        [
+            pytest.param([], {}, 0, id="all-clean-exits-zero"),
+            pytest.param([_INVALID_ARGS], {}, 1, id="invalid-args-exits-one"),
+            pytest.param([_TARGET_CHAIN], {}, 1, id="chains-found-exits-one"),
+            pytest.param([_INVALID_ARGS], {"exit_zero": True}, 0, id="exit-zero-exits-zero"),
+        ],
+    )
     @patch("deprecate._cli.commands._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_all_clean_exits_zero(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
-        """No issues in any check → exit 0."""
-        mock_find.return_value = []
-        assert cmd_all(path="some_module", version="1.0") == 0
+    def test_exit_code_follows_findings(
+        self,
+        mock_find: MagicMock,
+        mock_expiry: MagicMock,
+        wrappers: list[DeprecationWrapperInfo],
+        kwargs: dict[str, Any],
+        expected: int,
+    ) -> None:
+        """The findings of the sub-checks, and ``exit_zero``, decide the exit code of ``all``.
 
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_invalid_args_exits_one(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
-        """Invalid args in check phase → exit 1."""
-        mock_find.return_value = [_INVALID_ARGS]
-        assert cmd_all(path="some_module", version="1.0") == 1
+        - No issues in any check: exit 0.
+        - Invalid args in the check phase: exit 1.
+        - Chains detected from wrappers by the cmd_chains phase: exit 1.
+        - ``exit_zero=True`` overrides the invalid-args exit 1 to 0.
+
+        """
+        mock_find.return_value = wrappers
+        assert cmd_all(path="some_module", version="1.0", **kwargs) == expected
 
     def test_invalid_version_exits_two(self, capsys: pytest.CaptureFixture[str]) -> None:
         """A malformed explicit version stops the aggregate command before its shared scan.
@@ -717,9 +749,10 @@ class TestCmdAll:
         assert cmd_all(path="some_module", version="not-a-version") == 2
         assert "Invalid `--version`" in capsys.readouterr().err
 
+    @patch("deprecate._cli.scan._resolve_package_version", return_value="2024.06-nightly")
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_unparsable_auto_detected_version_is_not_a_flag_error(
-        self, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]
+        self, mock_find: MagicMock, detect: MagicMock, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A malformed *auto-detected* version degrades the checks instead of failing as a usage error.
 
@@ -729,10 +762,7 @@ class TestCmdAll:
         the expiry check exits early reporting an invalid ``--version`` and the status table never renders.
         """
         mock_find.return_value = [_POLICY_CLEAN]
-        with (
-            patch("deprecate._cli.scan._resolve_package_version", return_value="2024.06-nightly") as detect,
-            _record_run() as run,
-        ):
+        with _record_run() as run:
             result = cmd_all(path="some_module")
         detect.assert_called_once_with("some_module", path="some_module")
         mock_find.assert_called_once()
@@ -756,20 +786,6 @@ class TestCmdAll:
         mock_expiry.return_value = [_EXPIRED_FINDING]
         assert cmd_all(path="some_module", version="2.0") == 1
 
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_chains_found_exits_one(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
-        """Chains detected from wrappers by cmd_chains phase → exit 1."""
-        mock_find.return_value = [_TARGET_CHAIN]
-        assert cmd_all(path="some_module", version="1.0") == 1
-
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_exit_zero_exits_zero(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
-        """exit_zero=True overrides the invalid-args exit 1 to 0."""
-        mock_find.return_value = [_INVALID_ARGS]
-        assert cmd_all(path="some_module", version="1.0", exit_zero=True) == 0
-
     @patch("deprecate._cli.commands._expiry_findings")
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_packaging_missing_skips_expiry_continues(
@@ -782,8 +798,11 @@ class TestCmdAll:
         captured = capsys.readouterr()
         assert "packaging" in captured.err.lower()
 
+    @patch("deprecate._cli.scan._resolve_package_version", return_value=None)
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_no_version_skips_expiry(self, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_no_version_skips_expiry(
+        self, mock_find: MagicMock, detect: MagicMock, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """An unresolved package version skips expiry while the remaining checks and table still run.
 
         An uninstalled project without version metadata must report exactly one unresolved-version gap, while
@@ -791,8 +810,7 @@ class TestCmdAll:
 
         """
         mock_find.return_value = [DeprecationWrapperInfo(module="mod", function="fn")]
-        with patch("deprecate._cli.scan._resolve_package_version", return_value=None) as detect:
-            result = cmd_all(path="some_module")
+        result = cmd_all(path="some_module")
         detect.assert_called_once_with("some_module", path="some_module")
         mock_find.assert_called_once()
         assert result == 0
@@ -1273,29 +1291,45 @@ class TestCmdPolicy:
             assert cmd_policy(path=str(tmp_path)) == 0
         assert "min-grace=None (pyproject.toml)" in capsys.readouterr().out
 
-    def test_malformed_pyproject_value_exits_two_naming_file(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize(
+        ("config", "fragments"),
+        [
+            pytest.param(
+                '[tool.pydeprecate.policy]\nmin-grace = "1.2"\n',
+                ("pyproject.toml",),
+                id="malformed-pyproject-value-naming-file",
+            ),
+            pytest.param(
+                '[tool.pydeprecate.policy]\nmessage-required = "no"\n',
+                ("message_required",),
+                id="non-bool-message-required",
+            ),
+            pytest.param(
+                '[tool.pydeprecate]\npolicy = "strict"\n', ("`policy`", "pyproject.toml"), id="non-table-policy"
+            ),
+        ],
+    )
+    def test_invalid_pyproject_setting_exits_two(
+        self, config: str, fragments: tuple[str, ...], tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A malformed ``min-grace`` in ``pyproject.toml`` exits 2 and names the file it came from.
+        """A policy setting in ``pyproject.toml`` that cannot be used exits 2 and says what is wrong.
 
-        The value did not come from the command line, so an error that only quoted the bad delta would send the
-        reader hunting through flags that were never typed.
+        - Malformed ``min-grace``: the error names the file it came from. The value did not come from the command line,
+          so an error that only quoted the bad delta would send the reader hunting through flags that were never typed.
+        - Non-boolean ``message-required``: a usage error, not a truthy toggle. ``message-required = "no"`` would be
+          truthy if passed straight through, enabling the rule the author meant to switch off; rejecting it keeps a
+          typo from silently inverting the configuration.
+        - ``policy`` key that is not a table: the same usage error as a malformed value inside the table.
+          ``policy = "strict"`` configures nothing; treating it as advisory ran the built-in rules while a malformed
+          ``min-grace`` inside a proper table exited 2, the same class of mistake with two different outcomes. Both now
+          stop the run and name the file.
+
         """
-        (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate.policy]\nmin-grace = "1.2"\n')
+        (tmp_path / "pyproject.toml").write_text(config)
         with _scanned([]):
             assert cmd_policy(path=str(tmp_path)) == 2
-        assert "pyproject.toml" in capsys.readouterr().err
-
-    def test_non_bool_message_required_exits_two(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """A non-boolean ``message-required`` in ``pyproject.toml`` is a usage error, not a truthy toggle.
-
-        ``message-required = "no"`` would be truthy if passed straight through, enabling the rule the author
-        meant to switch off; rejecting it keeps a typo from silently inverting the configuration.
-        """
-        (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate.policy]\nmessage-required = "no"\n')
-        with _scanned([]):
-            assert cmd_policy(path=str(tmp_path)) == 2
-        assert "message_required" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert [fragment for fragment in fragments if fragment not in err] == []
 
     def test_unreadable_pyproject_exits_two_naming_file(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -1311,20 +1345,6 @@ class TestCmdPolicy:
         with _scanned([_POLICY_VIOLATION]):
             assert cmd_policy(path=str(tmp_path)) == 2
         assert f"Cannot read {broken}" in capsys.readouterr().err
-
-    def test_non_table_policy_exits_two(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """A ``policy`` key that is not a table is a usage error, the same as a malformed value inside the table.
-
-        ``policy = "strict"`` configures nothing; treating it as advisory ran the built-in rules while a malformed
-        ``min-grace`` inside a proper table exited 2 — the same class of mistake, two different outcomes. Both now
-        stop the run and name the file.
-        """
-        (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate]\npolicy = "strict"\n')
-        with _scanned([]):
-            assert cmd_policy(path=str(tmp_path)) == 2
-        captured = capsys.readouterr()
-        assert "`policy`" in captured.err
-        assert "pyproject.toml" in captured.err
 
     def test_unknown_pyproject_key_warns(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """An unrecognised key in the table is reported on stderr instead of being ignored.
@@ -1478,9 +1498,8 @@ class TestInvalidExcludeExitsTwo:
 class TestPolicyWithoutPackaging:
     """``policy`` without the optional ``packaging`` library skips the grace rule instead of failing."""
 
-    def test_grace_only_policy_is_advisory_exit_zero(
-        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    @patch.dict(sys.modules, {"packaging.version": None})
+    def test_grace_only_policy_is_advisory_exit_zero(self, capsys: pytest.CaptureFixture[str]) -> None:
         """With ``message_required`` off, the only rule left needs ``packaging``: it is skipped, exit 0, gap printed.
 
         A base-install CI job (no ``pyDeprecate[audit]``) running ``policy --no-message-required`` has nothing it can
@@ -1493,7 +1512,6 @@ class TestPolicyWithoutPackaging:
             function="fn",
             deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="1.1", target=TargetMode.NOTIFY),
         )
-        monkeypatch.setitem(sys.modules, "packaging.version", None)
 
         with _scanned([wrapper]):
             result = cmd_policy(path="some_module", message_required=False)

@@ -363,16 +363,33 @@ class TestStaticRegressionBindings:
         _, gaps = _read_package(pkg)
         assert any(item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps)
 
-    def test_suppressed_call_does_not_create_phantom(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "interrupted_block",
+        [
+            pytest.param("with suppress(ValueError):\n    int('bad')\n", id="suppressed-call"),
+            pytest.param(
+                "with suppress(ImportError):\n    import unavailable_optional_dependency\n", id="suppressed-import"
+            ),
+            pytest.param(
+                "with suppress(Exception):\n    values = (item for item in fail())\n", id="generator-outer-iterable"
+            ),
+        ],
+    )
+    def test_suppressed_error_does_not_create_phantom(self, tmp_path: Path, interrupted_block: str) -> None:
         """A suppressed error can prevent a later decorator from running.
 
-        Static analysis must not report a wrapper that may never have been created.
+        Static analysis must not report a wrapper that may never have been created, and must report the uncertainty
+        instead.
+
+        - suppressed call: a failing call is swallowed before the wrapper is defined.
+        - suppressed import: a missing optional import is swallowed before the wrapper is created.
+        - generator outer iterable: a generator expression evaluates its first iterable immediately, so a failing
+          iterable call can be suppressed before a later wrapper is created.
         """
         pkg = _write(
             tmp_path,
             {
-                "__init__.py": f"from contextlib import suppress\n{_DEP}"
-                "with suppress(ValueError):\n    int('bad')\n"
+                "__init__.py": f"from contextlib import suppress\n{_DEP}{interrupted_block}"
                 f"    @{_EXPIRED}\n    def old(): pass\n"
             },
         )
@@ -387,23 +404,6 @@ class TestStaticRegressionBindings:
         """
         pkg = _write(tmp_path, {"__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\n"})
         assert _read_package(pkg, exclude=(_PKG,))[0] == []
-
-    def test_suppressed_import_does_not_create_phantom(self, tmp_path: Path) -> None:
-        """A suppressed missing optional import prevents a later wrapper from being created.
-
-        Static scanning must report the uncertainty instead of claiming the skipped wrapper exists.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": f"from contextlib import suppress\n{_DEP}"
-                "with suppress(ImportError):\n    import unavailable_optional_dependency\n"
-                f"    @{_EXPIRED}\n    def old(): pass\n"
-            },
-        )
-        wrappers, gaps = _read_package(pkg)
-        assert wrappers == []
-        assert any(item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps)
 
     def test_explicit_none_names_current_module(self, tmp_path: Path) -> None:
         """An explicit None module name has the same meaning as an omitted name.
@@ -449,21 +449,6 @@ class TestStaticRegressionBindings:
         wrappers, gaps = _read_package(pkg)
         assert "Child.old" not in [row.function for row in wrappers]
         assert any(item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps)
-
-    def test_import_inside_function_does_not_interrupt_with_body(self, tmp_path: Path) -> None:
-        """An import inside an uncalled function does not interrupt a module-level context manager.
-
-        A wrapper defined after the function is created normally and must remain visible.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": f"from contextlib import nullcontext\n{_DEP}"
-                "with nullcontext():\n    def helper():\n        import os\n"
-                f"    @{_EXPIRED}\n    def old(): pass\n"
-            },
-        )
-        assert [row.function for row in _read_package(pkg)[0]] == ["old"]
 
     def test_function_local_sibling_import_has_no_reexport_gap(self, tmp_path: Path) -> None:
         """A function-local import does not create a module re-export.
@@ -512,12 +497,19 @@ class TestStaticRegressionBindings:
             pytest.param("def helper():\n        return object().method()", id="function-body"),
             pytest.param("async def helper():\n        return object().method()", id="async-function-body"),
             pytest.param("helper = lambda: object().method()", id="lambda-body"),
+            pytest.param("def helper():\n        import os", id="import-inside-function"),
+            pytest.param("values = (fail() for item in (1, 2))", id="generator-body"),
         ],
     )
     def test_deferred_call_does_not_interrupt_with_body(self, tmp_path: Path, helper: str) -> None:
         """A call in a deferred function body cannot stop the surrounding context manager.
 
         An uncalled helper before a deprecated function must not hide that live wrapper from a static scan.
+
+        - import inside function: an import inside an uncalled function does not interrupt a module-level context
+          manager, so a wrapper defined after the function is created normally and must remain visible.
+        - generator body: a generator expression defers its element expression until iteration, so creating an
+          unconsumed generator cannot prevent a later wrapper from being bound.
         """
         pkg = _write(
             tmp_path,
@@ -544,38 +536,6 @@ class TestStaticRegressionBindings:
             tmp_path,
             {
                 "__init__.py": f"from contextlib import suppress\n{_DEP}with suppress(Exception):\n    {helper}\n"
-                f"    @{_EXPIRED}\n    def old(): pass\n"
-            },
-        )
-        wrappers, gaps = _read_package(pkg)
-        assert wrappers == []
-        assert any(item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps)
-
-    def test_generator_body_does_not_interrupt_with_body(self, tmp_path: Path) -> None:
-        """A generator expression defers its element expression until iteration.
-
-        Creating an unconsumed generator cannot prevent a later wrapper from being bound.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": f"from contextlib import nullcontext\n{_DEP}with nullcontext():\n"
-                "    values = (fail() for item in (1, 2))\n"
-                f"    @{_EXPIRED}\n    def old(): pass\n"
-            },
-        )
-        assert [row.function for row in _read_package(pkg)[0]] == ["old"]
-
-    def test_generator_outer_iterable_can_interrupt_with_body(self, tmp_path: Path) -> None:
-        """A generator expression evaluates its first iterable immediately.
-
-        A failing iterable call can be suppressed before a later wrapper is created.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": f"from contextlib import suppress\n{_DEP}with suppress(Exception):\n"
-                "    values = (item for item in fail())\n"
                 f"    @{_EXPIRED}\n    def old(): pass\n"
             },
         )

@@ -34,8 +34,9 @@ class TestResolvePackageVersion:
 
     @pytest.mark.usefixtures("_clean_sys_modules")
     @pytest.mark.parametrize("layout", ["flat", "src"])
+    @patch.object(importlib.metadata, "version", return_value="1.0")
     def test_dynamic_checkout_precedes_stale_distribution(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+        self, mock_version: MagicMock, tmp_path: Path, layout: str
     ) -> None:
         """Read the checkout version using the import name when its distribution has a different name.
 
@@ -46,11 +47,13 @@ class TestResolvePackageVersion:
         root = tmp_path / "src" if layout == "src" else tmp_path
         root.mkdir(exist_ok=True)
         pkg = write_pkg(root, "checkout_import", '__version__ = "3.4.5"\n')
-        monkeypatch.setattr(importlib.metadata, "version", MagicMock(return_value="1.0"))
 
         assert _resolve_package_version("checkout_import", path=str(pkg)) == "3.4.5"
 
-    def test_module_name_ignores_cwd_pyproject(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(importlib.metadata, "version", side_effect=importlib.metadata.PackageNotFoundError)
+    def test_module_name_ignores_cwd_pyproject(
+        self, mock_version: MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """A module *name* that is not an existing path must not trigger the cwd pyproject.toml walk-up.
 
         A CI job runs ``pydeprecate expiry somepkg`` from a checkout of a completely unrelated project.
@@ -60,9 +63,6 @@ class TestResolvePackageVersion:
         """
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "fakeproj"\nversion = "9.9.9"\n')
         monkeypatch.chdir(tmp_path)
-        monkeypatch.setattr(
-            importlib.metadata, "version", MagicMock(side_effect=importlib.metadata.PackageNotFoundError)
-        )
         assert _resolve_package_version("somepkg", path="somepkg") is None
 
     def test_existing_path_uses_local_pyproject(self, tmp_path: Path) -> None:
@@ -78,20 +78,20 @@ class TestResolvePackageVersion:
         (pkg / "__init__.py").touch()
         assert _resolve_package_version("mypkg", path=str(pkg)) == "7.7.7"
 
-    def test_none_path_falls_back_to_metadata(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(importlib.metadata, "version", return_value="1.2.3")
+    def test_none_path_falls_back_to_metadata(self, mock_version: MagicMock) -> None:
         """Without a path, the installed distribution metadata provides the version."""
-        monkeypatch.setattr(importlib.metadata, "version", MagicMock(return_value="1.2.3"))
         assert _resolve_package_version("somepkg", path=None) == "1.2.3"
 
-    def test_direct_metadata_skips_distribution_mapping(self) -> None:
+    @patch.object(importlib.metadata, "packages_distributions", create=True)
+    def test_direct_metadata_skips_distribution_mapping(self, mapping: MagicMock) -> None:
         """Resolve a known distribution without enumerating every installed package.
 
         A CLI invocation for an installed package with matching import and distribution names needs only one
         metadata lookup. Building the environment-wide import mapping first adds work unrelated to that result.
         """
         expected = importlib.metadata.version("pytest")
-        with patch.object(importlib.metadata, "packages_distributions", create=True) as mapping:
-            assert _resolve_package_version("pytest") == expected
+        assert _resolve_package_version("pytest") == expected
         mapping.assert_not_called()
 
     def test_import_name_maps_to_distribution(self) -> None:
@@ -129,7 +129,8 @@ class TestResolvePackageVersion:
         (pkg / "__init__.py").write_text("__version__ = (1, 2)\n")
         assert _resolve_package_version("tuple_version_fixture_pkg", path=str(pkg)) is None
 
-    def test_plain_path_is_never_imported(self, tmp_path: Path) -> None:
+    @patch("importlib.import_module")
+    def test_plain_path_is_never_imported(self, mock_import: MagicMock, tmp_path: Path) -> None:
         """A raw path that is no importable dotted name resolves to ``None`` without an import attempt.
 
         The CLI hands over the raw path when it cannot derive a module name (a plain directory); importing that
@@ -137,18 +138,26 @@ class TestResolvePackageVersion:
         """
         plain = tmp_path / "plain dir"
         plain.mkdir()
-        with patch("importlib.import_module") as mock_import:
-            assert _resolve_package_version(str(plain), path=str(plain)) is None
+        assert _resolve_package_version(str(plain), path=str(plain)) is None
         mock_import.assert_not_called()
 
-    def test_distribution_for_import_resolves_known_package(self) -> None:
-        """_distribution_for_import maps the ``deprecate`` import name to its ``pyDeprecate`` distribution."""
-        assert _distribution_for_import("deprecate") == "pyDeprecate"
+    @pytest.mark.parametrize(
+        ("import_name", "expected"),
+        [
+            pytest.param("deprecate", "pyDeprecate", id="resolves-known-package"),
+            pytest.param("nonexistent_import_xyz", None, id="unknown-returns-none"),
+        ],
+    )
+    def test_distribution_for_import(self, import_name: str, expected: Optional[str]) -> None:
+        """_distribution_for_import maps an import name to the distribution that provides it.
 
-    def test_distribution_for_import_unknown_returns_none(self) -> None:
-        """An import name provided by no installed distribution resolves to ``None``."""
-        assert _distribution_for_import("nonexistent_import_xyz") is None
+        The ``deprecate`` import name maps to its ``pyDeprecate`` distribution; an import name provided by no installed
+        distribution resolves to ``None``.
 
+        """
+        assert _distribution_for_import(import_name) == expected
+
+    @patch("deprecate.audit._version.importlib.metadata.packages_distributions", None, create=True)
     def test_distribution_for_import_uses_top_level_txt_fallback(self) -> None:
         """_distribution_for_import falls back to top_level.txt scanning on Python <3.11.
 
@@ -162,8 +171,7 @@ class TestResolvePackageVersion:
         and ``patch`` would raise ``AttributeError`` with ``create=False`` (the default).
 
         """
-        with patch("deprecate.audit._version.importlib.metadata.packages_distributions", None, create=True):
-            result = _distribution_for_import("deprecate")
+        result = _distribution_for_import("deprecate")
         assert result == "pyDeprecate"
 
 
@@ -239,20 +247,23 @@ class TestVersionFromDynamic:
         write_pkg(tmp_path, "dynpkg_read", '__version__ = "3.4.5"\n')
         assert _version_from_dynamic("dynpkg_read", str(tmp_path), str(tmp_path)) == "3.4.5"
 
-    def test_returns_none_when_import_fails(self, tmp_path: Path) -> None:
-        """A package that raises on import yields ``None`` instead of propagating the error.
+    @pytest.mark.parametrize(
+        ("pkg_name", "source"),
+        [
+            pytest.param("dynpkg_boom", 'raise RuntimeError("boom at import time")\n', id="returns-none-import-fails"),
+            pytest.param("dynpkg_badtype", "__version__ = 405\n", id="returns-none-version-not-string"),
+        ],
+    )
+    def test_unusable_package_returns_none(self, tmp_path: Path, pkg_name: str, source: str) -> None:
+        """A package that cannot give a string version yields ``None`` instead of propagating an error.
 
-        User packages run arbitrary top-level code; an import that blows up must downgrade auto-detection to
-        ``None`` (caller then falls back to metadata) rather than crash the whole ``expiry`` check.
+        - Import fails: user packages run arbitrary top-level code; an import that blows up must downgrade
+          auto-detection to ``None`` (caller then falls back to metadata) rather than crash the whole ``expiry`` check.
+        - Version not a string: a package whose ``__version__`` is not a ``str`` (or is absent) resolves to ``None``.
 
         """
-        write_pkg(tmp_path, "dynpkg_boom", 'raise RuntimeError("boom at import time")\n')
-        assert _version_from_dynamic("dynpkg_boom", str(tmp_path), str(tmp_path)) is None
-
-    def test_returns_none_when_version_not_a_string(self, tmp_path: Path) -> None:
-        """A package whose ``__version__`` is not a ``str`` (or is absent) resolves to ``None``."""
-        write_pkg(tmp_path, "dynpkg_badtype", "__version__ = 405\n")
-        assert _version_from_dynamic("dynpkg_badtype", str(tmp_path), str(tmp_path)) is None
+        write_pkg(tmp_path, pkg_name, source)
+        assert _version_from_dynamic(pkg_name, str(tmp_path), str(tmp_path)) is None
 
     def test_restores_sys_path_after_import(self, tmp_path: Path) -> None:
         """``sys.path`` is returned to its original contents even after a successful import.
@@ -375,37 +386,37 @@ class _FakeDistribution:
 class TestMetadataLookupFailures:
     """``importlib.metadata`` failures are swallowed so version resolution degrades instead of crashing the CLI."""
 
-    def test_dotted_name_falls_back_to_top_level_distribution(self) -> None:
+    @patch("deprecate.audit._version.importlib.metadata.version", side_effect=_version_failing_for_sub)
+    def test_dotted_name_falls_back_to_top_level_distribution(self, mock_version: MagicMock) -> None:
         """When the full dotted name has no usable metadata, the top-level package's distribution version is used.
 
         The lookup for ``demo-sub`` raises (any error, not only ``PackageNotFoundError``); the version of ``demo``
         then answers.
 
         """
-        with patch("deprecate.audit._version.importlib.metadata.version", side_effect=_version_failing_for_sub):
-            assert _resolve_package_version("demo.sub") == "9.9"
+        assert _resolve_package_version("demo.sub") == "9.9"
 
-    def test_every_metadata_lookup_failing_leaves_version_unresolved(self) -> None:
+    @patch("deprecate.audit._version.importlib.metadata.version", side_effect=RuntimeError("broken"))
+    @patch("deprecate.audit._version._distribution_for_import", return_value=None)
+    def test_every_metadata_lookup_failing_leaves_version_unresolved(
+        self, mock_distribution: MagicMock, mock_version: MagicMock
+    ) -> None:
         """If metadata lookups all raise and the module cannot be imported, no version is reported (``None``)."""
-        with (
-            patch("deprecate.audit._version.importlib.metadata.version", side_effect=RuntimeError("broken")),
-            patch("deprecate.audit._version._distribution_for_import", return_value=None),
-        ):
-            assert _resolve_package_version("no_such_module_for_pydeprecate_tests") is None
+        assert _resolve_package_version("no_such_module_for_pydeprecate_tests") is None
 
-    def test_distribution_mapping_failure_resolves_to_none(self) -> None:
+    @patch(
+        "deprecate.audit._version.importlib.metadata.packages_distributions",
+        side_effect=RuntimeError("unreadable site-packages"),
+        create=True,
+    )
+    def test_distribution_mapping_failure_resolves_to_none(self, mock_mapping: MagicMock) -> None:
         """A ``packages_distributions`` error is swallowed: the import name maps to no distribution."""
-        with patch(
-            "deprecate.audit._version.importlib.metadata.packages_distributions",
-            side_effect=RuntimeError("unreadable site-packages"),
-            create=True,
-        ):
-            assert _distribution_for_import("deprecate") is None
+        assert _distribution_for_import("deprecate") is None
 
-    def test_distribution_enumeration_failure_resolves_to_none(self) -> None:
+    @patch("deprecate.audit._version.importlib.metadata.distributions", side_effect=OSError("denied"))
+    def test_distribution_enumeration_failure_resolves_to_none(self, mock_distributions: MagicMock) -> None:
         """If listing installed distributions raises, the ``top_level.txt`` scan reports no match."""
-        with patch("deprecate.audit._version.importlib.metadata.distributions", side_effect=OSError("denied")):
-            assert _distribution_from_top_level("demo") is None
+        assert _distribution_from_top_level("demo") is None
 
     @pytest.mark.parametrize(
         ("dists", "expected"),

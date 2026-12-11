@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
@@ -487,15 +487,15 @@ class TestLegacyPositionalVersion:
             pytest.param("pkg_b", False, id="name"),
         ],
     )
-    def test_version_shape_stands_in_without_packaging(self, text: str, expected: bool) -> None:
+    @patch("deprecate._cli.argv._parse_version", side_effect=ImportError("No module named 'packaging'"))
+    def test_version_shape_stands_in_without_packaging(self, mock_parse: MagicMock, text: str, expected: bool) -> None:
         """Without ``packaging`` a version-shaped token still counts as a version, and a name or path does not.
 
         A base install has no PEP 440 parser, yet ``expiry pkg 2.0`` must keep its meaning there too; only tokens that
         start like a release number qualify.
 
         """
-        with patch("deprecate._cli.argv._parse_version", side_effect=ImportError("No module named 'packaging'")):
-            assert _parses_as_version(text) is expected
+        assert _parses_as_version(text) is expected
 
 
 class _NoneEncodingStream:

@@ -2,6 +2,7 @@
 
 import warnings
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -445,9 +446,9 @@ class TestDeprecatedAttrs:
         meta = object.__getattribute__(DeprecatedAttrsPalette, "__deprecation_config__")
         assert meta.attrs_mapping == {"color": "colour", "txt": "text"}
 
-    def test_attrs_mapping_with_callable_target_resolves_against_target_namespace(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    @patch.object(PaletteOld, "colour", "source_colour")
+    @patch.object(Palette, "colour", "red")
+    def test_attrs_mapping_with_callable_target_resolves_against_target_namespace(self) -> None:
         """When ``target=SomeClass`` and ``attrs_mapping`` are both set, attr redirects use the target class.
 
         ``deprecated_class(target=Palette, attrs_mapping={"color": "colour"})(PaletteOld)``
@@ -455,9 +456,6 @@ class TestDeprecatedAttrs:
         would stay on the wrapped source class.
 
         """
-        monkeypatch.setattr(PaletteOld, "colour", "source_colour")
-        monkeypatch.setattr(Palette, "colour", "red")
-
         value = DeprecatedAttrsPaletteCallableTarget.color  # type: ignore[attr-defined]
         assert value == Palette.colour
         assert value != PaletteOld.colour
@@ -494,7 +492,8 @@ class TestDeprecatedAttrs:
         assert not caught
         assert target_cfg.state.warned_args == {}
 
-    def test_delete_redirect_warns_and_deletes_canonical(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(Palette, "colour", Palette.colour)
+    def test_delete_redirect_warns_and_deletes_canonical(self) -> None:
         """Deleting a deprecated attribute alias warns and deletes the canonical attribute.
 
         A class has ``colour`` as the canonical attribute and ``color`` registered as a deprecated alias in
@@ -503,13 +502,13 @@ class TestDeprecatedAttrs:
         the expected deletion on the live canonical attribute.
 
         """
-        monkeypatch.setattr(Palette, "colour", Palette.colour)
         proxy = deprecated_class(attrs_mapping={"color": "colour"}, **_DEPRS_CASE_STD_ARGS)(Palette)
         with pytest.warns(FutureWarning, match="color"):
             del proxy.color  # type: ignore[attr-defined]
         assert not hasattr(Palette, "colour")
 
-    def test_delete_notify_only_warns_and_deletes_same_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(Palette, "size", Palette.size)
+    def test_delete_notify_only_warns_and_deletes_same_name(self) -> None:
         """Deleting a warn-only attribute (``None`` redirect) warns and deletes the same-name attribute.
 
         When ``attrs_mapping={"size": None}``, the attribute name is both deprecated and canonical — ``None`` means
@@ -518,7 +517,6 @@ class TestDeprecatedAttrs:
         for the notify-only case.
 
         """
-        monkeypatch.setattr(Palette, "size", Palette.size)
         proxy = deprecated_class(attrs_mapping={"size": None}, **_DEPRS_CASE_STD_ARGS)(Palette)
         with pytest.warns(FutureWarning, match="size"):
             del proxy.size  # type: ignore[attr-defined]
@@ -546,7 +544,8 @@ class TestDeprecatedAttrs:
         assert not hasattr(Palette, "color"), "setattr must not pollute the target class"
         monkeypatch.setattr(PaletteOld, "color", original)
 
-    def test_delete_on_warn_only_attr_source_only_callable_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(PaletteOld, "color", PaletteOld.color)
+    def test_delete_on_warn_only_attr_source_only_callable_target(self) -> None:
         """Deleting a warn-only attr that lives only on the source falls back to the source class.
 
         The "being-removed" pattern places a deprecated attribute on the old source class only.  With
@@ -556,7 +555,6 @@ class TestDeprecatedAttrs:
         old class.
 
         """
-        monkeypatch.setattr(PaletteOld, "color", PaletteOld.color)
         proxy = deprecated_class(target=Palette, attrs_mapping={"color": None}, **_DEPRS_CASE_STD_ARGS)(PaletteOld)
         assert not hasattr(Palette, "color")
 
@@ -641,15 +639,26 @@ class TestAttrsMappingCombinations:
         implicit_meta = object.__getattribute__(DeprecatedAttrsPalette, "__deprecation_config__")
         assert explicit_meta.target is implicit_meta.target is TargetMode.ATTRS_REMAP
 
-    def test_explicit_attrs_remap_stored_in_dep_config_target(self) -> None:
-        """Explicit ``target=TargetMode.ATTRS_REMAP`` is stored verbatim on the frozen DeprecationConfig.
+    @pytest.mark.parametrize(
+        "proxy",
+        [
+            pytest.param(DeprecatedAttrsExplicitMode, id="explicit_attrs_remap"),
+            pytest.param(DeprecatedAttrsPalette, id="attrs_remap_via_auto_resolve"),
+        ],
+    )
+    def test_attrs_remap_stored_in_dep_config_target(self, proxy: object) -> None:
+        """``ATTRS_REMAP`` is stored on the frozen DeprecationConfig however the caller spelled it.
 
-        Audit tooling reads ``DeprecationConfig.target`` to introspect the resolved deprecation mode. Passing the
-        enum member explicitly must preserve the same enum member in storage so that downstream consumers cannot
-        distinguish the explicit from the implicit auto-resolve at the metadata level.
+        Audit tooling reads ``DeprecationConfig.target`` to introspect the resolved deprecation mode.
+
+        - Explicit: passing ``target=TargetMode.ATTRS_REMAP`` must preserve the same enum member in storage so that
+          downstream consumers cannot distinguish the explicit from the implicit auto-resolve at the metadata level.
+        - Auto-resolve: when the caller omits ``target`` but provides ``attrs_mapping``, the proxy must store
+          :attr:`~deprecate._types.TargetMode.ATTRS_REMAP` on the frozen config rather than the original ``None`` so
+          that audit tooling has a single canonical mode marker regardless of how the caller spelled the config.
 
         """
-        meta = object.__getattribute__(DeprecatedAttrsExplicitMode, "__deprecation_config__")
+        meta = object.__getattribute__(proxy, "__deprecation_config__")
         assert meta.target is TargetMode.ATTRS_REMAP
 
     def test_legacy_true_with_attrs_mapping_does_not_raise_value_error(self) -> None:
@@ -669,17 +678,6 @@ class TestAttrsMappingCombinations:
         meta = object.__getattribute__(DeprecatedAttrsLegacyTrue, "__deprecation_config__")
         assert meta.target is TargetMode.ATTRS_REMAP
         assert meta.misconfigured is False
-
-    def test_attrs_remap_stored_in_dep_config_target_via_auto_resolve(self) -> None:
-        """Auto-resolution from ``attrs_mapping`` to ``ATTRS_REMAP`` is reflected in stored metadata.
-
-        When the caller omits ``target`` but provides ``attrs_mapping``, the proxy must store
-        :attr:`~deprecate._types.TargetMode.ATTRS_REMAP` on the frozen config rather than the original ``None`` so
-        that audit tooling has a single canonical mode marker regardless of how the caller spelled the config.
-
-        """
-        meta = object.__getattribute__(DeprecatedAttrsPalette, "__deprecation_config__")
-        assert meta.target is TargetMode.ATTRS_REMAP
 
     # ------------------------------------------------------------------
     # Combined callable target + attrs_mapping + args_mapping (C3)

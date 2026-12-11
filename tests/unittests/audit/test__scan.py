@@ -9,7 +9,7 @@ from enum import Enum
 from functools import cached_property
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -81,14 +81,13 @@ class TestFindDeprecationWrappersWarningBudget:
 class TestScanSkipCondition:
     """Auditing a conditional proxy must not evaluate its ``skip_if``."""
 
-    def test_raising_condition_keeps_wrapper_in_scan(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.dict(conditional_module.APP_CONTEXT, {"available": False})
+    def test_raising_condition_keeps_wrapper_in_scan(self) -> None:
         """Report a proxy whose ``skip_if`` raises outside the running application.
 
         A CI job audits a package whose legacy settings object is skipped only inside a live app, so the condition
         raises anywhere else. The scan must still list the wrapper instead of failing on a condition it never needs.
         """
-        monkeypatch.setitem(conditional_module.APP_CONTEXT, "available", False)
-
         found = find_deprecation_wrappers(conditional_module)
 
         assert {info.function for info in found} == {"app_settings", "counted_settings"}
@@ -224,28 +223,31 @@ class TestFindDeprecationWrappersPep702:
             "Pep702ForeignMember.local_old"
         ]
 
-    def test_class_alias_reports_members_once(self) -> None:
-        """A class bound under two names lists each PEP 702-deprecated member once, under the first name scanned.
+    @pytest.mark.parametrize(
+        ("suffix", "expected"),
+        [
+            pytest.param(".old_method", ["Pep702OnlyMembers.old_method"], id="class-alias-reports-members-once"),
+            pytest.param(
+                ".old_pep702", ["Pep702MixedMembers.old_pep702"], id="class-alias-sorting-first-does-not-take-rows"
+            ),
+        ],
+    )
+    def test_class_alias_member_rows_listed_once(self, suffix: str, expected: list[str]) -> None:
+        """A class bound under two names lists each PEP 702-deprecated member once, under the name that owns it.
 
-        A library that exposes ``ShortName = LongName`` still has one class and one set of members. Top-level PEP 702
-        symbols are already de-duplicated by identity; without the same treatment of class members the opt-in audit
-        would list every deprecated method twice, once per name, and inflate any count a CI gate builds on it.
+        - Members reported once: a library that exposes ``ShortName = LongName`` still has one class and one set of
+          members, listed under the first name scanned. Top-level PEP 702 symbols are already de-duplicated by
+          identity; without the same treatment of class members the opt-in audit would list every deprecated method
+          twice, once per name, and inflate any count a CI gate builds on it.
+        - Alias sorting first: the binding named like the class owns its PEP 702 member rows, even when an alias sorts
+          before it. A library exposes ``Report = CsvReportWriter``: scan order is alphabetical, so the short alias is
+          met first. Someone searching the report for ``CsvReportWriter.*`` must still find the rows, so the class's
+          own name wins.
 
         """
         infos = find_deprecation_wrappers(pep702_module, recursive=False, include_pep702=True)
-        names = [info.function for info in infos if info.function.endswith(".old_method")]
-        assert names == ["Pep702OnlyMembers.old_method"]
-
-    def test_class_alias_sorting_first_does_not_take_the_pep702_rows(self) -> None:
-        """The binding named like the class owns its PEP 702 member rows, even when an alias sorts before it.
-
-        A library exposes ``Report = CsvReportWriter``: scan order is alphabetical, so the short alias is met first.
-        Someone searching the report for ``CsvReportWriter.*`` must still find the rows, so the class's own name wins.
-
-        """
-        infos = find_deprecation_wrappers(pep702_module, recursive=False, include_pep702=True)
-        names = [info.function for info in infos if info.function.endswith(".old_pep702")]
-        assert names == ["Pep702MixedMembers.old_pep702"]
+        names = [info.function for info in infos if info.function.endswith(suffix)]
+        assert names == expected
 
     def test_class_alias_keeps_pydeprecate_member_rows_under_each_name(self) -> None:
         """A class bound under two names reports its pyDeprecate member rows once per binding, as it always has.
@@ -298,7 +300,8 @@ class TestFindDeprecationWrappersPep702:
         infos = find_deprecation_wrappers(consumer, recursive=False, include_pep702=True)
         assert [(info.module, info.function) for info in infos] == [("consumer_app", "stacked_callable")]
 
-    def test_unknown_defining_module_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(pep702_module.pep702_only_function, "__module__", None)
+    def test_unknown_defining_module_is_kept(self) -> None:
         """A PEP 702-only symbol with no known defining module stays in the report of the module exposing it.
 
         Callables built dynamically (``exec``, some extension modules) can carry ``__module__ = None``. The scanner
@@ -306,7 +309,6 @@ class TestFindDeprecationWrappersPep702:
         deprecation.
 
         """
-        monkeypatch.setattr(pep702_module.pep702_only_function, "__module__", None)
         consumer = types.ModuleType("consumer_app")
         consumer.pep702_only_function = pep702_module.pep702_only_function  # type: ignore[attr-defined]
         infos = find_deprecation_wrappers(consumer, include_pep702=True)
@@ -655,8 +657,9 @@ class TestCollectSkippedModules:
             "collskip_pair_pkg.bad_b": "OSError('boom b')",
         }
 
+    @patch.object(pkgutil, "iter_modules", side_effect=OSError("no walk"))
     def test_stopped_walk_recorded_under_package_wildcard(
-        self, make_package: Callable[[str, dict[str, str]], None]
+        self, mock_iter_modules: MagicMock, make_package: Callable[[str, dict[str, str]], None]
     ) -> None:
         """A walk that stops early is recorded as ``<package>.*``, never as the package itself.
 
@@ -669,7 +672,6 @@ class TestCollectSkippedModules:
 
         with (
             _collect_skipped_modules() as skipped,
-            patch.object(pkgutil, "iter_modules", side_effect=OSError("no walk")),
             pytest.warns(UserWarning, match=r"audit: submodule walk of collskip_walkstop_pkg stopped early"),
         ):
             find_deprecation_wrappers("collskip_walkstop_pkg", recursive=True)
@@ -718,8 +720,9 @@ class TestCollectSkippedModules:
         assert finished == {}
         assert _SKIPPED_MODULES.get() is None
 
+    @patch.object(pkgutil, "iter_modules", side_effect=OSError("no walk"))
     def test_stopped_walk_outside_the_block_is_not_recorded(
-        self, make_package: Callable[[str, dict[str, str]], None]
+        self, mock_iter_modules: MagicMock, make_package: Callable[[str, dict[str, str]], None]
     ) -> None:
         """A walk that stops early outside any block only warns; nothing is recorded and nothing raises.
 
@@ -729,10 +732,7 @@ class TestCollectSkippedModules:
         """
         make_package("collskip_outside_walk_pkg", {})
 
-        with (
-            patch.object(pkgutil, "iter_modules", side_effect=OSError("no walk")),
-            pytest.warns(UserWarning, match=r"audit: submodule walk of collskip_outside_walk_pkg stopped early"),
-        ):
+        with pytest.warns(UserWarning, match=r"audit: submodule walk of collskip_outside_walk_pkg stopped early"):
             find_deprecation_wrappers("collskip_outside_walk_pkg", recursive=True)
 
         assert _SKIPPED_MODULES.get() is None

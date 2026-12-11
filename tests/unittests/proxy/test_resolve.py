@@ -1,6 +1,7 @@
 """Unit tests for proxy target resolution and constructor mapping validation."""
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass as dc_decorator
 from typing import Any
 
@@ -40,17 +41,32 @@ class TestDataclassAutoExpand:
     surface (``DC(old_field=5)``) emit ``FutureWarning`` from a single decoration call.
     """
 
-    def test_constructor_kwarg_warns_after_auto_expand(self) -> None:
-        """``DepAutoExpandDC(old_field=5)`` emits FutureWarning after auto-expand.
+    @pytest.mark.parametrize(
+        ("proxy", "value"),
+        [
+            pytest.param(DepAutoExpandDC, 5, id="defaulted_field"),
+            pytest.param(DepAutoExpandReqDC, 5, id="required_field"),
+            pytest.param(DepAutoExpandOverriddenInitDC, 7, id="overridden_init"),
+        ],
+    )
+    def test_constructor_kwarg_warns_after_auto_expand(self, proxy: Callable[..., Any], value: int) -> None:
+        """Calling the proxy with the deprecated kwarg emits FutureWarning and constructs after auto-expand.
 
-        Before the fix, ``attrs_mapping``-only on a dataclass meant calling ``DC(old_field=5)``
-        raised ``TypeError``.  After auto-expand the proxy has ``args_mapping={"old_field":
-        "new_field"}`` and the FutureWarning fires; the instance is created with
-        ``new_field=5``.
+        After auto-expand the proxy has ``args_mapping={"old_field": "new_field"}``, so the FutureWarning fires and the
+        instance is created with ``new_field`` set to the passed value.
+
+        - ``DepAutoExpandDC``: before the fix, ``attrs_mapping``-only on a dataclass meant calling ``DC(old_field=5)``
+          raised ``TypeError``.
+        - ``DepAutoExpandReqDC``: ``AutoExpandReqDC`` has a required (no-default) field ``new_field``.  Without
+          auto-expand the call would raise ``TypeError`` because ``new_field`` is required and ``old_field`` is not
+          recognised by the dataclass constructor.
+        - ``DepAutoExpandOverriddenInitDC``: the instance is created by the overridden ``__init__`` which accepts
+          ``new_field``.
+
         """
         with pytest.warns(FutureWarning):
-            instance = DepAutoExpandDC(old_field=5)  # type: ignore[call-arg]
-        assert instance.new_field == 5
+            instance = proxy(old_field=value)
+        assert instance.new_field == value
 
     def test_class_proxy_attribute_access_warns(self) -> None:
         """Accessing the deprecated alias via the class proxy emits FutureWarning.
@@ -63,13 +79,25 @@ class TestDataclassAutoExpand:
         with pytest.warns(FutureWarning):
             _ = DepAutoExpandDC.old_field  # type: ignore[attr-defined]  # class-proxy access, not instance attr
 
-    def test_auto_expanded_keys_recorded_on_deprecated_meta(self) -> None:
+    @pytest.mark.parametrize(
+        "proxy",
+        [
+            pytest.param(DepAutoExpandDC, id="generated_init"),
+            pytest.param(DepAutoExpandOverriddenInitDC, id="overridden_init_in_range_field"),
+        ],
+    )
+    def test_auto_expanded_keys_recorded_on_deprecated_meta(self, proxy: object) -> None:
         """``args_mapping_auto_expanded`` on ``__deprecation_config__`` lists the auto-copied key.
 
         Audit tools read ``DeprecationConfig.args_mapping_auto_expanded`` to distinguish
         auto-generated entries from user-supplied ones.
+
+        Fields present in an overridden ``__init__`` signature are auto-expanded too.
+        ``AutoExpandOverriddenInitDC`` overrides ``__init__`` to accept only ``new_field``.
+        ``old_field`` → ``new_field`` must appear in ``args_mapping_auto_expanded`` because
+        ``new_field`` is in ``inspect.signature``.
         """
-        meta = object.__getattribute__(DepAutoExpandDC, "__deprecation_config__")
+        meta = object.__getattribute__(proxy, "__deprecation_config__")
         assert "old_field" in meta.args_mapping_auto_expanded
 
     def test_explicit_args_mapping_not_overwritten(self) -> None:
@@ -106,19 +134,6 @@ class TestDataclassAutoExpand:
         # Drop-mapping entry must not appear in args_mapping (no auto-expansion for None values)
         dep = object.__getattribute__(proxy, "__deprecation_config__")
         assert dep.args_mapping is None or "field" not in (dep.args_mapping or {})
-
-    def test_req_dc_constructor_kwarg_warns_after_auto_expand(self) -> None:
-        """``DepAutoExpandReqDC(old_field=5)`` emits FutureWarning and returns a correctly populated instance.
-
-        ``AutoExpandReqDC`` has a required (no-default) field ``new_field``.  After auto-expand
-        the proxy has ``args_mapping={"old_field": "new_field"}`` so calling with the deprecated
-        kwarg must (a) emit ``FutureWarning`` and (b) create an instance where ``new_field == 5``.
-        Without auto-expand the call would raise ``TypeError`` because ``new_field`` is required
-        and ``old_field`` is not recognised by the dataclass constructor.
-        """
-        with pytest.warns(FutureWarning):
-            instance = DepAutoExpandReqDC(old_field=5)  # type: ignore[call-arg]
-        assert instance.new_field == 5
 
     def test_req_dc_class_proxy_attribute_access_raises_without_warning(self) -> None:
         """Accessing ``DepAutoExpandReqDC.old_field`` raises AttributeError and emits no FutureWarning.
@@ -159,16 +174,6 @@ class TestDataclassAutoExpand:
         assert instance.new_field == 3
         assert instance.computed_field == 0  # default, not touched by constructor
 
-    def test_overridden_init_in_range_field_auto_expanded(self) -> None:
-        """Fields present in the overridden ``__init__`` signature are auto-expanded.
-
-        ``AutoExpandOverriddenInitDC`` overrides ``__init__`` to accept only ``new_field``.
-        ``old_field`` → ``new_field`` must appear in ``args_mapping_auto_expanded`` because
-        ``new_field`` is in ``inspect.signature``.
-        """
-        meta = object.__getattribute__(DepAutoExpandOverriddenInitDC, "__deprecation_config__")
-        assert "old_field" in meta.args_mapping_auto_expanded
-
     def test_overridden_init_absent_field_not_auto_expanded(self) -> None:
         """Fields absent from the overridden ``__init__`` signature are not auto-expanded.
 
@@ -179,17 +184,6 @@ class TestDataclassAutoExpand:
         """
         meta = object.__getattribute__(DepAutoExpandOverriddenInitDC, "__deprecation_config__")
         assert "old_skipped" not in meta.args_mapping_auto_expanded
-
-    def test_overridden_init_constructor_kwarg_warns(self) -> None:
-        """Calling ``DepAutoExpandOverriddenInitDC`` with the deprecated kwarg warns and constructs.
-
-        The old kwarg ``old_field`` is remapped to ``new_field`` via auto-expanded
-        ``args_mapping``; the instance is created by the overridden ``__init__`` which
-        accepts ``new_field``.
-        """
-        with pytest.warns(FutureWarning):
-            instance = DepAutoExpandOverriddenInitDC(old_field=7)  # type: ignore[call-arg]
-        assert instance.new_field == 7
 
     def test_positional_arg_warns_on_deprecated_class_construction(self) -> None:
         """``DepAutoExpandDC(5)`` warns because the class is deprecated even with no deprecated kwarg.
@@ -262,39 +256,33 @@ class TestPositionalOnlyForwarding:
         meta = object.__getattribute__(DepPositionalOnly, "__deprecation_config__")
         assert "old_val" in meta.args_mapping_positional_only
 
-    def test_call_with_deprecated_kwarg_does_not_crash(self) -> None:
-        """``DepPositionalOnly(old_val=7)`` succeeds via positional forwarding.
+    @pytest.mark.parametrize(
+        ("proxy", "value"),
+        [
+            pytest.param(DepPositionalOnly, 7, id="call_with_deprecated_kwarg"),
+            pytest.param(DepPositionalOnlyRequired, 5, id="required_positional_only_param"),
+            pytest.param(DepPositionalOnlyImmutable, 3, id="immutable_target"),
+        ],
+    )
+    def test_deprecated_kwarg_constructs_via_positional_forwarding(self, proxy: Callable[..., Any], value: int) -> None:
+        """Calling the proxy with ``old_val`` warns and constructs via positional forwarding.
 
-        Remapping ``old_val``→``new_val`` must not produce
-        ``PositionalOnlyTarget(new_val=7)`` (a ``TypeError``); the proxy reorders the
-        remapped value into the constructor's positional slot instead.
+        - ``DepPositionalOnly``: remapping ``old_val``→``new_val`` must not produce
+          ``PositionalOnlyTarget(new_val=7)`` (a ``TypeError``); the proxy reorders the remapped value into the
+          constructor's positional slot instead.
+        - ``DepPositionalOnlyRequired``: a library renames ``old_val`` to a *required* positional-only ``new_val`` in
+          the replacement class.  The historical ``setattr`` fallback crashed before it ever ran
+          (``TypeError: missing 1 required positional argument``); positional forwarding must construct the instance
+          correctly.
+        - ``DepPositionalOnlyImmutable``: an immutable target (``__setattr__`` raises) works because no post-hoc
+          setattr happens.  Frozen-dataclass-style targets reject attribute assignment, so the old fallback raised even
+          when the positional-only param had a default.  Forwarding the value through the constructor sidesteps
+          mutation entirely.
+
         """
         with pytest.warns(FutureWarning):
-            instance = DepPositionalOnly(old_val=7)  # type: ignore[call-arg]
-        assert instance.new_val == 7
-
-    def test_required_positional_only_param_constructs(self) -> None:
-        """A *required* positional-only constructor param is satisfied by the remapped value.
-
-        A library renames ``old_val`` to a required positional-only ``new_val`` in the
-        replacement class.  The historical ``setattr`` fallback crashed before it ever ran
-        (``TypeError: missing 1 required positional argument``); positional forwarding
-        must construct the instance correctly.
-        """
-        with pytest.warns(FutureWarning):
-            instance = DepPositionalOnlyRequired(old_val=5)  # type: ignore[call-arg]
-        assert instance.new_val == 5
-
-    def test_immutable_target_constructs_via_positional_forwarding(self) -> None:
-        """An immutable target (``__setattr__`` raises) works because no post-hoc setattr happens.
-
-        Frozen-dataclass-style targets reject attribute assignment, so the old fallback
-        raised even when the positional-only param had a default.  Forwarding the value
-        through the constructor sidesteps mutation entirely.
-        """
-        with pytest.warns(FutureWarning):
-            instance = DepPositionalOnlyImmutable(old_val=3)  # type: ignore[call-arg]
-        assert instance.new_val == 3  # type: ignore[attr-defined]
+            instance = proxy(old_val=value)
+        assert instance.new_val == value
 
     def test_constructor_derivation_runs(self) -> None:
         """State derived inside the constructor reflects the remapped value.
