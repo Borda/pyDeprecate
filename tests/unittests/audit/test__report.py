@@ -4,6 +4,7 @@ import functools
 import warnings
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -175,14 +176,14 @@ class TestMatrixVersionColumns:
         rows = [line for line in table.splitlines() if line.startswith("| `pkg.")]
         assert [row.rstrip("|").split("|")[-2:] for row in rows] == [[" D ", " R "]] * 3
 
-    def test_without_packaging_only_prefix_spellings_merge(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch("deprecate.audit._report._safe_parse_version", lambda version: None)
+    def test_without_packaging_only_prefix_spellings_merge(self) -> None:
         """Without ``packaging`` the columns merge only spellings that differ by the ``v`` prefix.
 
         Release equality such as ``1.0`` == ``1.0.0`` needs PEP 440 parsing; when ``packaging`` is missing the table
         still renders, the ``v``-prefixed spelling shares the column its header already showed, and ``1.0.0`` keeps a
         column of its own; each row must carry its ``D`` marker under the column of its own spelling.
         """
-        monkeypatch.setattr("deprecate.audit._report._safe_parse_version", lambda version: None)
         assert _matrix_header(_MATRIX_ROWS_ONE_RELEASE) == ["v1.0", "v1.0.0", "v2.0"]
         assert _matrix_cells(_MATRIX_ROWS_ONE_RELEASE) == [
             ["", "D", "R"],  # padded: ``1.0.0`` keeps a column of its own

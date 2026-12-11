@@ -5,6 +5,7 @@ import importlib.metadata
 import importlib.util
 import types
 import warnings
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -40,16 +41,14 @@ if _PACKAGING_AVAILABLE:
 class TestGetPackageVersion:
     """Tests for _get_package_version — resolves a package version string via two fallback strategies."""
 
-    def test_returns_version_from_metadata(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(importlib.metadata, "version", lambda _name: "3.1.4")
+    def test_returns_version_from_metadata(self) -> None:
         """Happy path: importlib.metadata.version() returns the version string directly."""
-        monkeypatch.setattr(importlib.metadata, "version", lambda _name: "3.1.4")
-
         assert _get_package_version("anything") == "3.1.4"
 
-    def test_falls_back_to_dunder_version(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(importlib.metadata, "version", side_effect=Exception("no meta"))
+    def test_falls_back_to_dunder_version(self, mock_version: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
         """When importlib.metadata fails, falls back to reading __version__ from the imported module."""
-        monkeypatch.setattr(importlib.metadata, "version", lambda _name: (_ for _ in ()).throw(Exception("no meta")))
-
         fake_module = types.ModuleType("fake_pkg")
         setattr(fake_module, "__version__", "2.3.4")
         monkeypatch.setattr(importlib, "import_module", lambda _name: fake_module)
@@ -68,10 +67,11 @@ class TestGetPackageVersion:
         with pytest.raises(ImportError, match="Could not determine version"):
             _get_package_version("nonexistent_package_xyz")
 
-    def test_raises_import_error_when_module_has_no_dunder_version(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(importlib.metadata, "version", side_effect=Exception("no meta"))
+    def test_raises_import_error_when_module_has_no_dunder_version(
+        self, mock_version: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """When importlib.metadata fails and the imported module has no __version__, raises ImportError."""
-        monkeypatch.setattr(importlib.metadata, "version", lambda _name: (_ for _ in ()).throw(Exception("no meta")))
-
         bare_module = types.ModuleType("bare_pkg")  # no __version__ attribute
         monkeypatch.setattr(importlib, "import_module", lambda _name: bare_module)
 
@@ -123,103 +123,80 @@ class TestGetDeprecationStatus:
         assert status.value == DeprecationStatus.NO_REMOVAL_TARGET.value
 
     @_requires_packaging
-    def test_status_active_warning_with_current_version_and_future_remove_in(self) -> None:
-        """Current version before remove_in maps to Deprecation Active."""
+    @pytest.mark.parametrize(
+        ("deprecated_in", "remove_in", "current", "expected"),
+        [
+            pytest.param(
+                "1.0",
+                "2.0",
+                "1.5",
+                DeprecationStatus.ACTIVE_WARNING,
+                id="active-warning-with-current-version-and-future-remove-in",
+            ),
+            pytest.param(
+                "1.0", "not-a-version", "1.5", DeprecationStatus.INVALID_REMOVAL_TARGET, id="invalid-removal-target"
+            ),
+            pytest.param(
+                "1.0",
+                "9.0",
+                "0.5",
+                DeprecationStatus.SCHEDULED_DEPRECATION,
+                id="scheduled-deprecation-current-below-deprecated-in",
+            ),
+            # ``0.10.dev0`` parses as a dev pre-release with base ``0.10`` matching remove_in's base.
+            pytest.param(
+                "0.1",
+                "0.10",
+                "0.10.dev0",
+                DeprecationStatus.REMOVAL_IMMINENT,
+                id="removal-imminent-on-prerelease-of-same-base",
+            ),
+            pytest.param(
+                "0.1",
+                "0.9",
+                "0.9rc1",
+                DeprecationStatus.REMOVE_BEFORE_RELEASE,
+                id="remove-before-release-on-rc-of-same-base",
+            ),
+            pytest.param(
+                "0.1",
+                "0.9",
+                "1.0",
+                DeprecationStatus.PAST_REMOVAL_DATE,
+                id="past-removal-date-when-current-at-or-above-remove-in",
+            ),
+        ],
+    )
+    def test_current_version_selects_lifecycle_stage(
+        self, deprecated_in: str, remove_in: str, current: str, expected: DeprecationStatus
+    ) -> None:
+        """The current version, compared with ``deprecated_in`` and ``remove_in``, selects the lifecycle status.
 
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="2.0")
-        def function() -> None:
-            pass
+        See ``_get_deprecation_status``. The cases cover:
 
-        info = validate_deprecation_wrapper(function)
-        status = _get_deprecation_status(info, current_version=Version("1.5"))
-        assert status is DeprecationStatus.ACTIVE_WARNING
-        assert status.value == DeprecationStatus.ACTIVE_WARNING.value
-
-    @_requires_packaging
-    def test_status_invalid_removal_target(self) -> None:
-        """Non-parseable remove_in maps to Invalid Removal Target."""
-
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="not-a-version")
-        def function() -> None:
-            pass
-
-        info = validate_deprecation_wrapper(function)
-        status = _get_deprecation_status(info, current_version=Version("1.5"))
-        assert status is DeprecationStatus.INVALID_REMOVAL_TARGET
-        assert status.value == DeprecationStatus.INVALID_REMOVAL_TARGET.value
-
-    @_requires_packaging
-    def test_status_scheduled_deprecation_current_below_deprecated_in(self) -> None:
-        """``current_version < deprecated_in`` maps to ``SCHEDULED_DEPRECATION``.
-
-        See ``_get_deprecation_status`` — when ``deprecated_in`` parses cleanly and the current
-        version is below it, the symbol is not yet emitting warnings to end users.
-
-        """
-
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="9.0")
-        def function() -> None:
-            pass
-
-        info = validate_deprecation_wrapper(function)
-        status = _get_deprecation_status(info, current_version=Version("0.5"))
-        assert status is DeprecationStatus.SCHEDULED_DEPRECATION
-        assert status.value == DeprecationStatus.SCHEDULED_DEPRECATION.value
-
-    @_requires_packaging
-    def test_status_removal_imminent_on_prerelease_of_same_base(self) -> None:
-        """Pre-release (``dev``/``a``/``b``) of the same base as ``remove_in`` → ``REMOVAL_IMMINENT``.
-
-        The current release is a development pre-release of the eventual ``remove_in`` base, so
-        the audit elevates the status above plain ``ACTIVE_WARNING`` to flag impending removal.
-
-        """
-
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="0.1", remove_in="0.10")
-        def function() -> None:
-            pass
-
-        info = validate_deprecation_wrapper(function)
-        # ``0.10.dev0`` parses as a dev pre-release with base ``0.10`` matching remove_in's base.
-        status = _get_deprecation_status(info, current_version=Version("0.10.dev0"))
-        assert status is DeprecationStatus.REMOVAL_IMMINENT
-        assert status.value == DeprecationStatus.REMOVAL_IMMINENT.value
-
-    @_requires_packaging
-    def test_status_remove_before_release_on_rc_of_same_base(self) -> None:
-        """RC pre-release of the same base as ``remove_in`` → ``REMOVE_BEFORE_RELEASE``.
-
-        Same elevation path as ``REMOVAL_IMMINENT`` but RC pre-releases trip the higher
-        ``REMOVE_BEFORE_RELEASE`` bucket (see ``audit._get_deprecation_status``: it inspects
-        ``current_version.pre[0] == "rc"`` after confirming ``same_base``).
+        - a current version before ``remove_in`` maps to ``ACTIVE_WARNING`` (Deprecation Active);
+        - a non-parseable ``remove_in`` maps to ``INVALID_REMOVAL_TARGET``;
+        - ``current_version < deprecated_in`` maps to ``SCHEDULED_DEPRECATION``: ``deprecated_in`` parses cleanly
+          and the current version is below it, so the symbol is not yet emitting warnings to end users;
+        - a pre-release (``dev``/``a``/``b``) of the same base as ``remove_in`` maps to ``REMOVAL_IMMINENT``: the
+          current release is a development pre-release of the eventual ``remove_in`` base, so the audit elevates
+          the status above plain ``ACTIVE_WARNING`` to flag impending removal;
+        - an RC pre-release of the same base as ``remove_in`` maps to ``REMOVE_BEFORE_RELEASE``: the same elevation
+          path, but RC pre-releases trip the higher bucket (it inspects ``current_version.pre[0] == "rc"`` after
+          confirming ``same_base``);
+        - ``current_version >= remove_in`` maps to ``PAST_REMOVAL_DATE``: the symbol should have been deleted before
+          this release, so the audit surfaces it as overdue.
 
         """
 
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="0.1", remove_in="0.9")
+        @deprecated(target=TargetMode.NOTIFY, deprecated_in=deprecated_in, remove_in=remove_in)
         def function() -> None:
             pass
 
         info = validate_deprecation_wrapper(function)
-        status = _get_deprecation_status(info, current_version=Version("0.9rc1"))
-        assert status is DeprecationStatus.REMOVE_BEFORE_RELEASE
-        assert status.value == DeprecationStatus.REMOVE_BEFORE_RELEASE.value
-
-    @_requires_packaging
-    def test_status_past_removal_date_when_current_at_or_above_remove_in(self) -> None:
-        """``current_version >= remove_in`` maps to ``PAST_REMOVAL_DATE``.
-
-        The symbol should have been deleted before this release; audit surfaces it as overdue.
-
-        """
-
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="0.1", remove_in="0.9")
-        def function() -> None:
-            pass
-
-        info = validate_deprecation_wrapper(function)
-        status = _get_deprecation_status(info, current_version=Version("1.0"))
-        assert status is DeprecationStatus.PAST_REMOVAL_DATE
-        assert status.value == DeprecationStatus.PAST_REMOVAL_DATE.value
+        status = _get_deprecation_status(info, current_version=Version(current))
+        assert status is expected
+        assert status.value == expected.value
 
     @pytest.mark.filterwarnings("ignore::UserWarning")
     def test_status_unknown_when_current_version_none_and_remove_in_set(self) -> None:

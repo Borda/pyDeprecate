@@ -10,7 +10,7 @@ They define the expected behaviour for:
 """
 
 import warnings
-from typing import Callable, cast
+from typing import Callable, Optional, cast
 
 import pytest
 
@@ -112,37 +112,48 @@ class TestNotifyMode:
         assert result == 42
         assert tracked_identity_calls == [42]
 
-    def test_construction_warns_with_args_mapping(self) -> None:
-        """NOTIFY ignores args_mapping — should warn at decoration time."""
-        with pytest.warns(UserWarning, match="args_mapping"):
-            make_target_mode_whole_with_args_mapping_warns()
+    @pytest.mark.parametrize(
+        ("make_wrapper", "ignored_arg"),
+        [
+            pytest.param(
+                make_target_mode_whole_with_args_mapping_warns,
+                "args_mapping",
+                id="construction_warns_with_args_mapping",
+            ),
+            pytest.param(
+                make_target_mode_whole_with_args_extra_warns, "args_extra", id="construction_warns_with_args_extra"
+            ),
+        ],
+    )
+    def test_construction_warns_on_ignored_argument(
+        self, make_wrapper: Callable[[], Callable[[int], int]], ignored_arg: str
+    ) -> None:
+        """NOTIFY ignores args_mapping and args_extra — passing either should warn at decoration time."""
+        with pytest.warns(UserWarning, match=ignored_arg):
+            make_wrapper()
 
-    def test_construction_warns_with_args_extra(self) -> None:
-        """NOTIFY ignores args_extra — should warn at decoration time."""
-        with pytest.warns(UserWarning, match="args_extra"):
-            make_target_mode_whole_with_args_extra_warns()
+    @pytest.mark.parametrize(
+        ("make_wrapper", "value"),
+        [
+            pytest.param(make_target_mode_whole_with_args_mapping_warns, 7, id="args_mapping_is_runtime_noop"),
+            pytest.param(make_target_mode_whole_with_args_extra_warns, 3, id="args_extra_is_runtime_noop"),
+        ],
+    )
+    def test_ignored_argument_is_runtime_noop(
+        self, make_wrapper: Callable[[], Callable[[int], int]], value: int
+    ) -> None:
+        """NOTIFY + an ignored argument: function body executes correctly at runtime despite misconfiguration.
 
-    def test_args_mapping_is_runtime_noop(self) -> None:
-        """NOTIFY + args_mapping: function body executes correctly at runtime despite misconfiguration."""
+        This holds both for NOTIFY + ``args_mapping`` and for NOTIFY + ``args_extra``.
+        """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            fn = make_target_mode_whole_with_args_mapping_warns()
+            fn = make_wrapper()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
             with pytest.warns(UserWarning, match="invalid deprecation configuration"):
-                result = fn(7)  # positional — Callable[[int], int] doesn't expose param name
-        assert result == 7
-
-    def test_args_extra_is_runtime_noop(self) -> None:
-        """NOTIFY + args_extra: function body executes correctly at runtime despite misconfiguration."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            fn = make_target_mode_whole_with_args_extra_warns()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            with pytest.warns(UserWarning, match="invalid deprecation configuration"):
-                result = fn(3)  # positional — Callable[[int], int] doesn't expose param name
-        assert result == 3
+                result = fn(value)  # positional — Callable[[int], int] doesn't expose param name
+        assert result == value
 
 
 class TestArgsRemapMode:
@@ -311,10 +322,22 @@ class TestDefaultTarget:
         assert result == 42
         assert tracked_identity_calls == [42]
 
-    def test_empty_versions_warns_at_decoration(self) -> None:
-        """@deprecated() with no versions emits UserWarning at decoration time."""
+    @pytest.mark.parametrize(
+        "decorate",
+        [
+            pytest.param(make_default_target_no_versions_warns, id="empty_versions"),
+            pytest.param(make_callable_target_no_versions_warns, id="callable_target_no_versions"),
+            pytest.param(make_explicit_notify_no_versions_warns, id="explicit_notify_no_versions"),
+        ],
+    )
+    def test_no_versions_warns_at_decoration(self, decorate: Callable[[], object]) -> None:
+        """Decorating without versions emits UserWarning at decoration time, whatever the target.
+
+        ``@deprecated()`` with no versions warns. The guard applies to all targets: ``@deprecated(target=callable)``
+        with empty versions warns, and so must ``@deprecated(target=TargetMode.NOTIFY)``.
+        """
         with pytest.warns(UserWarning, match=r"has no `deprecated_in` set"):
-            make_default_target_no_versions_warns()
+            decorate()
 
     def test_partial_version_does_not_warn_at_decoration(self) -> None:
         """@deprecated(deprecated_in='1.0') with only one version set must not warn."""
@@ -324,25 +347,28 @@ class TestDefaultTarget:
             issubclass(w.category, UserWarning) and "no `deprecated_in` set" in str(w.message) for w in caught
         )
 
-    def test_callable_target_no_versions_warns_at_decoration(self) -> None:
-        """@deprecated(target=callable) with empty versions emits UserWarning — guard applies to all targets."""
-        with pytest.warns(UserWarning, match=r"has no `deprecated_in` set"):
-            make_callable_target_no_versions_warns()
-
-    def test_explicit_notify_no_versions_warns_at_decoration(self) -> None:
-        """@deprecated(target=TargetMode.NOTIFY) with empty versions must warn at decoration time."""
-        with pytest.warns(UserWarning, match=r"has no `deprecated_in` set"):
-            make_explicit_notify_no_versions_warns()
-
 
 class TestLegacySentinels:
     """Backward-compat: legacy sentinels emit FutureWarning at decoration time."""
 
-    def test_none_emits_future_warning(self) -> None:
-        """``target=None`` triggers FutureWarning at decoration time; use TargetMode.NOTIFY."""
-        with pytest.warns(FutureWarning, match="TargetMode\\.NOTIFY"):
+    @pytest.mark.parametrize(
+        ("target", "category", "match"),
+        [
+            pytest.param(None, FutureWarning, "TargetMode\\.NOTIFY", id="none_emits_future_warning"),
+            pytest.param(
+                False, UserWarning, r"target=False.*is not a valid deprecation mode", id="false_emits_user_warning"
+            ),
+        ],
+    )
+    def test_sentinel_without_mapping_warns(self, target: Optional[bool], category: type[Warning], match: str) -> None:
+        """A legacy sentinel passed without ``args_mapping`` warns at decoration time.
 
-            @deprecated(target=None, deprecated_in="0.1", remove_in="0.5")
+        ``target=None`` triggers FutureWarning; use TargetMode.NOTIFY instead. ``target=False`` is not valid at all,
+        so it triggers UserWarning.
+        """
+        with pytest.warns(category, match=match):
+
+            @deprecated(target=target, deprecated_in="0.1", remove_in="0.5")
             def _fn(x: int) -> int:
                 return x
 
@@ -354,14 +380,6 @@ class TestLegacySentinels:
             def _fn(x: int) -> int:
                 return x
 
-    def test_false_emits_user_warning(self) -> None:
-        """``target=False`` is not valid — should warn at decoration time."""
-        with pytest.warns(UserWarning, match=r"target=False.*is not a valid deprecation mode"):
-
-            @deprecated(target=False, deprecated_in="0.1", remove_in="0.5")
-            def _fn(x: int) -> int:
-                return x
-
     def test_false_stores_notify_enum_in_deprecated_config(self) -> None:
         """Normalize ``target=False`` to ``TargetMode.NOTIFY`` in metadata.
 
@@ -369,22 +387,28 @@ class TestLegacySentinels:
         """
         assert cast(_DeprecatedCallable, target_false_deprecation).__deprecation_config__.target is TargetMode.NOTIFY
 
-    def test_true_stores_args_remap_enum_in_deprecated_config(self) -> None:
-        """Normalize ``target=True`` to ``TargetMode.ARGS_REMAP`` in metadata.
+    @pytest.mark.parametrize(
+        ("wrapper", "mode"),
+        [
+            pytest.param(
+                legacy_warns_when_old_arg_passed,
+                TargetMode.ARGS_REMAP,
+                id="true_stores_args_remap_enum",
+            ),
+            pytest.param(legacy_executes_original_body, TargetMode.NOTIFY, id="none_stores_notify_enum"),
+        ],
+    )
+    def test_stores_enum_in_deprecated_config(self, wrapper: Callable[..., int], mode: TargetMode) -> None:
+        """Normalize legacy ``target=True`` and ``target=None`` to their ``TargetMode`` members in metadata.
 
-        Legacy argument-remap declarations must retain an observable enum result for audit and migration tooling.
+        ``target=True`` becomes ``TargetMode.ARGS_REMAP``: legacy argument-remap declarations must retain an
+        observable enum result for audit and migration tooling.
+
+        ``target=None`` becomes ``TargetMode.NOTIFY``: mixed-version callers can still pass the legacy null
+        sentinel, so the stored configuration must reveal the same warn-only mode as the modern enum spelling.
         """
-        legacy_config = cast(_DeprecatedCallable, legacy_warns_when_old_arg_passed).__deprecation_config__
-        assert legacy_config.target is TargetMode.ARGS_REMAP
-
-    def test_none_stores_notify_enum_in_deprecated_config(self) -> None:
-        """Normalize ``target=None`` to ``TargetMode.NOTIFY`` in metadata.
-
-        Mixed-version callers can still pass the legacy null sentinel, so the stored configuration must reveal the
-        same warn-only mode as the modern enum spelling.
-        """
-        legacy_config = cast(_DeprecatedCallable, legacy_executes_original_body).__deprecation_config__
-        assert legacy_config.target is TargetMode.NOTIFY
+        legacy_config = cast(_DeprecatedCallable, wrapper).__deprecation_config__
+        assert legacy_config.target is mode
 
 
 class TestNotifyLegacyMessageParity:

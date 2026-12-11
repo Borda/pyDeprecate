@@ -628,31 +628,38 @@ class TestStreamAcceptsStacklevel:
         """
         assert _stream_accepts_stacklevel(stream) is expected
 
-    def test_decision_memoised_per_stream(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A hashable stream's signature is inspected only on the first emission, not on every warning.
+    @pytest.mark.parametrize(
+        ("stream_cls", "inspections"),
+        [
+            pytest.param(RecordingStream, 1, id="decision_memoised_per_stream"),
+            pytest.param(UnhashableStream, 1, id="unhashable_stream_memoised_by_identity"),
+            pytest.param(SlottedStream, 2, id="stream_without_weakref_support_inspected_every_time"),
+        ],
+    )
+    def test_signature_inspection_count(
+        self, monkeypatch: pytest.MonkeyPatch, stream_cls: type, inspections: int
+    ) -> None:
+        """A stream's signature is inspected only on the first emission whenever the decision can be memoised.
 
-        A wrapper with ``num_warns=-1`` warns on every call, so re-inspecting its stream each time would add
-        signature-introspection cost to every deprecated call. The decision is cached per stream object.
+        A wrapper that emits repeated warnings can send each one to the same custom stream. A memoized capability
+        check lets those calls reuse the result when the stream can be weakly referenced.
+
+        - ``RecordingStream`` (hashable): a wrapper with ``num_warns=-1`` warns on every call, so re-inspecting its
+          stream each time would add signature-introspection cost to every deprecated call. The decision is cached per
+          stream object.
+        - ``UnhashableStream``: a user-written callable class that defines ``__eq__`` without ``__hash__`` cannot be a
+          hash-table key. The memo is keyed by identity and never hashes it, so the decision must still be correct and,
+          like any other stream's, made only on the first emission.
+        - ``SlottedStream``: an instance of a ``__slots__`` class has no ``__weakref__`` slot, so no weak reference can
+          anchor a memo entry to it. It is classified correctly, just without memoisation: it must be re-inspected on
+          each emission rather than rejected or pinned strongly.
         """
         spy = MagicMock(wraps=inspect.signature)
         monkeypatch.setattr(inspect, "signature", spy)
-        stream = RecordingStream()
+        stream = stream_cls()
         decisions = (_stream_accepts_stacklevel(stream), _stream_accepts_stacklevel(stream))
         assert decisions == (True, True)
-        assert spy.call_count == 1
-
-    def test_unhashable_stream_memoised_by_identity(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """An unhashable stream is inspected once, because the memo is keyed by identity and never hashes it.
-
-        A user-written callable class that defines ``__eq__`` without ``__hash__`` cannot be a hash-table key. The
-        decision must still be correct and, like any other stream's, made only on the first emission.
-        """
-        spy = MagicMock(wraps=inspect.signature)
-        monkeypatch.setattr(inspect, "signature", spy)
-        stream = UnhashableStream()
-        decisions = (_stream_accepts_stacklevel(stream), _stream_accepts_stacklevel(stream))
-        assert decisions == (True, True)
-        assert spy.call_count == 1
+        assert spy.call_count == inspections
 
     def test_equal_streams_with_different_signatures_decided_separately(self) -> None:
         """Two streams that compare and hash equal still each get the decision their own signature earns.
@@ -691,31 +698,28 @@ class TestStreamAcceptsStacklevel:
         monkeypatch.setitem(_STREAM_DECISIONS, id(stream), (weakref.ref(impostor), False))
         assert _stream_accepts_stacklevel(stream) is True
 
-    def test_stream_without_weakref_support_inspected_every_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A stream that cannot be weakly referenced is classified correctly, just without memoisation.
-
-        An instance of a ``__slots__`` class has no ``__weakref__`` slot, so no weak reference can anchor a memo
-        entry to it. It must be re-inspected on each emission rather than rejected or pinned strongly.
-        """
-        spy = MagicMock(wraps=inspect.signature)
-        monkeypatch.setattr(inspect, "signature", spy)
-        stream = SlottedStream()
-        decisions = (_stream_accepts_stacklevel(stream), _stream_accepts_stacklevel(stream))
-        assert decisions == (True, True)
-        assert spy.call_count == 2
-
 
 class TestEmit:
     """``_emit`` writes the message to the stream exactly once and never catches what the stream raises."""
 
-    def test_stacklevel_forwarded_when_accepted(self) -> None:
+    @pytest.mark.parametrize(
+        "stream_cls",
+        [
+            pytest.param(RecordingStream, id="stacklevel_forwarded_when_accepted"),
+            pytest.param(UnhashableStream, id="unhashable_stream"),
+        ],
+    )
+    def test_stream_receives_stacklevel_when_accepted(self, stream_cls: type[RecordingStream]) -> None:
         """A stream with a ``stacklevel`` parameter receives the message and the measured ``stacklevel`` in one call.
 
         A custom sink that forwards ``stacklevel`` to :func:`warnings.warn` needs the exact value so the warning
         lands on the user's line.  Called straight from this test, ``_emit`` measures ``2``: its own frame, then
         this external test frame.
+
+        An unhashable stream that accepts ``stacklevel`` also receives it in one call. The memo uses object identity
+        for weak-referenceable streams, including unhashable ones.
         """
-        stream = RecordingStream()
+        stream = stream_cls()
         _emit(stream, "old is deprecated")
         assert stream.calls == [("old is deprecated", {"stacklevel": 2})]
 
@@ -821,15 +825,6 @@ class TestEmit:
         with pytest.raises(TypeError):
             _emit(stream, "old is deprecated")
         assert len(stream.calls) == 1
-
-    def test_unhashable_stream_receives_stacklevel(self) -> None:
-        """An unhashable stream that accepts ``stacklevel`` is still called once with it.
-
-        The memo cache cannot hold such a stream, but the fallback path must deliver the same behaviour.
-        """
-        stream = UnhashableStream()
-        _emit(stream, "old is deprecated")
-        assert stream.calls == [("old is deprecated", {"stacklevel": 2})]
 
 
 class TestTemplateBareConversion:

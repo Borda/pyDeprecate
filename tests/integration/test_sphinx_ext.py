@@ -200,6 +200,7 @@ class TestSetup:
         """The returned dict tells Sphinx the extension's version and that parallel reads are safe."""
         assert setup(MagicMock()) == {"version": "0.1", "parallel_read_safe": True}
 
+    @patch("deprecate.docstring.sphinx_ext._PROXY_AVAILABLE", False)
     def test_without_proxy_support_warns_and_registers_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
         """When the proxy type is unavailable, the extension still loads, warns once, and registers no documenter.
 
@@ -209,10 +210,7 @@ class TestSetup:
         """
         app = MagicMock()
 
-        with (
-            patch("deprecate.docstring.sphinx_ext._PROXY_AVAILABLE", False),
-            caplog.at_level(logging.WARNING, logger="deprecate.docstring.sphinx_ext"),
-        ):
+        with caplog.at_level(logging.WARNING, logger="deprecate.docstring.sphinx_ext"):
             result = setup(app)
 
         app.add_autodocumenter.assert_not_called()

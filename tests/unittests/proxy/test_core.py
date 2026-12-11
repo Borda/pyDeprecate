@@ -845,15 +845,19 @@ class TestProxyClassProperty:
     the migration window.
     """
 
-    def test_isinstance_of_wrapped_builtin_type(self) -> None:
-        """Consumer code calls ``isinstance(cfg, dict)`` on a deprecated config dict."""
-        proxy = deprecated_instance({"k": 1}, name="cfg", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert isinstance(proxy, dict)
+    @pytest.mark.parametrize(
+        "expected_type",
+        [pytest.param(dict, id="wrapped_builtin_type"), pytest.param(Mapping, id="against_abc")],
+    )
+    def test_isinstance_of_wrapped_dict(self, expected_type: type) -> None:
+        """Type checks on a deprecated config dict pass as they do on the dict itself.
 
-    def test_isinstance_against_abc(self) -> None:
-        """Consumer code checks the deprecated config against ``collections.abc.Mapping``."""
+        Consumer code calls ``isinstance(cfg, dict)`` on the deprecated config, or checks it against
+        ``collections.abc.Mapping``.
+
+        """
         proxy = deprecated_instance({"k": 1}, name="cfg", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert isinstance(proxy, Mapping)
+        assert isinstance(proxy, expected_type)
 
     def test_isinstance_uses_target_when_set(self) -> None:
         """With a target configured, ``__class__`` reflects the active (target) object's type."""

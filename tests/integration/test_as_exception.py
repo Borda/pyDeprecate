@@ -10,10 +10,11 @@ import asyncio
 import contextvars
 import logging
 import threading
-from collections.abc import Generator, Iterator
+from collections.abc import Awaitable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from typing import Any, Callable
+from unittest.mock import patch
 
 import pytest
 
@@ -211,14 +212,25 @@ async def _inherited_entry_exit_outcomes(wrapper: Callable[[int], int]) -> list[
 class TestFatalCallable:
     """A callable deprecation configured with `as_exception=True`."""
 
-    def test_raises_instead_of_warning(self) -> None:
+    @pytest.mark.parametrize(
+        "wrapper",
+        [
+            pytest.param(decorated_sum_fatal, id="raises_instead_of_warning"),
+            pytest.param(decorated_sum_fatal_no_stream, id="raises_even_when_stream_silenced"),
+        ],
+    )
+    def test_raises_instead_of_warning(self, wrapper: Callable[[int, int], int]) -> None:
         """Calling a fatal deprecated function raises `DeprecatedError` and emits no warning.
 
         This is the whole point of the feature: an author past the polite-warning stage wants the call to fail
         the build, and a caller who filtered warnings away must not be able to keep using the symbol quietly.
+
+        `stream=None` silences the message but does not disable the gate: `stream=None` means "say nothing",
+        while fatal mode is a lifecycle state, not an output channel. Letting the silencer switch off the raise
+        would make a strict CI run depend on an unrelated cosmetic setting.
         """
         with assert_no_warnings(), pytest.raises(DeprecatedError):
-            decorated_sum_fatal(2, 3)
+            wrapper(2, 3)
 
     def test_message_matches_the_warning_text(self) -> None:
         """The raised message is byte-for-byte the text the warning would have carried.
@@ -288,15 +300,6 @@ class TestFatalCallable:
         """
         with pytest.raises(DeprecatedError):
             decorated_args_fatal(old_a=1)
-
-    def test_raises_even_when_the_stream_is_silenced(self) -> None:
-        """`stream=None` silences the message but does not disable the gate.
-
-        `stream=None` means "say nothing"; fatal mode is a lifecycle state, not an output channel. Letting the
-        silencer switch off the raise would make a strict CI run depend on an unrelated cosmetic setting.
-        """
-        with assert_no_warnings(), pytest.raises(DeprecatedError):
-            decorated_sum_fatal_no_stream(2, 3)
 
     def test_skip_if_suppresses_the_raise(self) -> None:
         """`skip_if=True` skips the deprecation entirely, fatal or not, and the body still returns.
@@ -428,25 +431,27 @@ class TestGlobalSwitch:
         with pytest.warns(FutureWarning):
             wrapped_sum(2, 3)
 
-    def test_promotes_an_unconfigured_wrapper(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """With the global on, a wrapper that never mentions `as_exception` raises.
+    @pytest.mark.parametrize(
+        "wrapper",
+        [
+            pytest.param(wrapped_sum, id="promotes_unconfigured_wrapper"),
+            pytest.param(decorated_sum_fatal_opt_out, id="wrapper_false_yields_to_global"),
+        ],
+    )
+    @patch.object(deprecate, "AS_EXCEPTIONS", True)
+    def test_global_on_raises(self, wrapper: Callable[[int, int], int]) -> None:
+        """With the global on, a wrapper raises whether it never mentions `as_exception` or opts out of it.
 
-        This is the CI use case: a consumer flips one environment variable to find every deprecated call in
-        their own code, without patching the library that declared the deprecations.
-        """
-        monkeypatch.setattr(deprecate, "AS_EXCEPTIONS", True)
-        with pytest.raises(DeprecatedError):
-            wrapped_sum(2, 3)
+        A wrapper that never mentions `as_exception` is the CI use case: a consumer flips one environment
+        variable to find every deprecated call in their own code, without patching the library that declared the
+        deprecations.
 
-    def test_wrapper_false_yields_to_the_global(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """An explicit `as_exception=False` still raises while the global is on — precedence is monotonic.
-
+        An explicit `as_exception=False` still raises while the global is on — precedence is monotonic.
         Otherwise a consumer's strict run could be escaped by an upstream author's per-wrapper opt-out, which
         is exactly the deprecation they most need to find.
         """
-        monkeypatch.setattr(deprecate, "AS_EXCEPTIONS", True)
         with pytest.raises(DeprecatedError):
-            decorated_sum_fatal_opt_out(2, 3)
+            wrapper(2, 3)
 
     def test_wrapper_false_warns_while_the_global_is_off(self) -> None:
         """With the global off, `as_exception=False` behaves exactly like the default — it warns.
@@ -506,15 +511,13 @@ class TestScopedSwitch:
         with pytest.warns(FutureWarning):
             assert warn_only(2) == 4
 
-    def test_disabled_block_warns_under_a_true_global(
-        self, warn_only: Callable[[int], int], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    @patch.object(deprecate, "AS_EXCEPTIONS", True)
+    def test_disabled_block_warns_under_a_true_global(self, warn_only: Callable[[int], int]) -> None:
         """`as_exceptions(False)` exempts a block from strict mode and restores `True` afterwards.
 
         A consumer running with `DEPRECATE_AS_EXCEPTIONS=1` may still need one known-deprecated section — a
         legacy import path during bootstrap — to proceed with warnings instead of failing.
         """
-        monkeypatch.setattr(deprecate, "AS_EXCEPTIONS", True)
         with as_exceptions(False), pytest.warns(FutureWarning):
             warn_only(2)
         assert deprecate.AS_EXCEPTIONS is True
@@ -542,13 +545,13 @@ class TestScopedSwitch:
             outer = _call_outcome(depr_scoped_switch_log_stream)
         assert (inner, outer, _call_outcome(depr_scoped_switch_log_stream)) == ("returned", "raised", "returned")
 
-    def test_explicit_wrapper_true_still_raises_in_a_disabled_block(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(deprecate, "AS_EXCEPTIONS", False)
+    def test_explicit_wrapper_true_still_raises_in_a_disabled_block(self) -> None:
         """A wrapper's own `as_exception=True` stays fatal inside `as_exceptions(False)` — precedence is monotonic.
 
         The scope only moves the global default; it must not become a back door that lets a caller silence a
         symbol its author already promoted to fatal.
         """
-        monkeypatch.setattr(deprecate, "AS_EXCEPTIONS", False)
         with as_exceptions(False), pytest.raises(DeprecatedError):
             decorated_sum_fatal(2, 3)
 
@@ -778,7 +781,8 @@ class TestScopedSwitch:
             raise KeyboardInterrupt
         assert _call_outcome(depr_scoped_switch_log_stream) == "returned"
 
-    def test_scopes_under_an_already_true_global_end_on_the_global(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(deprecate, "AS_EXCEPTIONS", True)
+    def test_scopes_under_an_already_true_global_end_on_the_global(self) -> None:
         """Nested scopes under a `True` global unwind to strict, then to the global, which is still `True`.
 
         Library test helpers open a strict scope unconditionally, and may be run under a CI job that already set
@@ -786,7 +790,6 @@ class TestScopedSwitch:
         global, so an exempt scope is nested inside: its exit must put strict back, and the outer exit must leave
         the global's `True` in force rather than a hard-coded default.
         """
-        monkeypatch.setattr(deprecate, "AS_EXCEPTIONS", True)
         with as_exceptions():
             with as_exceptions(False):
                 exempt = _call_outcome(depr_scoped_switch_log_stream)
@@ -794,13 +797,35 @@ class TestScopedSwitch:
         assert (exempt, strict, _call_outcome(depr_scoped_switch_log_stream)) == ("returned", "raised", "raised")
 
     @pytest.mark.asyncio
-    async def test_task_created_inside_a_scope_inherits_it(self, global_off: None) -> None:
-        """A task created while a scope is open raises even when the scope has closed before the task first runs.
+    @pytest.mark.parametrize(
+        ("run_deferred", "expected"),
+        [
+            pytest.param(_created_task_outcome, "raised", id="task_created_inside_scope_inherits_it"),
+            pytest.param(_to_thread_outcome, "raised", id="to_thread_inherits_scope"),
+            pytest.param(_run_in_executor_outcome, "returned", id="run_in_executor_does_not_inherit_scope"),
+        ],
+    )
+    async def test_scope_follows_deferred_work_only_with_context_copy(
+        self,
+        run_deferred: Callable[[Callable[[int], int]], Awaitable[str]],
+        expected: str,
+        global_off: None,
+    ) -> None:
+        """Work deferred from inside a scope stays strict exactly when the mechanism copies the context.
 
-        A request handler opens a strict section and schedules background work with `asyncio.create_task`; the task
-        copies the context at creation, so the strictness travels with it for as long as it runs.
+        A task created while a scope is open raises even when the scope has closed before the task first runs:
+        a request handler opens a strict section and schedules background work with `asyncio.create_task`; the
+        task copies the context at creation, so the strictness travels with it for as long as it runs.
+
+        `asyncio.to_thread` copies the caller's context, so the worker thread raises inside a scope. Async code
+        that offloads a blocking call to a thread expects the strict section around the `await` to cover it,
+        which `to_thread` guarantees by running the call in a copy of the current context.
+
+        `loop.run_in_executor` does not copy the context, so the pool thread keeps the global setting. Unlike
+        `to_thread`, handing a call to an executor leaves the scope behind; a caller who needs the strictness
+        there wraps the call in `copy_context().run` or opens a scope inside the worker.
         """
-        assert await _created_task_outcome(depr_scoped_switch_log_stream) == "raised"
+        assert await run_deferred(depr_scoped_switch_log_stream) == expected
 
     def test_copied_context_carries_a_scope_into_a_thread(self, global_off: None) -> None:
         """Running a thread's target through `copy_context().run` brings the scope along, the documented recipe.
@@ -810,24 +835,6 @@ class TestScopedSwitch:
         after the scope has closed.
         """
         assert _copied_context_thread_outcome(depr_scoped_switch_log_stream) == "raised"
-
-    @pytest.mark.asyncio
-    async def test_to_thread_inherits_the_scope(self, global_off: None) -> None:
-        """`asyncio.to_thread` copies the caller's context, so the worker thread raises inside a scope.
-
-        Async code that offloads a blocking call to a thread expects the strict section around the `await` to
-        cover it, which `to_thread` guarantees by running the call in a copy of the current context.
-        """
-        assert await _to_thread_outcome(depr_scoped_switch_log_stream) == "raised"
-
-    @pytest.mark.asyncio
-    async def test_run_in_executor_does_not_inherit_the_scope(self, global_off: None) -> None:
-        """`loop.run_in_executor` does not copy the context, so the pool thread keeps the global setting.
-
-        Unlike `to_thread`, handing a call to an executor leaves the scope behind; a caller who needs the
-        strictness there wraps the call in `copy_context().run` or opens a scope inside the worker.
-        """
-        assert await _run_in_executor_outcome(depr_scoped_switch_log_stream) == "returned"
 
     def test_scope_held_across_a_generator_yield_applies_to_the_consumer(self, global_off: None) -> None:
         """A scope a generator holds across `yield` is in force for its consumer until the generator is closed.

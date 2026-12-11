@@ -83,13 +83,13 @@ class TestReportChains:
 class TestReportExpiry:
     """Tests for the expiry section printed by ``cmd_expiry``."""
 
-    def test_expired_message_in_output(self, capsys: pytest.CaptureFixture[str]) -> None:
+    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
+    @patch("deprecate._cli.commands._expiry_findings", return_value=[_EXPIRED_FINDING])
+    def test_expired_message_in_output(
+        self, mock_expiry: MagicMock, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """The expired message is printed under the ``[ERROR]`` header of the expiry section."""
-        with (
-            patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[]),
-            patch("deprecate._cli.commands._expiry_findings", return_value=[_EXPIRED_FINDING]),
-        ):
-            cmd_expiry(path="some_module", version="2.0")
+        cmd_expiry(path="some_module", version="2.0")
         out = capsys.readouterr().out
         assert "[ERROR] Found expired deprecated wrappers:" in out
         assert f"\t- {_EXPIRED_MSG}" in out
@@ -273,8 +273,9 @@ class TestWriteReport:
         assert [(gap["kind"], gap["detail"]) for gap in gaps] == [(kind.value, "some detail")]
         assert gaps[0]["hint"].strip()
 
+    @patch("deprecate._cli.report._render_deprecation_table", side_effect=RuntimeError("boom"))
     def test_table_that_cannot_be_rendered_is_left_out(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, mock_render: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A table that fails to render is reported on stderr and left out, while the gaps are still written.
 
@@ -286,15 +287,15 @@ class TestWriteReport:
             gaps=[_Gap(_GapKind.PACKAGING_MISSING, "no packaging")],
             scan=_ScanRecord(path="some_module", wrappers=[], version="1.0"),
         )
-        with patch("deprecate._cli.report._render_deprecation_table", side_effect=RuntimeError("boom")):
-            _write_report(str(report_file), record)
+        _write_report(str(report_file), record)
         report = json.loads(report_file.read_text(encoding="utf-8"))
         assert report["table"] is None
         assert [gap["kind"] for gap in report["gaps"]] == [_GapKind.PACKAGING_MISSING.value]
         assert "Could not render the deprecation table for the JSON report: boom" in capsys.readouterr().err
 
+    @patch("deprecate._cli.report._render_deprecation_table", side_effect=[RuntimeError("boom"), "| B |"])
     def test_unrendered_table_of_one_path_keeps_its_heading(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, mock_render: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """Over several paths, a table that fails to render leaves a note under its heading; the other keeps its own.
 
@@ -304,8 +305,7 @@ class TestWriteReport:
         """
         report_file = tmp_path / "report.json"
         record = _RunRecord(scans=[_ScanRecord("pkg_a", [], "1.0"), _ScanRecord("pkg_b", [], "1.0")])
-        with patch("deprecate._cli.report._render_deprecation_table", side_effect=[RuntimeError("boom"), "| B |"]):
-            _write_report(str(report_file), record)
+        _write_report(str(report_file), record)
         report = json.loads(report_file.read_text(encoding="utf-8"))
         assert report["table"] == (
             "### pkg_a\n\n_The deprecation table could not be rendered: boom_\n\n### pkg_b\n\n| B |"

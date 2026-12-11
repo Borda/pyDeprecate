@@ -580,22 +580,20 @@ class TestGappedPositionalOnlyForwarding:
 class TestCycleDetection:
     """Lazy runtime cycle detection — RuntimeError before RecursionError."""
 
-    def test_cycle_entry_via_a_raises(self) -> None:
-        """Calling dep_cycle_fn_a raises RuntimeError when target chain loops back through dep_cycle_fn_b.
+    @pytest.mark.parametrize(
+        ("entry", "entry_name"),
+        [
+            pytest.param(dep_cycle_fn_a, "dep_cycle_fn_a", id="entry_via_a"),
+            pytest.param(dep_cycle_fn_b, "dep_cycle_fn_b", id="entry_via_b"),
+        ],
+    )
+    def test_cycle_raises(self, entry: Callable[[int], Any], entry_name: str) -> None:
+        """Calling either node of a two-node cycle raises RuntimeError naming the re-entered wrapper.
 
         dep_cycle_fn_a forwards to dep_cycle_fn_b which forwards back to dep_cycle_fn_a,
         forming a two-node cycle. The lazy cycle detector intercepts the re-entry of
-        dep_cycle_fn_a and raises RuntimeError instead of letting Python hit RecursionError.
+        the entry wrapper and raises RuntimeError instead of letting Python hit RecursionError.
         The guard fires only on that re-entry, so the first entry of each node still emits its FutureWarning.
-        """
-        with (
-            pytest.warns(FutureWarning, match="dep_cycle_fn_"),
-            pytest.raises(RuntimeError, match=r"Circular deprecation cycle detected.*dep_cycle_fn_a"),
-        ):
-            dep_cycle_fn_a(1)
-
-    def test_cycle_entry_via_b_raises(self) -> None:
-        """Calling dep_cycle_fn_b raises RuntimeError when target chain loops back through dep_cycle_fn_a.
 
         A maintainer renames a second deprecated symbol to point at the same cycle. When
         the entry point is dep_cycle_fn_b instead of dep_cycle_fn_a, the guard must fire
@@ -604,9 +602,9 @@ class TestCycleDetection:
         """
         with (
             pytest.warns(FutureWarning, match="dep_cycle_fn_"),
-            pytest.raises(RuntimeError, match=r"Circular deprecation cycle detected.*dep_cycle_fn_b"),
+            pytest.raises(RuntimeError, match=rf"Circular deprecation cycle detected.*{entry_name}"),
         ):
-            dep_cycle_fn_b(1)
+            entry(1)
 
     def test_non_cycle_callable_target_unaffected(self) -> None:
         """A deprecated wrapper with a non-cycling callable target is unaffected by cycle detection.
@@ -621,33 +619,29 @@ class TestCycleDetection:
             assert dep_non_cycle_old_fn(3) == 6
             assert dep_non_cycle_old_fn(3) == 6  # second call — no stale id in active set
 
+    @pytest.mark.parametrize(
+        ("entry", "entry_name"),
+        [
+            pytest.param(dep_async_cycle_fn_a, "dep_async_cycle_fn_a", id="entry_via_a"),
+            pytest.param(dep_async_cycle_fn_b, "dep_async_cycle_fn_b", id="entry_via_b"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_async_cycle_entry_via_a_raises(self) -> None:
-        """Awaiting dep_async_cycle_fn_a raises RuntimeError when the async target chain cycles.
+    async def test_async_cycle_raises(self, entry: Callable[[int], Any], entry_name: str) -> None:
+        """Awaiting either node of an async two-node cycle raises RuntimeError naming the re-entered wrapper.
 
         An async deprecated wrapper (routed through async_wrapped_fn) that forms a
         two-node cycle with dep_async_cycle_fn_b must raise RuntimeError on re-entry,
         proving the cycle guard in the async code path fires correctly.
+
+        The async cycle is symmetric, so entering from dep_async_cycle_fn_b must also trigger
+        the guard. The error message must name dep_async_cycle_fn_b as the re-entered wrapper.
         """
         with (
             pytest.warns(FutureWarning, match="dep_async_cycle_fn_"),
-            pytest.raises(RuntimeError, match=r"Circular deprecation cycle detected.*dep_async_cycle_fn_a"),
+            pytest.raises(RuntimeError, match=rf"Circular deprecation cycle detected.*{entry_name}"),
         ):
-            await dep_async_cycle_fn_a(1)
-
-    @pytest.mark.asyncio
-    async def test_async_cycle_entry_via_b_raises(self) -> None:
-        """Awaiting dep_async_cycle_fn_b raises RuntimeError when the async target chain cycles.
-
-        Mirror of test_async_cycle_entry_via_a_raises — the async cycle is symmetric, so
-        entering from dep_async_cycle_fn_b must also trigger the guard. The error message
-        must name dep_async_cycle_fn_b as the re-entered wrapper.
-        """
-        with (
-            pytest.warns(FutureWarning, match="dep_async_cycle_fn_"),
-            pytest.raises(RuntimeError, match=r"Circular deprecation cycle detected.*dep_async_cycle_fn_b"),
-        ):
-            await dep_async_cycle_fn_b(1)
+            await entry(1)
 
     def test_generator_cycle_raises_on_first_step(self) -> None:
         """A cycle of generator wrappers raises the cycle RuntimeError on the first next(), not RecursionError.
@@ -1477,14 +1471,15 @@ class TestForwardDefaultsPrecompute:
 
         assert _precompute_forward_defaults(_OpaqueTarget(), {"old_arg": "new_arg"}) is None
 
-    def test_decorated_call_reuses_decoration_time_facts(self) -> None:
+    @mock.patch("deprecate._dispatch._derive_forward_defaults")
+    def test_decorated_call_reuses_decoration_time_facts(self, derive: mock.MagicMock) -> None:
         """A forwarded call through a decorated function never re-derives the facts.
 
         ``depr_scale_partial_every_call`` forwards to ``partial(new_scale, y=5)`` on every call. The decorator computed
         its facts when it wrapped the function, so a hot loop of calls must not walk the target signature or the
         partial chain again; the call still drops the stale source default and lets the partial's ``y=5`` win.
         """
-        with mock.patch("deprecate._dispatch._derive_forward_defaults") as derive, pytest.warns(FutureWarning):
+        with pytest.warns(FutureWarning):
             result = depr_scale_partial_every_call(3)
 
         assert (derive.call_count, result) == (0, 15)

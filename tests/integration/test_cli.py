@@ -513,25 +513,26 @@ class TestCliSubcommands:
         assert "_nonexistent_module_xyz_" in combined
         assert "Could not determine the current package version" not in combined
 
-    def test_all_plain_directory_exits_0(self, tmp_path: Path) -> None:
-        """'pydeprecate all <plaindir>' exits 0 when every check passes on a plain dir without __init__.py.
+    @pytest.mark.parametrize(
+        "subcommand",
+        [
+            pytest.param("all", id="all_plain_directory_exits_0"),
+            pytest.param("status", id="status_plain_directory_exits_0"),
+        ],
+    )
+    def test_plain_directory_exits_0(self, tmp_path: Path, subcommand: str) -> None:
+        """'pydeprecate all|status <plaindir>' exits 0 on a plain dir without __init__.py.
 
-        cmd_check already scans plain directories; cmd_all appends a status table afterwards. Resolving the
-        module name for that advisory table must not turn a clean run into exit 1 on a directory that has no
-        importable package — the table is a display artifact, not a pass/fail gate.
+        For ``all``: cmd_check already scans plain directories; cmd_all appends a status table afterwards.
+        Resolving the module name for that advisory table must not turn a clean run into exit 1 on a directory that
+        has no importable package — the table is a display artifact, not a pass/fail gate.
+
+        For ``status``: status generation is never a pass/fail gate.
         """
         plain = tmp_path / "plain"
         plain.mkdir()
         (plain / "mod.py").write_text("x = 1\n")
-        result = _run_cli("all", str(plain), cwd=tmp_path)
-        assert result.returncode == 0
-
-    def test_status_plain_directory_exits_0(self, tmp_path: Path) -> None:
-        """'pydeprecate status <plaindir>' exits 0 on a plain dir; status generation is never a pass/fail gate."""
-        plain = tmp_path / "plain"
-        plain.mkdir()
-        (plain / "mod.py").write_text("x = 1\n")
-        result = _run_cli("status", str(plain), cwd=tmp_path)
+        result = _run_cli(subcommand, str(plain), cwd=tmp_path)
         assert result.returncode == 0
 
     def test_check_plain_directory_warns_nested_files_on_stderr(self, tmp_path: Path) -> None:
@@ -957,20 +958,22 @@ class TestCliSubcommands:
         assert "--no-recursive" in help_text
         assert "--norecursive" not in help_text
 
-    def test_check_exit_zero_dash_form(self, tmp_path: Path) -> None:
-        """'--exit-zero' (dash form) forces exit 0 even when invalid args are found."""
-        pkg = tmp_path / "badpkg"
-        pkg.mkdir()
-        (pkg / "__init__.py").write_text(_MYPKG_INIT_INVALID)
-        result = _run_cli("check", str(pkg), "--exit-zero", cwd=tmp_path)
-        assert result.returncode == 0
+    @pytest.mark.parametrize(
+        "flag",
+        [
+            pytest.param("--exit-zero", id="check_exit_zero_dash_form"),
+            pytest.param("--exit_zero", id="check_exit_zero_underscore_form"),
+        ],
+    )
+    def test_check_exit_zero_forces_success(self, tmp_path: Path, flag: str) -> None:
+        """'--exit-zero' forces exit 0 even when invalid args are found.
 
-    def test_check_exit_zero_underscore_form(self, tmp_path: Path) -> None:
-        """Fire also accepts '--exit_zero' (underscore) as an alias for '--exit-zero'."""
+        The dash form is the documented spelling; Fire also accepts '--exit_zero' (underscore) as an alias for it.
+        """
         pkg = tmp_path / "badpkg"
         pkg.mkdir()
         (pkg / "__init__.py").write_text(_MYPKG_INIT_INVALID)
-        result = _run_cli("check", str(pkg), "--exit_zero", cwd=tmp_path)
+        result = _run_cli("check", str(pkg), flag, cwd=tmp_path)
         assert result.returncode == 0
 
 

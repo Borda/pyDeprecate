@@ -22,6 +22,7 @@ import types
 import warnings
 from pathlib import Path
 from typing import Any, Callable
+from unittest.mock import patch
 
 import pytest
 
@@ -216,7 +217,8 @@ class TestCallTimeExpressionSites:
 class TestCallTimeStatementSites:
     """Call-time warnings raised by a statement, or needing setup, point at the line of the warned statement."""
 
-    def test_call_time_misconfiguration(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(args_only_no_mapping_deprecation._state, "warned_misconfigured", False)  # type: ignore[attr-defined]
+    def test_call_time_misconfiguration(self) -> None:
         """The one-time call-time misconfiguration ``UserWarning`` reports the calling line.
 
         A wrapper declared ``TargetMode.ARGS_REMAP`` without any ``args_mapping`` warns once, at its first call, that
@@ -224,7 +226,6 @@ class TestCallTimeStatementSites:
         regardless of which earlier test already called the shared misconfigured fixture.
 
         """
-        monkeypatch.setattr(args_only_no_mapping_deprecation._state, "warned_misconfigured", False)  # type: ignore[attr-defined]
         with captured_warnings() as caught:
             expected_line = _next_line()
             args_only_no_mapping_deprecation(1)
@@ -870,6 +871,7 @@ class TestAuditDiagnosticSites:
 
         assert _location(caught, UserWarning, match) == (__file__, expected_line)
 
+    @patch.object(pkgutil, "iter_modules", _no_walk)
     def test_stopped_walk_points_at_scan_call(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A submodule walk that cannot list the package directory is reported at the scan call.
 
@@ -879,7 +881,6 @@ class TestAuditDiagnosticSites:
         """
         _write_scan_package(tmp_path, "tests_loc_scan_walk", ())
         monkeypatch.syspath_prepend(str(tmp_path))
-        monkeypatch.setattr(pkgutil, "iter_modules", _no_walk)
 
         with captured_warnings() as caught:
             expected_line = _next_line()

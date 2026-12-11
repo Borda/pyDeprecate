@@ -87,6 +87,8 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **No redundant naming** — test method names must not repeat the class name; in `TestFooBar` write `test_returns_value` not `test_foo_bar_returns_value` (see [CONTRIBUTING.md: Tests and quality assurance](.github/CONTRIBUTING.md#-tests-and-quality-assurance))
 - **Scenario description required** — every non-trivial test method docstring must include a prose paragraph describing the real-world situation being tested; a one-line summary alone is not sufficient (see [Test Requirements](.github/CONTRIBUTING.md#-tests-and-quality-assurance))
 - **Unification pattern**: when 3+ call sites share the same `(deprecated_in, remove_in[, num_warns])` combo, extract to `_DEPRS_CASE_<SLUG>_ARGS: dict[str, Any]` and splat with `**`. Hoist `_class_deprecation_*` shared instances to the top constants block. See [Unification pattern](.github/CONTRIBUTING.md#unification-pattern--shared-version-kwargs-and-hoisted-instances) for full rules.
+- **Parametrize look-alike tests** — tests in one class that differ only in inputs or expected values become one `pytest.mark.parametrize` test with a `pytest.param(..., id=...)` per case (see the exceptions in [Test Organization](.github/CONTRIBUTING.md#test-organization))
+- **Static mocks are decorators** — when target and replacement are known at import time, use `@patch` / `@patch.object` / `@patch.dict`, not a `with patch(...)` block or a `monkeypatch.set*` call in the body (exceptions in [Test Organization](.github/CONTRIBUTING.md#test-organization))
 - See [Test Organization](.github/CONTRIBUTING.md#test-organization) for details
 
 ### Coding-Agent Plugin (`plugins/pydeprecate/`)

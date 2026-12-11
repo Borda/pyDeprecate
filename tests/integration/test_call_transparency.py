@@ -75,18 +75,41 @@ def _warning_lines(caught: list[warnings.WarningMessage]) -> list[str]:
 class TestNotifyCallShape:
     """``TargetMode.NOTIFY`` warns and then runs the source body; the source should see the caller's own arguments."""
 
-    def test_singledispatch_source_dispatches_on_positional(self) -> None:
-        """A ``functools.singledispatch`` source still dispatches on the type of its first positional argument.
+    @pytest.mark.parametrize(
+        ("source", "value", "warned_name", "expected"),
+        [
+            pytest.param(
+                shape_notify_area_dispatch,
+                3,
+                "area_dispatch",
+                "int:3",
+                id="singledispatch_source_dispatches_on_positional",
+            ),
+            pytest.param(
+                shape_notify_wraps_chain, 2, "wraps_chain_outer", 4, id="wraps_forwarder_receives_positionals"
+            ),
+        ],
+    )
+    def test_positional_only_consumer_keeps_positional_value(
+        self, source: Callable[..., object], value: int, warned_name: str, expected: object
+    ) -> None:
+        """A source that can only take its value positionally still receives it that way.
 
+        A ``functools.singledispatch`` source still dispatches on the type of its first positional argument.
         Libraries deprecate generic functions built with ``singledispatch``; the dispatcher needs the first argument
         positionally.  Today the wrapper converts ``(3,)`` into ``shape=3`` and ``singledispatch`` raises
         ``TypeError`` because it received no positional argument at all.
 
-        """
-        with pytest.warns(FutureWarning, match="`area_dispatch` was deprecated"):
-            result = _result_or_type_error(shape_notify_area_dispatch, 3)
+        A ``functools.wraps`` forwarder that accepts positionals only still receives the caller's positional value.
+        User code often stacks a hand-written ``functools.wraps`` decorator under the deprecation; ``inspect.signature``
+        follows ``__wrapped__`` and reports named parameters, so today the wrapper passes ``value=2`` as a keyword and
+        the forwarder raises ``TypeError``.
 
-        assert result == "int:3"
+        """
+        with pytest.warns(FutureWarning, match=f"`{warned_name}` was deprecated"):
+            result = _result_or_type_error(source, value)
+
+        assert result == expected
 
     def test_signature_patched_source_receives_positionals(self) -> None:
         """A ``__signature__``-patched ``(*args, **kwargs)`` source receives the caller's positional arguments.
@@ -100,19 +123,6 @@ class TestNotifyCallShape:
             result = shape_notify_raw_signature(1)
 
         assert result == ((1,), {})
-
-    def test_wraps_forwarder_receives_positionals(self) -> None:
-        """A ``functools.wraps`` forwarder that accepts positionals only still receives the caller's positional value.
-
-        User code often stacks a hand-written ``functools.wraps`` decorator under the deprecation; ``inspect.signature``
-        follows ``__wrapped__`` and reports named parameters, so today the wrapper passes ``value=2`` as a keyword and
-        the forwarder raises ``TypeError``.
-
-        """
-        with pytest.warns(FutureWarning, match="`wraps_chain_outer` was deprecated"):
-            result = _result_or_type_error(shape_notify_wraps_chain, 2)
-
-        assert result == 4
 
     def test_duplicate_argument_raises_like_undecorated(self) -> None:
         """A value passed both positionally and by keyword raises Python's own ``TypeError`` after the notice.

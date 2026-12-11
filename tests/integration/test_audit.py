@@ -10,8 +10,8 @@ import sys
 import types
 import warnings
 from pathlib import Path
-from typing import Any, Union
-from unittest.mock import patch
+from typing import Any, Callable, Union
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -125,23 +125,27 @@ class TestValidateDeprecatedWrapper:
         assert result.identity_args_mapping == ["arg1"]
         assert result.no_effect is False
 
-    def test_self_reference(self) -> None:
-        """Target pointing to the same function yields self_reference=True and no_effect=True."""
-        result = validate_deprecation_wrapper(sample_module.self_referencing_deprecation)
-        assert result.invalid_args == []
-        assert result.empty_args_mapping is False
-        assert result.identity_args_mapping == []
-        assert result.self_reference is True
-        assert result.no_effect is True
+    @pytest.mark.parametrize(
+        ("wrapper", "self_reference", "no_effect"),
+        [
+            pytest.param(sample_module.self_referencing_deprecation, True, True, id="self_reference"),
+            pytest.param(proxy_module.depr_accuracy_target, False, False, id="different_target"),
+        ],
+    )
+    def test_target_identity_decides_effect(
+        self, wrapper: Callable[..., object], self_reference: bool, no_effect: bool
+    ) -> None:
+        """Only a target pointing back at the wrapped function itself makes the wrapper ineffective.
 
-    def test_different_target(self) -> None:
-        """Forwarding to a different function has effect: no_effect=False."""
-        result = validate_deprecation_wrapper(proxy_module.depr_accuracy_target)
+        A target pointing to the same function yields ``self_reference=True`` and ``no_effect=True``. Forwarding to a
+        different function has effect, so both are ``False``. Neither case has any argument-mapping finding.
+        """
+        result = validate_deprecation_wrapper(wrapper)
         assert result.invalid_args == []
         assert result.empty_args_mapping is False
         assert result.identity_args_mapping == []
-        assert result.self_reference is False
-        assert result.no_effect is False
+        assert result.self_reference is self_reference
+        assert result.no_effect is no_effect
 
     def test_proxy_function_name_is_source_not_target(self) -> None:
         """validate_deprecation_wrapper reports the deprecated source name, not the target's name.
@@ -192,15 +196,21 @@ class TestMisconfiguredTarget:
         result = validate_deprecation_wrapper(getattr(sample_module, func_name))
         assert result.misconfigured_target is False
 
-    def test_valid_wrapper_also_not_misconfigured(self) -> None:
-        """Callable-target wrapper is not flagged as misconfigured."""
-        result = validate_deprecation_wrapper(proxy_module.decorated_pow_self)
-        assert result.misconfigured_target is False
+    @pytest.mark.parametrize(
+        ("wrapper", "misconfigured"),
+        [
+            pytest.param(proxy_module.decorated_pow_self, False, id="valid_wrapper_also_not_misconfigured"),
+            pytest.param(sample_module.target_false_deprecation, True, id="flag_detected_when_target_false_used"),
+        ],
+    )
+    def test_flag_follows_declared_target(self, wrapper: Callable[..., object], misconfigured: bool) -> None:
+        """The flag follows what the author declared as target.
 
-    def test_flag_detected_when_target_false_used(self) -> None:
-        """Audit flags misconfigured_target=True when legacy target=False was passed, even after normalisation."""
-        result = validate_deprecation_wrapper(sample_module.target_false_deprecation)
-        assert result.misconfigured_target is True
+        A callable-target wrapper is not flagged as misconfigured. The audit flags ``misconfigured_target=True`` when
+        legacy ``target=False`` was passed, even after normalisation.
+        """
+        result = validate_deprecation_wrapper(wrapper)
+        assert result.misconfigured_target is misconfigured
 
 
 class TestValidateDeprecatedWrapperCallableProxy:
@@ -482,13 +492,14 @@ class TestFindDeprecatedWrappers:
         assert len(result) == 1
         assert result[0].function == "SelfRef.old_compute"
 
-    def test_scan_handles_uninspectable_module(self) -> None:
+    @patch.object(inspect, "getattr_static", side_effect=TypeError("bad module"))
+    def test_scan_handles_uninspectable_module(self, mock_getattr_static: MagicMock) -> None:
         """Scan skips a module whose member inspection raises rather than crashing."""
-        with patch.object(inspect, "getattr_static", side_effect=TypeError("bad module")):
-            results = find_deprecation_wrappers(proxy_module, recursive=False)
+        results = find_deprecation_wrappers(proxy_module, recursive=False)
         assert results == []
 
-    def test_recursive_scan_warns_when_iter_modules_errors(self) -> None:
+    @patch.object(pkgutil, "iter_modules", side_effect=OSError("no walk"))
+    def test_recursive_scan_warns_when_iter_modules_errors(self, mock_iter_modules: MagicMock) -> None:
         """Recursive scan keeps the top-level results and warns when ``pkgutil.iter_modules`` raises.
 
         A package directory that cannot be listed (permissions, a vanished mount) stops the submodule walk
@@ -496,10 +507,7 @@ class TestFindDeprecatedWrappers:
         the walk ended, instead of silently reporting a partial tree as if it were complete.
         """
         # `tests` has __path__ so the recursive branch is entered.
-        with (
-            patch.object(pkgutil, "iter_modules", side_effect=OSError("no walk")),
-            pytest.warns(UserWarning, match=r"audit: submodule walk of tests stopped early: OSError\('no walk'\)"),
-        ):
+        with pytest.warns(UserWarning, match=r"audit: submodule walk of tests stopped early: OSError\('no walk'\)"):
             results = find_deprecation_wrappers(tests, recursive=True)
         assert isinstance(results, list)
 
@@ -666,14 +674,20 @@ class TestValidateDeprecationChains:
         assert len(chain_issues) > 0
         assert all(isinstance(i, DeprecationWrapperInfo) and i.chain_type is not None for i in chain_issues)
 
-    def test_detects_proxy_to_proxy_chain(self) -> None:
-        """deprecated_class proxy whose target is itself a proxy is flagged as TARGET chain."""
-        result = validate_deprecation_wrapper(proxy_module.ChainedProxyColorEnum)
-        assert result.chain_type is ChainType.TARGET
+    @pytest.mark.parametrize(
+        "wrapper",
+        [
+            pytest.param(proxy_module.ChainedProxyColorEnum, id="detects_proxy_to_proxy_chain"),
+            pytest.param(proxy_module.depr_func_targeting_proxy, id="detects_function_to_proxy_chain"),
+        ],
+    )
+    def test_detects_chain_ending_in_proxy(self, wrapper: Callable[..., object]) -> None:
+        """A wrapper whose target is a proxy is flagged as TARGET chain.
 
-    def test_detects_function_to_proxy_chain(self) -> None:
-        """@deprecated function whose target is a proxy is flagged as TARGET chain."""
-        result = validate_deprecation_wrapper(proxy_module.depr_func_targeting_proxy)
+        This holds for a ``deprecated_class`` proxy whose target is itself a proxy, and for a ``@deprecated``
+        function whose target is a proxy.
+        """
+        result = validate_deprecation_wrapper(wrapper)
         assert result.chain_type is ChainType.TARGET
 
     def test_chains_scan_includes_proxies(self) -> None:
@@ -1105,10 +1119,10 @@ class TestCheckModuleDeprecationExpiry:
         with pytest.raises(ValueError, match="Cannot auto-detect version.*__name__"):
             validate_deprecation_expiry(object(), None, recursive=False)
 
-    def test_version_fallback_to_dunder_version(self) -> None:
+    @patch.object(importlib.metadata, "version", side_effect=importlib.metadata.PackageNotFoundError)
+    def test_version_fallback_to_dunder_version(self, mock_version: MagicMock) -> None:
         """_get_package_version falls back to module.__version__ when importlib.metadata fails."""
-        with patch.object(importlib.metadata, "version", side_effect=importlib.metadata.PackageNotFoundError):
-            version = _get_package_version("deprecate")
+        version = _get_package_version("deprecate")
         assert isinstance(version, str)
         assert len(version) > 0
 
@@ -1135,7 +1149,8 @@ class TestCheckModuleDeprecationExpiry:
             result = validate_deprecation_expiry("tests.collections.api_deprecated.core", "2.0", recursive=False)
         assert result == []
 
-    def test_gracefully_skips_import_errors(self) -> None:
+    @patch.object(importlib, "import_module", side_effect=ImportError("bad submodule"))
+    def test_gracefully_skips_import_errors(self, mock_import_module: MagicMock) -> None:
         """Recursive scan continues gracefully when submodule imports raise ImportError.
 
         The ``tests`` package object is passed directly to skip the string→module resolution step, ensuring only the
@@ -1143,10 +1158,7 @@ class TestCheckModuleDeprecationExpiry:
         scan must not raise and must return a plain list.
 
         """
-        with (
-            pytest.warns(UserWarning, match="audit: skipped tests"),
-            patch.object(importlib, "import_module", side_effect=ImportError("bad submodule")),
-        ):
+        with pytest.warns(UserWarning, match="audit: skipped tests"):
             result = validate_deprecation_expiry(tests, "2.0", recursive=True)
         assert isinstance(result, list)
 

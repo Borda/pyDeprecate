@@ -75,22 +75,24 @@ class TestClassSourceRejected:
         with pytest.raises(TypeError):
             make_deprecated_callable_on_class()
 
-    def test_error_message_names_alternatives(self) -> None:
-        """The rejection message points the user to ``deprecated_class`` and ``deprecated``.
+    @pytest.mark.parametrize(
+        "match",
+        [
+            pytest.param(r"deprecated_class.*deprecated", id="error_message_names_alternatives"),
+            pytest.param("RejectedClass", id="error_names_class"),
+        ],
+    )
+    def test_error_message_guides_fix(self, match: str) -> None:
+        """The rejection message says what to do instead and which class to change.
 
         A loud error is only useful if it says what to do instead; the message must name both the
-        class-specific decorator and the auto-dispatching one so the fix is obvious without opening docs.
-        """
-        with pytest.raises(TypeError, match=r"deprecated_class.*deprecated"):
-            make_deprecated_callable_on_class()
-
-    def test_error_names_the_class(self) -> None:
-        """The rejection message includes the offending class name for a locatable error.
+        class-specific decorator ``deprecated_class`` and the auto-dispatching ``deprecated`` so the fix is obvious
+        without opening docs.
 
         When a codebase has many decorators, an error naming ``RejectedClass`` tells the maintainer exactly
         which definition to change rather than forcing a hunt through the traceback.
         """
-        with pytest.raises(TypeError, match="RejectedClass"):
+        with pytest.raises(TypeError, match=match):
             make_deprecated_callable_on_class()
 
 

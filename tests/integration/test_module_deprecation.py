@@ -153,69 +153,58 @@ class TestMode1InPlaceWarn:
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
 
-    def test_dir_does_not_warn(self) -> None:
-        """``dir(mod)`` lists the module's real attributes without emitting any warning.
+    @pytest.mark.parametrize(
+        ("introspect", "expected_member"),
+        [
+            pytest.param(dir, "square", id="dir"),
+            pytest.param(repr, "old_math", id="repr"),
+            pytest.param(vars, "square", id="vars"),
+        ],
+    )
+    def test_introspection_does_not_warn(self, introspect: Callable[[object], Any], expected_member: str) -> None:
+        """``dir(mod)``, ``repr(mod)`` and ``vars(mod)`` answer without emitting any warning.
 
-        A developer exploring a deprecated module interactively (e.g. in a REPL, via
-        ``dir()``, or via IDE autocompletion) should not be bombarded with warnings just
-        for introspecting what is available.  ``dir()`` resolves via ``__dir__``/``__dict__``
-        machinery, which the wrapper's ``__getattribute__`` override does not intercept, so no
-        ``FutureWarning`` fires and ``square`` is still listed.
+        ``dir``: a developer exploring a deprecated module interactively (e.g. in a REPL, via ``dir()``, or via IDE
+        autocompletion) should not be bombarded with warnings just for introspecting what is available.  ``dir()``
+        resolves via ``__dir__``/``__dict__`` machinery, which the wrapper's ``__getattribute__`` override does not
+        intercept, so no ``FutureWarning`` fires and ``square`` is still listed.
+
+        ``repr``: ``repr()`` on a module resolves via the type's ``__repr__``, not through attribute lookup on
+        public names, so the deprecation wrapper's ``__getattribute__`` override never fires and the standard module
+        repr names ``old_math``.
+
+        ``vars``: audit tooling and ``find_deprecation_wrappers`` rely on reading ``__deprecation_config__`` via
+        ``vars()``/``__dict__`` access specifically so that metadata introspection does not trigger the deprecation
+        warning machinery.  ``vars()`` must therefore stay silent and return the module's ``__dict__``.
         """
         with captured_warnings() as w:
-            names = dir(old_math)
-        assert "square" in names
+            result = introspect(old_math)
+        assert expected_member in result
         assert len(w) == 0
 
-    def test_repr_does_not_warn(self) -> None:
-        """``repr(mod)`` renders the standard module repr without emitting any warning.
+    @pytest.mark.parametrize(
+        ("attr_name", "found"),
+        [
+            pytest.param("square", True, id="success"),
+            pytest.param("definitely_not_a_real_attr", False, id="failed-probe"),
+        ],
+    )
+    def test_hasattr_warns(self, attr_name: str, found: bool) -> None:
+        """``hasattr(mod, name)`` emits a ``FutureWarning`` whether or not the name exists.
 
-        ``repr()`` on a module resolves via the type's ``__repr__``, not through attribute
-        lookup on public names, so the deprecation wrapper's ``__getattribute__`` override
-        never fires and no ``FutureWarning`` is emitted.
+        Success: ``hasattr()`` is implemented in terms of ``getattr()``, which goes through
+        ``_DeprecatedModuleWrapper.__getattribute__``.  That hook emits the warning unconditionally for every
+        public name *before* checking whether the name resolves, so a successful probe for the real ``square``
+        still warns exactly once.
+
+        Failed probe: this is the documented, intentional asymmetry versus ``deprecated_instance()``: because the
+        hook warns unconditionally before resolving the name, a *failed* ``hasattr()`` probe still triggers the
+        warning even though it ultimately returns ``False``.  This is expected behavior for the module-wrapper
+        design, not a bug.
         """
         with captured_warnings() as w:
-            text = repr(old_math)
-        assert "old_math" in text
-        assert len(w) == 0
-
-    def test_vars_does_not_warn(self) -> None:
-        """``vars(mod)`` returns the module's ``__dict__`` without emitting any warning.
-
-        Audit tooling and ``find_deprecation_wrappers`` rely on reading ``__deprecation_config__`` via
-        ``vars()``/``__dict__`` access specifically so that metadata introspection does not
-        trigger the deprecation warning machinery.  ``vars()`` must therefore stay silent.
-        """
-        with captured_warnings() as w:
-            mapping = vars(old_math)
-        assert "square" in mapping
-        assert len(w) == 0
-
-    def test_hasattr_warns_even_on_success(self) -> None:
-        """``hasattr(mod, "square")`` for a real attribute still emits a ``FutureWarning``.
-
-        ``hasattr()`` is implemented in terms of ``getattr()``, which goes through
-        ``_DeprecatedModuleWrapper.__getattribute__``.  That hook emits the warning
-        unconditionally for every public name *before* checking whether the name resolves,
-        so a successful probe still warns exactly once.
-        """
-        with captured_warnings() as w:
-            result = hasattr(old_math, "square")
-        assert result is True
-        assert len(w) == 1
-        assert issubclass(w[0].category, FutureWarning)
-
-    def test_hasattr_warns_even_on_failed_probe(self) -> None:
-        """``hasattr(mod, "missing_name")`` for a nonexistent attribute still emits a ``FutureWarning``.
-
-        This is the documented, intentional asymmetry versus ``deprecated_instance()``: because
-        ``_DeprecatedModuleWrapper.__getattribute__`` warns unconditionally before resolving the
-        name, a *failed* ``hasattr()`` probe still triggers the warning even though it ultimately
-        returns ``False``.  This is expected behavior for the module-wrapper design, not a bug.
-        """
-        with captured_warnings() as w:
-            result = hasattr(old_math, "definitely_not_a_real_attr")
-        assert result is False
+            result = hasattr(old_math, attr_name)
+        assert result is found
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
 
@@ -558,25 +547,23 @@ class TestPrivateNamesListedInAll:
             exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
         assert namespace["_helper"] == 42
 
-    def test_listed_private_name_forwards_and_warns(self) -> None:
-        """``old_sinks_lazy._format_row`` resolves on the target and warns like a public name.
+    @pytest.mark.parametrize(
+        "shim",
+        [pytest.param(old_sinks_lazy, id="forwarded"), pytest.param(old_sinks, id="copied-by-star-import")],
+    )
+    def test_listed_private_name_resolves_and_warns(self, shim: types.ModuleType) -> None:
+        """``_format_row``, listed in ``__all__``, resolves to the new object and warns like a public name.
 
-        ``new_sinks.__all__`` lists ``_format_row``, so it is part of the module's exported surface. Code that still
-        imports it from the old path must keep working and must be told about the move.
+        Forwarded: ``new_sinks.__all__`` lists ``_format_row``, so it is part of the module's exported surface. Code
+        that still imports it from the old path (``old_sinks_lazy``) must resolve it on the target and must be told
+        about the move.
+
+        Copied by star import: the star-import shim ``old_sinks`` already holds ``_format_row`` in its namespace, so
+        no forwarding is needed, but the access is still a use of the old path and must be reported like any public
+        name.
         """
         with captured_warnings() as caught:
-            helper = old_sinks_lazy._format_row  # type: ignore[attr-defined]
-        assert helper is new_sinks._format_row
-        assert [w.category for w in caught] == [FutureWarning]
-
-    def test_listed_private_name_copied_by_star_import_warns(self) -> None:
-        """A listed private name that the star import copied into the shim still warns on access.
-
-        The star-import shim already holds ``_format_row`` in its namespace, so no forwarding is needed, but the
-        access is still a use of the old path and must be reported like any public name.
-        """
-        with captured_warnings() as caught:
-            helper = old_sinks._format_row  # type: ignore[attr-defined]
+            helper = shim._format_row
         assert helper is new_sinks._format_row
         assert [w.category for w in caught] == [FutureWarning]
 
@@ -655,22 +642,24 @@ class TestOldPathPickles:
         )
         return run_isolated_python(code)
 
-    def test_loads_in_fresh_process(self) -> None:
-        """A pickle saved before the move loads as the new class, importing the shim on the way.
+    @pytest.mark.parametrize(
+        ("filter_action", "outcome"),
+        [
+            pytest.param("ignore", "tests.collections.modules.new_sinks rows.csv", id="loads-in-fresh-process"),
+            pytest.param("error", "FutureWarning", id="error-filter-blocks-load"),
+        ],
+    )
+    def test_load_outcome_follows_warning_filter(self, filter_action: str, outcome: str) -> None:
+        """An old-path pickle loads as the new class, unless ``FutureWarning`` is turned into an error.
 
-        Long-lived data, such as cached results on disk, still names ``old_sinks.CSVSink``. A fresh process loading
-        it imports the old path first, so the shim must resolve the class and the state must survive.
+        Loads: long-lived data, such as cached results on disk, still names ``old_sinks.CSVSink``. A fresh process
+        loading it imports the old path first, so the shim must resolve the class and the state must survive.
+
+        Error filter: test suites often run with warnings as errors. Unpickling reads the class from the old path,
+        which is a use of the deprecated module, so the load raises the deprecation warning until the caller filters
+        it or re-saves the data under the new path. This case records that documented behaviour.
         """
-        assert self._load_old_path_pickle("ignore") == "tests.collections.modules.new_sinks rows.csv"
-
-    def test_error_filter_blocks_load(self) -> None:
-        """With ``FutureWarning`` turned into an error, loading an old-path pickle raises the deprecation warning.
-
-        Test suites often run with warnings as errors. Unpickling reads the class from the old path, which is a use
-        of the deprecated module, so the load fails until the caller filters the warning or re-saves the data under
-        the new path. This test records that documented behaviour.
-        """
-        assert self._load_old_path_pickle("error") == "FutureWarning"
+        assert self._load_old_path_pickle(filter_action) == outcome
 
 
 class TestMode2Redirect:
@@ -940,28 +929,30 @@ class TestMessageTemplateValidation:
     raised a cryptic ``KeyError`` at the first warn emit rather than a clear, immediate error.
     """
 
-    def test_bare_percent_conversion_raises_value_error(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """A literal ``%`` not part of a ``%(name)s`` placeholder raises ``ValueError`` at decoration time.
+    @pytest.mark.parametrize(
+        ("template", "error"),
+        [
+            pytest.param("migrate now, 50% faster", "bare `%`-conversion", id="bare-percent-conversion"),
+            pytest.param("%(bad_key)s", "Invalid message_template", id="unknown-placeholder"),
+        ],
+    )
+    def test_invalid_template_raises_value_error(
+        self, make_tmp_module: Callable[..., types.ModuleType], template: str, error: str
+    ) -> None:
+        """An invalid ``message_template`` raises ``ValueError`` at decoration time.
 
-        Before validation, ``"migrate now, 50% faster" % args`` crashed with a raw ``TypeError`` at the
-        first warn emit — long after the mistake was made — instead of failing loudly where the caller
-        can see it.
+        Bare percent: a literal ``%`` not part of a ``%(name)s`` placeholder is rejected. Before validation,
+        ``"migrate now, 50% faster" % args`` crashed with a raw ``TypeError`` at the first warn emit — long after
+        the mistake was made — instead of failing loudly where the caller can see it.
+
+        Unknown placeholder: an unknown ``%(name)s`` raises ``ValueError``, not a raw ``KeyError``. Before
+        validation, ``"%(bad_key)s" % args`` raised a bare ``KeyError('bad_key')`` at the first warn emit, with no
+        indication of which placeholders were actually available.
         """
-        mod_name = "_test_bare_percent_tmp"
+        mod_name = "_test_invalid_template_tmp"
         make_tmp_module(mod_name)
-        with pytest.raises(ValueError, match="bare `%`-conversion"):
-            deprecated_module(mod_name, message_template="migrate now, 50% faster", **_DEPRS_CASE_MOD_ARGS)
-
-    def test_unknown_placeholder_raises_value_error(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """An unknown ``%(name)s`` placeholder raises ``ValueError``, not a raw ``KeyError``.
-
-        Before validation, ``"%(bad_key)s" % args`` raised a bare ``KeyError('bad_key')`` at the first
-        warn emit, with no indication of which placeholders were actually available.
-        """
-        mod_name = "_test_bad_placeholder_tmp"
-        make_tmp_module(mod_name)
-        with pytest.raises(ValueError, match="Invalid message_template"):
-            deprecated_module(mod_name, message_template="%(bad_key)s", **_DEPRS_CASE_MOD_ARGS)
+        with pytest.raises(ValueError, match=error):
+            deprecated_module(mod_name, message_template=template, **_DEPRS_CASE_MOD_ARGS)
 
     @pytest.mark.parametrize("with_target", [pytest.param(False, id="notify"), pytest.param(True, id="redirect")])
     def test_valid_cross_mode_placeholders_render(
@@ -1376,41 +1367,41 @@ def make_tmp_module() -> Iterator[Callable[..., types.ModuleType]]:
 class TestNumWarns:
     """``num_warns`` caps the number of warnings a deprecated module emits (Ft-11)."""
 
-    def test_default_is_unlimited(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """Omitting ``num_warns`` preserves the pre-Ft-11 behaviour: every access warns.
+    @pytest.mark.parametrize(
+        ("budget_kwargs", "warnings_expected"),
+        [
+            pytest.param({}, 3, id="default-is-unlimited"),
+            pytest.param({"num_warns": 1}, 1, id="one-caps-to-single-warning"),
+        ],
+    )
+    def test_warning_count_follows_budget(
+        self,
+        make_tmp_module: Callable[..., types.ModuleType],
+        budget_kwargs: dict[str, Any],
+        warnings_expected: int,
+    ) -> None:
+        """The number of ``FutureWarning`` emissions across three accesses follows ``num_warns``.
 
-        A user upgrading pyDeprecate without touching their ``deprecated_module()`` calls must see
-        identical behaviour to before ``num_warns`` existed — otherwise adding the parameter would be a
-        silent breaking change. Three accesses must produce three warnings.
+        Default: omitting ``num_warns`` preserves the pre-Ft-11 behaviour, every access warns. A user upgrading
+        pyDeprecate without touching their ``deprecated_module()`` calls must see identical behaviour to before
+        ``num_warns`` existed — otherwise adding the parameter would be a silent breaking change. Three accesses
+        must produce three warnings.
+
+        One: ``num_warns=1`` warns on the first access only; later accesses stay silent. A worker service that
+        touches a deprecated module's attributes in a hot loop would otherwise flood logs with one
+        ``FutureWarning`` per access. ``num_warns=1`` mirrors ``@deprecated``'s default, giving operators exactly
+        one signal per process.
         """
-        mod_name = "_test_num_warns_default_tmp"
+        mod_name = "_test_num_warns_budget_tmp"
         make_tmp_module(mod_name)
-        deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS)
+        deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, **budget_kwargs)
         mod = sys.modules[mod_name]
         with captured_warnings() as w:
             getattr(mod, "a", None)
             getattr(mod, "b", None)
             getattr(mod, "c", None)
-        assert len(w) == 3
+        assert len(w) == warnings_expected
         assert all(issubclass(x.category, FutureWarning) for x in w)
-
-    def test_one_caps_to_single_warning(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """``num_warns=1`` warns on the first access only; later accesses stay silent.
-
-        A worker service that touches a deprecated module's attributes in a hot loop would otherwise
-        flood logs with one ``FutureWarning`` per access. ``num_warns=1`` mirrors ``@deprecated``'s
-        default, giving operators exactly one signal per process.
-        """
-        mod_name = "_test_num_warns_one_tmp"
-        make_tmp_module(mod_name)
-        deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, num_warns=1)
-        mod = sys.modules[mod_name]
-        with captured_warnings() as w:
-            getattr(mod, "a", None)
-            getattr(mod, "b", None)
-            getattr(mod, "c", None)
-        assert len(w) == 1
-        assert issubclass(w[0].category, FutureWarning)
 
     def test_zero_never_warns(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """``num_warns=0`` suppresses every warning while attribute access keeps working.

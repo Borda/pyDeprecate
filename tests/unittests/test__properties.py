@@ -4,7 +4,7 @@ import builtins
 import types
 from functools import cached_property
 from typing import Optional
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -557,7 +557,8 @@ class TestClassMethodDescriptorTarget:
             result = ReceiverNamedFactory.old_make_options_mapped(3, cls="legacy")
         assert result == ("ReceiverNamedFactory", 3, {"kind": "legacy"})
 
-    def test_uninspectable_source_still_raises_at_decoration_time(self) -> None:
+    @patch("deprecate.routine.inspect.signature", side_effect=ValueError("no sig"))
+    def test_uninspectable_source_still_raises_at_decoration_time(self, mock_signature: MagicMock) -> None:
         """Classmethod guard fires TypeError even when inspect.signature(source) raises.
 
         A user decorating a C-extension callable or another source whose signature cannot be read, with a
@@ -573,10 +574,7 @@ class TestClassMethodDescriptorTarget:
 
         cm: classmethod = classmethod(_new_cm_fn)
 
-        with (
-            patch("deprecate.routine.inspect.signature", side_effect=ValueError("no sig")),
-            pytest.raises(TypeError, match="leading class argument"),
-        ):
+        with pytest.raises(TypeError, match="leading class argument"):
 
             @deprecated(target=cm, deprecated_in="1.0", remove_in="2.0")
             def aaa(x: int) -> int:
@@ -592,118 +590,78 @@ class TestPropertyOrderAgnostic:
     The deprecation warning fires at attribute access time in both cases; no UserWarning at decoration time.
     """
 
-    def test_inner_deprecated_property_fires_on_access(self) -> None:
-        """Inner @property @deprecated order: FutureWarning fires on attribute access, descriptor preserved.
+    @pytest.mark.parametrize(
+        "descriptor",
+        [pytest.param(property, id="property"), pytest.param(cached_property, id="cached_property")],
+    )
+    def test_inner_deprecated_descriptor_fires_on_access(self, descriptor: type) -> None:
+        """Inner ``@descriptor @deprecated`` order: FutureWarning fires on attribute access, descriptor preserved.
 
-        A maintainer deprecates a read-only attribute with ``@property`` on the outside and ``@deprecated`` directly
-        on the getter.  Reading the attribute on an instance must emit the ``FutureWarning`` and still return the
-        getter's value (42), and the class attribute must remain a real ``property`` so introspection and
-        subclassing keep working.
+        A maintainer deprecates a read-only attribute with ``@property``, or a lazily computed one with
+        ``@cached_property``, on the outside and ``@deprecated`` directly on the function.  Reading the attribute on an
+        instance (the first read, for ``cached_property``) must emit the ``FutureWarning`` and still return the
+        computed value (42), and the class attribute must remain a real ``property`` or ``cached_property`` so
+        introspection and subclassing keep working.
 
         """
 
         class _Cls:
-            @property
+            @descriptor
             @deprecated(deprecated_in="1.0", remove_in="2.0")
             def value(self) -> int:
-                """Old property."""
+                """Old attribute."""
                 return 42
 
         obj = _Cls()
         with pytest.warns(FutureWarning):
             result = obj.value
         assert result == 42
-        assert isinstance(_Cls.__dict__["value"], property)
+        assert isinstance(_Cls.__dict__["value"], descriptor)
 
-    def test_outer_deprecated_property_fires_on_access(self) -> None:
-        """Outer @deprecated @property order: FutureWarning fires on attribute access, descriptor preserved.
+    @pytest.mark.parametrize(
+        "descriptor",
+        [pytest.param(property, id="property"), pytest.param(cached_property, id="cached_property")],
+    )
+    def test_outer_deprecated_descriptor_fires_on_access(self, descriptor: type) -> None:
+        """Outer ``@deprecated @descriptor`` order: FutureWarning fires on attribute access, descriptor preserved.
 
-        A maintainer writes the stacking the other way round, with ``@deprecated`` on the outside of ``@property``.
-        Reading the attribute on an instance must still emit the ``FutureWarning`` and return the getter's value
-        (42), and the class attribute must remain a real ``property``, so both orders behave the same for callers.
+        A maintainer writes the stacking the other way round, with ``@deprecated`` on the outside of ``@property`` or
+        ``@cached_property``.  Reading the attribute on an instance (the first read, for ``cached_property``) must
+        still emit the ``FutureWarning`` and return the computed value (42), and the class attribute must remain a real
+        ``property`` or ``cached_property``, so both orders behave the same for callers.
 
         """
 
         class _Cls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[prop-decorator]
-            @property
+            @deprecated(deprecated_in="1.0", remove_in="2.0")
+            @descriptor
             def value(self) -> int:
-                """Old property."""
+                """Old attribute."""
                 return 42
 
         obj = _Cls()
         with pytest.warns(FutureWarning):
             result = obj.value
         assert result == 42
-        assert isinstance(_Cls.__dict__["value"], property)
+        assert isinstance(_Cls.__dict__["value"], descriptor)
 
-    def test_outer_deprecated_property_no_decoration_time_warning(self) -> None:
-        """Outer @deprecated @property order: no UserWarning at decoration time (transparent unwrap)."""
+    @pytest.mark.parametrize(
+        "descriptor",
+        [pytest.param(property, id="property"), pytest.param(cached_property, id="cached_property")],
+    )
+    def test_outer_deprecated_descriptor_no_decoration_time_warning(self, descriptor: type) -> None:
+        """Outer ``@deprecated @descriptor`` order: no UserWarning at decoration time (transparent unwrap).
+
+        This holds for both ``property`` and ``cached_property``.
+
+        """
         with captured_warnings() as caught:
 
             class _UnusedCls:
-                @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[prop-decorator]
-                @property
+                @deprecated(deprecated_in="1.0", remove_in="2.0")
+                @descriptor
                 def value(self) -> int:
-                    """Old property."""
-                    return 42
-
-        assert not [w for w in caught if issubclass(w.category, UserWarning)]
-
-    def test_inner_deprecated_cached_property_fires_on_access(self) -> None:
-        """Inner @cached_property @deprecated order: FutureWarning fires on first access.
-
-        A maintainer deprecates a lazily computed attribute with ``@cached_property`` on the outside and
-        ``@deprecated`` directly on the function.  The first read on an instance must emit the ``FutureWarning`` and
-        return the computed value (42), and the class attribute must remain a real ``cached_property``.
-
-        """
-
-        class _Cls:
-            @cached_property
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def value(self) -> int:
-                """Old cached_property."""
-                return 42
-
-        obj = _Cls()
-        with pytest.warns(FutureWarning):
-            result = obj.value
-        assert result == 42
-        assert isinstance(_Cls.__dict__["value"], cached_property)
-
-    def test_outer_deprecated_cached_property_fires_on_access(self) -> None:
-        """Outer @deprecated @cached_property order: FutureWarning fires on first access, descriptor preserved.
-
-        A maintainer writes the stacking the other way round, with ``@deprecated`` on the outside of
-        ``@cached_property``.  The first read on an instance must still emit the ``FutureWarning`` and return the
-        computed value (42), and the class attribute must remain a real ``cached_property``, so both orders behave
-        the same for callers.
-
-        """
-
-        class _Cls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[prop-decorator]
-            @cached_property
-            def value(self) -> int:
-                """Old cached_property."""
-                return 42
-
-        obj = _Cls()
-        with pytest.warns(FutureWarning):
-            result = obj.value
-        assert result == 42
-        assert isinstance(_Cls.__dict__["value"], cached_property)
-
-    def test_outer_deprecated_cached_property_no_decoration_time_warning(self) -> None:
-        """Outer @deprecated @cached_property order: no UserWarning at decoration time."""
-        with captured_warnings() as caught:
-
-            class _UnusedCls:
-                @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[prop-decorator]
-                @cached_property
-                def value(self) -> int:
-                    """Old cached_property."""
+                    """Old attribute."""
                     return 42
 
         assert not [w for w in caught if issubclass(w.category, UserWarning)]
@@ -1199,46 +1157,30 @@ class TestDescriptorStacklevel:
         assert user_warnings, "Expected UserWarning for missing deprecated_in on staticmethod path"
         assert user_warnings[0].filename.endswith("test__properties.py")
 
-    def test_warn_filename_points_to_caller_on_property_path(self) -> None:
-        """Property path: decoration-time UserWarning attributes to caller's frame.
+    @pytest.mark.parametrize(
+        "descriptor",
+        [pytest.param(property, id="property"), pytest.param(cached_property, id="cached_property")],
+    )
+    def test_warn_filename_points_to_caller_on_descriptor_path(self, descriptor: type) -> None:
+        """Property and cached_property paths: decoration-time UserWarning attributes to caller's frame.
 
-        A developer applies ``@deprecated(remove_in="2.0")`` to a property without providing
-        ``deprecated_in``.  ``_packing_descriptor`` wraps ``fget`` by calling
-        ``packing_fn(source.fget)``; ``_caller_stacklevel()`` attributes the resulting
-        UserWarning to the ``@deprecated`` application line in this test file.
+        A developer applies ``@deprecated(remove_in="2.0")`` to a property or a cached_property without providing
+        ``deprecated_in``.  ``_packing_descriptor`` wraps the underlying function by calling
+        ``packing_fn(source.fget)`` for ``property`` and ``packing_fn(source.func)`` for ``cached_property``;
+        ``_caller_stacklevel()`` makes the resulting UserWarning attribute to the ``@deprecated`` application line in
+        this test file, not to an internal frame.
         """
         with captured_warnings() as caught:
 
             class _Cls:
-                @deprecated(remove_in="2.0")  # type: ignore[arg-type, prop-decorator]
-                @property
+                @deprecated(remove_in="2.0")  # type: ignore[arg-type]
+                @descriptor
                 def old_prop(self) -> int:
-                    """Old property."""
+                    """Old attribute."""
                     return 0
 
         user_warnings = [w for w in caught if issubclass(w.category, UserWarning) and "deprecated_in" in str(w.message)]
-        assert user_warnings, "Expected UserWarning for missing deprecated_in on property path"
-        assert user_warnings[0].filename.endswith("test__properties.py")
-
-    def test_warn_filename_points_to_caller_on_cached_property_path(self) -> None:
-        """cached_property path: decoration-time UserWarning attributes to caller's frame.
-
-        A developer applies ``@deprecated(remove_in="2.0")`` to a cached_property without
-        providing ``deprecated_in``.  ``_packing_descriptor`` calls
-        ``packing_fn(source.func)``; ``_caller_stacklevel()`` makes the UserWarning attribute
-        to the ``@deprecated`` line in this test file, not to an internal frame.
-        """
-        with captured_warnings() as caught:
-
-            class _Cls:
-                @deprecated(remove_in="2.0")  # type: ignore[arg-type, prop-decorator]
-                @cached_property
-                def old_prop(self) -> int:
-                    """Old cached property."""
-                    return 0
-
-        user_warnings = [w for w in caught if issubclass(w.category, UserWarning) and "deprecated_in" in str(w.message)]
-        assert user_warnings, "Expected UserWarning for missing deprecated_in on cached_property path"
+        assert user_warnings, f"Expected UserWarning for missing deprecated_in on {descriptor.__name__} path"
         assert user_warnings[0].filename.endswith("test__properties.py")
 
 

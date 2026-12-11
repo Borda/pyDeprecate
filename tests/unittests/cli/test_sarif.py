@@ -216,8 +216,9 @@ class TestSarifDocument:
         _build_sarif(_record("expiry", unlocated, located), 1, root=tmp_path)
         assert capsys.readouterr().err == ""
 
+    @mock.patch("deprecate._cli.sarif._RESULTS_LIMIT", 1)
     def test_results_over_the_limit_are_written_with_an_advisory(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A run over the code-scanning result limit keeps every result and says on stderr that GitHub rejects it.
 
@@ -225,7 +226,6 @@ class TestSarifDocument:
         cross it. Dropping results silently would hide findings, so all are written and the user is told to narrow.
 
         """
-        monkeypatch.setattr("deprecate._cli.sarif._RESULTS_LIMIT", 1)
         first = _finding(_Rule.NO_EFFECT, "a_fn", str(tmp_path / "pkg.py"))
         second = _finding(_Rule.NO_EFFECT, "b_fn", str(tmp_path / "pkg.py"))
         run = _run(_build_sarif(_record("check", first, second), 0, root=tmp_path))
