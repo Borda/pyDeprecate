@@ -781,7 +781,7 @@ def validate_deprecation_policy(
             component with everything below it reset (``1.2`` → ``1.5`` or ``2.0``, never ``2.3``); a coarser bump
             always satisfies the window regardless of the count (``1.2`` → ``2.0`` clears ``"0.3"``), a finer one
             never does. The count restricts distance only within its own component. A table keyed by kind --
-            ``"function"``, ``"class"``, ``"instance"``, ``"module"`` -- gives each kind its own window (since v0.17):
+            ``"function"``, ``"class"``, ``"instance"``, ``"module"`` -- gives each kind its own window (unreleased):
             ``{"module": "1.0", "instance": None}``. A kind left out keeps ``"0.3"``, ``None`` switches that kind off,
             and any other key raises :class:`ValueError`.
         message_required: Require migration guidance on every wrapper.

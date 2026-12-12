@@ -12,8 +12,10 @@ import pickle
 import threading
 import typing
 import warnings
+import weakref
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any
 
 import pytest
@@ -356,6 +358,138 @@ class TestAsyncProtocolForwarding:
         resource = AsyncManagedResource()
         proxy = deprecated_instance(resource, name="awaitable", **_DEPRS_CASE_STD_ARGS, stream=None)
         assert await proxy == "awaited"
+
+
+class TestContextOwnership:
+    """Each exit belongs to the context selected on entry, even when the skip predicate changes."""
+
+    def test_copied_context_drops_released_resource(self) -> None:
+        """A copied context must not keep a finished acquisition alive.
+
+        A service can spawn a long-lived background task while holding a short-lived request resource. Its
+        context snapshot must let the resource be collected once the request leaves the block.
+        """
+        resource = RecordingEntryContext()
+        reference = weakref.ref(resource)
+        with make_warn_after_success_proxy(resource, stream=None):
+            snapshot = copy_context()
+        del resource
+        gc.collect()
+        assert snapshot.run(reference) is None
+
+    def test_failed_delivery_leaves_no_pending_exit(self) -> None:
+        """A failed entry cannot supply a context for a later exit.
+
+        A caller performing manual cleanup after a warning error must never release the unentered source
+        or release the replacement twice.
+        """
+        source, target = RecordingEntryContext(), RecordingEntryContext()
+        proxy = make_switching_entry_proxy(source, target)
+        with pytest.raises(RuntimeError, match="delivery failed"):
+            proxy.__enter__()
+        with pytest.raises(RuntimeError, match="without matching entry"):
+            proxy.__exit__(None, None, None)
+        assert not source.exits
+        assert len(target.exits) == 1
+
+    @pytest.mark.parametrize("skip", [False, True])
+    def test_release_after_switch(self, skip: bool) -> None:
+        """Release the lock acquired before a feature flag changed.
+
+        A critical section can toggle migration settings and then fail. Its original lock must be free after
+        the error propagates, with no attempt to release the other lock.
+        """
+        source, target = threading.Lock(), threading.Lock()
+        proxy = make_warn_after_success_proxy(source, target=target, skip_if=lambda: skip, stream=None)
+
+        def _critical_section() -> None:
+            nonlocal skip
+            with proxy:
+                assert (source.locked(), target.locked()) == (skip, not skip)
+                skip = not skip
+                raise ValueError("body")
+
+        with pytest.raises(ValueError, match="body"):
+            _critical_section()
+        assert not source.locked()
+        assert not target.locked()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("skip", [False, True])
+    async def test_async_release_after_switch(self, skip: bool) -> None:
+        """Release the acquired async lock after a feature flag changes.
+
+        A coroutine updates migration settings while holding a lock. Other tasks must be able to acquire the
+        same lock once the coroutine leaves the block.
+        """
+        source, target = asyncio.Lock(), asyncio.Lock()
+        proxy = make_warn_after_success_proxy(source, target=target, skip_if=lambda: skip, stream=None)
+        async with proxy:
+            assert (source.locked(), target.locked()) == (skip, not skip)
+            skip = not skip
+        assert not source.locked()
+        assert not target.locked()
+
+    def test_nested_exception_suppression(self) -> None:
+        """Nested entries can select different exception handlers.
+
+        The inner handler suppresses the body error. The outer handler must then see a normal exit even if
+        migration settings changed again before the exception was raised.
+        """
+        source, target = RecordingEntryContext(suppress=True), RecordingEntryContext()
+        skip = False
+        proxy = make_warn_after_success_proxy(source, target=target, skip_if=lambda: skip, stream=None)
+        error = ValueError("body")
+        with proxy:
+            skip = True
+            with proxy:
+                skip = False
+                raise error
+        assert len(source.exits) == 1
+        assert source.exits[0][:2] == (ValueError, error)
+        assert target.exits == [(None, None, None)]
+
+    @pytest.mark.asyncio
+    async def test_child_cannot_exit_parent_context(self) -> None:
+        """A child task inherits context variables without acquiring the parent's lock.
+
+        Cleanup in a spawned task must leave the parent in its critical section until its own exit.
+        """
+        lock = asyncio.Lock()
+        proxy = make_warn_after_success_proxy(lock, stream=None)
+        async with proxy:
+            with pytest.raises(RuntimeError, match="without matching entry"):
+                await asyncio.create_task(proxy.__aexit__(None, None, None))
+            assert lock.locked()
+        assert not lock.locked()
+
+    @pytest.mark.asyncio
+    async def test_overlapping_tasks_exit_in_entry_order(self) -> None:
+        """Overlapping tasks keep separate acquisitions even when their exits are not nested.
+
+        The first task enters the replacement, then exits while the second task is still using the source.
+        Only the second task can release the source.
+        """
+        source, target = asyncio.Lock(), asyncio.Lock()
+        skip = False
+        proxy = make_warn_after_success_proxy(source, target=target, skip_if=lambda: skip, stream=None)
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def _worker() -> None:
+            async with proxy:
+                entered.set()
+                await finish.wait()
+
+        worker = asyncio.create_task(_worker())
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        skip = True
+        async with proxy:
+            finish.set()
+            await worker
+            assert source.locked()
+            assert not target.locked()
+        assert not source.locked()
+        assert not target.locked()
 
 
 class TestEntryWarningCleanup:

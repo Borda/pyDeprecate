@@ -8,9 +8,9 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
-from deprecate._gaps import _FoundGap, _GapKind, _nested_files_gap
+from deprecate._gaps import _NAMESPACE_CHILD, _FoundGap, _GapKind, _nested_files_gap
 from deprecate._static.model import _display
-from deprecate.audit._scan import _is_excluded
+from deprecate.audit._scan import _is_excluded, _namespace_omissions
 
 
 def _plain_dir_modules(directory: Path, exclude: Sequence[str]) -> Iterator[Path]:
@@ -146,6 +146,12 @@ def _walk_package(
         yield name, pkg_dir / "__init__.py" if (pkg_dir / "__init__.py").is_file() else None
     if not recursive:
         return
+    try:
+        for missing in _namespace_omissions(pkg_dir, name, exclude):
+            gaps.append(_FoundGap(_GapKind.MODULE_NOT_AUDITED, f"{missing}: {_NAMESPACE_CHILD}"))
+    except OSError:
+        # The package listing below records an unreadable directory with its location.
+        pass
     for sub, is_package in _package_entries(pkg_dir, name, gaps):
         modname = f"{name}.{sub}"
         if _is_excluded(modname, exclude):

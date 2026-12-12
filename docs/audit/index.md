@@ -58,6 +58,8 @@ Dotted module names are **refused** because locating them would import their par
 
 Set `recursive`, `include_members`, and module-name `exclude` globs on the scan itself.
 
+For `deprecated(...)(obj)`, the scan follows **the binding of `obj` at the call** through star imports within the scanned package. An unresolved input produces a gap for the selected wrapper. See [static mode](cli.md#static-mode) for export rules and the separate restrictions on `target`.
+
 The frozen `StaticScanResult` stores the scan results:
 
 | Field       | Value                                          |
@@ -295,16 +297,22 @@ Use exclusions to omit test fixtures or a frozen legacy tree from every audit. T
 
 These six functions also accept `include_members`, which defaults to `True`.
 
-| Setting                 | Scope                                                                                                                                   |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `include_members=True`  | Deprecated methods, constructors, properties, other descriptors, and `deprecated_class` proxies bound as class attributes are included. |
-| `include_members=False` | Only module-level wrappers are checked.                                                                                                 |
+| Setting                 | Scope                                                                                                                            |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `include_members=True`  | Methods, constructors, properties, descriptors and proxies on module-level classes and one level of public nested plain classes. |
+| `include_members=False` | Only module-level wrappers are checked.                                                                                          |
 
-Every CLI subcommand accepts the matching `--no-include-members` flag.
+Every CLI subcommand accepts the matching `--no-include-members` flag. With member checks on, a class deprecated in place and its methods have **separate deadlines**. Forwarding to a different class does not expose the original class’s methods under the replacement.
+
+Import and static scans include inherited methods, even on a public class defined inside another class. For example, a deprecated method on `Catalog.Product` appears as `Catalog.Product.lookup`. If `Catalog.Item` is an alias of `Catalog.Product`, the scan prefers the class’s own name and lists the method once. Check deeper classes separately.
+
+**Recursive discovery.** When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name. Import mode checks concrete bindings even when `__dir__` omits them and reports incomplete inspection as a gap.
+
+Check [audit limitations](../limitations.md#audit-tooling) for namespace children and stacked schedules. Use `--strict` to fail a CLI gate on recorded gaps.
 
 !!! warning "Recursive scans execute imports"
 
-    Recursive scans import every submodule, so <u>module-level side effects run</u>. Any import exception, not just `ImportError`, skips the submodule. Module-level `sys.exit()` also skips it.
+    Recursive import scans load discovered submodules, so <u>module-level side effects run</u>. Any import exception, not just `ImportError`, skips the submodule. Module-level `sys.exit()` also skips it.
 
     The scan emits `UserWarning: audit: skipped <module>: <exception>` and continues. One broken submodule cannot abort the whole CI gate.
 
@@ -491,7 +499,7 @@ pep702_only_function [callable]: Use `pep702_target` instead.
 
     A second binding, such as `ShortName = LongName`, lists PEP 702 members once. They appear under the class's own name, `LongName`, even if the alias sorts first. Without such a binding, the first scanned name is used.
 
-    pyDeprecate rows remain unchanged for aliased classes. They still appear under each name.
+    For a module-level class with several public names, its direct pyDeprecate member rows still appear under each name.
 
 **Overloads are invisible at runtime.** The scan sees only runtime objects. An individual `@overload` decorated with PEP 702 is invisible because implementation functions replace overload stubs. Those stubs never become module or class members. Static checkers still flag calls matching that overload.
 

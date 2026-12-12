@@ -2,6 +2,7 @@
 
 import logging
 from collections import OrderedDict
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property, lru_cache, partial
@@ -799,6 +800,37 @@ def shape_remap_var_positional_rename_fills_slot(
 ) -> tuple[int, tuple[int, ...], dict[str, int]]:
     """``new`` leads a ``*values`` tail and ``old`` is renamed to it; returns what it received."""
     return new, values, others
+
+
+_TailResult = tuple[Optional[int], tuple[int, ...], Optional[int]]
+
+
+@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_INF_ARGS)
+def shape_move_prefix(old: Optional[int] = None, *items: int, new: Optional[int] = None) -> _TailResult:
+    """Expose the old slot, variadic tail and keyword-only replacement separately."""
+    return old, items, new
+
+
+@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_ARGS)
+async def shape_move_prefix_async(old: Optional[int] = None, *items: int, new: Optional[int] = None) -> _TailResult:
+    """Return the rewritten prefix and tail on await."""
+    return old, items, new
+
+
+@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_ARGS)
+def shape_move_prefix_generator(
+    old: Optional[int] = None, *items: int, new: Optional[int] = None
+) -> Iterator[_TailResult]:
+    """Yield the rewritten prefix and tail at first iteration."""
+    yield old, items, new
+
+
+@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_ARGS)
+async def shape_move_prefix_async_generator(
+    old: Optional[int] = None, *items: int, new: Optional[int] = None
+) -> AsyncIterator[_TailResult]:
+    """Yield the rewritten prefix and tail at first async iteration."""
+    yield old, items, new
 
 
 def make_pickle_settings_proxy() -> Any:  # noqa: ANN401

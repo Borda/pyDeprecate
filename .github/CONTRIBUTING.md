@@ -184,9 +184,6 @@ pre-commit install
 # Run linting and formatting first (optional - runs automatically on commit)
 pre-commit run --all-files
 
-# Generate/extract README examples as tests (when updating README examples)
-phmdoctest README.md --outfile tests/integration/test_readme.py
-
 # Generate tests from README and all docs pages
 make docs-tests
 
@@ -222,7 +219,7 @@ A test that reads a child's `sys.modules` therefore starts it with `run_isolated
 
 > [!IMPORTANT]
 >
-> **`make docs-tests` is the only supported way to (re)generate the docs example tests** under `tests/docs/` (and `tests/integration/test_readme.py`). It deletes the old generated `test_*.py` files first, so it never leaves stale artifacts behind.
+> **`make docs-tests` is the only supported way to (re)generate the docs example tests** under `tests/docs/` (and `tests/integration/test_readme.py`). It runs `.github/scripts/generate_docs_tests.py`, which also runs in CI. It generates every page before writing the tests and removes obsolete generated tests after page moves.
 >
 > These files are gitignored local artifacts. Running `pytest tests/docs/` against an out-of-date checkout otherwise produces confusing failures. Examples include `ModuleNotFoundError` for placeholder imports, or assertion drift against reprs that have since changed.
 >
@@ -510,7 +507,7 @@ pyDeprecate/
 │       ├── docstring/                   # Mirrors docstring/: test_inject.py, test_griffe_ext.py; extension imports in test___init__.py
 │       └── proxy/                       # Mirrors proxy submodules; core tests split by runtime, attributes, calls, and warnings
 ├── .github/
-│   ├── scripts/                # Self-contained helpers, including plugin compat-floor, GitHub Action, and call-overhead benchmark scripts
+│   ├── scripts/                # Helpers including generate_docs_tests.py, plugin compat-floor, GitHub Action and call benchmark
 │   ├── skills/code-review/     # Shared specialist review process for GitHub-hosted and local agents
 │   ├── workflows/              # CI/CD pipelines
 │   └── *.md                    # Documentation and guidelines

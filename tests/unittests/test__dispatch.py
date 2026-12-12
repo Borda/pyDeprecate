@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from deprecate import TargetMode, assert_no_warnings, deprecated, void
+from deprecate import DeprecatedError, TargetMode, assert_no_warnings, deprecated, void
 from deprecate._dispatch import (
     _build_call_facts,
     _build_call_plan,
@@ -31,6 +31,7 @@ from deprecate._dispatch import (
     _prepare_target_call,
     _raise_target_signature_error,
     _reorder_kwargs_for_surplus,
+    _skips_call_plan,
     _split_positional_only_kwargs,
     _target_signature_facts,
     _update_kwargs_with_args,
@@ -61,6 +62,7 @@ from tests.collections.api_current.core import (
     var_positional_target,
 )
 from tests.collections.api_deprecated.core import (
+    _DEPRS_CASE_STD_ARGS,
     dep_async_cycle_fn_a,
     dep_async_cycle_fn_b,
     dep_async_gen_cycle_fn_a,
@@ -1063,6 +1065,130 @@ def _make_context(
         is_stacked=is_stacked,
         forward_defaults=forward_defaults,
     )
+
+
+class _Collector(list[str]):
+    """Record each warning, starting falsey until the first message arrives."""
+
+    def __call__(self, message: str) -> None:
+        self.append(message)
+
+
+@pytest.mark.parametrize("seed", [pytest.param([], id="empty"), pytest.param(["prior"], id="prefilled")])
+@pytest.mark.parametrize(("budget", "count"), [pytest.param(1, 1, id="once"), pytest.param(-1, 2, id="unlimited")])
+def test_collector_receives_budgeted_messages(seed: list[str], budget: int, count: int) -> None:
+    """A callable container receives warnings even when empty.
+
+    An application accumulates notices in a list for later display. Existing entries must have no bearing on the
+    wrapper's warning budget.
+    """
+    collector = _Collector(seed)
+    wrapped = deprecated(target=TargetMode.NOTIFY, stream=collector, num_warns=budget, **_DEPRS_CASE_STD_ARGS)(
+        double_value
+    )
+    assert (wrapped(3), wrapped(4)) == (6, 8)
+    assert len(collector) == len(seed) + count
+    assert "`double_value` was deprecated" in collector[-1]
+
+
+def test_empty_collector_keeps_fatal_mode() -> None:
+    """A fatal call raises without consuming the stream.
+
+    A user may opt into errors while a warning collector is still empty. Fatal mode bypasses normal warning delivery.
+    """
+    collector = _Collector()
+    wrapped = deprecated(stream=collector, as_exception=True, **_DEPRS_CASE_STD_ARGS)(double_value)
+    with pytest.raises(DeprecatedError, match="double_value"):
+        wrapped(4)
+    assert collector == []
+
+
+def test_empty_collector_keeps_collision_notice() -> None:
+    """Report a collision even after the deprecation budget is exhausted.
+
+    Applications may clear the collector between calls. A collision still needs its separate user warning when the
+    per-argument notice has already been sent.
+    """
+    collector = _Collector()
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"factor": "scale"}, stream=collector, **_DEPRS_CASE_STD_ARGS
+    )(compute_power)
+    assert wrapped(2, factor=3) == 8
+    collector.clear()
+    with pytest.warns(UserWarning, match="`factor` is ignored"):
+        assert wrapped(2, factor=3, scale=4) == 16
+    assert collector == []
+
+
+def test_empty_collector_keeps_misconfiguration_notice() -> None:
+    """Deliver the one-time configuration notice with an empty warning stream.
+
+    An invalid wrapper can have a spent deprecation budget before the first call. Its separate user warning is
+    still due and must fire only once.
+    """
+    cfg = DeprecationConfig(target=TargetMode.NOTIFY, misconfigured=True, **_DEPRS_CASE_STD_ARGS)
+    ctx = replace(_make_context(double_value, cfg, TargetMode.NOTIFY), stream=_Collector(), num_warns=0)
+    assert not _skips_call_plan(ctx, (3,), {})
+    with captured_warnings() as caught:
+        _build_call_plan(ctx, (3,), {})
+        _build_call_plan(ctx, (3,), {})
+    assert [record.category for record in caught] == [UserWarning]
+    assert "invalid deprecation configuration" in str(caught[0].message)
+    assert _skips_call_plan(ctx, (3,), {})
+
+
+@pytest.mark.parametrize(
+    "target", [pytest.param(TargetMode.ARGS_REMAP, id="source"), pytest.param(compute_power, id="forward")]
+)
+def test_duplicate_binding_prevents_invocation(target: Union[Callable[..., Any], TargetMode]) -> None:
+    """Reject a repeated argument before renaming a different option.
+
+    A caller uses a positional base and also supplies it by keyword in an options dictionary. Rewriting the factor
+    must preserve the same error as a call with the current spelling.
+    """
+    wrapped = deprecated(target=target, args_mapping={"factor": "scale"}, stream=None, **_DEPRS_CASE_STD_ARGS)(
+        compute_power
+    )
+    with pytest.raises(TypeError, match="multiple values for argument 'base'"):
+        wrapped(2, **{"base": 3, "factor": 4})
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"), [pytest.param({}, 7, id="renamed"), pytest.param({"new": 5}, 5, id="injected")]
+)
+def test_rename_to_positional_only_slot(extra: dict[str, int], expected: int) -> None:
+    """Restore defaults before a positional-only destination and preserve same-named keyword overflow.
+
+    An old option moves to the second positional-only slot. The first slot must revert to its default and a
+    keyword named like the second slot must stay in the extra options.
+    """
+
+    def options(
+        old: int = 1, new: int = 2, /, *items: int, **kwargs: int
+    ) -> tuple[int, int, tuple[int, ...], dict[str, int]]:
+        return old, new, items, kwargs
+
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, args_extra=extra, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    assert wrapped(7, old=10, new=11) == (1, expected, (), {"old": 10, "new": 11})
+
+
+def test_required_renamed_slot_cannot_consume_tail() -> None:
+    """Refuse to slide variadic values into a vacated required slot.
+
+    A required old parameter has no default to restore after a rename. Reject the call so the first extra item
+    never silently replaces it.
+    """
+
+    def options(old: int, *items: int, new: int = 0) -> tuple[int, tuple[int, ...], int]:
+        return old, items, new
+
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    with pytest.raises(TypeError, match="required positional argument: 'old'"):
+        wrapped(7, 9)
 
 
 # ---------------------------------------------------------------------------

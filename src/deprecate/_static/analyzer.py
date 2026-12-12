@@ -28,8 +28,10 @@ from deprecate._static.model import (
     _Lookup,
     _module_scope,
     _ModuleFacts,
+    _ModuleRef,
     _ParsedModule,
     _PlainClass,
+    _PlainFunction,
     _qualified_name,
     _SettingValue,
     _SourceWrapper,
@@ -54,7 +56,27 @@ from deprecate._static.targets import (
     _TargetClassifier,
 )
 from deprecate._types import DeprecationConfig
-from deprecate.audit._version import _absolute_import
+from deprecate.audit._version import _absolute_import, _module_source_file
+
+
+def _base_expression(base: ast.expr) -> tuple[ast.expr, ast.expr]:
+    """Unwrap generic subscripts and find the root name of a base expression.
+
+    Returns the base without its subscripts (``Base[T]`` is ``Base``) and the leftmost name of its attribute chain
+    (``pkg.mod.Base`` roots at ``pkg``).
+
+    Examples:
+        >>> base, root = _base_expression(ast.parse("pkg.Base[int]", mode="eval").body)
+        >>> ast.unparse(base), ast.unparse(root)
+        ('pkg.Base', 'pkg')
+
+    """
+    while isinstance(base, ast.Subscript):  # ``Base[T]`` subclasses ``Base``
+        base = base.value
+    root = base
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    return base, root
 
 
 def _may_interrupt_execution(stmt: ast.stmt) -> bool:
@@ -97,15 +119,17 @@ class _ModuleAnalyzer:
         parsed: _ParsedModule,
         aliases: _PyDeprecateNames,
         in_tree: Callable[[str], bool],
-        name_kind: Callable[[str, str], tuple[str, bool]],
+        resolve: Optional[Callable[[_Value], tuple[_Value, bool]]],
         imported_configured: Callable[[str, str], _Lookup],
         imported_target: Callable[[str, str], Optional[_SettingValue]],
+        star_names: Optional[Callable[[str], Union[list[str], str]]],
     ) -> None:
         self.parsed = parsed
         self.aliases = aliases
         self.in_tree = in_tree
-        self.imported_kind = name_kind
+        self.resolve = resolve
         self.imported_configured = imported_configured
+        self.star_names = star_names
         module_scope = _module_scope(parsed)
         self.scope = module_scope.events
         self._direct_kind_values = self._direct_kind_bindings(parsed.tree.body)
@@ -152,9 +176,11 @@ class _ModuleAnalyzer:
         """Record what one module-level statement binds, dispatching on its kind; others bind their names opaquely."""
         self.position += 1
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            self._set(stmt.name, self._decorated_def(stmt, attr=None, shadow={}))
+            wrapper = self._decorated_def(stmt, attr=None, shadow={})
+            plain = _PlainFunction(self.parsed.name, stmt.name) if not stmt.decorator_list else None
+            self._set(stmt.name, wrapper or plain)
         elif isinstance(stmt, ast.ClassDef):
-            self._set(stmt.name, self._class(stmt, attr=None, shadow={}))
+            self._set(stmt.name, self._class(stmt, outer=None, shadow={}))
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             self._assign(stmt)
         # a bare call statement, such as ``deprecated_module(...)``, which acts on the module itself
@@ -162,6 +188,10 @@ class _ModuleAnalyzer:
             self._module_call(stmt.value)
         elif isinstance(stmt, ast.ImportFrom):
             self._import_from(stmt)
+        elif isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                module = alias.name if alias.asname else alias.name.split(".")[0]
+                self._set(alias.asname or module, _ModuleRef(module) if self.in_tree(module) else None)
         elif isinstance(stmt, (ast.With, ast.AsyncWith, ast.If)):
             self._block(stmt)
         else:
@@ -256,9 +286,28 @@ class _ModuleAnalyzer:
         # ``cast(Type, obj)`` is only a type hint: the name is bound to ``obj`` itself
         if isinstance(value, ast.Call) and _dotted(value.func) in ("cast", "typing.cast") and len(value.args) == 2:
             value = value.args[1]
-        if isinstance(value, ast.Name):
-            return self.bindings.get(value.id)
+        if isinstance(value, (ast.Name, ast.Attribute)):
+            return self._binding(value)
         return self._wrapper_expr(value, attr=None, shadow={})
+
+    def _binding(self, node: ast.expr, members: Optional[Mapping[str, _Value]] = None) -> _Value:
+        """Read a factory input or alias before assignment, respecting class locals and module imports."""
+        if isinstance(node, ast.Name):
+            if members is not None and node.id in members:
+                return members[node.id]
+            return self.bindings.get(node.id)
+        if not isinstance(node, ast.Attribute):
+            return None
+        if isinstance(node.value, ast.Name):
+            owner = self._factory_input(node.value, members)
+            if isinstance(owner, _ModuleRef):
+                return _ImportRef(owner.module, node.attr)
+            if isinstance(owner, _PlainClass):
+                return owner.members.get(node.attr)
+            if members is not None and node.value.id in members:
+                return None  # a class-local name shadows the module import
+        module, _, name = (self._qualified(node) or "").rpartition(".")
+        return _ImportRef(module, name) if self.in_tree(module) else None
 
     def _factory_call(
         self, node: ast.expr, kinds: tuple[_Factory, ...], shadow: Mapping[str, list]
@@ -316,8 +365,8 @@ class _ModuleAnalyzer:
 
     def _imported_configured(self, name: str) -> _Lookup:
         """Return the configured factory a name imported from an in-tree module holds, or why it was not followed."""
-        origin = self._import_origin(name)
-        return self.imported_configured(*origin) if origin is not None and self.in_tree(origin[0]) else None
+        binding = self.bindings.get(name)
+        return self.imported_configured(binding.module, binding.name) if isinstance(binding, _ImportRef) else None
 
     def _import_origin(self, name: str) -> Optional[tuple[str, str]]:
         """Return ``(module, name)`` a module-level name is imported from, when one ``from ...
@@ -339,15 +388,38 @@ class _ModuleAnalyzer:
         for alias in stmt.names:
             if alias.name == "*":
                 if in_tree:
-                    self.star_sources.append((origin, self.position))
+                    self._import_star(origin)
                 continue
             local = alias.asname or alias.name
+            if (
+                in_tree
+                and stmt.level == 1
+                and not stmt.module
+                and (origin != self.parsed.name or alias.name not in self.bindings)
+                and _module_source_file(alias.name, [self.parsed.path.parent]) is not None
+            ):
+                self._set(local, _ModuleRef(f"{origin}.{alias.name}"))
+                continue
             if origin == self.parsed.name:
                 # ``from . import sub`` in a package's ``__init__`` takes the attribute already bound here, else the
                 # submodule; a reference back to this module would chase itself in a cycle
                 self._set(local, self.bindings.get(alias.name))
                 continue
             self._set(local, _ImportRef(origin, alias.name) if in_tree else None)
+
+    def _import_star(self, origin: str) -> None:
+        """Expand a star before the next statement, keeping only its position in isolated tables."""
+        if self.star_names is None:
+            self.star_sources.append((origin, self.position))
+            return
+        names = self.star_names(origin)
+        if isinstance(names, str):
+            self.lookup_gaps.append(
+                f"{self.parsed.name}: `from {origin} import *`: `{origin}` {names}; its names are not audited"
+            )
+            return
+        for name in names:
+            self._set(name, _ImportRef(origin, name))
 
     def _module_call(self, call: ast.Call) -> None:
         """Recognize ``deprecated_module(...)`` deprecating this module; the first call wins, as at runtime."""
@@ -382,7 +454,10 @@ class _ModuleAnalyzer:
         for index, decorator in enumerate(node.decorator_list):  # outermost first; the scan reads its configuration
             factory = self._factory_call(decorator, (_Factory.DEPRECATED, _Factory.CALLABLE), shadow)
             # not a factory decorator, or the outermost one already built the wrapper, or an outer decorator replaced it
-            if factory is None or found is not None or replaced:
+            if factory is None or replaced:
+                continue
+            if found is not None:
+                found.stacked = True
                 continue
             replaced = self._replaced_by_outer(node.decorator_list[:index], decorator)
             if replaced:
@@ -419,7 +494,7 @@ class _ModuleAnalyzer:
         return _qualified_name(self.parsed, self.scope, node)
 
     def _class(
-        self, node: ast.ClassDef, *, attr: Optional[str], shadow: Mapping[str, list]
+        self, node: ast.ClassDef, *, outer: Optional[_PlainClass], shadow: Mapping[str, list]
     ) -> Union[_SourceWrapper, _PlainClass, None]:
         """Return the proxy a class decorator builds, else the class with its own member bindings."""
         for index, decorator in enumerate(node.decorator_list):
@@ -431,11 +506,26 @@ class _ModuleAnalyzer:
                 route = _TargetRoute.CLASS_FRONT if kind is _Factory.DEPRECATED else _TargetRoute.CLASS
                 is_dataclass = _is_dataclass(node, self._qualified)
                 api_type = _class_api_type(is_dataclass)
-                display_type = _member_api_type(attr, None) if attr is not None else api_type
+                display_type = _member_api_type(node.name, None) if outer is not None else api_type
                 wrapper = self._finish(settings, route, display_type, proxy=True, at=node)
                 wrapper.policy_api_types = (api_type(bool(wrapper.config.args_mapping)),)
+                if outer is None and not callable(wrapper.config.target) and "target" not in wrapper.unresolved:
+                    wrapper.wrapped = self._class_body(node)
                 return wrapper
-        info = _PlainClass(self.parsed.name, {}, list(node.bases))
+        info = self._class_body(node)
+        if outer is not None:
+            # Base expressions run in the enclosing class before the new name is assigned.
+            info.local_bases = {
+                base: sibling
+                for base in node.bases
+                if isinstance(name := _base_expression(base)[0], ast.Name)
+                and isinstance(sibling := outer.members.get(name.id), _PlainClass)
+            }
+        return info
+
+    def _class_body(self, node: ast.ClassDef) -> _PlainClass:
+        """Read members shared by ordinary classes and proxies that retain the original class."""
+        info = _PlainClass(self.parsed.name, {}, list(node.bases), _is_dataclass(node, self._qualified), node.name)
         body_scope = _scope_events(node.body)
         self._direct_kind_values.update(self._direct_kind_bindings(node.body))
         accessors: dict[str, dict[str, Optional[_SourceWrapper]]] = {}
@@ -461,22 +551,27 @@ class _ModuleAnalyzer:
         for name in _scope_events([stmt]):
             accessors.pop(name, None)
         if isinstance(stmt, ast.ClassDef):
-            nested = self._class(stmt, attr=stmt.name, shadow=body_scope)
-            info.members[stmt.name] = nested if isinstance(nested, _SourceWrapper) else None
+            info.members[stmt.name] = self._class(stmt, outer=info, shadow=body_scope)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             for target in targets:
                 if isinstance(target, ast.Name):
                     if isinstance(stmt.value, ast.Name):
-                        info.members[target.id] = self._class_alias(info, stmt.value.id, target.id)
+                        info.members[target.id] = self._class_alias(info, stmt.value, target.id)
                     else:
-                        info.members[target.id] = self._wrapper_expr(stmt.value, attr=target.id, shadow=body_scope)
+                        info.members[target.id] = self._wrapper_expr(
+                            stmt.value, attr=target.id, shadow=body_scope, members=info.members
+                        )
         else:
             self._opaque_members(info, stmt)
 
-    def _class_alias(self, info: _PlainClass, source: str, target: str) -> Optional[_SourceWrapper]:
+    def _class_alias(
+        self, info: _PlainClass, source: ast.Name, target: str
+    ) -> Union[_SourceWrapper, _PlainClass, None]:
         """Resolve a class or module binding and classify it under the exposed member name."""
-        member = info.members.get(source) if source in info.members else self.bindings.get(source)
+        member = self._binding(source, info.members)
+        if isinstance(member, _PlainClass) and source.id in info.members:
+            return member
         if not isinstance(member, _SourceWrapper):
             return None
         descriptor = (
@@ -505,7 +600,7 @@ class _ModuleAnalyzer:
             and any(isinstance(node, (ast.Call, ast.Raise)) for inner in stmt.body for node in ast.walk(inner))
         )
         for name in _scope_events([stmt]):
-            if conditional and isinstance(info.members.get(name), _SourceWrapper):
+            if conditional and isinstance(info.members.get(name), (_SourceWrapper, _PlainClass)):
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
             info.members[name] = None
 
@@ -534,12 +629,19 @@ class _ModuleAnalyzer:
         if slot is None:
             slots: dict[str, Optional[_SourceWrapper]] = {"fget": wrapper}
         else:
-            slots = {**accessors.get(stmt.name, {"fget": info.members.get(stmt.name)}), slot: wrapper}
+            previous = info.members.get(stmt.name)
+            getter = previous if isinstance(previous, _SourceWrapper) else None
+            slots = {**accessors.get(stmt.name, {"fget": getter}), slot: wrapper}
         accessors[stmt.name] = slots
         info.members[stmt.name] = next((slots[s] for s in _ACCESSOR_SLOTS.values() if slots.get(s) is not None), None)
 
     def _wrapper_expr(
-        self, value: ast.expr, *, attr: Optional[str], shadow: Mapping[str, list]
+        self,
+        value: ast.expr,
+        *,
+        attr: Optional[str],
+        shadow: Mapping[str, list],
+        members: Optional[Mapping[str, _Value]] = None,
     ) -> Optional[_SourceWrapper]:
         """Recognize ``factory(...)(obj)`` and ``deprecated_instance(obj, ...)``; any other value is no wrapper."""
         if not isinstance(value, ast.Call) or self._shadowed_factory(value, shadow):
@@ -570,18 +672,25 @@ class _ModuleAnalyzer:
         if factory is None:
             return None
         kind, settings = factory
-        route, api_type, proxy, module = self._wrapped_route(kind, value.args[0], shadow)
+        obj = value.args[0]
+        binding = self._factory_input(obj, members)
+        obj_kind, is_dataclass, source = self._name_kind(obj, shadow, binding)
+        route, api_type, proxy, module = self._wrapped_route(kind, obj_kind, is_dataclass, source)
         display_type = _member_api_type(attr, None) if attr is not None else api_type
         kind_unresolved = route is _TargetRoute.UNKNOWN_FRONT
-        origin = self._callable_origin(value.args[0], shadow) if proxy is not True else None
-        own_name = origin[0] if origin is not None else None
+        origin = self._callable_origin(obj, shadow) if proxy is not True and module == self.parsed.name else None
+        own_name = binding.name if isinstance(binding, _PlainFunction) else origin[0] if origin else None
         if route is _TargetRoute.UNKNOWN_FRONT and origin is not None:
             route, proxy = _TargetRoute.CALLABLE, False
             # the name alone does not settle the kind: a decorator may have replaced the function, a conditional
             # statement may not have run, and either leaves the kind the wrapper has at runtime unknown
             kind_unresolved = not origin[1]
-        at = self._definition(value.args[0], shadow) if module == self.parsed.name else None
+        at = self._definition(obj, shadow) if source == self.parsed.name else None
         wrapper = self._finish(settings, route, display_type, proxy=proxy, at=at)
+        # A factory assignment may be the only public route to the original function or class.
+        wrapper.wrapped = binding
+        if obj_kind == "other" and origin is None and isinstance(obj, (ast.Name, ast.Attribute)):
+            wrapper.unresolved_input = ast.unparse(obj)
         return replace(
             wrapper,
             module=module,
@@ -625,7 +734,7 @@ class _ModuleAnalyzer:
         return None
 
     def _wrapped_route(
-        self, kind: _Factory, obj: ast.expr, shadow: Mapping[str, list]
+        self, kind: _Factory, obj_kind: str, is_dataclass: bool, origin: str
     ) -> tuple[_TargetRoute, Callable[[bool], str], Optional[bool], str]:
         """Return the route, api_type rule, proxy flag and module of ``factory(...)(obj)`` from what *obj* names.
 
@@ -633,7 +742,6 @@ class _ModuleAnalyzer:
         gives a wrapper the import scan attributes to the module the function came from.
 
         """
-        obj_kind, is_dataclass, origin = self._name_kind(obj, shadow)
         here = self.parsed.name
         if kind is _Factory.CLASS:
             return _TargetRoute.CLASS, _class_api_type(is_dataclass), True, here
@@ -645,9 +753,23 @@ class _ModuleAnalyzer:
             return _TargetRoute.CALLABLE, _callable_api_type, False, origin
         return _TargetRoute.UNKNOWN_FRONT, _callable_api_type, None, origin
 
-    def _name_kind(self, node: ast.expr, shadow: Mapping[str, list]) -> tuple[str, bool, str]:
+    def _factory_input(self, obj: ast.expr, members: Optional[Mapping[str, _Value]]) -> _Value:
+        """Follow the current binding to its defining object, retaining an unread import for attribution."""
+        binding = self._binding(obj, members)
+        if isinstance(binding, _ImportRef) and self.resolve is not None:
+            resolved, _ = self.resolve(binding)
+            return resolved or binding
+        return binding
+
+    def _name_kind(self, node: ast.expr, shadow: Mapping[str, list], binding: _Value) -> tuple[str, bool, str]:
         """Return ``def``, ``class`` or ``other`` for what *node* names, whether it is a dataclass, and its module."""
         here = self.parsed.name
+        if isinstance(binding, _ImportRef):
+            return "other", False, binding.module
+        if isinstance(binding, _PlainClass):
+            return "class", binding.is_dataclass, binding.module
+        if isinstance(binding, _PlainFunction) or (isinstance(binding, _SourceWrapper) and binding.proxy is False):
+            return "def", False, binding.module
         if isinstance(node, ast.Lambda):
             return "def", False, here
         node, event = self._definition_binding(node, shadow)
@@ -659,9 +781,7 @@ class _ModuleAnalyzer:
             return event.kind, is_dataclass, here
         if event is not None and isinstance(event.value, ast.ImportFrom) and isinstance(node, ast.Name):
             origin = _absolute_import(here, self.parsed.is_package, event.value)
-            source = next((alias.name for alias in event.value.names if (alias.asname or alias.name) == node.id), "")
-            kind, is_dataclass = self.imported_kind(origin, source) if self.in_tree(origin) else ("other", False)
-            return kind, is_dataclass, origin
+            return "other", False, origin
         return "other", False, here
 
     @staticmethod
@@ -707,7 +827,7 @@ class _ModuleAnalyzer:
         """Preserve the display type and record which policy kinds the proxied object could have."""
         if obj is None:
             return (lambda _: "data"), ("data", "class")
-        kind, is_dataclass, _ = self._name_kind(obj, shadow)
+        kind, is_dataclass, _ = self._name_kind(obj, shadow, self._factory_input(obj, None))
         if kind == "class":
             api_type = _class_api_type(is_dataclass)
             return api_type, ("class",)
@@ -947,7 +1067,7 @@ class _ModuleAnalyzer:
         else:
             origin, source = self._import_origin(name) or ("", "")
             if self.in_tree(origin):
-                return self.imported_kind(origin, source)[0] == "other"
+                return self.resolve is None or self.resolve(_ImportRef(origin, source))[0] is None
         return origin.split(".")[0] != "deprecate" and not _is_memberless_module(origin)
 
     def _is_factory_reference(self, node: Union[ast.Name, ast.Attribute]) -> bool:

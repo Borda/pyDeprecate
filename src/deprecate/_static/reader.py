@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from deprecate._gaps import _FoundGap, _GapKind
-from deprecate._static.analyzer import _ModuleAnalyzer
+from deprecate._static.analyzer import _base_expression, _ModuleAnalyzer
 from deprecate._static.consts import _BASE_DEPTH, _CYCLE
 from deprecate._static.discovery import _StaticSource
 from deprecate._static.model import (
@@ -19,7 +19,6 @@ from deprecate._static.model import (
     _ModuleScope,
     _ParsedModule,
     _PlainClass,
-    _qualified_name,
     _SettingValue,
     _SourceWrapper,
     _Value,
@@ -27,7 +26,6 @@ from deprecate._static.model import (
 from deprecate._static.scope import (
     _direct_aliases,
     _globals_rebinds,
-    _is_dataclass,
     _is_memberless_module,
     _module_level_nodes,
     _NameBinding,
@@ -149,13 +147,20 @@ class _TreeReader:
 
     def _analyze(self, parsed: _ParsedModule, *, isolated: bool) -> Optional[_ModuleFacts]:
         """Run the analyzer on *parsed*; isolated, it asks no other module, for the table."""
-        name_kind = (lambda _module, _name: ("other", False)) if isolated else self.name_kind
         configured = (lambda _module, _name: None) if isolated else self.configured
         try:
             # a ``target`` read follows imports through syntax and aliases only, never another module's analysis, so
             # the isolated table may follow them as well
             aliases = self.aliases(parsed)
-            return _ModuleAnalyzer(parsed, aliases, self.in_tree, name_kind, configured, self.imported_target).run()
+            return _ModuleAnalyzer(
+                parsed,
+                aliases,
+                self.in_tree,
+                None if isolated else self.resolve,
+                configured,
+                self.imported_target,
+                star_names=None if isolated else self._star_names,
+            ).run()
         except (RecursionError, MemoryError) as err:
             self._errors.setdefault(parsed.name, f"its source is nested too deeply to analyze: {err!r}")
             self._report(parsed.name)
@@ -174,25 +179,21 @@ class _TreeReader:
         if module not in self._facts:
             self._in_progress.add(module)
             facts = self._analyze(parsed, isolated=False) if parsed is not None else None
-            if facts is not None:
-                self._expand_stars(module, facts)
-                if self.source.kind == "plain" and parsed is not None:
-                    # Sibling imports may expose wrappers even when the sibling is excluded from the walk.
-                    module_nodes = _module_level_nodes(parsed.tree)
-                    for node in ast.walk(parsed.tree):
-                        if (
-                            # a module-level ``from sibling import ...`` whose sibling is a file or package here
-                            isinstance(node, ast.ImportFrom)
-                            and id(node) in module_nodes
-                            and node.module
-                            and (
-                                (self.source.location / f"{node.module}.py").is_file()
-                                or (self.source.location / node.module / "__init__.py").is_file()
-                            )
-                        ):
-                            facts.gaps.append(
-                                f"{module}: import from `{node.module}` is not audited in a plain directory"
-                            )
+            if facts is not None and self.source.kind == "plain" and parsed is not None:
+                # Sibling imports may expose wrappers even when the sibling is excluded from the walk.
+                module_nodes = _module_level_nodes(parsed.tree)
+                for node in ast.walk(parsed.tree):
+                    if (
+                        # a module-level ``from sibling import ...`` whose sibling is a file or package here
+                        isinstance(node, ast.ImportFrom)
+                        and id(node) in module_nodes
+                        and node.module
+                        and (
+                            (self.source.location / f"{node.module}.py").is_file()
+                            or (self.source.location / node.module / "__init__.py").is_file()
+                        )
+                    ):
+                        facts.gaps.append(f"{module}: import from `{node.module}` is not audited in a plain directory")
             self._in_progress.discard(module)
             self._facts[module] = facts
         return self._facts[module]
@@ -208,26 +209,18 @@ class _TreeReader:
         outside = (self._facts[module] for module in sorted(set(self._facts) - set(walked)))
         return [detail for facts in outside if facts is not None for detail in facts.gaps]
 
-    def _expand_stars(self, module: str, facts: _ModuleFacts) -> None:
-        """Bind the names each in-tree ``from X import *`` of *module* copies, as listed by ``X.__all__``.
-
-        Bindings follow statement order, as at runtime: a star import replaces what an earlier statement bound, a later
-        star import replaces it in turn, and a binding after the star import keeps its own value.
-
-        """
-        for origin, position in facts.star_sources:
-            star = self.facts(origin) if origin not in self._in_progress else None
-            parsed = self.parse(origin)
-            exports = _literal_all(parsed.tree) if parsed is not None else None
-            if origin in self._in_progress or isinstance(exports, str):
-                reason = "is part of an import cycle" if origin in self._in_progress else exports
-                facts.gaps.append(f"{module}: `from {origin} import *`: `{origin}` {reason}; its names are not audited")
-                continue
-            for name in star.bindings if star is not None else ():
-                listed = name in exports if exports is not None else _is_public(name)
-                if listed and facts.positions.get(name, -1) < position:
-                    facts.bindings[name] = _ImportRef(origin, name)
-                    facts.positions[name] = position
+    def _star_names(self, origin: str) -> Union[list[str], str]:
+        """List bindings copied at a star import, or explain why its exports cannot be read."""
+        if origin in self._in_progress:
+            return "is part of an import cycle"
+        facts = self.facts(origin)
+        parsed = self.parse(origin)
+        if facts is None or parsed is None:
+            return []  # the source failure already has a module gap
+        exports = _literal_all(parsed.tree)
+        if isinstance(exports, str):
+            return exports
+        return [name for name in facts.bindings if (name in exports if exports is not None else _is_public(name))]
 
     def configured(self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()) -> _Lookup:
         """Return the configured factory an in-tree module binds *name* to, following its re-exports to the end.
@@ -262,30 +255,6 @@ class _TreeReader:
         # no literal ``__all__``: every public name is copied; with one, only the names it lists
         return (exports is None and _is_public(name)) or (isinstance(exports, set) and name in exports)
 
-    def name_kind(self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()) -> tuple[str, bool]:
-        """Return ``def``, ``class`` or ``other`` for what *module* binds *name* to, and whether it is a dataclass.
-
-        In-tree imports are followed to the end; a re-export cycle names nothing. A class's decorators are resolved in
-        the module that defines it.
-
-        """
-        parsed = self.parse(module) if (module, name) not in seen else None
-        if parsed is None:
-            return "other", False
-        scope = _scope_events(parsed.tree.body)
-        event = _single(scope, name)
-        if event is None:
-            return "other", False
-        if event.kind in ("def", "class"):
-            qualify = functools.partial(_qualified_name, parsed, scope)
-            return event.kind, isinstance(event.value, ast.ClassDef) and _is_dataclass(event.value, qualify)
-        if isinstance(event.value, ast.ImportFrom):
-            origin = _absolute_import(module, parsed.is_package, event.value)
-            source = next((alias.name for alias in event.value.names if (alias.asname or alias.name) == name), "")
-            if self.in_tree(origin) and origin != module:
-                return self.name_kind(origin, source, seen | {(module, name)})
-        return "other", False
-
     def imported_target(
         self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()
     ) -> Optional[_SettingValue]:
@@ -301,34 +270,38 @@ class _TreeReader:
         if parsed is None:
             return None
         try:
-            if module not in self._scopes:
-                self._scopes[module] = _module_scope(parsed)
             imported = functools.partial(self.imported_target, seen=seen | {(module, name)})
-            targets = _TargetClassifier(parsed, self.aliases(parsed), self._scopes[module], self.in_tree, imported)
+            targets = _TargetClassifier(parsed, self.aliases(parsed), self._scope(parsed), self.in_tree, imported)
             return targets.classify(ast.Name(id=name, ctx=ast.Load()), {}, depth=0)
         except (RecursionError, MemoryError):  # a value nested too deeply to unparse settles nothing
             return _SettingValue(("expr", name), f"`target` is `{name}`, whose source is nested too deeply to analyze")
+
+    def _scope(self, parsed: _ParsedModule) -> _ModuleScope:
+        """Share one scan of module bindings across imported targets and repeated base resolution."""
+        if parsed.name not in self._scopes:
+            self._scopes[parsed.name] = _module_scope(parsed)
+        return self._scopes[parsed.name]
 
     def resolve(self, value: _Value) -> tuple[_Value, bool]:
         """Follow in-tree import references to the wrapper or class they name; also tell whether they form a cycle."""
         seen: set[_ImportRef] = set()
         while isinstance(value, _ImportRef):
-            if value in seen:
+            if value in seen or value.module in self._in_progress:
                 return None, True
             seen.add(value)
             facts = self.facts(value.module)
             value = facts.bindings.get(value.name) if facts is not None else None
         return value, False
 
-    def class_members(self, info: _PlainClass, unaudited: list[str]) -> dict[str, _SourceWrapper]:
-        """Return a class's deprecated members, those inherited from bases in the scanned tree included.
+    def class_members(self, info: _PlainClass, unaudited: list[str]) -> dict[str, Union[_SourceWrapper, _PlainClass]]:
+        """Return deprecated members and nested classes, including those inherited from bases in the scanned tree.
 
         Each member resolves through the method resolution order, so a plain member of an earlier base hides a
         deprecated one of a later base, as at runtime. A base the source does not show to be a class of the tree is
         added to *unaudited* unless it comes from the standard library, which holds no deprecated member.
 
         """
-        merged: dict[str, Optional[_SourceWrapper]] = {}
+        merged: dict[str, Union[_SourceWrapper, _PlainClass, None]] = {}
         unknown: dict[tuple[str, str], _PlainClass] = {}
         for cls in self._mro(info, unaudited, unknown, depth=0):
             if cls in unknown.values():
@@ -343,7 +316,7 @@ class _TreeReader:
         """Return the C3 linearization of *info* over the bases the reader resolves, noting the others."""
         bases: list[_PlainClass] = []
         for base in info.bases:
-            resolved = self._base(info.module, base)
+            resolved = info.local_bases.get(base) or self._base(info.module, base)
             if isinstance(resolved, _PlainClass) and depth < _BASE_DEPTH:
                 bases.append(resolved)
             elif isinstance(resolved, _PlainClass):
@@ -364,7 +337,7 @@ class _TreeReader:
         # the base must be a name (or attribute chain on one) of a module the reader could analyze
         if not isinstance(root, ast.Name) or facts is None or parsed is None:
             return "not a name the source settles"
-        scope = _module_scope(parsed)
+        scope = self._scope(parsed)
         if scope.unsettled or len(scope.events.get(root.id, [])) > 1:
             return "not a class the source settles after rebinding"
         if isinstance(base, ast.Name):
@@ -412,26 +385,6 @@ class _TreeReader:
             return None
         resolved, _ = self.resolve(facts.bindings.get(base.attr))
         return resolved if isinstance(resolved, _PlainClass) else None
-
-
-def _base_expression(base: ast.expr) -> tuple[ast.expr, ast.expr]:
-    """Unwrap generic subscripts and find the root name of a base expression.
-
-    Returns the base without its subscripts (``Base[T]`` is ``Base``) and the leftmost name of its attribute chain
-    (``pkg.mod.Base`` roots at ``pkg``).
-
-    Examples:
-        >>> base, root = _base_expression(ast.parse("pkg.Base[int]", mode="eval").body)
-        >>> ast.unparse(base), ast.unparse(root)
-        ('pkg.Base', 'pkg')
-
-    """
-    while isinstance(base, ast.Subscript):  # ``Base[T]`` subclasses ``Base``
-        base = base.value
-    root = base
-    while isinstance(root, ast.Attribute):
-        root = root.value
-    return base, root
 
 
 def _is_public(name: str) -> bool:

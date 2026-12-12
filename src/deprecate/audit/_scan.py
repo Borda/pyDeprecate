@@ -16,9 +16,11 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import cached_property
+from pathlib import Path
 from typing import Any, Optional, Union
 
 from deprecate._frames import _caller_stacklevel
+from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD
 from deprecate._properties import _DeprecatedProperty
 from deprecate._types import DeprecationConfig, _has_deprecation_meta, get_deprecation_config
 from deprecate.audit._wrappers import (
@@ -41,8 +43,7 @@ from deprecate.proxy.core import _STATIC_TYPE_VIEW, _static_type_view
 def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN401
     """Return members without triggering dynamic ``getattr`` side effects.
 
-    Uses ``inspect.getmembers_static`` when available (Python 3.11+). For Python
-    3.9/3.10 compatibility, falls back to ``dir()`` + ``inspect.getattr_static``.
+    Supplement a curated or broken ``__dir__`` with concrete bindings. Static lookup keeps descriptors inert.
 
     Examples:
         >>> dict(_getmembers_static_compat(type("Sample", (), {"limit": 3})))["limit"]
@@ -52,11 +53,16 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
     # ``dir`` can execute application hooks, including imports; those must observe the live proxy view.
     token = _STATIC_TYPE_VIEW.set(False)
     try:
-        getmembers_static = getattr(inspect, "getmembers_static", None)
-        if callable(getmembers_static):
-            return getmembers_static(obj)
-
-        names = dir(obj)
+        try:
+            names = set(dir(obj))
+        except (Exception, SystemExit):
+            # Application hooks can fail on arbitrary configuration or imports. Inspect known bindings directly.
+            names = set()
+        # A custom directory can omit live bindings, including inherited methods.
+        owners = type.__getattribute__(obj, "__mro__") if inspect.isclass(obj) else (obj,)
+        for owner in owners:
+            namespace = type.__getattribute__(owner, "__dict__") if inspect.isclass(owner) else vars(owner)
+            names.update(name for name in namespace if isinstance(name, str))
         members: list[tuple[str, Any]] = []
         for name in names:
             with suppress(AttributeError):
@@ -64,6 +70,15 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
         return sorted(members, key=lambda item: item[0])
     finally:
         _STATIC_TYPE_VIEW.reset(token)
+
+
+def _report_omission(subject: str, reason: str) -> None:
+    """Surface incomplete discovery to strict CLI scans even when Python warnings are filtered."""
+    collected = _SKIPPED_MODULES.get()
+    if collected is not None:
+        collected.setdefault(subject, reason)
+    else:
+        warnings.warn(f"audit: skipped {subject}: {reason}", stacklevel=_caller_stacklevel())
 
 
 def _is_renamed_class_proxy(
@@ -94,6 +109,8 @@ def _scan_callable(
     """Emit a result if ``obj`` carries ``__deprecation_config__`` metadata."""
     if _has_deprecation_meta(obj):
         info = validate_deprecation_wrapper(obj)
+        if _has_inner_schedule(obj, info.deprecated_info):
+            _report_omission(f"{module_name}.{qualified_name}", _INNER_DEPRECATION)
         api_type = _classify_wrapper_api_type(obj, info, member_name=member_name, descriptor_kind=descriptor_kind)
         # A rename still has an effect. An alias of an in-place proxy keeps the self-reference finding.
         if info.self_reference and _is_renamed_class_proxy(obj, qualified_name.rpartition(".")[2], bindings):
@@ -127,6 +144,18 @@ def _own_attribute(obj: Any, name: str) -> Any:  # noqa: ANN401
     except AttributeError:
         return None
     return namespace.get(name)
+
+
+def _has_inner_schedule(obj: object, outer: DeprecationConfig) -> bool:
+    """Follow metadata copies through transparent decorators until a distinct schedule or the original callable."""
+    seen: set[int] = set()
+    while not isinstance(obj, _DeprecatedProxy) and id(obj) not in seen:
+        seen.add(id(obj))
+        obj = _own_attribute(obj, "__wrapped__")
+        inner = get_deprecation_config(obj)
+        if inner is not outer:
+            return inner is not None
+    return False
 
 
 def _pep702_message(obj: Any) -> Optional[str]:  # noqa: ANN401
@@ -375,11 +404,44 @@ def _member_defined_in_other_package(obj: Any, module_name: str) -> bool:  # noq
     return owner is not None and _defined_in_other_package(owner, module_name)
 
 
+def _nested_class_names(
+    cls: type, members: Sequence[tuple[str, Any]], module_name: str, exclude: Sequence[str]
+) -> dict[int, str]:
+    """Choose one public binding for each class defined directly inside an owner in the MRO."""
+    names: dict[int, str] = {}
+    for attr, obj in members:
+        if attr.startswith("_") or not issubclass(type(obj), type):
+            continue
+        # A class-valued attribute may just refer to an unrelated class, including the owner itself.
+        owner = next(
+            (base for base in type.__getattribute__(cls, "__mro__") if attr in type.__getattribute__(base, "__dict__")),
+            None,
+        )
+        if owner is None:
+            continue
+        module = type.__dict__["__module__"].__get__(obj)
+        if not isinstance(module, str) or not _same_top_package(module, module_name) or _is_excluded(module, exclude):
+            continue
+        name = type.__dict__["__name__"].__get__(obj)
+        parent = type.__dict__["__qualname__"].__get__(owner)
+        if (
+            module != type.__dict__["__module__"].__get__(owner)
+            or type.__dict__["__qualname__"].__get__(obj) != f"{parent}.{name}"
+        ):
+            continue
+        if attr == name or id(obj) not in names:
+            names[id(obj)] = attr
+    return names
+
+
 def _scan_class(
     cls: Any,  # noqa: ANN401
     module_name: str,
     cls_name: str,
     include_pep702: bool = False,
+    *,
+    module_classes: Optional[frozenset[int]] = frozenset(),
+    exclude: Sequence[str] = (),
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
@@ -391,10 +453,12 @@ def _scan_class(
     results: list[DeprecationWrapperInfo] = []
     try:
         members = _getmembers_static_compat(cls)
+        nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
         # dozens of members every class inherits from ``object`` and its bases.
         pep702_names = _pep702_member_names(cls) if include_pep702 else frozenset()
-    except (AttributeError, TypeError):
+    except (AttributeError, TypeError, ImportError, RuntimeError, OSError) as exc:
+        _report_omission(f"{module_name}.{cls_name}", f"cannot inspect class members: {exc!r}")
         return results
     # A proxy aliased under another member name is a rename only while the class's own name does not hold it too.
     # A ``staticmethod``/``classmethod`` binding holds its proxy one level down, so it is compared by that proxy.
@@ -419,6 +483,8 @@ def _scan_class(
             result = _pep702_row(obj, module_name, qualified, pep702_message, member_name=attr_name)
         if result is not None:
             results.append(result)
+        if module_classes is not None and id(obj) not in module_classes and nested_names.get(id(obj)) == attr_name:
+            results.extend(_scan_class(obj, module_name, qualified, attr_name in pep702_names, module_classes=None))
     return results
 
 
@@ -518,7 +584,7 @@ def _claim_wrapper(
 
 
 def _claim_class_members(cls: Any, name: str, seen: set[int], canonical: frozenset[int]) -> bool:  # noqa: ANN401
-    """Return True — and mark ``cls`` seen — the first time its own PEP 702 member rows are scanned.
+    """Claim a class's nested classes and PEP 702 members under one public binding.
 
     One class bound under two names in a module (``ShortName = LongName``) owns one set of members, reported once, as
     :func:`_claim_wrapper` does for a top-level symbol. The binding named like the class (``cls.__name__``) wins, so
@@ -586,6 +652,23 @@ def _canonical_wrapper_ids(members: Sequence[tuple[str, Any]]) -> frozenset[int]
     )
 
 
+def _proxy_members(
+    obj: object, info: DeprecationWrapperInfo, include_pep702: bool, exclude: Sequence[str]
+) -> list[DeprecationWrapperInfo]:
+    """Inspect an in-place class behind a proxy without calling the proxy or its condition."""
+    if not isinstance(obj, _DeprecatedProxy) or callable(info.deprecated_info.target):
+        return []
+    wrapped = obj.wrapped
+    # The first public alias owns both rows, even if the package initializer claimed the proxy first.
+    if (
+        not inspect.isclass(wrapped)
+        or _defined_in_other_package(wrapped, info.module)
+        or _is_excluded(wrapped.__module__, exclude)
+    ):
+        return []
+    return _scan_class(wrapped, info.module, info.function, include_pep702=include_pep702, exclude=exclude)
+
+
 def _scan_module_member(
     obj: Any,  # noqa: ANN401
     *,
@@ -593,9 +676,12 @@ def _scan_module_member(
     name: str,
     include_members: bool,
     attribute_to_defining_module: bool,
+    deferred: dict[int, tuple[Any, str, str]],
+    exclude: Sequence[str],
     seen: set[int],
     include_pep702: bool = False,
     canonical_classes: frozenset[int] = frozenset(),
+    module_classes: frozenset[int] = frozenset(),
     canonical_wrappers: frozenset[int] = frozenset(),
     bindings: Optional[dict[str, Any]] = None,
 ) -> list[DeprecationWrapperInfo]:
@@ -607,10 +693,17 @@ def _scan_module_member(
         # finding id built from it) never depends on which alias sorts first.
         if id(obj) in canonical_wrappers and name != _wrapper_own_name(obj):
             return []
-        if not _claim_wrapper(obj, mod_name, attribute_to_defining_module, seen):
+        # Keep a fallback when the defining module exposes the wrapper only under a private name.
+        if _should_skip_reexported_wrapper(obj, mod_name, attribute_to_defining_module):
+            deferred.setdefault(id(obj), (obj, mod_name, name))
             return []
+        if id(obj) in seen:
+            return []
+        seen.add(id(obj))
         result = _scan_callable(obj, mod_name, name, bindings=bindings)
-        return [result] if result is not None else []
+        if result is None:
+            return []
+        return [result, *_proxy_members(obj, result, include_pep702, exclude)] if include_members else [result]
     results: list[DeprecationWrapperInfo] = []
     pep702_message = _descriptor_pep702_message(obj) if include_pep702 else None
     # A PEP 702 symbol imported from another top-level package is that package's deprecation; drop it whatever the
@@ -623,11 +716,18 @@ def _scan_module_member(
         results.append(_pep702_row(obj, mod_name, name, pep702_message))
     # descend into a class only when asked to, and only into one defined here, not one imported from elsewhere
     if include_members and inspect.isclass(obj) and getattr(obj, "__module__", None) == mod_name:
-        # Only the PEP 702 rows are claimed once per class: pyDeprecate member rows keep their long-standing
-        # one-per-binding behaviour, so the default scan and every gate built on it stay unchanged.
-        # (_scan_class must still run for every binding — it emits those pyDeprecate rows.)
-        claimed = include_pep702 and _claim_class_members(obj, name, seen, canonical_classes)
-        results.extend(_scan_class(obj, mod_name, name, include_pep702=claimed))
+        # Direct pyDeprecate members retain their one-per-binding behavior.
+        claimed = _claim_class_members(obj, name, seen, canonical_classes)
+        results.extend(
+            _scan_class(
+                obj,
+                mod_name,
+                name,
+                include_pep702 and claimed,
+                module_classes=module_classes if claimed else None,
+                exclude=exclude,
+            )
+        )
     return results
 
 
@@ -638,6 +738,8 @@ def _scan_module(
     *,
     include_members: bool,
     seen: set[int],
+    deferred: dict[int, tuple[Any, str, str]],
+    exclude: Sequence[str],
     attribute_to_defining_module: bool = True,
     include_pep702: bool = False,
 ) -> list[DeprecationWrapperInfo]:
@@ -662,15 +764,17 @@ def _scan_module(
 
     try:
         members = _getmembers_static_compat(mod)
-    except (AttributeError, TypeError, ImportError):
+    except (AttributeError, TypeError, ImportError, RuntimeError, OSError) as exc:
+        _report_omission(mod.__name__, f"cannot inspect module members: {exc!r}")
         return results
 
     mod_name = mod.__name__ if hasattr(mod, "__name__") else str(mod)
-    # Classes with a public binding named like themselves: that binding owns their PEP 702 member rows, not an alias.
+    # Prefer the class's own name when claiming nested classes and PEP 702 members.
     canonical_classes = frozenset(
         id(obj) for name, obj in members if not name.startswith("_") and inspect.isclass(obj) and name == obj.__name__
     )
     canonical_wrappers = _canonical_wrapper_ids(members)
+    module_classes = frozenset(id(obj) for name, obj in members if not name.startswith("_") and inspect.isclass(obj))
     bindings = dict(members)
     for name, obj in members:
         results.extend(
@@ -682,7 +786,10 @@ def _scan_module(
                 attribute_to_defining_module=attribute_to_defining_module,
                 seen=seen,
                 include_pep702=include_pep702,
+                deferred=deferred,
+                exclude=exclude,
                 canonical_classes=canonical_classes,
+                module_classes=module_classes,
                 canonical_wrappers=canonical_wrappers,
                 bindings=bindings,
             )
@@ -741,6 +848,28 @@ def _collect_skipped_modules() -> Iterator[dict[str, str]]:
         _SKIPPED_MODULES.reset(token)
 
 
+def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[str]:
+    """Identify namespace children with Python source missed by regular package traversal."""
+    if not directory.is_dir():
+        return
+    for child in sorted(directory.iterdir()):
+        name = f"{package}.{child.name}"
+        if (
+            not child.name.isidentifier()
+            or child.name == "__pycache__"
+            or _is_excluded(name, exclude)
+            or not child.is_dir()
+            or (child / "__init__.py").is_file()
+            or child.with_suffix(".py").is_file()
+        ):
+            continue
+        for path in child.rglob("*.py"):
+            parts = path.relative_to(child).with_suffix("").parts
+            if all(part.isidentifier() for part in parts) and not _is_excluded(".".join((name, *parts)), exclude):
+                yield name
+                break
+
+
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
     """Import and yield every submodule of *package* depth-first, never entering an excluded subtree.
 
@@ -753,6 +882,9 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     remaining submodules.
 
     """
+    for location in package.__path__:
+        for missing in _namespace_omissions(Path(location), package.__name__, exclude):
+            _report_omission(missing, _NAMESPACE_CHILD)
     for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
         if _is_excluded(modname, exclude):
             continue
@@ -795,7 +927,7 @@ def find_deprecation_wrappers(
             - Imported module object (e.g., ``import my_package; find_deprecation_wrappers(my_package)``)
             - String module path (e.g., ``find_deprecation_wrappers("my_package.submodule")``)
         recursive: If True (default), recursively scan submodules. If False, only scan the top-level module.
-        include_members: If True, also scan deprecated methods and constructors defined on classes.
+        include_members: If True, scan members of module-level classes and one level of public nested plain classes.
         exclude: Glob patterns (:func:`fnmatch.fnmatchcase`) over full dotted module names, e.g.
             ``["my_package.tests", "*._legacy*"]``. The walk itself never imports a matching submodule nor
             descends into a matching package (another module importing it still loads it), and no wrapper whose
@@ -812,8 +944,8 @@ def find_deprecation_wrappers(
             reported only on the class that defines it, never again under a subclass, and the ``__new__`` /
             ``__init_subclass__`` hooks the decorator installs on a class are covered by the class row. A class bound
             under a second name (``ShortName = LongName``) lists its own PEP 702 members once, under the binding named
-            like the class (``LongName``; the first name scanned when no binding is), while its pyDeprecate member
-            rows still appear under each name. A module-level
+            like the class (``LongName``; the first name scanned when no binding is). Direct pyDeprecate member rows
+            still appear under each name. A module-level
             symbol whose ``__module__`` lies in another top-level package (a deprecated helper imported from a
             dependency) is left out; one with an unknown ``__module__`` is kept. A pyDeprecate wrapper with a PEP 702
             decorator stacked on top is always a regular row. ``False`` (default) keeps every audit gate built on
@@ -857,6 +989,7 @@ def find_deprecation_wrappers(
     # (the standard packaging pattern) is recorded once, not once per importing module.
     seen: set[int] = set()
 
+    deferred: dict[int, tuple[Any, str, str]] = {}
     # Handle string module path
     if isinstance(module, str):
         module = importlib.import_module(module)
@@ -866,22 +999,33 @@ def find_deprecation_wrappers(
     # skipping re-exports would silently drop them.  For single-file modules or recursive package
     # scans the old behaviour (attribute re-exports to their defining submodule) is preserved.
     _is_package = hasattr(module, "__path__")
+    patterns = list(exclude or ())
+    visited = {module.__name__}
     results.extend(
         _scan_module(
             module,
             include_members=include_members,
             seen=seen,
+            deferred=deferred,
+            exclude=patterns,
             attribute_to_defining_module=not (_is_package and not recursive),
             include_pep702=include_pep702,
         )
     )
 
-    patterns = list(exclude or ())
     if recursive and _is_package:
         try:
             for submod in _walk_submodules(module, patterns):
+                visited.add(submod.__name__)
                 results.extend(
-                    _scan_module(submod, include_members=include_members, seen=seen, include_pep702=include_pep702)
+                    _scan_module(
+                        submod,
+                        include_members=include_members,
+                        seen=seen,
+                        deferred=deferred,
+                        exclude=patterns,
+                        include_pep702=include_pep702,
+                    )
                 )
         except (OSError, ImportError) as exc:
             # ``_walk_submodules`` already warns per broken submodule import; this catches the walk itself failing
@@ -894,6 +1038,12 @@ def find_deprecation_wrappers(
             warnings.warn(
                 f"audit: submodule walk of {module.__name__} stopped early: {exc!r}", stacklevel=_caller_stacklevel()
             )
+
+    for key, (obj, owner, alias) in deferred.items():
+        if key not in seen and _reexport_module(obj) in visited:
+            row = _scan_callable(obj, owner, alias)
+            if row is not None:
+                results.append(row)
 
     # Belt for the paths the walk does not cover — a ``deprecated_module`` entry, a per-file directory scan,
     # or the top module itself — judged by the module each wrapper is reported under.

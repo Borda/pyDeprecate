@@ -349,6 +349,20 @@ class TestDerivedAll:
         """
         assert "__all__" not in vars(old_math)
 
+    def test_explicit_exports_skip_in_place_removal(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
+        """A module can omit a removed name from star imports while retaining its binding.
+
+        During migration the module still defines both names. An explicit export list lets users import the
+        remaining public API without Python fetching the removed attribute.
+        """
+        mod = make_tmp_module("_test_in_place_removal")
+        vars(mod).update(gone=1, kept=2, __all__=["kept"])
+        deprecated_module(mod.__name__, attrs_mapping={"gone": None}, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+        namespace: dict[str, object] = {}
+        exec(f"from {mod.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
+        assert {k: v for k, v in namespace.items() if k != "__builtins__"} == {"kept": 2}
+        assert not hasattr(mod, "gone")
+
     @pytest.mark.parametrize(
         ("hidden", "mapping"),
         [

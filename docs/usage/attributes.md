@@ -317,7 +317,9 @@ Combine `target=NewClass` and `attrs_mapping` for full class replacement with re
 
 - Listed deprecated aliases resolve against `NewClass`.
 - Unlisted attributes and instantiation calls also forward to `NewClass`.
-- `None` entries keep their original names. For example, `attrs_mapping={"size": None}` warns before reading, writing, or deleting `NewClass.size`.
+- `None` entries keep their original names. For example, `attrs_mapping={"size": None}` warns on a successful read of `NewClass.size` and before a write or deletion.
+
+The proxy falls back to the source **only when the replacement lacks the attribute**. If an existing property raises `AttributeError`, the error propagates. A refused write or deletion leaves the source untouched. This also applies to `deprecated_instance`.
 
 ```python
 from deprecate import deprecated_class

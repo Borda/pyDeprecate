@@ -169,6 +169,25 @@ class TestProxyWarnBehavior:
 class TestProxyWarnStream:
     """A custom ``stream`` on a proxy is invoked exactly once per warning, and its own errors reach the caller."""
 
+    @pytest.mark.parametrize("seed", ["", "earlier"])
+    @pytest.mark.parametrize(("budget", "count"), [pytest.param(1, 1, id="once"), pytest.param(-1, 2, id="unlimited")])
+    def test_callable_list_collects_warnings(self, seed: str, budget: int, count: int) -> None:
+        """A warning collector receives its first message even when empty.
+
+        A logging sink that stores messages in a list must use the same warning budget whether or not a previous
+        operation already populated the list.
+        """
+
+        class _Collector(list[str]):
+            def __call__(self, message: str) -> None:
+                self.append(message)
+
+        messages = _Collector([seed] if seed else [])
+        proxy = make_warn_after_success_proxy([1], stream=messages, num_warns=budget)
+        assert proxy[0] == proxy[0] == 1
+        assert len(messages) == bool(seed) + count
+        assert "legacy_box" in messages[-1]
+
     @pytest.mark.parametrize(
         "stream_cls",
         [

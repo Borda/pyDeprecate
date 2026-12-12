@@ -125,7 +125,7 @@ print(train(lr=0.001))
 
 ## Deprecation output sink (`stream`)
 
-`stream` controls *where* deprecation messages go. It accepts a callable that can receive the warning message, or `None` to silence output entirely.
+`stream` controls *where* deprecation messages go. An empty callable collector receives the first message even if its truth value is false. Use `None` to silence functions and proxies. For `deprecated_module`, omit `stream` for the default warning path and use `num_warns=0` to silence notices.
 
 pyDeprecate probes the callable signature to see whether it can also receive `stacklevel`. If that signature cannot be inspected, it calls the stream with the message only. In that fallback, a custom stream that forwards to `warnings.warn` cannot receive pyDeprecate's caller stack level.
 
