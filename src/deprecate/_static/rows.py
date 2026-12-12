@@ -4,7 +4,7 @@ The rows are named and ordered as the import scan names and orders them.
 
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Optional
 
@@ -36,14 +36,17 @@ def _row(
 
     """
     # Report hidden schedules only for public rows that survived selection and member filtering.
-    if reader is not None and (wrapper.stacked or isinstance(reader.resolve(wrapper.wrapped)[0], _SourceWrapper)):
-        reader.gaps.append(
-            _FoundGap(
-                _GapKind.STATIC_UNRESOLVED,
-                f"{module}.{function}: {_INNER_DEPRECATION}",
-                subject=(module, function),
+    if reader is not None:
+        wrapped, _ = reader.resolve(wrapper.wrapped)
+        reason = None
+        if wrapper.stacked or isinstance(wrapped, _SourceWrapper):
+            reason = _INNER_DEPRECATION
+        elif wrapped is None and wrapper.unresolved_input:
+            reason = f"factory input `{wrapper.unresolved_input}` is not resolved"
+        if reason:
+            reader.gaps.append(
+                _FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{function}: {reason}", subject=(module, function))
             )
-        )
     config = replace(wrapper.config, name=function.rsplit(".", 1)[-1] if function else module)
     return _StaticWrapperInfo(
         module=module,
@@ -75,6 +78,7 @@ def _module_rows(
     resolved = {
         name: reader.resolve(facts.bindings[name]) for name in sorted(facts.bindings) if not name.startswith("_")
     }
+    owners = _class_names({name: value for name, (value, _) in resolved.items()})
     # a wrapper kept under a second public name is reported under the binding named like itself, as the import scan does
     canonical = {
         id(value)
@@ -98,7 +102,7 @@ def _module_rows(
             if include_members and wrapper_rows:
                 rows.extend(_proxy_members(reader, module, name, value, exclude))
         elif isinstance(value, _PlainClass) and include_members and value.module == module:
-            rows.extend(_member_rows(reader, module, name, value))
+            rows.extend(_member_rows(reader, module, name, value, exclude, owners if owners[value] == name else None))
     return rows
 
 
@@ -111,10 +115,31 @@ def _proxy_members(
     wrapped, _ = reader.resolve(wrapper.wrapped)
     if not isinstance(wrapped, _PlainClass) or _is_excluded(wrapped.module, exclude):
         return []
-    return _member_rows(reader, module, name, wrapped)
+    return _member_rows(reader, module, name, wrapped, exclude, {})
 
 
-def _member_rows(reader: _TreeReader, module: str, name: str, value: _PlainClass) -> list[DeprecationWrapperInfo]:
+def _class_names(bindings: Mapping[str, object]) -> dict[_PlainClass, str]:
+    """Prefer the class's own public name, falling back to the first public alias in scan order."""
+    owners: dict[_PlainClass, str] = {}
+    for name in sorted(bindings):
+        value = bindings[name]
+        if (
+            isinstance(value, _PlainClass)
+            and not name.startswith("_")
+            and (value not in owners or name == value.own_name)
+        ):
+            owners[value] = name
+    return owners
+
+
+def _member_rows(
+    reader: _TreeReader,
+    module: str,
+    name: str,
+    value: _PlainClass,
+    exclude: Sequence[str],
+    module_classes: Optional[dict[_PlainClass, str]],
+) -> list[DeprecationWrapperInfo]:
     """Collect inherited and declared members, retaining diagnostics for unread bases."""
     unaudited: list[str] = []
     members = reader.class_members(value, unaudited)
@@ -122,7 +147,22 @@ def _member_rows(reader: _TreeReader, module: str, name: str, value: _PlainClass
         reader.gaps.append(
             _FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: members inherited from {base} are not audited")
         )
-    return [_row(module, f"{name}.{attr}", members[attr], reader) for attr in sorted(members)]
+    # A nested class also exposed at module level already has a direct scan there.
+    owners = _class_names(members) if module_classes is not None else {}
+    rows: list[DeprecationWrapperInfo] = []
+    for attr in sorted(members):
+        member = members[attr]
+        qualified = f"{name}.{attr}"
+        if isinstance(member, _SourceWrapper):
+            rows.append(_row(module, qualified, member, reader))
+        elif (
+            module_classes is not None
+            and member not in module_classes
+            and owners.get(member) == attr
+            and not _is_excluded(member.module, exclude)
+        ):
+            rows.extend(_member_rows(reader, module, qualified, member, exclude, None))
+    return rows
 
 
 def _wrapper_rows(

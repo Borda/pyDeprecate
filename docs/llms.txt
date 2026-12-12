@@ -565,7 +565,8 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - The CLI additionally prints one `pydeprecate gap: module not audited: <module>: <exc>` line on stderr per skipped submodule, even when the audited package silences warnings. Every other unaudited part is a `pydeprecate gap: <kind>:` stderr line too.
     - `pydeprecate all --output FILE` saves the appended table like `status --output`.
 - **Audit scope (development version)**: recursive import and static scans use a public re-export when the scanned defining module has no public binding. An excluded definition stays excluded. Import mode recovers concrete names omitted by `__dir__` and reports incomplete inspection as a gap.
-    - Member scans include methods of a class deprecated in place, separate from its own deadline. Check nested plain classes manually. `--no-include-members` skips member checks.
+    - Classes deprecated in place and their methods have separate deadlines. Both modes scan one level of public nested plain classes (`Outer.Inner.method`), including inherited methods. The nested class’s own name takes precedence over aliases. Check deeper classes manually. `--no-include-members` skips member checks.
+    - In `deprecated(...)(obj)`, static mode resolves `obj` at the call in statement order. In-tree star imports use literal `__all__` (including private names) or public names if absent. Unresolved inputs produce one gap per selected wrapper. A distinct inner schedule still produces `inner deprecation not audited`.
     - Check recorded gaps for Python children lacking `__init__.py` and distinct inner `@deprecated` function layers. The outer schedule is still checked. `--strict` fails on these gaps even before any deadline. Check inner dates manually.
 - **`find_deprecation_wrappers(recursive=False)` includes re-exported wrappers (since v0.11)**: when scanning a package with `recursive=False`, wrappers defined in submodules but re-exported through `__init__.py` are reported, attributed to the `__init__` module, not the submodule.
 - **`validate_deprecation_policy(module, recursive=True, include_members=True, *, min_grace="0.3", message_required=True, exclude=None) -> list[str]`** lints *how* deprecations were scheduled, where `validate_deprecation_expiry` lints whether they were removed on time.
@@ -909,7 +910,7 @@ The field `api_type` names the shape as on any row (`callable`, `class`, `class 
 
 Only symbols the scanned package defines itself are listed. There are no inherited class members, no `__new__`/`__init_subclass__` hooks the decorator installs, and no instances of a deprecated class. A class bound under a second name lists its PEP 702 member rows once, under the binding named like the class.
 
-When no binding is named like the class, use the first name scanned. Its pyDeprecate member rows still appear under each name. There are no imports from another top-level package.
+When no binding is named like the class, use the first name scanned. A module-level class’s direct pyDeprecate member rows still appear under each name. There are no imports from another top-level package.
 
 A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`/`expiry`/`policy`, never include PEP 702-only rows.
 

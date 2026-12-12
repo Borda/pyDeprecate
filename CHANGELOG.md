@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- **Import and static audits find deprecated methods one class level deeper.** A public nested class such as `Catalog.Product` now contributes its own and inherited methods. Use `include_members=False` or `--no-include-members` for a module-only scan.
+- **Static audits follow the object wrapped after a star import.** For imports within the scanned package, the scanner uses the name bound at the call, including private names listed in a literal `__all__`. It reports a gap when the object cannot be resolved or an inner deprecation remains unchecked.
 - **An `async def` function forwarding to an object with `async def __call__` returns the awaited value.** An ordinary synchronous target still passes its result through, including an awaitable value. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Enum members using standard by-value reduction pickle after in-place deprecation.** They load back as the same member, across pickle protocols, without a warning. Custom reducers in place at decoration continue to receive the requested protocol. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Two deprecated modules whose `attrs_mapping` sends a name to each other raise `AttributeError`.** A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until `RecursionError`. ([#282](https://github.com/Borda/pyDeprecate/pull/282))

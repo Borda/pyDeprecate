@@ -639,10 +639,15 @@ Static mode recognizes these forms:
 | A decorator configured once and applied many times | `legacy = deprecated(...)`, then `@legacy`, is recognized, also when imported from another module of the package. |
 | Aliases                                            | `public = _old` is recognized.                                                                                    |
 | Inherited members                                  | Members inherited from a base class in the scanned package are recognized.                                        |
+| Public nested plain classes                        | Member scans cover one nested level, including inherited methods such as `Catalog.Product.lookup`.                |
 | `deprecated_module(...)`                           | It is recognized when called in the module it deprecates.                                                         |
 | A module-level `with` block                        | Code inside it is recognized.                                                                                     |
 
 Factory names are followed however they are imported. Examples include `import deprecate as d`, `from deprecate.proxy import deprecated_class`, `from deprecate import *`, or a project module that re-exports them. Rows are named and attributed as an import-mode scan does.
+
+For `lookup = deprecated(...)(search)`, static mode follows **the value of `search` when the wrapper is created**. A star import within the scanned package copies names listed in a literal `__all__`, including private names. Without `__all__`, it copies public names. A later assignment or import can replace `search` for subsequent calls without changing an earlier wrapper.
+
+If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. If it resolves to an already deprecated function, the outer schedule is checked and the unchecked inner schedule produces an `inner deprecation not audited` gap. The `target` setting has separate rules below.
 
 ### Unsettled settings
 

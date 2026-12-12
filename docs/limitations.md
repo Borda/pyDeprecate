@@ -213,11 +213,13 @@ Stack a literal `warnings.deprecated` (or `typing_extensions.deprecated`) on top
 
 A package can contain an importable Python subdirectory without an `__init__.py`. Import and static scans report a gap for skipped Python code there. Audit that directory separately, or add an initializer if it should be a regular package.
 
-### Check nested classes and inner schedules manually
+<a id="check-nested-classes-and-inner-schedules-manually"></a>
 
-Member scans cover methods of module-level classes, including classes deprecated in place. They do not descend into a plain class defined inside another class. Check its methods separately.
+### Check deeper classes and inner schedules manually
 
-On a stack of `@deprecated` function decorators, the audit checks the **outer schedule**. A distinct unchecked inner layer produces a gap, so `--strict` fails even if every deadline is in the future. Inspect each inner `remove_in` before release. A decorator that merely copies the same metadata adds no second schedule.
+Import and static scans cover methods of module-level classes, including classes deprecated in place. They also cover **one level of public nested plain classes**, including inherited methods. For example, the scan checks `Catalog.Product.lookup`. Check methods one level deeper, such as `Catalog.Product.Price.convert`, separately.
+
+On a stack of `@deprecated` function decorators, the audit checks the **outer schedule**. A distinct unchecked inner layer produces an `inner deprecation not audited` gap, even when the static scan resolves the wrapped function through a star import. This makes `--strict` fail even if every deadline is in the future. Inspect each inner `remove_in` before release. A decorator that merely copies the same metadata adds no second schedule.
 
 ### The Python static API shares the CLI `--static` blind spots
 

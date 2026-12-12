@@ -111,6 +111,7 @@ To include symbols deprecated *only* with `warnings.deprecated` or `typing_exten
 | Deprecate an entire module                     | [Modules](modules.md)                                                                                               |
 | Static-checker warnings alongside runtime      | [Functions → Static type checkers (PEP 702)](functions.md#static-type-checkers-pep-702)                             |
 | Audit PEP 702-only symbols                     | [Audit → PEP 702-only deprecations](../audit/index.md#pep-702-only-deprecations)                                    |
+| Audit methods on public nested classes         | [Audit → Member discovery](../audit/index.md#scanning-a-package-for-deprecated-wrappers)                            |
 | Follow one deprecation from start to removal   | [Lifecycle](lifecycle.md)                                                                                           |
 | Fail CI when a removal deadline passes         | [Audit Policy → Removal deadlines](../audit/policy.md#enforcing-removal-deadlines)                                  |
 | Lint deprecations against a team policy        | [Audit Policy → Deprecation policy](../audit/policy.md#enforcing-a-deprecation-policy)                              |

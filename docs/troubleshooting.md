@@ -2375,7 +2375,7 @@ Two caveats remain:
 
 ### My expiry gate reports more expired wrappers after upgrading
 
-Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. Expired member wrappers — for example an `__init__` carrying deprecation metadata — are counted, so totals can rise when you upgrade from before v0.11 even though your code is unchanged. The newly reported entries are real expired deprecations that were previously invisible to the gate.
+Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. The development version also checks **one level of public nested plain classes**, including inherited methods. An expired method such as `Catalog.Product.lookup` can therefore start failing the gate even if your code is unchanged.
 
 **Q:** After upgrading pyDeprecate, `validate_deprecation_expiry` (and `pydeprecate expiry`) suddenly reports more expired wrappers than before — nothing in my code changed. Why?
 
@@ -2709,7 +2709,7 @@ Suppressed findings do not fail the gate. Every run prints their count, and repo
 
 A stack of `@deprecated` function decorators can have several schedules. The scan checks the outer deadline and reports a gap for the unchecked inner layer. `--strict` fails on the gap even when every deadline is in the future.
 
-Inspect each decorator’s `remove_in` separately. Also check for [namespace boundaries](limitations.md#audit-tooling) when a Python subdirectory lacks `__init__.py`.
+Inspect each decorator’s `remove_in` separately. If a static scan reports `inner deprecation not audited` after a star import, check the original function in the exporting module as well as the wrapper applied to it. Also check for [namespace boundaries](limitations.md#audit-tooling) when a Python subdirectory lacks `__init__.py`.
 
 ### How do I make the CI gate fail when part of the audit did not run?
 

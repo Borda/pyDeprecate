@@ -133,6 +133,7 @@ class _SourceWrapper:
     #: Retain the binding at decoration time. Further assignments can replace the original name.
     wrapped: "_Value" = None
     stacked: bool = False
+    unresolved_input: Optional[str] = None
 
 
 #: A definition the source shows and the import scan places a wrapper at.
@@ -161,8 +162,11 @@ class _PlainClass:
     """A plain class: its own member bindings (``None`` for a member that is not deprecated) and its bases."""
 
     module: str
-    members: dict[str, Optional[_SourceWrapper]]
+    members: dict[str, Union[_SourceWrapper, "_PlainClass", None]]
     bases: list[ast.expr]
+    is_dataclass: bool = False
+    own_name: str = ""
+    local_bases: dict[ast.expr, "_PlainClass"] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -173,7 +177,22 @@ class _ImportRef:
     name: str
 
 
-_Value = Union[_SourceWrapper, _PlainClass, _ImportRef, None]
+@dataclass(frozen=True)
+class _PlainFunction:
+    """Keep the original identity copied by a wrapper even across aliases and star re-exports."""
+
+    module: str
+    name: str
+
+
+@dataclass(frozen=True)
+class _ModuleRef:
+    """An in-tree module that can supply a qualified factory input after re-export."""
+
+    module: str
+
+
+_Value = Union[_SourceWrapper, _PlainClass, _PlainFunction, _ModuleRef, _ImportRef, None]
 
 
 @dataclass
