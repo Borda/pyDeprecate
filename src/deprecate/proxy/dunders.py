@@ -13,14 +13,20 @@ import math
 import operator
 import os
 import sys
+import threading
 import types
+import weakref
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from functools import partial, update_wrapper, wraps
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
 from deprecate.proxy.core import _DeprecatedProxy, _innermost_active, _proxy_sources, _register_protocol_forward
 
 __all__: list[str] = []
+
+if TYPE_CHECKING:
+    from asyncio import Task
 
 
 async def _sample_coroutine() -> None:
@@ -135,82 +141,194 @@ def _close_abandoned(acquired: Any, owner: Any, *exc_info: Any) -> None:  # noqa
     acquired.close()
 
 
+_Entry = tuple[_DeprecatedProxy, Any, Union["Task[Any]", threading.Thread, None]]
+
+
+def _current_task() -> Optional["Task[Any]"]:
+    """Find the requester without loading asyncio for synchronous programs."""
+    current_task = getattr(sys.modules.get("asyncio"), "current_task", None)
+    if current_task is not None:
+        try:
+            return current_task()
+        except RuntimeError:  # No running event loop on this thread.
+            pass
+    return None
+
+
 @dataclass
 class _ContextEntry:
-    """Let every inherited stack discard a completed acquisition and its originating context together."""
+    """Share one acquisition across snapshots and discard its resource and owner on release."""
 
-    acquisition: Optional[tuple[_DeprecatedProxy, Any, "Token[None]"]]
+    acquisition: Optional[_Entry] = None
+    token: Optional[Token[None]] = None
+    pending: Optional[weakref.ReferenceType[Any]] = None
 
 
-# Copy-on-write stacks isolate overlapping tasks without adding unpicklable state to proxy instances.
-# Keep sync and async acquisitions separate for managers supporting both protocols.
 _Entries = tuple[_ContextEntry, ...]
 _sync_entries: ContextVar[_Entries] = ContextVar("_sync_entries", default=())
 _async_entries: ContextVar[_Entries] = ContextVar("_async_entries", default=())
-_entry_owner: ContextVar[None] = ContextVar("_entry_owner", default=None)
+_owner: ContextVar[None] = ContextVar("_owner", default=None)
 
 
-def _push_context(entries: ContextVar[_Entries], proxy: _DeprecatedProxy, active: object) -> None:
-    """Remember the entered manager after acquisition and warning delivery have both succeeded."""
-    entry = _ContextEntry((proxy, active, _entry_owner.set(None)))
-    entries.set((*entries.get(), entry))
+def _push_context(entries: ContextVar[_Entries], entry: _ContextEntry) -> None:
+    """Isolate new entries from older snapshots, pruning abandoned or already consumed requests."""
+    live = tuple(
+        slot
+        for slot in entries.get()
+        if slot.acquisition is not None or (slot.pending is not None and slot.pending() is not None)
+    )
+    entries.set((*live, entry))
 
 
-def _pop_context(entries: ContextVar[_Entries], proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
-    """Consume the last successful entry for this proxy before running potentially raising cleanup."""
-    stack = entries.get()
-    # Different proxies may exit out of order. Equality and hashing can themselves depend on skip_if.
-    for index in range(len(stack) - 1, -1, -1):
-        acquisition = stack[index].acquisition
-        if acquisition is not None and acquisition[0] is proxy:
-            _, active, token = acquisition
-            # Child tasks inherit a snapshot of the stack, but only the entering context can consume
-            # its token. A separate variable lets different proxies exit without restoring an old stack.
+def _async_entry(proxy: _DeprecatedProxy) -> Optional[_ContextEntry]:
+    """Allow a runner to resume a finished task only in its original Context."""
+    task = _current_task()
+    previous = None
+    for entry in reversed(_async_entries.get()):
+        if entry.acquisition is None or entry.acquisition[0] is not proxy:
+            continue
+        owner = entry.acquisition[2]
+        if owner is task:
+            return entry
+        if (
+            previous is None
+            and owner is not None
+            and not isinstance(owner, threading.Thread)
+            and owner.done()
+            and entry.token is not None
+        ):
+            # A child inherits the entry, but only the exact Context can reset its token.
             try:
-                _entry_owner.reset(token)
-            except (ValueError, RuntimeError) as error:
-                raise RuntimeError("Proxy context exit without matching entry") from error
-            stack[index].acquisition = None
-            entries.set(stack[:index] + stack[index + 1 :])
-            return active
-    raise RuntimeError("Proxy context exit without matching entry")
+                _owner.reset(entry.token)
+            except (ValueError, RuntimeError):
+                continue
+            entry.token = _owner.set(None)
+            previous = entry
+    return previous
+
+
+def _pop_context(entry: Optional[_ContextEntry]) -> Any:  # noqa: ANN401
+    """Consume only the selected acquisition, even if a delegated cleanup runs late or raises."""
+    if entry is None or entry.acquisition is None:
+        raise RuntimeError("Proxy context exit without matching entry")
+    active = entry.acquisition[1]
+    entry.acquisition = entry.token = None
+    return active
 
 
 def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     """Enter the active context, unwinding it if warning delivery after acquisition fails."""
-    active, live = self._gate()
-    entered = active.__enter__()
+    entered, active = _acquire_sync(self)
+    _push_context(_sync_entries, _ContextEntry((self, active, _current_task() or threading.current_thread())))
+    return entered
+
+
+def _acquire_sync(proxy: _DeprecatedProxy) -> tuple[Any, Any]:
+    """Keep the concrete manager paired with the entry made through the outermost proxy."""
+    active, live = proxy._gate()
+    if issubclass(type(active), _DeprecatedProxy):
+        entered, active = _acquire_sync(active)
+    else:
+        entered = active.__enter__()
     # Python will not invoke __exit__ when entry raises. Unwind the context we acquired,
     # even if the stream changed skip state, and never suppress the emission failure.
-    self._deliver_or_release(live, _exit_acquired, active)
-    _push_context(_sync_entries, self, active)
-    return entered
+    proxy._deliver_or_release(live, _exit_acquired, active)
+    return entered, active
 
 
 def __exit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
     """Exit the context selected on entry, preserving its exception handling."""
-    return _pop_context(_sync_entries, self).__exit__(*exc_info)
+    owner = _current_task() or threading.current_thread()
+    for entry in reversed(_sync_entries.get()):
+        acquisition = entry.acquisition
+        if acquisition is not None and acquisition[0] is self and acquisition[2] is owner:
+            return _pop_context(entry).__exit__(*exc_info)
+    raise RuntimeError("Proxy context exit without matching entry")
 
 
-async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
-    """Async-enter the active context, unwinding it if warning delivery after acquisition fails."""
-    active, live = self._gate()
-    entered = await active.__aenter__()
+def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
+    """Capture the requester before wait_for or another scheduler moves acquisition to a child task."""
+    entry = _ContextEntry()
+    request = _enter_async(self, entry, _current_task(), _owner.set(None))
+    entry.pending = weakref.ref(request)
+    _push_context(_async_entries, entry)
+    return request
+
+
+async def _enter_async(
+    proxy: _DeprecatedProxy, entry: _ContextEntry, owner: Optional["Task[Any]"], token: Token[None]
+) -> Any:  # noqa: ANN401
+    """Publish a successful acquisition only after all proxy layers have delivered their warnings."""
     try:
-        self._deliver(live)
+        entered, active = await _acquire_async(proxy)
+    finally:
+        entry.pending = None
+    entry.acquisition = (proxy, active, owner)
+    entry.token = token
+    return entered
+
+
+async def _acquire_async(proxy: _DeprecatedProxy) -> tuple[Any, Any]:
+    """Async-enter the active context, unwinding it if warning delivery after acquisition fails."""
+    active, live = proxy._gate()
+    # A stack of proxies represents one acquisition. Keep the concrete manager so cleanup cannot
+    # accidentally consume a separate entry made through the inner proxy.
+    if issubclass(type(active), _DeprecatedProxy):
+        entered, active = await _acquire_async(active)
+    else:
+        entered = await active.__aenter__()
+    try:
+        proxy._deliver(live)
     except BaseException:
         # Entry has acquired the resource, but Python will not call __aexit__ on its failure.
         # Release the acquired context via __aexit__, then re-raise the delivery error unchanged, whatever
         # __aexit__ returns: its return value is ignored, so a suppressing context cannot swallow the error.
         await active.__aexit__(*sys.exc_info())
         raise
-    _push_context(_async_entries, self, active)
-    return entered
+    return entered, active
 
 
-async def __aexit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
-    """Exit the async context selected on entry, preserving its exception handling."""
-    return await _pop_context(_async_entries, self).__aexit__(*exc_info)
+def __aexit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
+    """Capture the requester's stack before shield schedules cleanup in its own task."""
+    return _exit_async(_async_entry(self), exc_info)
+
+
+async def _exit_async(entry: Optional[_ContextEntry], exc_info: tuple[Any, ...]) -> Any:  # noqa: ANN401
+    """Unwind the requested acquisition only when awaited, preserving exception suppression."""
+    return await _pop_context(entry).__aexit__(*exc_info)
+
+
+class _AsyncContextMethod(partial):
+    """Bind the caller's acquisition before scheduling while retaining coroutine introspection.
+
+    Python 3.9–3.11 recognise partials of async functions but lack markcoroutinefunction. A bound request must capture
+    its stack immediately, even when shield or wait_for awaits it elsewhere. Frameworks such as unittest instead
+    register the unbound method and call it outside the loop. Resolve that method in the Context the framework supplies
+    when it runs the coroutine.
+
+    """
+
+    __wrapped__: Callable[..., Any]
+
+    def __get__(self, instance: Optional[_DeprecatedProxy], owner: type) -> Callable[..., Any]:
+        """Bind requests the same way as ordinary methods."""
+        return self if instance is None else types.MethodType(self, instance)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        """Capture a task's request now, deferring runner callbacks until their context is installed."""
+        if _current_task() is None:
+            return self.func(*args, **kwargs)
+        return self.__wrapped__(*args, **kwargs)
+
+
+def _async_method(request: Callable[..., Any]) -> Callable[..., Any]:
+    """Give the bound request and the unbound coroutine the same public signature."""
+
+    @wraps(request)
+    async def _unbound(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        return await request(*args, **kwargs)
+
+    return update_wrapper(_AsyncContextMethod(_unbound), request)
 
 
 def __aiter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
@@ -251,7 +369,7 @@ def __await__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
 for _method in (__enter__, __exit__, __aenter__, __aexit__, __aiter__, __anext__, __await__):
     _method.__module__ = "deprecate.proxy"
     _method.__qualname__ = f"_DeprecatedProxy.{_method.__name__}"
-    _register_protocol_forward(_method)
+    _register_protocol_forward(_async_method(_method) if _method in (__aenter__, __aexit__) else _method)
 
 
 # ----------------------------------------------------------------------

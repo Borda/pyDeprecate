@@ -134,6 +134,10 @@ class _SourceWrapper:
     wrapped: "_Value" = None
     stacked: bool = False
     unresolved_input: Optional[str] = None
+    #: Proxy routing facts. None means the source does not settle the corresponding choice.
+    skip_if: Optional[bool] = False
+    target_type: Optional[type] = None
+    fallback_attrs: Optional[set[str]] = field(default_factory=set)
 
 
 #: A definition the source shows and the import scan places a wrapper at.
@@ -167,6 +171,8 @@ class _PlainClass:
     is_dataclass: bool = False
     own_name: str = ""
     local_bases: dict[ast.expr, "_PlainClass"] = field(default_factory=dict)
+    #: An unknown class decorator can discard every member, even when another decorator is a dataclass.
+    may_be_replaced: bool = False
 
 
 @dataclass(frozen=True)
@@ -286,6 +292,7 @@ class _FactorySettings(NamedTuple):
     args_mapping: _SettingValue
     attrs_mapping: _SettingValue
     target: _SettingValue
+    skip_if: Optional[bool]
 
 
 def _display(path: Path) -> str:

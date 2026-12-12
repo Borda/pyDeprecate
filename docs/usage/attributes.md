@@ -319,7 +319,7 @@ Combine `target=NewClass` and `attrs_mapping` for full class replacement with re
 - Unlisted attributes and instantiation calls also forward to `NewClass`.
 - `None` entries keep their original names. For example, `attrs_mapping={"size": None}` warns on a successful read of `NewClass.size` and before a write or deletion.
 
-The proxy falls back to the source **only when the replacement lacks the attribute**. If an existing property raises `AttributeError`, the error propagates. A refused write or deletion leaves the source untouched. This also applies to `deprecated_instance`.
+The proxy falls back to the source **only when the active replacement lacks the attribute**. If the replacement is another proxy, its `skip_if` decision determines which object to check for that read, write or deletion. If an existing property raises `AttributeError`, the error propagates. A refused write or deletion leaves the source untouched. A read-only proxy that refuses a mutation raises `AttributeError` before any layer spends its warning budget. This also applies to `deprecated_instance`.
 
 ```python
 from deprecate import deprecated_class

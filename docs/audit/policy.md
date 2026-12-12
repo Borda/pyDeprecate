@@ -233,7 +233,7 @@ min-grace = { module = "1.0", instance = false }
 | `instance` | Proxies for objects and constants, including those held as class attributes.                                      |
 | `module`   | `deprecated_module` wrappers.                                                                                     |
 
-For a deprecation announced in v1.2, this policy allows removal in v2.0 for modules and v1.5 for functions and classes. **Choose instance deadlines separately.** Disabling the grace rule for instances leaves the migration message rule in effect.
+For a deprecation announced in 1.2, this policy allows removal in 2.0 for modules and 1.5 for functions and classes. **Choose instance deadlines separately.** Disabling the grace rule for instances leaves the migration message rule in effect.
 
 A kind value takes any spelling `min-grace` takes, such as `"1.0"` or `{"minor": 3}`, or `false` to switch the rule off for that kind. **A table may only name kinds**: a typo such as `klass`, or a kind mixed with a unit, fails with `ValueError` (exit `2` on the CLI) instead of being ignored. The Python function takes the same table as `min_grace={"module": "1.0", "instance": None}`. The `--min-grace` flag takes one window for every kind and beats the table.
 

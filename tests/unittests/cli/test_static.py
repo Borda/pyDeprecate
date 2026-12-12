@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import textwrap
 import warnings
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
@@ -2047,9 +2048,307 @@ def test_visible_schedules_survive_discovery(
 
 _RENAME_FACTORY = "deprecated(TargetMode.ARGS_REMAP, args_mapping={'before':'after'}, deprecated_in='1', remove_in='4')"
 _RENAME_LAYER = f"@{_RENAME_FACTORY}\n"
-_STAR_WIDGET = _DEP + f"__all__ = ['_Widget']\nclass _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n"
+_WIDGET_CLASS = f"class _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n"
+_STAR_WIDGET = _DEP + "__all__ = ['_Widget']\n" + _WIDGET_CLASS
 _STAR_FUNCTION = _DEP + f"__all__ = ['_old']\n@{_EXPIRED}\ndef _old(before=None, after=None): pass\n"
 _PUBLIC_WIDGET = "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_Widget)\n"
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "globals()['f'] = _Widget",
+        "vars()['f'] = _Widget",
+        "sys.modules[__name__].f = _Widget",
+        "setattr(sys.modules[__name__], 'f', _Widget)",
+    ],
+)
+def test_namespace_write_snapshot(probe_package: Callable[..., Path], write: str) -> None:
+    """Keep the original function for earlier wrappers and use the new class after a namespace write.
+
+    A compatibility module wraps a function, installs a class under the same name and wraps it again.
+    Only the second wrapper exposes the expired method, even after the module deletes the shared name.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + "import sys\n" + _WIDGET_CLASS + "def f(): pass\n"
+            "Before = deprecated(deprecated_in='1', remove_in='4')(f)\n"
+            f"{write}\nAfter = deprecated(deprecated_in='1', remove_in='4')(f)\ndel f\n"
+        }
+    )
+    static, gaps = _read_package(pkg)
+    imported = find_deprecation_wrappers(_PKG)
+    assert not gaps
+    assert _rows(static) == _rows(imported) == [f"{_PKG}:{name}" for name in ("After", "After.old", "Before")]
+    assert (
+        [row.api_type for row in static] == [row.api_type for row in imported] == ["class", "class method", "callable"]
+    )
+
+
+@pytest.mark.parametrize("write", ["if True: globals()['f'] = _Widget", "globals()['f'] = choose()"])
+def test_unsettled_namespace_write(probe_package: Callable[..., Path], write: str) -> None:
+    """Keep earlier inputs settled when a later namespace write cannot be evaluated.
+
+    The implementation changes by configuration. Only the second wrapper needs a gap, under
+    the surviving public alias, even if the factory itself is shared.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + _WIDGET_CLASS + "def choose(): return _Widget\ndef f(): pass\n"
+            "legacy = deprecated(deprecated_in='1', remove_in='4')\nBefore = legacy(f)\n"
+            f"{write}\n_after = legacy(f)\nAfter = Alias = _after\ndel f\n"
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in ("After", "After.old", "Before")]
+    assert _rows(static) == [f"{_PKG}:After", f"{_PKG}:Before"]
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "After"))
+
+
+@pytest.mark.parametrize("load", ["from .bridge import Widget", "if True: from .bridge import Widget"])
+@pytest.mark.parametrize(
+    ("sibling", "later", "expected"),
+    [
+        pytest.param(_WIDGET_CLASS, "class _Widget: pass\n", [f"{_PKG}.api:Widget.old"], id="expired-sibling"),
+        pytest.param("class _Widget: pass\n", _WIDGET_CLASS, [], id="expired-later-attribute"),
+    ],
+)
+def test_indirect_sibling_base(
+    probe_package: Callable[..., Path], load: str, sibling: str, later: str, expected: list[str]
+) -> None:
+    """Avoid resolving an indirectly imported base against a later package attribute.
+
+    A bridge imports the subclass while the initializer still exposes the sibling module. Only one
+    of the two implementations has an expired method, so choosing the later one fails in either direction.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + f"{load}\nclass sub:\n" + textwrap.indent(later, "    "),
+            "bridge.py": "from .api import Widget\n",
+            "api.py": "from . import sub\nclass Widget(sub._Widget): pass\n",
+            "sub.py": _DEP + sibling,
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(find_deprecation_wrappers(_PKG)) == expected
+    assert static == []
+    (gap,) = gaps
+    assert gap.kind == _GapKind.STATIC_UNRESOLVED
+    assert "Widget: members inherited from `sub._Widget`" in gap.detail
+
+
+def test_registered_member_export(probe_package: Callable[..., Path]) -> None:
+    """Report uncertainty about an exported method on a decorated private class.
+
+    Registration returns the class unchanged at runtime. The static reader cannot assume that
+    any registration decorator preserves the method exposed under a public module name.
+    """
+    pkg = probe_package(
+        {"__init__.py": _DEP + "def register(cls): return cls\n@register\n" + _WIDGET_CLASS + "old = _Widget.old\n"}
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:old"]
+    assert static == []
+    (gap,) = gaps
+    assert gap.kind == _GapKind.STATIC_UNRESOLVED
+    assert "`_Widget.old`" in gap.detail
+    assert "decorator" in gap.detail
+
+
+def test_conditional_namespace_write_over_import(probe_package: Callable[..., Path]) -> None:
+    """Flag a conditional replacement of a public alias imported from a private implementation.
+
+    The namespace write never runs at runtime. Dropping the import without a gap would hide
+    the only public name of the expired function.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": "from .core import _old as old\nif False: globals()['old'] = None\n",
+            "core.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:old"]
+    assert static == []
+    (gap,) = gaps
+    assert gap.kind == _GapKind.STATIC_UNRESOLVED
+    assert "`old` may be rebound" in gap.detail
+
+
+def test_sibling_prefers_package_attribute(probe_package: Callable[..., Path]) -> None:
+    """Resolve the package binding before a same-named sibling file.
+
+    The facade loads its API while a private implementation is available as a package attribute.
+    Importing the sibling module later cannot change the class already captured by the proxy.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": "from .impl import _Widget as sub\nfrom .api import Widget\n",
+            "api.py": _DEP + "from . import sub\nWidget = deprecated(deprecated_in='1', remove_in='4')(sub)\n",
+            "impl.py": _DEP + _WIDGET_CLASS,
+            "sub.py": "",
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert not gaps
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
+
+
+def test_sibling_before_package_attribute(probe_package: Callable[..., Path]) -> None:
+    """Keep the sibling module captured before the package installs a same-named class.
+
+    The facade executes while the package initializer is still running. Its proxy retains the
+    module's old implementation even after the package publishes a different class.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": "from .api import Widget\nclass sub:\n    class _Widget: pass\n",
+            "api.py": "from deprecate import deprecated_class\nfrom . import sub\n"
+            "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n",
+            "sub.py": _DEP + _WIDGET_CLASS,
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
+    assert not gaps
+
+
+def test_sibling_base_uses_package_attribute(probe_package: Callable[..., Path]) -> None:
+    """Use a base class on the imported object even when a sibling module has the same name.
+
+    The initializer installs a nested class under a public alias. A subclass in the facade
+    must not inherit an expired method that exists only in the sibling file.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": "class sub:\n    class _Widget: pass\nfrom .api import Widget\n",
+            "api.py": "from . import sub as source\nclass Widget(source._Widget): pass\n",
+            "sub.py": _DEP + _WIDGET_CLASS,
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert static == find_deprecation_wrappers(_PKG) == []
+    assert not gaps
+
+
+@pytest.mark.parametrize("later", ["del sub", "from . import other as sub"])
+def test_changed_package_attribute(probe_package: Callable[..., Path], later: str) -> None:
+    """Keep uncertainty when the initializer changes an attribute after its sibling captures it.
+
+    The final package namespace cannot show which object a circular import received. A same-named
+    submodule has a different implementation and must not supply a spurious expired method.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": f"class sub:\n    class _Widget: pass\nfrom .api import Widget\n{later}\n",
+            "api.py": "from deprecate import deprecated_class\nfrom . import sub\n"
+            "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n",
+            "sub.py": _DEP + _WIDGET_CLASS,
+            "other.py": _DEP + _WIDGET_CLASS,
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget"]
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
+    assert "sub._Widget" in gap.detail
+
+
+@pytest.mark.parametrize("factory", ["deprecated_class", "deprecated_instance"])
+def test_opaque_package_attribute(probe_package: Callable[..., Path], factory: str) -> None:
+    """Keep the gap when the initializer constructs its own namespace.
+
+    The implementation is available at runtime through an object attribute. Its same-named
+    sibling module contains an unrelated expired method.
+    """
+    call = (
+        "deprecated_instance(sub._Widget, deprecated_in='1', remove_in='4')"
+        if factory == "deprecated_instance"
+        else "deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)"
+    )
+    pkg = probe_package(
+        {
+            "__init__.py": "from types import SimpleNamespace\nclass _New: pass\n"
+            "sub = SimpleNamespace(_Widget=_New)\nfrom .api import Widget\n",
+            "api.py": f"from deprecate import {factory}\nfrom . import sub\nWidget = {call}\n",
+            "sub.py": _DEP + _WIDGET_CLASS,
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget"]
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
+    assert "sub._Widget" in gap.detail
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        pytest.param("@legacy\n" + _WIDGET_CLASS + "Widget = _Widget\n", id="decorator"),
+        pytest.param(_WIDGET_CLASS + "Widget = legacy(_Widget)\n", id="call"),
+    ],
+)
+def test_skipped_class_replacement(probe_package: Callable[..., Path], definition: str) -> None:
+    """Keep source methods when a class proxy always skips its replacement.
+
+    A configured decorator routes callers to a new class only when enabled. The expired method
+    remains available under the public proxy name while the feature is disabled.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + "from deprecate import deprecated_class\nclass New: pass\n"
+            "legacy = deprecated_class(target=New, deprecated_in='1', remove_in='4', skip_if=True)\n" + definition
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
+    assert not gaps
+
+
+def test_replaced_public_class(probe_package: Callable[..., Path]) -> None:
+    """Avoid reporting methods that a public class decorator can discard.
+
+    The registry replaces the decorated class directly, without a second factory call.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + "class _New: pass\ndef replace(cls): return _New\n"
+            f"@replace\nclass Widget:\n    @{_EXPIRED}\n    def old(self): pass\nAlias = Widget\n"
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert static == find_deprecation_wrappers(_PKG) == []
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
+
+
+@pytest.mark.parametrize("decorators", ["@replace", "@replace\n@dataclass"])
+@pytest.mark.parametrize("factory", ["deprecated", "deprecated_class", "deprecated_instance"])
+def test_replaced_class_input(probe_package: Callable[..., Path], decorators: str, factory: str) -> None:
+    """Report one gap for a proxy input whose decorator can discard its methods.
+
+    A registration decorator returns a different class. The original implementation has an expired
+    method that cannot be reached through the new public API.
+    """
+    call = (
+        "deprecated_instance(_Widget, deprecated_in='1', remove_in='4')"
+        if factory == "deprecated_instance"
+        else f"{factory}(deprecated_in='1', remove_in='4')(_Widget)"
+    )
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP
+            + "from dataclasses import dataclass\nfrom deprecate import deprecated_class, deprecated_instance\n"
+            "class _New: pass\ndef replace(cls): return _New\n"
+            f"{decorators}\n{_WIDGET_CLASS}Widget = {call}\n"
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget"]
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
+    assert "_Widget" in gap.detail
 
 
 @pytest.mark.parametrize("origin", ["impl", "bridge"])
@@ -2148,6 +2447,39 @@ def test_star_factory_cycle(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("statement", "implementation", "publish", "expected", "inner"),
     [
+        pytest.param(
+            "from deprecate import deprecated_instance\nfrom .impl import _Widget\n",
+            _STAR_WIDGET,
+            "Widget = deprecated_instance(_Widget, deprecated_in='1', remove_in='4')\n",
+            [("Widget", "class", "4"), ("Widget.old", "class method", "2.0")],
+            False,
+            id="instance-class",
+        ),
+        pytest.param(
+            "from deprecate import deprecated_instance\n" + _WIDGET_CLASS,
+            "",
+            "Widget = deprecated_instance(_Widget, target=TargetMode.ATTRS_REMAP, attrs_mapping={'prior': 'old'}, "
+            "deprecated_in='1', remove_in='4')\n",
+            [("Widget", "class", "4"), ("Widget.old", "class method", "2.0")],
+            False,
+            id="instance-remap",
+        ),
+        pytest.param(
+            "from deprecate import deprecated_instance\n" + _WIDGET_CLASS,
+            "",
+            "Widget = deprecated_instance(_Widget, target={}, deprecated_in='1', remove_in='4')\n",
+            [("Widget", "class", "4")],
+            False,
+            id="instance-replacement",
+        ),
+        pytest.param(
+            "from deprecate import deprecated_instance\n" + _WIDGET_CLASS,
+            "",
+            "Widget = deprecated_instance(_Widget(), deprecated_in='1', remove_in='4')\n",
+            [("Widget", "data", "4")],
+            False,
+            id="instance-data",
+        ),
         pytest.param(
             "from .impl import *\n",
             _STAR_WIDGET,

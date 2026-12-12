@@ -16,6 +16,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import cached_property
+from importlib.machinery import all_suffixes
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -32,6 +33,7 @@ from deprecate.audit._wrappers import (
 )
 from deprecate.proxy import _DeprecatedProxy
 from deprecate.proxy.core import _STATIC_TYPE_VIEW, _static_type_view
+from deprecate.proxy.resolve import _is_replacement_target
 
 
 # Note: Proxy objects are discoverable via the generic ``_has_deprecation_meta(obj)`` gate (no ``callable(obj)``
@@ -147,14 +149,16 @@ def _own_attribute(obj: Any, name: str) -> Any:  # noqa: ANN401
 
 
 def _has_inner_schedule(obj: object, outer: DeprecationConfig) -> bool:
-    """Follow metadata copies through transparent decorators until a distinct schedule or the original callable."""
+    """Follow wrapped links even when a decorator omits metadata or copies the outer schedule."""
     seen: set[int] = set()
     while not isinstance(obj, _DeprecatedProxy) and id(obj) not in seen:
         seen.add(id(obj))
         obj = _own_attribute(obj, "__wrapped__")
+        if obj is None:
+            break
         inner = get_deprecation_config(obj)
-        if inner is not outer:
-            return inner is not None
+        if inner is not None and inner is not outer:
+            return True
     return False
 
 
@@ -442,6 +446,7 @@ def _scan_class(
     *,
     module_classes: Optional[frozenset[int]] = frozenset(),
     exclude: Sequence[str] = (),
+    only: Optional[set[str]] = None,
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
@@ -453,6 +458,8 @@ def _scan_class(
     results: list[DeprecationWrapperInfo] = []
     try:
         members = _getmembers_static_compat(cls)
+        if only is not None:
+            members = [(name, value) for name, value in members if name in only]
         nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
         # dozens of members every class inherits from ``object`` and its bases.
@@ -655,8 +662,8 @@ def _canonical_wrapper_ids(members: Sequence[tuple[str, Any]]) -> frozenset[int]
 def _proxy_members(
     obj: object, info: DeprecationWrapperInfo, include_pep702: bool, exclude: Sequence[str]
 ) -> list[DeprecationWrapperInfo]:
-    """Inspect an in-place class behind a proxy without calling the proxy or its condition."""
-    if not isinstance(obj, _DeprecatedProxy) or callable(info.deprecated_info.target):
+    """Inspect source members the proxy still serves without calling the proxy or its condition."""
+    if not isinstance(obj, _DeprecatedProxy):
         return []
     wrapped = obj.wrapped
     # The first public alias owns both rows, even if the package initializer claimed the proxy first.
@@ -666,7 +673,27 @@ def _proxy_members(
         or _is_excluded(wrapped.__module__, exclude)
     ):
         return []
-    return _scan_class(wrapped, info.module, info.function, include_pep702=include_pep702, exclude=exclude)
+    target = info.deprecated_info.target
+    only = None
+    if _is_replacement_target(target) and obj._cfg.skip_if is not True:
+        subject = f"{info.module}.{info.function}"
+        if callable(obj._cfg.skip_if):
+            _report_omission(subject, "a dynamic skip_if may expose additional source members")
+        # A warn-only key falls back to the source only when the replacement lacks it. Never run lookup hooks.
+        missing = object()
+        only = {
+            key
+            for key, redirect in (info.deprecated_info.attrs_mapping or {}).items()
+            if redirect is None and inspect.getattr_static(target, key, missing) is missing
+        }
+        if not only:
+            return []
+        if inspect.getattr_static(type(target), "__getattr__", None) is not None or not inspect.ismethoddescriptor(
+            inspect.getattr_static(type(target), "__getattribute__")
+        ):
+            _report_omission(subject, "dynamic replacement attributes may shadow source members")
+            return []
+    return _scan_class(wrapped, info.module, info.function, include_pep702=include_pep702, exclude=exclude, only=only)
 
 
 def _scan_module_member(
@@ -852,6 +879,7 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
     """Identify namespace children with Python source missed by regular package traversal."""
     if not directory.is_dir():
         return
+    suffixes = all_suffixes()
     for child in sorted(directory.iterdir()):
         name = f"{package}.{child.name}"
         if (
@@ -859,8 +887,9 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
             or child.name == "__pycache__"
             or _is_excluded(name, exclude)
             or not child.is_dir()
-            or (child / "__init__.py").is_file()
-            or child.with_suffix(".py").is_file()
+            or any(
+                (child / f"__init__{suffix}").is_file() or child.with_suffix(suffix).is_file() for suffix in suffixes
+            )
         ):
             continue
         for path in child.rglob("*.py"):

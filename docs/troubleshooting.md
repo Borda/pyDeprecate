@@ -1455,6 +1455,7 @@ Synchronous data-use operations normally warn only after success. A `KeyError` f
     - `next(proxy)` warns before advancing the wrapped iterator, so failed warning delivery loses no item. An exhausting `next()` raising `StopIteration` still spends the budget.
     - `__anext__` and `__await__` warn when they obtain the underlying awaitable, before it runs. Later async failure or exhaustion still consumes the budget.
     - If warning delivery raises after context entry acquires a resource, the proxy invokes that context's exit method before propagating the error. Normal exit also uses the object entered, even if `skip_if` changed inside `with` or `async with`.
+    - For shielded cleanup, call `await asyncio.shield(proxy.__aexit__(None, None, None))` in the owning task after a successful manual entry and a normal body exit. Calling `__aexit__` inside a separate child task raises `RuntimeError` if that task has no matching entry.
     - Calling a proxy warns before the call, as `@deprecated` does. A deprecated constructor that raises therefore still reports the deprecation.
     - With `as_exception=True`, the proxy raises `DeprecatedError` before invoking any of these operations: subscripts and iteration, unary and conversion operators, `next()`, `with` and `async with` entry, async iteration and `await`, in-place operators such as `+=`, and `attrs_mapping` attribute reads. A missing key therefore raises `DeprecatedError` instead of `KeyError`, and a `defaultdict` gains no entry.
 

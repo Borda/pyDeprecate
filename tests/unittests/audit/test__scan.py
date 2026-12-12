@@ -3,10 +3,11 @@
 import dataclasses
 import importlib
 import pkgutil
+import py_compile
 import types
 from collections.abc import Callable
 from enum import Enum
-from functools import cached_property
+from functools import cached_property, wraps
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -32,6 +33,67 @@ from deprecate.audit import (
 )
 from deprecate.audit._scan import _SKIPPED_MODULES, _collect_skipped_modules, _member_has_deprecation_meta, _scan_class
 from deprecate.proxy import _DeprecatedProxy, _ProxySpec, deprecated_class, deprecated_instance
+from tests.unittests.static._helpers import _EXPIRED, _PKG, _read_package
+from tests.unittests.static._helpers import probe_package as probe_package
+
+
+@pytest.mark.parametrize("static", [False, True])
+@pytest.mark.parametrize(
+    ("skip", "expected"),
+    [
+        pytest.param(False, ["Widget.old"], id="warn-only-fallback"),
+        pytest.param(True, ["Widget.get", "Widget.hidden", "Widget.old", "Widget.prior"], id="skip-replacement"),
+    ],
+)
+def test_source_methods_served_by_replacement_proxy(
+    probe_package: Callable[..., Path], skip: bool, expected: list[str], static: bool
+) -> None:
+    """Audit the original methods that clients can still reach through a replacement.
+
+    A dictionary supplies get and a redirect, leaving only old to fall back to the source.
+    Skipping the replacement instead exposes the entire class, including unlisted methods.
+    """
+    package = probe_package(
+        {
+            "__init__.py": "from deprecate import deprecated, deprecated_instance\n"
+            "class _Widget:\n"
+            f"    @{_EXPIRED}\n    def old(self): pass\n"
+            f"    @{_EXPIRED}\n    def get(self): pass\n"
+            f"    @{_EXPIRED}\n    def hidden(self): pass\n"
+            f"    @{_EXPIRED}\n    def prior(self): pass\n"
+            "Widget = deprecated_instance(_Widget, target={}, deprecated_in='1', remove_in='4', "
+            f"skip_if={skip}, attrs_mapping={{'old': None, 'get': None, 'prior': 'get'}})\n"
+        }
+    )
+    rows, gaps = _read_package(package) if static else (find_deprecation_wrappers(_PKG), [])
+    assert not gaps
+    expected_rows = [("Widget", "4"), *((name, "2.0") for name in expected)]
+    assert [(row.function, row.deprecated_info.remove_in) for row in rows] == expected_rows
+
+
+def test_conditional_replacement_reports_gap(probe_package: Callable[..., Path]) -> None:
+    """Keep unconditional fallbacks and flag members depending on a dynamic skip condition.
+
+    A service decides whether to use the replacement from application state unavailable to CI.
+    Neither scan can safely call that condition to settle whether hidden is still exposed.
+    """
+    package = probe_package(
+        {
+            "__init__.py": "from deprecate import deprecated, deprecated_instance\n"
+            "class _Widget:\n"
+            f"    @{_EXPIRED}\n    def old(self): pass\n"
+            f"    @{_EXPIRED}\n    def hidden(self): pass\n"
+            "Widget = deprecated_instance(_Widget, target={}, deprecated_in='1', remove_in='4', "
+            "skip_if=lambda: missing_config(), attrs_mapping={'old': None})\n"
+        }
+    )
+    static, gaps = _read_package(package)
+    with _collect_skipped_modules() as skipped:
+        imported = find_deprecation_wrappers(_PKG)
+    assert [row.function for row in static] == [row.function for row in imported] == ["Widget", "Widget.old"]
+    assert "skip_if" in skipped[f"{_PKG}.Widget"]
+    (gap,) = gaps
+    assert "skip_if" in gap.detail
 
 
 class _SideEffectScanModule:
@@ -628,6 +690,69 @@ class TestCollectSkippedModules:
             monkeypatch.syspath_prepend(str(tmp_path))
 
         return _make
+
+    def test_inner_schedule_without_copied_metadata(self) -> None:
+        """Report an inner schedule across a decorator that preserves only the wrapped link.
+
+        A tracing decorator can omit the function dictionary when applying functools.wraps. The public wrapper
+        still has a later deadline, so an audit must flag the earlier schedule it cannot report separately.
+        """
+        inner = col.depr_target_mode_whole_executes_original_body
+
+        @deprecated(target=TargetMode.NOTIFY, deprecated_in="3.0", remove_in="4.0")
+        @wraps(inner, updated=())
+        def traced(x: int) -> int:
+            return inner(x)
+
+        module = types.ModuleType(col.__name__)
+        vars(module)["traced"] = traced
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [(row.function, row.deprecated_info.remove_in) for row in rows] == [("traced", "4.0")]
+        assert skipped == {f"{module.__name__}.traced": "inner deprecation not audited"}
+
+    def test_bytecode_package_is_scanned_without_namespace_gap(
+        self, tmp_path: Path, make_package: Callable[[str, dict[str, str]], None]
+    ) -> None:
+        """A bytecode-only initializer still makes the child a regular package.
+
+        A distribution may ship a compiled initializer alongside source modules. Recursive discovery must reach
+        those modules without reporting the package as an omitted namespace.
+        """
+        make_package("collskip_bytecode_pkg", {})
+        child = tmp_path / "collskip_bytecode_pkg" / "compiled"
+        child.mkdir()
+        py_compile.compile(str(child.parent / "__init__.py"), cfile=str(child / "__init__.pyc"), doraise=True)
+        (child / "api.py").write_text(
+            "from deprecate import deprecated\n@deprecated(deprecated_in='1.0', remove_in='2.0')\ndef old(): pass\n",
+            encoding="utf-8",
+        )
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers("collskip_bytecode_pkg", recursive=True)
+
+        assert [(row.module, row.function) for row in rows] == [("collskip_bytecode_pkg.compiled.api", "old")]
+        assert skipped == {}
+
+    def test_bytecode_module_shadows_namespace_directory(
+        self, tmp_path: Path, make_package: Callable[[str, dict[str, str]], None]
+    ) -> None:
+        """A module shipped as bytecode takes precedence over a same-named namespace directory.
+
+        A distribution may include a support directory next to a module. Its Python files are unreachable through
+        that module and must not trigger a gap, while a genuine namespace sibling still needs reporting.
+        """
+        make_package("collskip_shadow_pkg", {})
+        package = tmp_path / "collskip_shadow_pkg"
+        py_compile.compile(str(package / "__init__.py"), cfile=str(package / "support.pyc"), doraise=True)
+        (package / "support").mkdir()
+        (package / "support" / "helper.py").touch()
+        (package / "plugins").mkdir()
+        (package / "plugins" / "api.py").touch()
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers("collskip_shadow_pkg", recursive=True)
+
+        assert skipped == {"collskip_shadow_pkg.plugins": "namespace child has Python files but no __init__.py"}
 
     def test_records_every_failing_submodule_with_repr(
         self, make_package: Callable[[str, dict[str, str]], None]

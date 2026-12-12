@@ -302,7 +302,7 @@ These six functions also accept `include_members`, which defaults to `True`.
 | `include_members=True`  | Methods, constructors, properties, descriptors and proxies on module-level classes and one level of public nested plain classes. |
 | `include_members=False` | Only module-level wrappers are checked.                                                                                          |
 
-Every CLI subcommand accepts the matching `--no-include-members` flag. With member checks on, a class deprecated in place and its methods have **separate deadlines**. Forwarding to a different class does not expose the original class’s methods under the replacement.
+Every CLI subcommand accepts the matching `--no-include-members` flag. With member checks on, a class deprecated in place and its methods have **separate deadlines**. When a proxy forwards to a replacement, both scans check original methods the proxy still serves. A warn-only mapping falls back to the source if the replacement lacks the attribute, and `skip_if=True` exposes the original class. If the scan cannot determine which methods remain available, it reports a gap.
 
 Import and static scans include inherited methods, even on a public class defined inside another class. For example, a deprecated method on `Catalog.Product` appears as `Catalog.Product.lookup`. If `Catalog.Item` is an alias of `Catalog.Product`, the scan prefers the class’s own name and lists the method once. Check deeper classes separately.
 

@@ -16,6 +16,7 @@ from deprecate._static.model import (
     _Lookup,
     _module_scope,
     _ModuleFacts,
+    _ModuleRef,
     _ModuleScope,
     _ParsedModule,
     _PlainClass,
@@ -28,7 +29,6 @@ from deprecate._static.scope import (
     _globals_rebinds,
     _is_memberless_module,
     _module_level_nodes,
-    _NameBinding,
     _PyDeprecateNames,
     _scope_events,
     _single,
@@ -156,6 +156,7 @@ class _TreeReader:
                 parsed,
                 aliases,
                 self.in_tree,
+                self._sibling_binding,
                 None if isolated else self.resolve,
                 configured,
                 self.imported_target,
@@ -282,6 +283,55 @@ class _TreeReader:
             self._scopes[parsed.name] = _module_scope(parsed)
         return self._scopes[parsed.name]
 
+    def _sibling_binding(self, package: str, name: str, importer: str) -> _Value:
+        """Prefer the package attribute unless rebinding makes its value at import time uncertain."""
+        parsed = self.parse(package)
+        if parsed is None:
+            return None
+        scope = self._scope(parsed)
+        events = scope.events.get(name, ())
+        if scope.unsettled or len(events) > 1:
+            return None
+        # A facade imported here sees only attributes already installed by the initializer.
+        if events and isinstance(first := events[0].value, (ast.stmt, ast.expr)):
+            before = self._imports_before(parsed, importer, first)
+            if before is None:
+                return None
+            if before:
+                return _ModuleRef(f"{package}.{name}")
+        facts = self._facts.get(package)
+        if events or (facts is not None and name in facts.bindings):
+            return _ImportRef(package, name)
+        if "__getattr__" in scope.events:
+            return None
+        return _ModuleRef(f"{package}.{name}")
+
+    def _imports_before(
+        self, package: _ParsedModule, module: str, binding: Union[ast.stmt, ast.expr]
+    ) -> Optional[bool]:
+        """Check direct imports before a package binding, leaving conditional and indirect imports unsettled."""
+        indirect = False
+        direct = set(package.tree.body)
+        module_level = _module_level_nodes(package.tree)
+        for stmt in ast.walk(package.tree):
+            if not isinstance(stmt, (ast.Import, ast.ImportFrom)) or id(stmt) not in module_level:
+                continue
+            if (stmt.lineno, stmt.col_offset) >= (binding.lineno, binding.col_offset):
+                continue
+            if isinstance(stmt, ast.Import):
+                if stmt in direct and any(alias.name == module for alias in stmt.names):
+                    return True
+                indirect |= any(self.in_tree(alias.name) for alias in stmt.names)
+            else:
+                origin = _absolute_import(package.name, True, stmt)
+                if stmt in direct and (
+                    origin == module or any(f"{origin}.{alias.name}" == module for alias in stmt.names)
+                ):
+                    return True
+                # Another in-tree module may load the consumer before this initializer resumes.
+                indirect |= self.in_tree(origin)
+        return None if indirect else False
+
     def resolve(self, value: _Value) -> tuple[_Value, bool]:
         """Follow in-tree import references to the wrapper or class they name; also tell whether they form a cycle."""
         seen: set[_ImportRef] = set()
@@ -290,7 +340,14 @@ class _TreeReader:
                 return None, True
             seen.add(value)
             facts = self.facts(value.module)
-            value = facts.bindings.get(value.name) if facts is not None else None
+            if facts is None:
+                return None, False
+            if value.name not in facts.bindings:
+                package = self.parse(value.module)
+                if package and package.is_package and _module_source_file(value.name, [package.path.parent]):
+                    return _ModuleRef(f"{value.module}.{value.name}"), False
+                return None, False
+            value = facts.bindings[value.name]
         return value, False
 
     def class_members(self, info: _PlainClass, unaudited: list[str]) -> dict[str, Union[_SourceWrapper, _PlainClass]]:
@@ -317,6 +374,8 @@ class _TreeReader:
         bases: list[_PlainClass] = []
         for base in info.bases:
             resolved = info.local_bases.get(base) or self._base(info.module, base)
+            if isinstance(resolved, _PlainClass) and resolved.may_be_replaced:
+                resolved = "a decorator may replace the class"
             if isinstance(resolved, _PlainClass) and depth < _BASE_DEPTH:
                 bases.append(resolved)
             elif isinstance(resolved, _PlainClass):
@@ -355,7 +414,7 @@ class _TreeReader:
             if isinstance(event.value, ast.ImportFrom)
             else root.id
         )
-        resolved = self._qualified_base(base, event, origin, root.id)
+        resolved = self._qualified_base(base, facts.bindings.get(root.id))
         if resolved is not None:
             return resolved
         if self.in_tree(origin):
@@ -364,26 +423,17 @@ class _TreeReader:
             return None
         return f"imported from `{origin}`, whose source is not read"
 
-    def _qualified_base(self, base: ast.expr, event: _NameBinding, origin: str, root: str) -> Optional[_PlainClass]:
-        """Resolve a module-qualified base only when its imported module is in the scanned tree."""
-        # only ``module.Class`` shapes qualify: an attribute read off a plain name
+    def _qualified_base(self, base: ast.expr, binding: _Value) -> Optional[_PlainClass]:
+        """Read a qualified base from the object the import actually bound."""
         if not isinstance(base, ast.Attribute) or not isinstance(base.value, ast.Name):
             return None
-        imported_module = None
-        if isinstance(event.value, ast.ImportFrom):
-            alias = next((a for a in event.value.names if (a.asname or a.name) == root), None)
-            if alias is not None:
-                imported_module = f"{origin}.{alias.name}"
-        elif isinstance(event.value, ast.Import):
-            alias = next((a for a in event.value.names if (a.asname or a.name.split(".")[0]) == root), None)
-            if alias is not None:
-                imported_module = alias.name if alias.asname else root
-        if not imported_module or not self.in_tree(imported_module):
+        owner, _ = self.resolve(binding)
+        if isinstance(owner, _PlainClass) and not owner.may_be_replaced:
+            resolved = owner.members.get(base.attr)
+        elif isinstance(owner, _ModuleRef):
+            resolved, _ = self.resolve(_ImportRef(owner.module, base.attr))
+        else:
             return None
-        facts = self.facts(imported_module)
-        if facts is None:
-            return None
-        resolved, _ = self.resolve(facts.bindings.get(base.attr))
         return resolved if isinstance(resolved, _PlainClass) else None
 
 

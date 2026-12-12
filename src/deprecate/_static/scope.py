@@ -263,7 +263,7 @@ def _escaped_names(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> 
     }
 
 
-def _globals_rebinds(tree: ast.Module) -> Optional[set[str]]:
+def _globals_rebinds(tree: ast.AST) -> Optional[set[str]]:
     r"""Return the names the module rebinds through ``globals()``, ``vars()`` or ``setattr(sys.modules[...], ...)``.
 
     ``None`` when such a write names no literal key (``globals().update(...)``, ``globals()[key] = ...``), so it may

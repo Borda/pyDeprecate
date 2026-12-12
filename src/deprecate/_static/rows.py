@@ -15,6 +15,7 @@ from deprecate._static.model import _ModuleFacts, _PlainClass, _SourceWrapper, _
 from deprecate._static.reader import _TreeReader
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._scan import _is_excluded
+from deprecate.proxy.resolve import _is_replacement_target
 
 
 def _row(
@@ -41,6 +42,8 @@ def _row(
         reason = None
         if wrapper.stacked or isinstance(wrapped, _SourceWrapper):
             reason = _INNER_DEPRECATION
+        elif isinstance(wrapped, _PlainClass) and wrapped.may_be_replaced:
+            reason = f"a decorator may replace class `{wrapped.own_name}`; its members are not audited"
         elif wrapped is None and wrapper.unresolved_input:
             reason = f"factory input `{wrapper.unresolved_input}` is not resolved"
         if reason:
@@ -102,6 +105,8 @@ def _module_rows(
             if include_members and wrapper_rows:
                 rows.extend(_proxy_members(reader, module, name, value, exclude))
         elif isinstance(value, _PlainClass) and include_members and value.module == module:
+            if value.may_be_replaced and owners[value] != name:
+                continue
             rows.extend(_member_rows(reader, module, name, value, exclude, owners if owners[value] == name else None))
     return rows
 
@@ -110,12 +115,33 @@ def _proxy_members(
     reader: _TreeReader, module: str, name: str, wrapper: _SourceWrapper, exclude: Sequence[str]
 ) -> list[DeprecationWrapperInfo]:
     """Scan retained classes under the public proxy binding, including re-exports."""
-    if not wrapper.proxy or callable(wrapper.config.target) or "target" in wrapper.unresolved:
+    if not wrapper.proxy:
         return []
     wrapped, _ = reader.resolve(wrapper.wrapped)
-    if not isinstance(wrapped, _PlainClass) or _is_excluded(wrapped.module, exclude):
+    if not isinstance(wrapped, _PlainClass) or wrapped.may_be_replaced or _is_excluded(wrapped.module, exclude):
         return []
-    return _member_rows(reader, module, name, wrapped, exclude, {})
+    unresolved = "target" in wrapper.unresolved
+    if wrapper.skip_if is True or (not unresolved and not _is_replacement_target(wrapper.config.target)):
+        return _member_rows(reader, module, name, wrapped, exclude, {})
+
+    only: set[str] = set()
+    reason = None
+    if unresolved:
+        reason = "an unresolved target may expose source members"
+    elif wrapper.fallback_attrs is None or (wrapper.fallback_attrs and wrapper.target_type is None):
+        reason = "cannot determine which warn-only attributes fall back to the source"
+    elif wrapper.target_type is not None:
+        # Literal replacements have no instance attributes. Check their type, never the placeholder object.
+        only = {
+            key for key in wrapper.fallback_attrs if not any(key in vars(base) for base in wrapper.target_type.__mro__)
+        }
+    if wrapper.skip_if is None:
+        reason = "a dynamic skip_if may expose additional source members"
+    if reason:
+        reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {reason}", subject=(module, name)))
+    if not only:
+        return []
+    return _member_rows(reader, module, name, wrapped, exclude, {}, only=only)
 
 
 def _class_names(bindings: Mapping[str, object]) -> dict[_PlainClass, str]:
@@ -139,10 +165,24 @@ def _member_rows(
     value: _PlainClass,
     exclude: Sequence[str],
     module_classes: Optional[dict[_PlainClass, str]],
+    *,
+    only: Optional[set[str]] = None,
 ) -> list[DeprecationWrapperInfo]:
     """Collect inherited and declared members, retaining diagnostics for unread bases."""
+    if value.may_be_replaced:
+        if value.bases or any(value.members.values()):
+            reader.gaps.append(
+                _FoundGap(
+                    _GapKind.STATIC_UNRESOLVED,
+                    f"{module}.{name}: a decorator may replace the class; its members are not audited",
+                    subject=(module, name),
+                )
+            )
+        return []
     unaudited: list[str] = []
     members = reader.class_members(value, unaudited)
+    if only is not None:
+        members = {key: member for key, member in members.items() if key in only}
     for base in dict.fromkeys(unaudited):
         reader.gaps.append(
             _FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: members inherited from {base} are not audited")
