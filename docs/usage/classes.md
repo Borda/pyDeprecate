@@ -183,10 +183,6 @@ In-place operators (`+=`, `-=`, etc.) return the active object's result rather t
 
 **Right-hand operands.** Python cannot fall back to the proxy when the left-operand type raises `TypeError` directly, as with `"prefix" + proxy_str` for `str`. **Put the proxy on the left** or wrap the value in a container. See [Troubleshooting](../troubleshooting.md#do-arithmetic-and-operator-protocol-methods-emit-deprecation-notices-on-deprecated_instance-proxies) for details.
 
-Each `with` or `async with` block exits **the object it entered**, even if `skip_if` changes inside the block. Nested blocks can therefore select different objects and release each one in turn.
-
-When you manage an async context manually, **call both methods in the owning task**. You can pass the returned coroutines to `asyncio.wait_for` for acquisition and `asyncio.shield` for cleanup. A child task that calls `__aexit__` itself cannot release the parent's resource.
-
 A warning filter or custom stream can raise after synchronous or asynchronous context entry acquires a resource. The proxy invokes that context's exit method before propagating the error. Failed underlying entry does not invoke exit.
 
 `isinstance(DEFAULTS, dict)` returns `True`: the proxy reports the wrapped object's type through `__class__`.

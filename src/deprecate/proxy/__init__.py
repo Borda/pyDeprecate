@@ -22,8 +22,6 @@ protocol for proxies. Every proxy carries ``__wrapped__`` (the source object) an
 (the source's signature) so ``inspect.unwrap``, ``inspect.signature``, Sphinx autodoc, and IDEs
 resolve through the proxy to the original — reading either attribute emits no deprecation warning.
 
-Warn-only attributes fall back to the source only when the active replacement lacks the field. Context exit releases
-the manager selected on entry, including when the owning task delegates cleanup to ``asyncio.shield``.
 Context entry releases an acquired resource if warning delivery raises. ``next`` warns before it advances the
 iterator, so a failing delivery loses no item. Async next and await warnings fire when the underlying awaitable or
 iterator is obtained, before deferred execution; if that delivery raises, a coroutine the acquisition created is

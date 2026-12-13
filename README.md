@@ -446,7 +446,7 @@ print(DEFAULTS["lr"])  # warns: FutureWarning
 FutureWarning: The `DEFAULTS` was deprecated since v1.2. It will be removed in v2.0.
 ```
 
-When `target=` replaces an object, `with` and `async with` exit the object they entered even if `skip_if` changes or the caller shields cleanup with `asyncio.shield`. A warn-only attribute falls back to the original object only if the active replacement lacks the attribute. A descriptor that refuses deletion leaves the original object intact.
+When `target=` replaces an object, a warn-only attribute falls back to the original object only if the active replacement lacks the attribute. A descriptor that refuses deletion leaves the original object intact.
 
 ### 📁 Deprecate a module
 

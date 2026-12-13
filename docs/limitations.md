@@ -199,6 +199,10 @@ A generator or async generator runs in its consumer's context. While it is suspe
 
     If the generator is closed from another task (`aclose()` elsewhere, garbage collection), the scope stays open in the consumer's context. See [The global switch](usage/functions.md#the-global-switch).
 
+### Keep `skip_if` constant inside a `with` block
+
+A proxy looks up the active object again when a `with` or `async with` block exits. If a callable `skip_if` changes inside the block, exit reaches the other object, and a lock can stay locked. Read the condition once and pass a plain `bool`, or keep it unchanged until the block ends.
+
 ## Static checkers
 
 ### Only a literal `warnings.deprecated` is visible to type checkers
@@ -220,6 +224,10 @@ A package can contain an importable Python subdirectory without an `__init__.py`
 Import and static scans cover methods of module-level classes, including classes deprecated in place. They also cover **one level of public nested plain classes**, including inherited methods. For example, the scan checks `Catalog.Product.lookup`. Check methods one level deeper, such as `Catalog.Product.Price.convert`, separately.
 
 On a stack of `@deprecated` function decorators, the audit checks the **outer schedule**. A distinct unchecked inner layer produces an `inner deprecation not audited` gap, even when the static scan resolves the wrapped function through a star import. This makes `--strict` fail even if every deadline is in the future. Inspect each inner `remove_in` before release. A decorator that merely copies the same metadata adds no second schedule.
+
+### Dynamic bindings can hide or misplace a finding
+
+Audits can miss or misreport a deadline when a name is rebound through `globals()` under control flow or with a computed key, when a class body shadows a base name, when sibling modules import each other through the package, or when two `@deprecated_class` layers are stacked. Run the import scan on trusted code and check such definitions by hand.
 
 ### The Python static API shares the CLI `--static` blind spots
 

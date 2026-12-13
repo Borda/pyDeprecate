@@ -50,6 +50,7 @@ from deprecate.messaging import (
 from deprecate.proxy.resolve import (
     _detect_proxy_positional_only,
     _get_static_attr_owner,
+    _has_static_attribute,
     _is_replacement_target,
     _resolve_proxy_target,
     _validate_attrs_mapping,
@@ -95,36 +96,8 @@ def _is_dunder(name: str) -> bool:
 #: Default of :meth:`_DeprecatedProxy.__new__`'s *obj*: copy and pickle reconstruction allocate without a source.
 _NO_SOURCE: Any = object()
 
-_MISSING_ATTRIBUTE = object()
-
-
-def _read_forwarded(obj: Any, name: str, optional: bool) -> Any:  # noqa: ANN401
-    """Distinguish a missing field from a descriptor raising AttributeError on the object actually served."""
-    if not optional or inspect.getattr_static(obj, name, _MISSING_ATTRIBUTE) is not _MISSING_ATTRIBUTE:
-        return getattr(obj, name)
-    if issubclass(type(obj), _DeprecatedProxy):
-        return obj._read_attribute(name, optional=True)
-    return getattr(obj, name, _MISSING_ATTRIBUTE)
-
-
-def _forwarded_destination(
-    obj: Any,  # noqa: ANN401
-    name: str,
-    operation: str,
-    pending: list[tuple["_DeprecatedProxy", str, bool]],
-    *,
-    existing_only: bool,
-) -> tuple[Any, str]:
-    """Resolve nested writes once, collecting warnings only for layers that serve the selected field."""
-    if issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__":
-        return obj._resolve_destination(name, operation, pending, existing_only=existing_only)
-    if (
-        not existing_only
-        or inspect.getattr_static(obj, name, _MISSING_ATTRIBUTE) is not _MISSING_ATTRIBUTE
-        or hasattr(obj, name)
-    ):
-        return obj, name
-    return _MISSING_ATTRIBUTE, name
+#: Built-in classes whose ``__delattr__`` is ordinary attribute removal, not a replacement's own rule.
+_BASE_DELETERS = (object, type, types.ModuleType)
 
 
 def _read_call_facts(obj: Any) -> _SigFacts:  # noqa: ANN401
@@ -695,8 +668,8 @@ class _DeprecatedProxy:
         Python never runs the release half of a protocol (``__exit__``, closing an unused coroutine) when the acquiring
         call itself raises, so the proxy does it: on a delivery error, ``release(*release_args, *sys.exc_info())`` runs
         and the delivery error is then re-raised unchanged, whatever *release* returns. Context entry passes
-        :func:`_exit_acquired`; ``__anext__`` and ``__await__`` pass :func:`_close_abandoned`. The async acquisition
-        helper repeats these steps because its release (``__aexit__``) has to be awaited.
+        :func:`_exit_acquired`; ``__anext__`` and ``__await__`` pass :func:`_close_abandoned`. ``__aenter__`` repeats
+        the same steps inline, because its release (``__aexit__``) has to be awaited.
 
         Args:
             live: The decision the operation was gated on, as for :meth:`_deliver`.
@@ -798,86 +771,98 @@ class _DeprecatedProxy:
         # property raises AttributeError when ``__config`` is missing, which Python routes back into __getattr__ —
         # touching ``self._cfg`` here again would mutually recurse (property ↔ __getattr__) into RecursionError.
         try:
-            object.__getattribute__(self, "_DeprecatedProxy__config")
+            cfg = cast(_ProxyConfig, object.__getattribute__(self, "_DeprecatedProxy__config"))
         except AttributeError:
             raise AttributeError(name) from None
-        return self._read_attribute(name, optional=False)
-
-    def _read_attribute(self, name: str, *, optional: bool) -> Any:  # noqa: ANN401
-        """Forward a read, reporting a missing name to an outer warn-only mapping without hiding getter errors."""
+        # One ``skip_if`` decision serves the lookup and its warning.
         active, live = self._activation()
+        # skip_if active — deprecation machinery inactive: serve the wrapped source directly, with no
+        # warning, no attrs_mapping redirect, and no read-only mutator guard.
         if not live:
-            return _read_forwarded(active, name, optional)
-        mapping = self._cfg.attrs_mapping
-        if mapping is not None and name in mapping:
-            arg_name = f"__attr__:{name}"
-            self._refuse_fatal(arg_name)
-            redirect = mapping[name]
-            source = self._cfg.obj
-            if redirect is None and active is not source:
-                attr = _read_forwarded(active, name, True)
-                if attr is _MISSING_ATTRIBUTE:
-                    attr = _read_forwarded(source, name, optional)
-            else:
-                name = name if redirect is None else redirect
-                attr = _read_forwarded(active, name, optional)
-            if attr is not _MISSING_ATTRIBUTE:
+            return getattr(active, name)
+        attrs_mapping = cfg.attrs_mapping
+        if attrs_mapping is not None:
+            if name in attrs_mapping:
+                # A fatal deprecation is refused before the lookup, so the redirected getter never runs.  Otherwise
+                # resolve first, as below: a failed lookup raises without warning or burning this name's budget.
+                arg_name = f"__attr__:{name}"
+                self._refuse_fatal(arg_name)
+                attr_name, attr = self._resolve_mapped_attr(attrs_mapping, name, active)
                 self._deliver(live, arg_name=arg_name)
+                return self._guard_read_only_mutator(attr, attr_name)
+            # Not a deprecated attr — silent passthrough, no warning.
+            attr = getattr(active, name)
             return self._guard_read_only_mutator(attr, name)
-        attr = _read_forwarded(active, name, optional)
-        # Unlisted fields, constructor-only remaps and dunder probes stay silent.
-        if (
-            mapping is None
-            and attr is not _MISSING_ATTRIBUTE
-            and self._dep.target is not TargetMode.ARGS_REMAP
-            and not _is_dunder(name)
-        ):
+        # Resolve first so a missing attribute raises without warning or burning the warn budget.
+        attr = getattr(active, name)
+        # ARGS_REMAP deprecates constructor argument names only; attribute access is unrelated
+        # to the deprecated call signature and must not emit a spurious global warning.
+        # Dunder reads are silent machinery — see the docstring above.
+        if self._dep.target is not TargetMode.ARGS_REMAP and not _is_dunder(name):
+            # A plain read resolves first, so a fatal deprecation is refused only once the lookup has succeeded.
             self._refuse_fatal()
             self._deliver(live)
         return self._guard_read_only_mutator(attr, name)
 
-    def _attribute_destination(self, name: str, operation: str) -> tuple[Any, str]:
-        """Deliver warnings from outermost to innermost only after every proxy accepts the mutation."""
-        pending: list[tuple[_DeprecatedProxy, str, bool]] = []
-        destination = self._resolve_destination(name, operation, pending, existing_only=False)
-        # A probed leaf may sit behind a read-only replacement. Check fatal mappings only once
-        # the serving path has accepted the write, before any layer spends its warning budget.
-        for proxy, arg_name, probed in reversed(pending):
-            if probed:
-                proxy._refuse_fatal(arg_name)
-        for proxy, arg_name, _ in reversed(pending):
-            proxy._deliver(True, arg_name=arg_name)
-        return destination
+    def _resolve_mapped_attr(
+        self,
+        attrs_mapping: dict[str, Optional[str]],
+        name: str,
+        active: Any,  # noqa: ANN401
+    ) -> tuple[str, Any]:
+        """Look up the attribute a deprecated ``attrs_mapping`` alias reads, returning its resolved name and value.
 
-    def _resolve_destination(
-        self, name: str, operation: str, pending: list[tuple["_DeprecatedProxy", str, bool]], *, existing_only: bool
-    ) -> tuple[Any, str]:
-        """Check each proxy's write policy once, ignoring a missing replacement during source fallback."""
+        A string redirect is read from *active* (the object the caller's gate resolved) under its canonical name. A
+        ``None`` (warn-only) entry keeps the name and falls back to the wrapped source when *active* lacks it.
+
+        Raises:
+            AttributeError: If the resolved attribute exists on neither object.
+
+        """
+        redirect = attrs_mapping[name]
+        if redirect is not None:
+            return redirect, getattr(active, redirect)
+        try:
+            return name, getattr(active, name)
+        except AttributeError:
+            # A descriptor can raise AttributeError from its getter. Preserve that error and never retry
+            # on the very same object, even if a dynamic attribute disappeared during the lookup.
+            if active is self._cfg.obj or _has_static_attribute(_DeprecatedProxy, active, name):
+                raise
+            return name, getattr(self._cfg.obj, name)
+
+    def _attribute_destination(self, name: str, operation: str) -> tuple[Any, str]:
+        """Resolve a write or deletion once so a refused mutation cannot be retried on a different object."""
         active, live = self._activation()
-        mapping = self._cfg.attrs_mapping if live else None
-        # An unlisted name passes through unchanged. Only an explicit None permits source fallback.
-        redirect = mapping.get(name, name) if mapping is not None else name
-        mapped = mapping is not None and name in mapping
+        if not live:
+            return active, name
+        self._check_read_only(f"{operation} attribute '{name}'")
+        mapping = self._cfg.attrs_mapping
+        if mapping is None or name not in mapping:
+            return active, name
         arg_name = f"__attr__:{name}"
-        if live and not existing_only:
-            self._check_read_only(f"{operation} attribute '{name}'")
-            if mapped:
-                self._refuse_fatal(arg_name)
-        attr_name = name if redirect is None else redirect
-        fallback = redirect is None and active is not self._cfg.obj
-        destination = _forwarded_destination(
-            active, attr_name, operation, pending, existing_only=existing_only or fallback
+        self._refuse_fatal(arg_name)
+        self._deliver(live, arg_name=arg_name)
+        redirect = mapping[name]
+        if redirect is not None:
+            return active, redirect
+        # Probe dynamic names only when static lookup finds no field or descriptor. A setter may be
+        # usable even while its getter raises, and a missing deleter must leave the source untouched.
+        source = self._cfg.obj
+        # A replacement with its own deleter may remove names it never exposes for reading, so it decides.
+        deletes_itself = (
+            operation == "Deleting"
+            and not issubclass(type(active), _DeprecatedProxy)
+            and any("__delattr__" in vars(cls) for cls in type(active).__mro__ if cls not in _BASE_DELETERS)
         )
-        if fallback and destination[0] is _MISSING_ATTRIBUTE:
-            destination = _forwarded_destination(self._cfg.obj, name, operation, pending, existing_only=existing_only)
-        if destination[0] is _MISSING_ATTRIBUTE:
-            return destination
-        # A replacement probed for source fallback has no say until we know it serves the field.
-        if live and existing_only:
-            self._check_read_only(f"{operation} attribute '{name}'")
-        if mapped:
-            pending.append((self, arg_name, existing_only))
-        return destination
+        if (
+            active is source
+            or deletes_itself
+            or _has_static_attribute(_DeprecatedProxy, active, name)
+            or hasattr(active, name)
+        ):
+            return active, name
+        return source, name
 
     def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401
         """Forward attribute mutation to the active object, raising in read-only mode.

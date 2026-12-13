@@ -1,16 +1,14 @@
 """Unit tests for proxy attribute forwarding and mapping behavior."""
 
 import warnings
-from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from deprecate import DeprecatedError
 from deprecate._types import TargetMode
 from deprecate.deprecation import deprecated
-from deprecate.proxy import deprecated_class
+from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.proxy.core import _DeprecatedProxy, _ProxySpec
 from tests._helpers import captured_warnings
 from tests.collections.api_current.core import (
@@ -543,152 +541,6 @@ class TestDeprecatedAttrs:
         assert len(messages) == 1
         assert vars(source) == {"old": 1}
         assert not hasattr(target, "old")
-
-    @pytest.mark.parametrize(
-        ("operation", "result", "fields"),
-        [
-            pytest.param(lambda obj: obj.old, 1, {"old": 1}, id="read"),
-            pytest.param(lambda obj: setattr(obj, "old", 3), None, {"old": 3}, id="write"),
-            pytest.param(lambda obj: delattr(obj, "old"), None, {}, id="delete"),
-        ],
-    )
-    def test_skipped_replacement_falls_back_to_outer_source(
-        self, operation: Callable[[Any], object], result: object, fields: dict[str, int]
-    ) -> None:
-        """A skipped inner proxy can hide the only replacement field.
-
-        A migration flag switches the replacement to an empty object. The old field must stay on the
-        outer source even when the flag would switch back on the next evaluation.
-        """
-        source, empty, target = SimpleNamespace(old=1), SimpleNamespace(), SimpleNamespace(old=2)
-        decisions = iter([True, False])
-        inner = make_warn_after_success_proxy(empty, target=target, skip_if=lambda: next(decisions), stream=None)
-        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
-        assert operation(outer) == result
-        assert vars(source) == fields
-        assert vars(empty) == {}
-        assert target.old == 2
-        assert list(decisions) == [False]
-
-    def test_skipped_replacement_keeps_descriptor(self) -> None:
-        """Use the descriptor on the served source even when the configured target lacks it.
-
-        A lazily initialized setting rejects reads and deletion. Assignment must still use its setter
-        without running the getter or masking the failure with an older configuration value.
-        """
-
-        class _Config:
-            reads = 0
-            value = 0
-
-            @property
-            def old(self) -> int:
-                self.reads += 1
-                raise AttributeError("not initialized")
-
-            @old.setter
-            def old(self, value: int) -> None:
-                self.value = value
-
-        source, config = SimpleNamespace(old=1), _Config()
-        inner = make_warn_after_success_proxy(config, target=SimpleNamespace(), skip_if=True, stream=None)
-        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
-        with pytest.raises(AttributeError, match="not initialized"):
-            _ = outer.old
-        outer.old = 3
-        with pytest.raises(AttributeError):
-            del outer.old
-        assert (config.reads, config.value, source.old) == (1, 3, 1)
-
-    def test_dynamic_inner_field_is_probed_once_per_mutation(self) -> None:
-        """A live inner proxy must keep its own activation when probing a dynamic field.
-
-        A migration flag changes between operations. The dynamically served field must be written and
-        deleted on the object that reported it, without spending a warning on the presence check.
-        """
-
-        class _Dynamic:
-            def __getattr__(self, name: str) -> str:
-                return name
-
-        source, target = SimpleNamespace(old=1), _Dynamic()
-        decisions = iter([False, False, True])
-        messages: list[str] = []
-        inner = make_warn_after_success_proxy(
-            SimpleNamespace(), target=target, skip_if=lambda: next(decisions), stream=messages.append
-        )
-        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
-        outer.old = 3
-        assert vars(target) == {"old": 3}
-        del outer.old
-        assert vars(target) == {}
-        assert source.old == 1
-        assert list(decisions) == [True]
-        assert not messages
-
-    def test_missing_inner_mapping_keeps_warning_budget(self) -> None:
-        """Only the proxy serving a mutation should warn for its own mapping.
-
-        A replacement field disappears after validation. A fallback write must leave the nested
-        proxy's warning available for the next write after the field is restored.
-        """
-        source, target = SimpleNamespace(old=1), SimpleNamespace(old=2)
-        messages: list[str] = []
-        inner = make_warn_after_success_proxy(
-            SimpleNamespace(), target=target, attrs_mapping={"old": None}, stream=messages.append
-        )
-        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
-        del target.old
-        outer.old = 3
-        assert source.old == 3
-        assert not messages
-        target.old = 4
-        outer.old = 5
-        assert target.old == 5
-        assert len(messages) == 1
-
-    @pytest.mark.parametrize(
-        "operation",
-        [
-            pytest.param(lambda obj: setattr(obj, "old", 3), id="assign"),
-            pytest.param(lambda obj: delattr(obj, "old"), id="delete"),
-        ],
-    )
-    @pytest.mark.parametrize(
-        ("read_only", "fatal", "leaf_fatal"),
-        [
-            pytest.param(True, False, False, id="read-only"),
-            pytest.param(True, True, False, id="read-only-fatal"),
-            pytest.param(True, True, True, id="read-only-fatal-leaf"),
-            pytest.param(False, False, True, id="writable-fatal-leaf"),
-        ],
-    )
-    def test_nested_mutation_guards_precede_mapping_warnings(
-        self, operation: Callable[[Any], None], read_only: bool, fatal: bool, leaf_fatal: bool
-    ) -> None:
-        """A replacement refuses mutations before any layer spends a warning.
-
-        A migration adds a warn-only alias over a read-only proxy. Even if that proxy makes the same
-        alias fatal, the read-only error wins. Lifting the guard must still respect a fatal leaf.
-        """
-        source, target = SimpleNamespace(old=1), SimpleNamespace(old=2)
-        messages: list[str] = []
-        leaf = make_warn_after_success_proxy(
-            target, attrs_mapping={"old": None}, as_exception=leaf_fatal, stream=messages.append
-        )
-        inner = make_warn_after_success_proxy(
-            leaf, attrs_mapping={"old": None}, read_only=read_only, as_exception=fatal, stream=messages.append
-        )
-        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=messages.append)
-
-        expected = AttributeError if read_only else DeprecatedError
-        with pytest.raises(expected, match="read-only" if read_only else "old"):
-            operation(outer)
-        assert not messages
-        assert (source.old, target.old) == (1, 2)
-        assert not outer._cfg.state.warned_args
-        assert not inner._cfg.state.warned_args
-        assert not leaf._cfg.state.warned_args
 
     def test_refused_deletion_preserves_source(self) -> None:
         """A target property without a deleter refuses deletion through the old name.
@@ -1245,3 +1097,31 @@ class TestAttributeWritesUnderSkipIf:
             del proxy.extra
 
         assert not hasattr(target, "extra")
+
+
+class TestCustomDeleterOwnsDeletion:
+    """A replacement that implements deletion itself decides what ``del proxy.name`` does."""
+
+    def test_delete_of_unreadable_field_reaches_replacement(self) -> None:
+        """A warn-only name the replacement cannot read still belongs to its ``__delattr__``.
+
+        A compatibility object keeps the value privately and offers only removal. Deleting through the proxy must call
+        that hook and leave the legacy object's value in place, not remove it from the source.
+        """
+
+        class _Replacement:
+            removed = False
+
+            def __delattr__(self, name: str) -> None:
+                object.__setattr__(self, "removed", True)
+
+        source = SimpleNamespace(old=1)
+        target = _Replacement()
+        proxy = deprecated_instance(
+            source, target=target, attrs_mapping={"old": None}, deprecated_in="1", remove_in="2", stream=None
+        )
+
+        del proxy.old
+
+        assert target.removed
+        assert source.old == 1
