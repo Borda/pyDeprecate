@@ -131,7 +131,10 @@ _PAYLOADS_0_14 = [
     pytest.param(_PAYLOAD_0_14_PROTOCOL_2, id="0.14-protocol-2"),
     pytest.param(_PAYLOAD_0_14_PROTOCOL_5, id="0.14-protocol-5"),
 ]
-_PROTOCOLS = [pytest.param(2, id="protocol-2"), pytest.param(pickle.HIGHEST_PROTOCOL, id="protocol-highest")]
+_PROTOCOLS = [
+    pytest.param(2, id="protocol-2"),
+    pytest.param(pickle.HIGHEST_PROTOCOL, id="protocol-highest"),
+]
 _SETTINGS = {"threshold": 0.5, "enabled": True}
 _WARNING_TEXT = "The `legacy_settings` was deprecated since v1.0. It will be removed in v2.0."
 
@@ -472,7 +475,13 @@ class TestInPlaceClassInstances:
 
         assert stdout == repr(("InPlaceSettings", 3, ["beta"], []))
 
-    @pytest.mark.parametrize("copier", [pytest.param(copy.copy, id="copy"), pytest.param(copy.deepcopy, id="deepcopy")])
+    @pytest.mark.parametrize(
+        "copier",
+        [
+            pytest.param(copy.copy, id="copy"),
+            pytest.param(copy.deepcopy, id="deepcopy"),
+        ],
+    )
     def test_copy_still_builds_equal_instance(self, copier: Callable[[Any], Any]) -> None:
         """``copy.copy`` and ``copy.deepcopy`` still return a new, equal instance of the wrapped class.
 
@@ -488,7 +497,10 @@ class TestInPlaceClassInstances:
 
     @pytest.mark.parametrize(
         ("copier", "shares_tags"),
-        [pytest.param(copy.copy, True, id="copy-shares"), pytest.param(copy.deepcopy, False, id="deepcopy-copies")],
+        [
+            pytest.param(copy.copy, True, id="copy-shares"),
+            pytest.param(copy.deepcopy, False, id="deepcopy-copies"),
+        ],
     )
     def test_copy_keeps_its_depth(self, copier: Callable[[Any], Any], shares_tags: bool) -> None:
         """A shallow copy shares nested mutable state and a deep copy duplicates it, exactly as before the reducer.
@@ -503,7 +515,13 @@ class TestInPlaceClassInstances:
 
         assert (duplicate.tags is instance.tags) is shares_tags
 
-    @pytest.mark.parametrize("copier", [pytest.param(copy.copy, id="copy"), pytest.param(copy.deepcopy, id="deepcopy")])
+    @pytest.mark.parametrize(
+        "copier",
+        [
+            pytest.param(copy.copy, id="copy"),
+            pytest.param(copy.deepcopy, id="deepcopy"),
+        ],
+    )
     @pytest.mark.parametrize("build", _IN_PLACE_BUILDERS)
     def test_copy_is_silent(self, build: Callable[[], Any], copier: Callable[[Any], Any]) -> None:
         """Copying an instance builds an equal instance of the wrapped class without a deprecation warning.

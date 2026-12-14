@@ -216,8 +216,9 @@ class TestSarifDocument:
         _build_sarif(_record("expiry", unlocated, located), 1, root=tmp_path)
         assert capsys.readouterr().err == ""
 
+    @mock.patch("deprecate._cli.sarif._RESULTS_LIMIT", 1)
     def test_results_over_the_limit_are_written_with_an_advisory(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """A run over the code-scanning result limit keeps every result and says on stderr that GitHub rejects it.
 
@@ -225,7 +226,6 @@ class TestSarifDocument:
         cross it. Dropping results silently would hide findings, so all are written and the user is told to narrow.
 
         """
-        monkeypatch.setattr("deprecate._cli.sarif._RESULTS_LIMIT", 1)
         first = _finding(_Rule.NO_EFFECT, "a_fn", str(tmp_path / "pkg.py"))
         second = _finding(_Rule.NO_EFFECT, "b_fn", str(tmp_path / "pkg.py"))
         run = _run(_build_sarif(_record("check", first, second), 0, root=tmp_path))
@@ -418,7 +418,11 @@ class TestLocationRoot:
     """Report and SARIF locations are relative to the repository root, wherever in the checkout the CLI runs."""
 
     @pytest.mark.parametrize(
-        "make_marker", [pytest.param(Path.mkdir, id="git-directory"), pytest.param(Path.touch, id="worktree-git-file")]
+        "make_marker",
+        [
+            pytest.param(Path.mkdir, id="git-directory"),
+            pytest.param(Path.touch, id="worktree-git-file"),
+        ],
     )
     def test_nearest_git_entry_is_the_root(self, tmp_path: Path, make_marker: Callable[[Path], None]) -> None:
         """A run in a sub-directory of a checkout anchors at the directory holding ``.git``, before the workspace.

@@ -361,7 +361,13 @@ class TestAsyncProtocolForwarding:
 class TestEntryWarningCleanup:
     """Failed warning delivery must unwind resources acquired by proxy entry."""
 
-    @pytest.mark.parametrize("drive", [pytest.param(_drive_enter, id="sync"), pytest.param(_drive_aenter, id="async")])
+    @pytest.mark.parametrize(
+        "drive",
+        [
+            pytest.param(_drive_enter, id="sync"),
+            pytest.param(_drive_aenter, id="async"),
+        ],
+    )
     @pytest.mark.parametrize("suppress", [False, True])
     @pytest.mark.parametrize("raising_stream", [False, True])
     def test_emission_failure_unwinds_acquired_context(
@@ -390,7 +396,13 @@ class TestEntryWarningCleanup:
         if raising_stream:
             assert len(stream.calls) == 1
 
-    @pytest.mark.parametrize("drive", [pytest.param(_drive_enter, id="sync"), pytest.param(_drive_aenter, id="async")])
+    @pytest.mark.parametrize(
+        "drive",
+        [
+            pytest.param(_drive_enter, id="sync"),
+            pytest.param(_drive_aenter, id="async"),
+        ],
+    )
     def test_cleanup_uses_acquired_context_after_skip_changes(self, drive: Callable[[Any], object]) -> None:
         """Unwind the acquired target even if the failing stream changes skip state.
 
@@ -425,26 +437,46 @@ class TestEntryWarningCleanup:
             if lock.locked():
                 lock.release()
 
-    @pytest.mark.parametrize("drive", [pytest.param(_drive_enter, id="sync"), pytest.param(_drive_aenter, id="async")])
-    @pytest.mark.parametrize("fail", [False, True])
-    def test_underlying_entry_controls_cleanup(self, drive: Callable[[Any], object], fail: bool) -> None:
-        """Clean up exactly once after successful entry and never after failed entry.
+    @pytest.mark.parametrize(
+        "drive",
+        [
+            pytest.param(_drive_enter, id="sync"),
+            pytest.param(_drive_aenter, id="async"),
+        ],
+    )
+    def test_failed_underlying_entry_skips_cleanup(self, drive: Callable[[Any], object]) -> None:
+        """Never clean up after a failed entry.
 
-        A context whose own acquisition raises has nothing to unwind. Normal entry
-        must still warn once, return the acquired resource and exit without an error.
+        A context whose own acquisition raises has nothing to unwind, so its error must
+        reach the caller without a deprecation warning and without an exit call.
         """
-        resource = RecordingEntryContext(fail=fail)
+        resource = RecordingEntryContext(fail=True)
         proxy = make_warn_after_success_proxy(resource)
-        if fail:
-            with captured_warnings() as caught, pytest.raises(RuntimeError, match="^entry failed$"):
-                drive(proxy)
-            assert not caught
-            assert resource.exits == []
-        else:
-            with pytest.warns(FutureWarning) as caught:
-                assert drive(proxy) is resource
-            assert len(caught) == 1
-            assert resource.exits == [(None, None, None)]
+        with captured_warnings() as caught, pytest.raises(RuntimeError, match="^entry failed$"):
+            drive(proxy)
+        assert not caught
+        assert resource.exits == []
+        assert resource.entries == 1
+
+    @pytest.mark.parametrize(
+        "drive",
+        [
+            pytest.param(_drive_enter, id="sync"),
+            pytest.param(_drive_aenter, id="async"),
+        ],
+    )
+    def test_successful_underlying_entry_cleans_up_once(self, drive: Callable[[Any], object]) -> None:
+        """Clean up exactly once after successful entry.
+
+        Normal entry must still warn once, return the acquired resource and exit
+        without an error.
+        """
+        resource = RecordingEntryContext()
+        proxy = make_warn_after_success_proxy(resource)
+        with pytest.warns(FutureWarning) as caught:
+            assert drive(proxy) is resource
+        assert len(caught) == 1
+        assert resource.exits == [(None, None, None)]
         assert resource.entries == 1
 
 
@@ -511,7 +543,11 @@ class TestAsyncAcquisitionCleanup:
     """A failed warning delivery after ``__anext__``/``__await__`` must not abandon what the acquisition created."""
 
     @pytest.mark.parametrize(
-        "acquire", [pytest.param(_acquire_anext, id="anext"), pytest.param(_acquire_await, id="await")]
+        "acquire",
+        [
+            pytest.param(_acquire_anext, id="anext"),
+            pytest.param(_acquire_await, id="await"),
+        ],
     )
     @pytest.mark.parametrize("raising_stream", [False, True])
     def test_failed_delivery_leaves_no_unawaited_coroutine(
@@ -842,7 +878,10 @@ class TestProtocolSurface:
 
     @pytest.mark.parametrize(
         "source",
-        [pytest.param(memoryview(b"data"), id="memoryview"), pytest.param(array.array("b", b"data"), id="array")],
+        [
+            pytest.param(memoryview(b"data"), id="memoryview"),
+            pytest.param(array.array("b", b"data"), id="array"),
+        ],
     )
     def test_buffer_source_is_not_path_like(self, source: object) -> None:
         """A proxy over a bytes-like buffer is no path, as the buffer itself is none.
@@ -856,7 +895,13 @@ class TestProtocolSurface:
         with pytest.raises(TypeError, match="expected str, bytes or os.PathLike"):
             os.fspath(proxy)
 
-    @pytest.mark.parametrize("source", [pytest.param("9", id="str"), pytest.param(b"9", id="bytes")])
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param("9", id="str"),
+            pytest.param(b"9", id="bytes"),
+        ],
+    )
     def test_text_source_conversion_leaks_to_dunder_readers(self, source: object) -> None:
         """A proxy over a text value is accepted by consumers that read ``__float__`` or ``__int__`` directly.
 

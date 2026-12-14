@@ -1714,7 +1714,13 @@ class TestNoSilentMiss:
 class TestDynamicSourceBindings:
     """Dynamic bindings cannot be treated as settled replacements or factories."""
 
-    @pytest.mark.parametrize("value", [pytest.param("None", id="none"), pytest.param("TargetMode.NOTIFY", id="notify")])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param("None", id="none"),
+            pytest.param("TargetMode.NOTIFY", id="notify"),
+        ],
+    )
     def test_attribute_target_is_not_assumed_callable(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str
     ) -> None:

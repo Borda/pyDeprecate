@@ -116,7 +116,9 @@ _SIDE_EFFECTING_PROXY_OPS = [
     pytest.param("__await__", _drive_await, id="await"),
 ]
 #: Operations that consume what they read: fatal gate first, then warn, then run.
-_WARN_FIRST_PROXY_OPS = [pytest.param("__next__", _drive_next, id="next")]
+_WARN_FIRST_PROXY_OPS = [
+    pytest.param("__next__", _drive_next, id="next"),
+]
 #: Every operation that refuses a fatal deprecation before it touches the wrapped object.
 _GATED_PROXY_OPS = [*_PURE_PROXY_OPS, *_SIDE_EFFECTING_PROXY_OPS, *_WARN_FIRST_PROXY_OPS]
 

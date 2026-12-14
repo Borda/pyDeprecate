@@ -5,7 +5,7 @@ import types
 import warnings
 from collections.abc import Callable
 from typing import Any, NoReturn, Optional
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -888,57 +888,43 @@ class TestValidateDeprecationPolicy:
         assert not [v for v in violations if PolicyRule.MIN_GRACE.value in v]
 
     @_requires_packaging
-    def test_backward_epoch_change_reports_min_grace_violation(self) -> None:
-        """A removal that sorts at or before its deprecation across an epoch drop is flagged, not skipped.
+    @pytest.mark.parametrize(
+        ("function", "deprecated_in", "remove_in", "min_grace"),
+        [
+            pytest.param("epoch_switch", "1!1.0", "2.0", "0.1", id="backward-epoch-change"),
+            pytest.param("backwards_patch", "1.0.1", "1.0.0", "0.0", id="same-epoch-backward-removal"),
+            pytest.param(
+                "same_release", "1.0", "1.0", GraceWindow(0, VersionBump.MINOR), id="same-version-zero-count-window"
+            ),
+        ],
+    )
+    def test_no_forward_window_reports_min_grace_violation(
+        self, function: str, deprecated_in: str, remove_in: str, min_grace: GraceWindowSpec
+    ) -> None:
+        """A removal that does not sort after its deprecation is flagged, not skipped.
 
-        ``remove_in="2.0"`` sorts *before* ``deprecated_in="1!1.0"`` once the epoch is taken into account, so
-        no grace window at all was given. Treating this the same as an unmeasurable forward epoch bump would let
-        a removal scheduled for the same release — or an earlier one — pass the ``min-grace`` gate silently.
+        A release maintainer can set a removal version that precedes the version which introduced the deprecation.
+        The grace check needs to flag the schedule even when the version comparison crosses an epoch.
+
+        - Backward epoch change: ``remove_in="2.0"`` sorts *before* ``deprecated_in="1!1.0"`` once the epoch is taken
+          into account, so no grace window at all was given. Treating this the same as an unmeasurable forward epoch
+          bump would let a removal scheduled for the same release, or an earlier one, pass the ``min-grace`` gate
+          silently.
+        - Same-epoch backward removal: a repository can accidentally schedule removal in ``1.0.0`` after declaring the
+          deprecation in ``1.0.1``. A zero-minor window must not mask that impossible schedule merely because both
+          versions share the same minor component.
+        - Same-version removal under a zero-count window: such a window (``"0.0"``, ``{"minor": 0}``) switches the
+          distance check off but still demands a clean bump of that unit or coarser, so
+          ``deprecated_in="1.0", remove_in="1.0"`` gives callers no warning cycle at all and must keep failing
+          ``min-grace``, the contract reviewers repeatedly questioned.
+
         """
         info = DeprecationWrapperInfo(
             module="pkg",
-            function="epoch_switch",
-            deprecated_info=DeprecationConfig(deprecated_in="1!1.0", remove_in="2.0", target=str),
+            function=function,
+            deprecated_info=DeprecationConfig(deprecated_in=deprecated_in, remove_in=remove_in, target=str),
         )
-        spec = _build_policy_spec("0.1", False)
-
-        violations = _check_policy_for_callables([info], spec)
-
-        assert [v for v in violations if PolicyRule.MIN_GRACE.value in v]
-
-    @_requires_packaging
-    def test_same_epoch_backward_removal_reports_min_grace_violation(self) -> None:
-        """A backwards patch release fails even when its minor-component delta is zero.
-
-        A repository can accidentally schedule removal in ``1.0.0`` after declaring the deprecation in
-        ``1.0.1``. A zero-minor window must not mask that impossible schedule merely because both versions
-        share the same minor component.
-        """
-        info = DeprecationWrapperInfo(
-            module="pkg",
-            function="backwards_patch",
-            deprecated_info=DeprecationConfig(deprecated_in="1.0.1", remove_in="1.0.0", target=str),
-        )
-        spec = _build_policy_spec("0.0", False)
-
-        violations = _check_policy_for_callables([info], spec)
-
-        assert [v for v in violations if PolicyRule.MIN_GRACE.value in v]
-
-    @_requires_packaging
-    def test_same_version_removal_fails_a_zero_count_window(self) -> None:
-        """Removing in the very release that deprecated is a violation even under a zero-count window.
-
-        A zero-count window (``"0.0"``, ``{"minor": 0}``) switches the distance check off but still demands a
-        clean bump of that unit or coarser, so ``deprecated_in="1.0", remove_in="1.0"`` gives callers no
-        warning cycle at all and must keep failing ``min-grace`` — the contract reviewers repeatedly questioned.
-        """
-        info = DeprecationWrapperInfo(
-            module="pkg",
-            function="same_release",
-            deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="1.0", target=str),
-        )
-        spec = _build_policy_spec(GraceWindow(0, VersionBump.MINOR), False)
+        spec = _build_policy_spec(min_grace, False)
 
         violations = _check_policy_for_callables([info], spec)
 
@@ -1083,14 +1069,14 @@ def _reject_version_parse(_version_string: str) -> NoReturn:
 class TestPolicyVersionParsingIsLazy:
     """A version string is only parsed when a switched-on rule actually reads it."""
 
-    def test_guidance_only_policy_needs_no_version_machinery(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch("deprecate.audit._policy._parse_version", _reject_version_parse)
+    def test_guidance_only_policy_needs_no_version_machinery(self) -> None:
         """A ``message_required``-only policy reports its violations without the ``packaging`` library.
 
         A team installs the package without the ``[audit]`` extra and gates CI on one promise — every
         deprecation names a replacement. No version comparison is enabled, so demanding ``packaging`` there
         would turn a check that needs no version arithmetic into an install error.
         """
-        monkeypatch.setattr("deprecate.audit._policy._parse_version", _reject_version_parse)
         info = DeprecationWrapperInfo(
             module="pkg",
             function="warns_without_replacement",
@@ -1102,14 +1088,14 @@ class TestPolicyVersionParsingIsLazy:
 
         assert [v for v in violations if PolicyRule.MESSAGE_REQUIRED.value in v]
 
-    def test_version_rule_still_reports_missing_packaging(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch("deprecate.audit._policy._parse_version", _reject_version_parse)
+    def test_version_rule_still_reports_missing_packaging(self) -> None:
         """With the grace-window rule switched on, a missing ``packaging`` still surfaces the install hint.
 
         The same CI job turns the grace window back on. That rule cannot be evaluated without version
         arithmetic, so skipping it silently would report a green gate that checked nothing — the ImportError,
         which the CLI renders as an install hint, is the honest answer.
         """
-        monkeypatch.setattr("deprecate.audit._policy._parse_version", _reject_version_parse)
         info = DeprecationWrapperInfo(
             module="pkg",
             function="no_grace_window",
@@ -1120,18 +1106,17 @@ class TestPolicyVersionParsingIsLazy:
         with pytest.raises(ImportError, match="packaging"):
             _check_policy_for_callables([info], spec)
 
-    def test_genuinely_missing_packaging_import_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.dict(sys.modules, {"packaging": None, "packaging.version": None})
+    def test_genuinely_missing_packaging_import_raises(self) -> None:
         """A real install without ``packaging`` fails the same way the hand-constructed-``ImportError`` tests assume.
 
-        The other tests in this class fake the failure with ``monkeypatch.setattr(_parse_version, ...)``, which
+        The other tests in this class fake the failure by patching ``_parse_version``, which
         proves the *caller* handles an ``ImportError`` correctly but never exercises ``_parse_version``'s own
         ``except ImportError`` branch. Blocking both ``packaging`` and the already-imported ``packaging.version``
         submodule in ``sys.modules`` (the parent alone is insufficient once the submodule is cached from an
         earlier test) forces `from packaging.version import ...` to genuinely fail, so this test exercises the
         real import-failure path instead of a stand-in for it.
         """
-        monkeypatch.setitem(sys.modules, "packaging", None)
-        monkeypatch.setitem(sys.modules, "packaging.version", None)
         info = DeprecationWrapperInfo(
             module="pkg",
             function="no_grace_window",

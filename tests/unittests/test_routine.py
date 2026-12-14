@@ -568,7 +568,10 @@ class TestValidateCallableSource:
 
     @pytest.mark.parametrize(
         "target",
-        [pytest.param(async_target, id="async-def"), pytest.param(AsyncCallableObject(), id="async-call-object")],
+        [
+            pytest.param(async_target, id="async-def"),
+            pytest.param(AsyncCallableObject(), id="async-call-object"),
+        ],
     )
     def test_rejects_coroutine_target_on_async_generator_source(self, target: Any) -> None:  # noqa: ANN401
         """An async generator forwarding to a coroutine-returning target fails at decoration with matching advice.
@@ -600,7 +603,11 @@ class TestValidateCallableSource:
         deprecated(target=target, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(source)
 
     @pytest.mark.parametrize(
-        "skip_if", [pytest.param(True, id="static-skip"), pytest.param(lambda: True, id="callback-skip")]
+        "skip_if",
+        [
+            pytest.param(True, id="static-skip"),
+            pytest.param(lambda: True, id="callback-skip"),
+        ],
     )
     def test_async_target_preserves_skipped_sync_source(self, skip_if: Union[bool, Callable[[], bool]]) -> None:
         """A migration can keep serving the synchronous source whenever it skips forwarding.
