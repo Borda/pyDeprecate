@@ -66,9 +66,9 @@ class TestDocstringStyleValidation:
         """``docstring_style`` values are matched case-insensitively."""
         assert normalize_docstring_style(style) in ("rst", "mkdocs")
 
+    @mock.patch.object(sys, "argv", ["pytest"])
     def test_auto_style_resolves_to_rst_by_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``"auto"`` resolves to ``"rst"`` when no env var is set and argv is not mkdocs."""
-        monkeypatch.setattr(sys, "argv", ["pytest"])
         monkeypatch.delenv("DEPRECATE_DOCSTRING_STYLE", raising=False)
         monkeypatch.delitem(sys.modules, "mkdocs", raising=False)
         result = normalize_docstring_style("auto")
@@ -84,9 +84,9 @@ class TestDocstringStyleValidation:
         """``DEPRECATE_DOCSTRING_STYLE=rst`` forces RST format."""
         assert normalize_docstring_style("auto") == "rst"
 
+    @mock.patch.object(sys, "argv", ["/usr/local/bin/mkdocs", "build"])
     def test_auto_style_detects_mkdocs_from_argv(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``sys.argv[0]`` containing ``mkdocs`` resolves ``"auto"`` to ``"mkdocs"``."""
-        monkeypatch.setattr(sys, "argv", ["/usr/local/bin/mkdocs", "build"])
         monkeypatch.delenv("DEPRECATE_DOCSTRING_STYLE", raising=False)
         assert normalize_docstring_style("auto") == "mkdocs"
 
@@ -250,27 +250,44 @@ class TestDocstringStyleOutput:
 class TestBuildArgDeprecationNote:
     """Tests for _build_arg_deprecation_note — builds the inline arg-deprecation string."""
 
-    def test_removed_arg_with_versions(self) -> None:
-        """Removed arg (new_arg=None) uses 'no longer used' reason."""
-        note = _build_arg_deprecation_note(None, "1.8", "1.9")
-        assert note == "Deprecated since v1.8 — no longer used. Will be removed in v1.9."
+    @pytest.mark.parametrize(
+        ("new_arg", "expected"),
+        [
+            pytest.param(None, "Deprecated since v1.8 — no longer used. Will be removed in v1.9.", id="removed_arg"),
+            pytest.param(
+                "new_arg",
+                "Deprecated since v1.8 — use `new_arg` instead. Will be removed in v1.9.",
+                id="renamed_arg",
+            ),
+        ],
+    )
+    def test_note_with_versions(self, new_arg: Union[str, None], expected: str) -> None:
+        """The reason in the note says what happened to the argument.
 
-    def test_renamed_arg_with_versions(self) -> None:
-        """Renamed arg includes the new argument name in the reason."""
-        note = _build_arg_deprecation_note("new_arg", "1.8", "1.9")
-        assert note == "Deprecated since v1.8 — use `new_arg` instead. Will be removed in v1.9."
+        A removed arg (``new_arg=None``) uses the 'no longer used' reason. A renamed arg includes the new argument name
+        in the reason.
 
-    def test_no_deprecated_in(self) -> None:
-        """When deprecated_in is empty, 'since v...' is omitted."""
-        note = _build_arg_deprecation_note(None, "", "2.0")
-        assert "since" not in note
-        assert "Will be removed in v2.0." in note
+        """
+        note = _build_arg_deprecation_note(new_arg, "1.8", "1.9")
+        assert note == expected
 
-    def test_no_remove_in(self) -> None:
-        """When remove_in is empty, 'Will be removed...' is omitted."""
-        note = _build_arg_deprecation_note(None, "1.8", "")
-        assert "Will be removed" not in note
-        assert "Deprecated since v1.8" in note
+    @pytest.mark.parametrize(
+        ("deprecated_in", "remove_in", "omitted", "kept"),
+        [
+            pytest.param("", "2.0", "since", "Will be removed in v2.0.", id="no_deprecated_in"),
+            pytest.param("1.8", "", "Will be removed", "Deprecated since v1.8", id="no_remove_in"),
+        ],
+    )
+    def test_empty_version_omits_clause(self, deprecated_in: str, remove_in: str, omitted: str, kept: str) -> None:
+        """An empty version drops its own clause and keeps the other one.
+
+        When ``deprecated_in`` is empty, 'since v...' is omitted. When ``remove_in`` is empty, 'Will be removed...'
+        is omitted.
+
+        """
+        note = _build_arg_deprecation_note(None, deprecated_in, remove_in)
+        assert omitted not in note
+        assert kept in note
 
 
 class TestHasDeprecationBlock:
@@ -339,17 +356,20 @@ class TestAnnotateGoogleStyleArg:
         assert found
         assert "            Deprecated note." in new_lines
 
-    def test_not_found_returns_unchanged(self) -> None:
-        """When the arg is absent the original lines and found=False are returned."""
-        lines = ["    Args:", "        other (int): desc.", "    "]
-        new_lines, found = _annotate_google_style_arg(lines, "missing", "note")
-        assert not found
-        assert new_lines == lines
+    @pytest.mark.parametrize(
+        ("lines", "arg_name"),
+        [
+            pytest.param(["    Args:", "        other (int): desc.", "    "], "missing", id="not_found"),
+            pytest.param(["Summary.", "", "No args here."], "x", id="no_args_section"),
+        ],
+    )
+    def test_unmatched_arg_returns_unchanged(self, lines: list[str], arg_name: str) -> None:
+        """With nothing to annotate the original lines and found=False are returned.
 
-    def test_no_args_section_returns_unchanged(self) -> None:
-        """When there is no Args: header the original lines are returned unchanged."""
-        lines = ["Summary.", "", "No args here."]
-        new_lines, found = _annotate_google_style_arg(lines, "x", "note")
+        This covers an ``Args:`` section that does not list the arg, and a docstring with no ``Args:`` header at all.
+
+        """
+        new_lines, found = _annotate_google_style_arg(lines, arg_name, "note")
         assert not found
         assert new_lines == lines
 

@@ -5,7 +5,7 @@ import types
 from importlib.machinery import PathFinder
 from importlib.util import module_from_spec
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -65,15 +65,15 @@ class TestScanPath:
         with pytest.raises(ValueError, match=r"contains multiple packages \(mypkg, tests\)"):
             _scan_path(str(tmp_path))
 
-    def test_directory_without_packages_scans_top_level_modules(self, tmp_path: Path) -> None:
+    @patch("deprecate._cli.scan._scan_directory", return_value=[])
+    def test_directory_without_packages_scans_top_level_modules(self, mock_scan: MagicMock, tmp_path: Path) -> None:
         """A plain directory with no package keeps the top-level-module scan and finds no wrappers in a clean one.
 
         Only an ambiguous choice between several packages is an error; a scripts directory has nothing to choose.
 
         """
         (tmp_path / "plain_script.py").write_text("VALUE = 1\n")
-        with patch("deprecate._cli.scan._scan_directory", return_value=[]) as mock_scan:
-            assert _scan_path(str(tmp_path)) == []
+        assert _scan_path(str(tmp_path)) == []
         mock_scan.assert_called_once()
 
 
@@ -173,7 +173,10 @@ class TestVersionImportArguments:
     """Version resolution and scanning hide arguments and restore the invoking process afterwards."""
 
     @pytest.mark.parametrize("raises", [False, True])
-    def test_resolver_sees_empty_arguments(self, monkeypatch: pytest.MonkeyPatch, raises: bool) -> None:
+    @patch("deprecate._cli.scan._scan_path", autospec=True, return_value=[])
+    def test_resolver_sees_empty_arguments(
+        self, scan: MagicMock, monkeypatch: pytest.MonkeyPatch, raises: bool
+    ) -> None:
         """A resolver that imports module-level parsers cannot consume the CLI's own flags.
 
         Even a failed version import must restore the caller's argv; a successful resolver must not cause a
@@ -182,20 +185,16 @@ class TestVersionImportArguments:
         """
         original = ["pydeprecate", "expiry", "example", "--report-json=report.json"]
         monkeypatch.setattr(sys, "argv", original[:])
-        with (
-            patch("deprecate._cli.scan._resolve_package_version", return_value="3.0") as resolver,
-            patch("deprecate._cli.scan._scan_path", return_value=[]) as scan,
-        ):
 
-            def _resolve(module: str, *, path: str) -> str:
-                """Observe the arguments visible to the version import."""
-                assert module == path == "example"
-                assert sys.argv == original[:1]
-                if raises:
-                    raise RuntimeError("version import failed")
-                return "3.0"
+        def _resolve(module: str, *, path: str) -> str:
+            """Observe the arguments visible to the version import."""
+            assert module == path == "example"
+            assert sys.argv == original[:1]
+            if raises:
+                raise RuntimeError("version import failed")
+            return "3.0"
 
-            resolver.side_effect = _resolve
+        with patch("deprecate._cli.scan._resolve_package_version", autospec=True, side_effect=_resolve) as resolver:
             if raises:
                 with pytest.raises(RuntimeError, match="version import failed"):
                     _scan_for_command("example", recursive=True, exclude=_FROM_PYPROJECT, resolve_version=True)
@@ -205,5 +204,5 @@ class TestVersionImportArguments:
                 assert result is not None
                 assert result.version == "3.0"
                 scan.assert_called_once()
-            resolver.assert_called_once_with("example", path="example")
+        resolver.assert_called_once_with("example", path="example")
         assert sys.argv == original

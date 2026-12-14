@@ -156,30 +156,34 @@ class TestDeprecatedEnums:
         with pytest.warns(FutureWarning):
             assert DeprecatedEnum["ALPHA"] is DeprecatedEnum.ALPHA
 
-    def test_enum_redirects_to_replacement(self) -> None:
-        """Test deprecated Enum forwarding to a replacement Enum."""
-        with pytest.warns(FutureWarning):
-            assert RedirectedEnum("alpha") is NewEnum.ALPHA
+    @pytest.mark.parametrize(
+        ("proxy", "args", "kwargs", "member"),
+        [
+            pytest.param(RedirectedEnum, ("alpha",), {}, NewEnum.ALPHA, id="redirects-to-replacement"),
+            pytest.param(MappedEnum, (), {"old_value": "alpha"}, NewEnum.ALPHA, id="argument-mapping-forwards"),
+            pytest.param(MappedEnum, ("alpha",), {}, NewEnum.ALPHA, id="argument-mapping-positional-value"),
+            pytest.param(MappedIntEnum, (), {"old_value": 1}, NewIntEnum.ALPHA, id="argument-mapping-int-forwards"),
+            pytest.param(
+                MappedValueEnum, (), {"old_value": "alpha"}, NewEnum.ALPHA, id="argument-mapping-value-differs"
+            ),
+        ],
+    )
+    def test_enum_call_returns_replacement_member(
+        self, proxy: _DeprecatedProxy, args: tuple[object, ...], kwargs: dict[str, object], member: object
+    ) -> None:
+        """Calling a deprecated Enum that forwards to a replacement warns and returns the replacement member.
 
-    def test_enum_argument_mapping_forwards(self) -> None:
-        """Test argument mapping when forwarding deprecated Enum to replacement."""
-        with pytest.warns(FutureWarning):
-            assert MappedEnum(old_value="alpha") is NewEnum.ALPHA  # type: ignore[call-arg]
+        Each case is a call a user may still have in old code:
 
-    def test_enum_argument_mapping_positional_value(self) -> None:
-        """Test mapped Enum forwards positional value to replacement."""
-        with pytest.warns(FutureWarning):
-            assert MappedEnum("alpha") is NewEnum.ALPHA
+        - a deprecated Enum forwarding to a replacement Enum, called with a positional value;
+        - a mapped Enum called with the deprecated ``old_value`` keyword;
+        - the same mapped Enum called with a positional value;
+        - an int Enum forwarding the ``old_value`` keyword to ``NewIntEnum``;
+        - an Enum whose own values differ from those of the new Enum.
 
-    def test_enum_argument_mapping_int_forwards(self) -> None:
-        """Test argument mapping for int enums forwarding to NewIntEnum."""
+        """
         with pytest.warns(FutureWarning):
-            assert MappedIntEnum(old_value=1) is NewIntEnum.ALPHA  # type: ignore[call-arg]
-
-    def test_enum_argument_mapping_value_differs(self) -> None:
-        """Test mapping when enum values differ from the new enum."""
-        with pytest.warns(FutureWarning):
-            assert MappedValueEnum(old_value="alpha") is NewEnum.ALPHA  # type: ignore[call-arg]
+            assert proxy(*args, **kwargs) is member
 
     def test_enum_self_argument_mapping(self) -> None:
         """Test argument mapping when deprecating within the same enum."""
@@ -408,23 +412,20 @@ class TestDataclassFormEquivalence(_ClassFormBase):
 class TestDeprecatedClassWithTargetMode:
     """@deprecated applied to a class source with TargetMode values."""
 
-    def test_explicit_notify_with_args_mapping_warns_misconfig(self) -> None:
-        """@deprecated(target=TargetMode.NOTIFY, args_mapping=...) on a class emits the misconfig UserWarning.
+    @pytest.mark.parametrize(
+        "notice",
+        [
+            pytest.param("ignores `args_mapping`", id="args-mapping"),
+            pytest.param("ignores `args_extra`", id="args-extra"),
+        ],
+    )
+    def test_explicit_notify_warns_misconfig(self, notice: str) -> None:
+        """@deprecated(target=TargetMode.NOTIFY, ...) with forwarding arguments on a class warns about each one.
 
         The front door's default is ``TargetMode.AUTO`` (infer the mode), so a ``NOTIFY`` seen here was
         deliberately typed by the caller. Combining it with ``args_mapping`` is contradictory and pyDeprecate
         cannot judge whether the target or the mapping is the mistake — the explicit choice is flagged, never
         silently rewritten.
-
-        """
-        with captured_warnings() as caught:
-            make_class_target_notify_with_args()
-
-        misconfig_warns = [w for w in caught if "ignores `args_mapping`" in str(w.message)]
-        assert misconfig_warns
-
-    def test_explicit_notify_with_args_extra_warns_misconfig(self) -> None:
-        """@deprecated(target=TargetMode.NOTIFY, args_extra=...) on a class emits the misconfig UserWarning.
 
         With the explicit ``NOTIFY`` kept (no auto-resolve), ``args_extra`` has no forwarded call to merge
         into — it is a dead knob and must be flagged at decoration time alongside the ignored mapping.
@@ -433,7 +434,7 @@ class TestDeprecatedClassWithTargetMode:
         with captured_warnings() as caught:
             make_class_target_notify_with_args()
 
-        misconfig_warns = [w for w in caught if "ignores `args_extra`" in str(w.message)]
+        misconfig_warns = [w for w in caught if notice in str(w.message)]
         assert misconfig_warns
 
     def test_explicit_notify_with_args_mapping_keeps_mode_and_flags(self) -> None:

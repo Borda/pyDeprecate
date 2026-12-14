@@ -21,6 +21,7 @@ import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Callable, cast
+from unittest.mock import patch
 
 import pytest
 
@@ -175,40 +176,40 @@ class TestClassDispatchInformationalWarning:
             "`@deprecated` on class `ConcurrentService` now dispatches to `@deprecated_class`."
         )
 
-    def test_notice_cache_keeps_newest_keys_at_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(_deprecation, "_CLASS_DISPATCH_NOTICE_LIMIT", 3)
+    def test_notice_cache_keeps_newest_keys_at_bound(self) -> None:
         """Past its bound the notice cache drops the oldest class key and keeps the newest ones.
 
         A long-lived plugin host can decorate an unbounded stream of dynamically named classes; the cache must stay
         at its limit, in insertion order, instead of growing with every class. The limit is lowered for the test.
 
         """
-        monkeypatch.setattr(_deprecation, "_CLASS_DISPATCH_NOTICE_LIMIT", 3)
         sources = _generated_classes("BoundedService", 4)
         _decorate_each_silently(sources)
         assert list(_deprecation._CLASS_DISPATCH_NOTIFIED) == [_dispatch_key(source) for source in sources[1:]]
 
-    def test_evicted_class_gets_notice_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(_deprecation, "_CLASS_DISPATCH_NOTICE_LIMIT", 2)
+    def test_evicted_class_gets_notice_again(self) -> None:
         """A class whose key was evicted receives the one-time notice a second time.
 
         This is the documented cost of the bound: once enough newer classes pushed a key out, decorating that class
         again is indistinguishable from a first decoration.
 
         """
-        monkeypatch.setattr(_deprecation, "_CLASS_DISPATCH_NOTICE_LIMIT", 2)
         sources = _generated_classes("EvictedService", 3)
         _decorate_each_silently(sources)
         with pytest.warns(UserWarning, match="EvictedService0") as repeated:
             make_front_door_notify_on(sources[0])
         assert len(repeated) == 1
 
-    def test_retained_class_stays_silent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.object(_deprecation, "_CLASS_DISPATCH_NOTICE_LIMIT", 2)
+    def test_retained_class_stays_silent(self) -> None:
         """A class still held in the bounded cache gets no second notice.
 
         Decorating the same class twice inside the bound is the common case (a reload, a second registry); it must
         stay quiet exactly as with an unbounded cache.
 
         """
-        monkeypatch.setattr(_deprecation, "_CLASS_DISPATCH_NOTICE_LIMIT", 2)
         sources = _generated_classes("RetainedService", 2)
         _decorate_each_silently(sources)
         with assert_no_warnings(UserWarning):
@@ -348,49 +349,58 @@ class TestAutoTargetOnFrontDoor:
         fn = make_deprecated_on_fresh_function_warn_only()
         assert fn.__deprecation_config__.target is TargetMode.NOTIFY
 
-    def test_strict_callable_form_rejects_auto(self) -> None:
-        """``deprecated_callable(target=TargetMode.AUTO)`` raises ``TypeError`` naming the front door.
+    @pytest.mark.parametrize(
+        "strict_factory",
+        [
+            pytest.param(deprecated_callable, id="strict_callable_form_rejects_auto"),
+            pytest.param(deprecated_class, id="strict_class_form_rejects_auto"),
+        ],
+    )
+    def test_strict_forms_reject_auto(self, strict_factory: Callable[..., Any]) -> None:
+        """``target=TargetMode.AUTO`` on a strict factory raises ``TypeError`` naming the front door.
 
-        The strict forms require the decoration site to document its own intent with an explicit mode;
-        inference is the front door's job.
+        The strict forms, ``deprecated_callable`` and ``deprecated_class``, require the decoration site to document
+        its own intent with an explicit mode; inference is the front door's job.
 
         """
         with pytest.raises(TypeError, match="only valid on the `@deprecated` front door"):
-            deprecated_callable(target=TargetMode.AUTO, deprecated_in="1.0", remove_in="2.0")
-
-    def test_strict_class_form_rejects_auto(self) -> None:
-        """``deprecated_class(target=TargetMode.AUTO)`` raises ``TypeError`` naming the front door."""
-        with pytest.raises(TypeError, match="only valid on the `@deprecated` front door"):
-            deprecated_class(target=TargetMode.AUTO, deprecated_in="1.0", remove_in="2.0")
+            strict_factory(target=TargetMode.AUTO, deprecated_in="1.0", remove_in="2.0")
 
 
 class TestCommonArgsOnlyOnDispatcher:
     """``deprecated()`` exposes only the arguments common to ``deprecated_callable`` and ``deprecated_class``."""
 
-    def test_attrs_mapping_kwarg_raises_type_error(self) -> None:
-        """``deprecated(attrs_mapping=...)`` raises ``TypeError`` — the knob is class-only, on ``deprecated_class``.
+    @pytest.mark.parametrize(
+        ("decorate", "match"),
+        [
+            pytest.param(
+                make_deprecated_with_attrs_mapping_kwarg, "attrs_mapping", id="attrs_mapping_kwarg_raises_type_error"
+            ),
+            pytest.param(
+                make_deprecated_attrs_remap_target_on_class,
+                "ATTRS_REMAP",
+                id="attrs_remap_target_on_class_raises_type_error",
+            ),
+        ],
+    )
+    def test_attribute_remapping_is_rejected(self, decorate: Callable[[], object], match: str) -> None:
+        """Attribute remapping is class-only, on ``deprecated_class``; the front door raises ``TypeError`` for it.
 
-        A developer who learned ``attrs_mapping`` from the ``deprecated_class`` docs tries it on the friendly
-        front door: the call must fail loudly at the factory call itself (unexpected keyword argument) instead
-        of silently accepting a knob the callable path could never honour — the full class scope lives on
-        ``deprecated_class`` directly.
+        ``deprecated(attrs_mapping=...)``: a developer who learned ``attrs_mapping`` from the ``deprecated_class``
+        docs tries it on the friendly front door. The call must fail loudly at the factory call itself (unexpected
+        keyword argument) instead of silently accepting a knob the callable path could never honour — the full class
+        scope lives on ``deprecated_class`` directly.
 
-        """
-        with pytest.raises(TypeError, match="attrs_mapping"):
-            make_deprecated_with_attrs_mapping_kwarg()
-
-    def test_attrs_remap_target_on_class_raises_type_error(self) -> None:
-        """``deprecated(target=TargetMode.ATTRS_REMAP)`` on a class raises ``TypeError`` — mode unreachable here.
-
-        ``ATTRS_REMAP`` only renames the attribute names listed in ``attrs_mapping``, but the front door does
-        not expose ``attrs_mapping``, so the mode can never do anything through ``@deprecated``. A maintainer
-        who selects it on a class source must fail loudly at decoration time — with the error pointing to
+        ``deprecated(target=TargetMode.ATTRS_REMAP)`` on a class: the mode is unreachable here. ``ATTRS_REMAP``
+        only renames the attribute names listed in ``attrs_mapping``, but the front door does not expose
+        ``attrs_mapping``, so the mode can never do anything through ``@deprecated``. A maintainer who selects it on
+        a class source must fail loudly at decoration time — with the error pointing to
         ``deprecated_class(attrs_mapping=...)`` — rather than receive a silently built proxy that redirects
         nothing. This mirrors the callable path, where the same mode already raises as proxy-only.
 
         """
-        with pytest.raises(TypeError, match="ATTRS_REMAP"):
-            make_deprecated_attrs_remap_target_on_class()
+        with pytest.raises(TypeError, match=match):
+            decorate()
 
     def test_skip_if_forwards_on_class_path(self) -> None:
         """``deprecated(target=..., skip_if=True)`` on a class deactivates the proxy machinery.
@@ -501,33 +511,43 @@ class TestCallableInstanceWithoutName:
         with pytest.raises(TypeError):
             make_deprecated_on_callable_without_name()
 
-    def test_error_names_deprecated_instance(self) -> None:
-        """The nameless-callable rejection reuses the ``deprecated_instance`` message from non-callable sources."""
-        with pytest.raises(TypeError, match="deprecated_instance"):
-            make_deprecated_on_callable_without_name()
+    @pytest.mark.parametrize(
+        ("decorate", "match"),
+        [
+            pytest.param(
+                make_deprecated_on_callable_without_name, "deprecated_instance", id="error_names_deprecated_instance"
+            ),
+            pytest.param(
+                make_deprecated_on_partial_of_function,
+                r"`functools\.partial` object",
+                id="partial_of_function_raises_type_error",
+            ),
+            pytest.param(
+                make_deprecated_on_partial_of_class,
+                r"`functools\.partial` object",
+                id="partial_of_class_not_class_dispatched",
+            ),
+        ],
+    )
+    def test_error_message_fits_source_kind(self, decorate: Callable[[], object], match: str) -> None:
+        """Each kind of nameless callable is rejected with a message that fits it.
 
-    def test_partial_of_function_raises_type_error(self) -> None:
-        """``functools.partial(some_function)`` as a source raises the dedicated ``functools.partial`` ``TypeError``.
+        The nameless-callable rejection reuses the ``deprecated_instance`` message from non-callable sources.
 
+        ``functools.partial(some_function)`` as a source raises the dedicated ``functools.partial`` ``TypeError``.
         ``functools.partial`` objects never carry ``__name__`` and have no function body to wrap. Pointing the
         user at ``deprecated_instance`` would be wrong advice for a callable alias, so the rejection names the
         ``functools.partial`` type and the workaround (wrap it in a plain ``def``) instead.
 
-        """
-        with pytest.raises(TypeError, match=r"`functools\.partial` object"):
-            make_deprecated_on_partial_of_function()
-
-    def test_partial_of_class_raises_type_error_not_class_dispatch(self) -> None:
-        """``functools.partial(SomeClass)`` is rejected as a ``functools.partial`` — it is never class-dispatched.
-
+        ``functools.partial(SomeClass)`` is rejected as a ``functools.partial`` — it is never class-dispatched.
         ``inspect.isclass`` is ``False`` on a ``functools.partial`` object even when it wraps a class, so the
         dispatcher must NOT silently treat it as a class (which would lose proxy semantics) — it is rejected with
         the same ``functools.partial`` message as a partial of a function, documenting that
         ``functools.partial``-of-a-class is out of scope by design.
 
         """
-        with pytest.raises(TypeError, match=r"`functools\.partial` object"):
-            make_deprecated_on_partial_of_class()
+        with pytest.raises(TypeError, match=match):
+            decorate()
 
 
 class TestFunctoolsWrapperSource:

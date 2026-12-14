@@ -1119,7 +1119,11 @@ async def test_async_generator_ends_when_the_target_ends() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("count", "expected"), [pytest.param(0, [], id="empty"), pytest.param(2, [1, 2], id="exhausted-after-items")]
+    ("count", "expected"),
+    [
+        pytest.param(0, [], id="empty"),
+        pytest.param(2, [1, 2], id="exhausted-after-items"),
+    ],
 )
 async def test_async_generator_ends_when_the_target_stops_synchronously(count: int, expected: list[int]) -> None:
     """A target async iterator whose plain ``__anext__`` raises ``StopAsyncIteration`` directly ends the wrapper.

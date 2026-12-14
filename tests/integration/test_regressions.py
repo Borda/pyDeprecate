@@ -213,35 +213,39 @@ class TestFix3aTargetNoneWithArgsMappingOnClass:
 class TestFix3bTargetFalseOnClass:
     """Fix 3b — invalid ``target=False`` must surface as ``misconfigured=True``."""
 
-    def test_misconfigured_flag_set(self) -> None:
-        """``target=False`` on a class normalises to NOTIFY but keeps ``misconfigured=True``."""
+    @pytest.mark.parametrize(
+        "make_class",
+        [
+            pytest.param(make_class_target_false, id="misconfigured_flag_set"),
+            pytest.param(make_class_target_false_with_args_mapping, id="misconfigured_flag_set_with_args_mapping"),
+        ],
+    )
+    def test_keeps_misconfigured_flag(self, make_class: Callable[[], Callable[..., object]]) -> None:
+        """``target=False`` on a class normalises to NOTIFY but keeps ``misconfigured=True``.
+
+        This holds for a bare ``target=False`` and for ``target=False`` combined with ``args_mapping``.
+        """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            cls = make_class_target_false()
+            cls = make_class()
         dep = object.__getattribute__(cls, "__deprecation_config__")
         assert dep.misconfigured is True
 
-    def test_audit_reports_misconfigured_target(self) -> None:
-        """validate_deprecation_wrapper surfaces the misconfigured_target flag."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            cls = make_class_target_false()
-        info = validate_deprecation_wrapper(cls)
-        assert info.misconfigured_target is True
+    @pytest.mark.parametrize(
+        "make_class",
+        [
+            pytest.param(make_class_target_false, id="audit_reports_misconfigured_target"),
+            pytest.param(make_class_target_false_with_args_mapping, id="audit_reports_misconfigured_with_args_mapping"),
+        ],
+    )
+    def test_audit_reports_misconfigured_target(self, make_class: Callable[[], Callable[..., object]]) -> None:
+        """validate_deprecation_wrapper surfaces the misconfigured_target flag.
 
-    def test_misconfigured_flag_set_with_args_mapping(self) -> None:
-        """``target=False`` combined with args_mapping still surfaces ``misconfigured=True``."""
+        The audit reports it for a bare ``target=False`` and for ``target=False`` + ``args_mapping``.
+        """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            cls = make_class_target_false_with_args_mapping()
-        dep = object.__getattribute__(cls, "__deprecation_config__")
-        assert dep.misconfigured is True
-
-    def test_audit_reports_misconfigured_with_args_mapping(self) -> None:
-        """Audit surfaces misconfigured_target when target=False + args_mapping."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            cls = make_class_target_false_with_args_mapping()
+            cls = make_class()
         info = validate_deprecation_wrapper(cls)
         assert info.misconfigured_target is True
 

@@ -788,7 +788,11 @@ class TestProxySourcePath:
         assert [str(w.message) for w in record] == [f"{_SOURCE_PATH_CLASS} :: SourcePathTarget"]
 
     @pytest.mark.parametrize(
-        "attr", [pytest.param("old_attr", id="redirect"), pytest.param("gone_attr", id="warn-only")]
+        "attr",
+        [
+            pytest.param("old_attr", id="redirect"),
+            pytest.param("gone_attr", id="warn-only"),
+        ],
     )
     def test_attribute_renders_attribute_path(self, attr: str) -> None:
         """A deprecated ``attrs_mapping`` attribute renders ``module.ClassName.attr``.

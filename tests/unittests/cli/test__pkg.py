@@ -3,6 +3,7 @@
 import sys
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 import pytest
 
@@ -184,7 +185,8 @@ class TestResolveModuleName:
 class TestTomlParserUnavailable:
     """Without ``tomllib`` and ``tomli`` the configuration reads as absent instead of failing."""
 
-    def test_no_toml_parser_reads_no_configuration(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    @patch.dict(sys.modules, {"tomllib": None, "tomli": None})
+    def test_no_toml_parser_reads_no_configuration(self, tmp_path: Path) -> None:
         """With neither parser importable, a declared ``[tool.pydeprecate]`` table is ignored: ``({}, None)``.
 
         Python 3.9/3.10 without the ``audit`` extra has no TOML parser; the CLI then runs on its built-in defaults
@@ -192,11 +194,10 @@ class TestTomlParserUnavailable:
 
         """
         (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate]\nexclude = ["pkg.tests"]\n')
-        monkeypatch.setitem(sys.modules, "tomllib", None)
-        monkeypatch.setitem(sys.modules, "tomli", None)
 
         assert _read_pydeprecate_config(str(tmp_path)) == ({}, None)
 
+    @patch.dict(sys.modules, {"tomllib": None})
     def test_tomli_backport_is_used_when_tomllib_is_missing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -206,7 +207,6 @@ class TestTomlParserUnavailable:
         backport.load = lambda fh: table  # type: ignore[attr-defined]
         toml = tmp_path / "pyproject.toml"
         toml.write_text("")
-        monkeypatch.setitem(sys.modules, "tomllib", None)
         monkeypatch.setitem(sys.modules, "tomli", backport)
 
         assert _read_pydeprecate_config(str(tmp_path)) == ({"exclude": ["from.backport"]}, str(toml))

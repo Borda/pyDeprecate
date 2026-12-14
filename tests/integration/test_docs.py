@@ -4,7 +4,7 @@ import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
+from typing import Callable, Optional
 
 import pytest
 
@@ -288,16 +288,24 @@ class TestDeprecationDocstrings:
    Use :class:`tests.collections.docstrings.NewClass` instead."""
         assert OldClass.__init__.__doc__ == expected
 
-    def test_deprecated_func_docstring_plain(self) -> None:
-        """Function without docstring is left with ``__doc__ = None``."""
-        # old_function_plain has no docstring by design; update_docstring=True
-        # must not inject anything when there is no existing docstring to annotate.
-        assert old_function_plain.__doc__ is None
+    @pytest.mark.parametrize(
+        "deprecated_obj",
+        [
+            # old_function_plain has no docstring by design; update_docstring=True
+            # must not inject anything when there is no existing docstring to annotate.
+            pytest.param(old_function_plain, id="func"),
+            # OldClassPlain.__init__ has no docstring by design; same guard as above.
+            pytest.param(OldClassPlain.__init__, id="class-init"),
+        ],
+    )
+    def test_missing_docstring_stays_none(self, deprecated_obj: Callable) -> None:
+        """A deprecated callable without a docstring is left with ``__doc__ = None``.
 
-    def test_deprecated_class_docstring_plain(self) -> None:
-        """__init__ without docstring is left with ``__doc__ = None``."""
-        # OldClassPlain.__init__ has no docstring by design; same guard as above.
-        assert OldClassPlain.__init__.__doc__ is None
+        Covers both a plain deprecated function and a deprecated ``__init__``: docstring updating must not
+        invent a docstring for either.
+
+        """
+        assert deprecated_obj.__doc__ is None
 
     def test_google_docstring_inserts_before_args_section(self) -> None:
         """Deprecation notice is injected before Google-style ``Args:`` section.
