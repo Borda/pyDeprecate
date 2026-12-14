@@ -582,7 +582,7 @@ The integration suite also keeps characterization for positional and keyword for
 >
 >   **Exception:** bare `assert` statements inside `def test_...` function bodies shown as pytest integration examples are allowed and idiomatic. The test function itself is the test.
 >
-> - Regenerate `test_readme.py` after any README change: `phmdoctest README.md --outfile tests/integration/test_readme.py`
+> - Regenerate `test_readme.py` after any README change: `make docs-tests`
 
 > [!IMPORTANT]
 >
