@@ -284,7 +284,10 @@ class TestCliInvocation:
 
     @pytest.mark.parametrize(
         ("subcommand", "extra"),
-        [pytest.param("check", (), id="check"), pytest.param("all", ("--version=1.0",), id="all")],
+        [
+            pytest.param("check", (), id="check"),
+            pytest.param("all", ("--version=1.0",), id="all"),
+        ],
     )
     def test_misconfigured_wrapper_fails_the_gate(
         self, tmp_path: Path, subcommand: str, extra: tuple[str, ...]
@@ -787,7 +790,13 @@ class TestCliSubcommands:
             ),
         ],
     )
-    @pytest.mark.parametrize("scan_flags", [pytest.param((), id="import"), pytest.param(("--static",), id="static")])
+    @pytest.mark.parametrize(
+        "scan_flags",
+        [
+            pytest.param((), id="import"),
+            pytest.param(("--static",), id="static"),
+        ],
+    )
     def test_policy_strict_uses_wrapped_api_kind(
         self,
         tmp_path: Path,
@@ -1359,6 +1368,20 @@ _MEMBER_GATES = [
 ]
 
 
+def _check_plain_module(
+    tmp_path: Path, module_name: str, *args: str
+) -> tuple[Path, subprocess.CompletedProcess[str], dict[str, Any]]:
+    """Run ``check`` on a plain directory holding one script; return the script path, the run and its report."""
+    plain = tmp_path / "scripts"
+    plain.mkdir()
+    source = plain / f"{module_name}.py"
+    source.write_text(_PLAIN_MODULE_SRC, encoding="utf-8")
+    report = tmp_path / "report.json"
+    result = _run_cli("check", str(plain), *args, f"--report-json={report}", env=_cli_env(COLUMNS="1000"), cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return source, result, json.loads(report.read_text(encoding="utf-8"))
+
+
 @pytest.mark.subprocess
 class TestCliScanTarget:
     """Every subcommand turns the same path into the same scan."""
@@ -1461,50 +1484,53 @@ class TestCliScanTarget:
         assert "old_fn" in data["table"]
 
     @pytest.mark.parametrize("module_name", ["json", "os", "sys", "unique_scan_fixture"])
-    @pytest.mark.parametrize("excluded", [False, True])
-    def test_plain_module_import_origin_is_reported(self, tmp_path: Path, module_name: str, excluded: bool) -> None:
+    def test_excluded_plain_module_reports_no_gap(self, tmp_path: Path, module_name: str) -> None:
+        """An excluded script is neither audited nor reported as shadowed.
+
+        A scripts directory can contain json.py or os.py that the project deliberately leaves out of the audit.
+        Excluding it must silence the other-copy notice as well as its wrappers, whether or not the name clashes.
+
+        """
+        _, result, data = _check_plain_module(tmp_path, module_name, f"--exclude={module_name}")
+        assert data["gaps"] == []
+        assert "old_fn" not in data["table"]
+        assert "other copy audited" not in result.stderr
+
+    def test_unimported_plain_module_is_audited(self, tmp_path: Path) -> None:
+        """A script whose name nothing else has imported is audited from its own file.
+
+        Most scripts have unique names, so the scan must list their wrappers and stay quiet about other copies.
+
+        """
+        _, result, data = _check_plain_module(tmp_path, "unique_scan_fixture")
+        assert data["gaps"] == []
+        assert "old_fn" in data["table"]
+        assert "other copy audited" not in result.stderr
+
+    @pytest.mark.parametrize("module_name", ["json", "os", "sys"])
+    def test_plain_module_import_origin_is_reported(self, tmp_path: Path, module_name: str) -> None:
         """Plain-directory scans disclose names already imported from another file.
 
         A scripts directory can contain json.py or os.py with deprecations, while the CLI has already imported
         the standard-library names. The report must disclose that those local wrappers were not audited.
 
         """
-        plain = tmp_path / "scripts"
-        plain.mkdir()
-        source = plain / f"{module_name}.py"
-        source.write_text(_PLAIN_MODULE_SRC, encoding="utf-8")
-        report = tmp_path / "report.json"
-        extra = [f"--exclude={module_name}"] if excluded else []
-        result = _run_cli(
-            "check", str(plain), *extra, f"--report-json={report}", env=_cli_env(COLUMNS="1000"), cwd=tmp_path
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-        data = json.loads(report.read_text(encoding="utf-8"))
-        if excluded:
-            assert data["gaps"] == []
-            assert "old_fn" not in data["table"]
-            assert "other copy audited" not in result.stderr
-        elif module_name == "unique_scan_fixture":
-            assert data["gaps"] == []
-            assert "old_fn" in data["table"]
-            assert "other copy audited" not in result.stderr
+        source, result, data = _check_plain_module(tmp_path, module_name)
+        module = sys.modules[module_name]
+        imported = getattr(module, "__file__", None)
+        if imported:
+            loaded_from = str(Path(imported).resolve())
         else:
-            module = sys.modules[module_name]
-            imported = getattr(module, "__file__", None)
-            if imported:
-                loaded_from = str(Path(imported).resolve())
-            else:
-                assert module.__spec__ is not None
-                assert module.__spec__.origin is not None
-                loaded_from = module.__spec__.origin
-            detail = (
-                f"`{module_name}` was imported from {loaded_from}, not from {source.resolve()};"
-                " the scan audited that copy."
-            )
-            assert f"pydeprecate gap: other copy audited: {detail}" in result.stderr
-            assert [gap["kind"] for gap in data["gaps"]] == ["other copy audited"]
-            assert data["gaps"][0]["detail"] == detail
-            assert "old_fn" not in data["table"]
+            assert module.__spec__ is not None
+            assert module.__spec__.origin is not None
+            loaded_from = module.__spec__.origin
+        detail = (
+            f"`{module_name}` was imported from {loaded_from}, not from {source.resolve()}; the scan audited that copy."
+        )
+        assert f"pydeprecate gap: other copy audited: {detail}" in result.stderr
+        assert [gap["kind"] for gap in data["gaps"]] == ["other copy audited"]
+        assert data["gaps"][0]["detail"] == detail
+        assert "old_fn" not in data["table"]
 
     def test_header_names_imported_location(self, tmp_path: Path) -> None:
         """The scan header names the file the scanned package was actually imported from.
@@ -1615,7 +1641,10 @@ class TestCliStatusIncludePep702:
     @pytest.mark.parametrize("n_paths", [1, 2], ids=["one-path", "two-paths"])
     @pytest.mark.parametrize(
         ("flags", "listed"),
-        [pytest.param((), False, id="default"), pytest.param(("--include-pep702",), True, id="opt-in")],
+        [
+            pytest.param((), False, id="default"),
+            pytest.param(("--include-pep702",), True, id="opt-in"),
+        ],
     )
     def test_pep702_only_symbol_listed_on_opt_in(
         self, tmp_path: Path, n_paths: int, flags: tuple[str, ...], listed: bool
@@ -2315,7 +2344,11 @@ class TestCliStatic:
     """``--static`` audits ``expiry`` and ``policy`` from source alone, importing nothing from the scanned package."""
 
     @pytest.mark.parametrize(
-        "module", [pytest.param("static_forms", id="static-forms"), pytest.param("policy", id="policy")]
+        "module",
+        [
+            pytest.param("static_forms", id="static-forms"),
+            pytest.param("policy", id="policy"),
+        ],
     )
     def test_collection_rows_match_api(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str) -> None:
         """Keep every report row and each located expiry finding aligned with the public static scan.

@@ -1787,7 +1787,10 @@ class TestActionMetadata:
 
     @pytest.mark.parametrize(
         ("exit_zero", "fail_on_gap"),
-        [pytest.param(True, False, id="exit-zero-set"), pytest.param(False, True, id="fail-on-gap-set")],
+        [
+            pytest.param(True, False, id="exit-zero-set"),
+            pytest.param(False, True, id="fail-on-gap-set"),
+        ],
     )
     def test_step_env_wires_every_input_to_the_runner(self, exit_zero: bool, fail_on_gap: bool) -> None:
         """Each ``env`` entry of the action step delivers its input's value to the matching runner input.

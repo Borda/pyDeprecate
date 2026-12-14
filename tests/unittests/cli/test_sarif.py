@@ -418,7 +418,11 @@ class TestLocationRoot:
     """Report and SARIF locations are relative to the repository root, wherever in the checkout the CLI runs."""
 
     @pytest.mark.parametrize(
-        "make_marker", [pytest.param(Path.mkdir, id="git-directory"), pytest.param(Path.touch, id="worktree-git-file")]
+        "make_marker",
+        [
+            pytest.param(Path.mkdir, id="git-directory"),
+            pytest.param(Path.touch, id="worktree-git-file"),
+        ],
     )
     def test_nearest_git_entry_is_the_root(self, tmp_path: Path, make_marker: Callable[[Path], None]) -> None:
         """A run in a sub-directory of a checkout anchors at the directory holding ``.git``, before the workspace.

@@ -243,7 +243,11 @@ class TestDerivedAll:
     """A redirect shim without its own ``__all__`` exports exactly the target's names."""
 
     @pytest.mark.parametrize(
-        "shim", [pytest.param(old_sinks, id="star-import"), pytest.param(old_sinks_lazy, id="type-checking-import")]
+        "shim",
+        [
+            pytest.param(old_sinks, id="star-import"),
+            pytest.param(old_sinks_lazy, id="type-checking-import"),
+        ],
     )
     def test_star_import_of_shim_binds_target_names(self, shim: types.ModuleType) -> None:
         """``from old_path import *`` binds the target's ``__all__`` names, identical to the new objects.
@@ -524,7 +528,10 @@ class TestPrivateNamesListedInAll:
 
     @pytest.mark.parametrize(
         "sequence",
-        [pytest.param(UserList, id="user-list"), pytest.param(new_sinks.IndexedExports, id="index-only")],
+        [
+            pytest.param(UserList, id="user-list"),
+            pytest.param(new_sinks.IndexedExports, id="index-only"),
+        ],
     )
     def test_preserves_explicit_sequences(
         self, make_tmp_module: Callable[..., types.ModuleType], sequence: Callable[[list[str]], object]
@@ -549,7 +556,10 @@ class TestPrivateNamesListedInAll:
 
     @pytest.mark.parametrize(
         "shim",
-        [pytest.param(old_sinks_lazy, id="forwarded"), pytest.param(old_sinks, id="copied-by-star-import")],
+        [
+            pytest.param(old_sinks_lazy, id="forwarded"),
+            pytest.param(old_sinks, id="copied-by-star-import"),
+        ],
     )
     def test_listed_private_name_resolves_and_warns(self, shim: types.ModuleType) -> None:
         """``_format_row``, listed in ``__all__``, resolves to the new object and warns like a public name.
@@ -568,7 +578,11 @@ class TestPrivateNamesListedInAll:
         assert [w.category for w in caught] == [FutureWarning]
 
     @pytest.mark.parametrize(
-        "shim", [pytest.param(old_sinks, id="star-import"), pytest.param(old_sinks_lazy, id="type-checking-import")]
+        "shim",
+        [
+            pytest.param(old_sinks, id="star-import"),
+            pytest.param(old_sinks_lazy, id="type-checking-import"),
+        ],
     )
     def test_unlisted_private_name_is_not_forwarded(self, shim: types.ModuleType) -> None:
         """``_escape_cell`` is not in ``__all__``, so the shim raises ``AttributeError`` without a warning.
@@ -954,7 +968,13 @@ class TestMessageTemplateValidation:
         with pytest.raises(ValueError, match=error):
             deprecated_module(mod_name, message_template=template, **_DEPRS_CASE_MOD_ARGS)
 
-    @pytest.mark.parametrize("with_target", [pytest.param(False, id="notify"), pytest.param(True, id="redirect")])
+    @pytest.mark.parametrize(
+        "with_target",
+        [
+            pytest.param(False, id="notify"),
+            pytest.param(True, id="redirect"),
+        ],
+    )
     def test_valid_cross_mode_placeholders_render(
         self, make_tmp_module: Callable[..., types.ModuleType], with_target: bool
     ) -> None:

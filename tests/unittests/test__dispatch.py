@@ -1079,7 +1079,10 @@ def test_callable_target_round_trip_returns_target_func() -> None:
 
 @pytest.mark.parametrize(
     "mapping",
-    [pytest.param({}, id="unmapped"), pytest.param({"cls": ""}, id="empty-keeps-name")],
+    [
+        pytest.param({}, id="unmapped"),
+        pytest.param({"cls": ""}, id="empty-keeps-name"),
+    ],
 )
 def test_receiver_keyword_collision_preserves_warning_budget(mapping: dict[str, Optional[str]]) -> None:
     """Reject a caller's receiver keyword before warning, even when mapped to an empty string.

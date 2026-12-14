@@ -240,7 +240,10 @@ class TestReportSchema:
 
     @pytest.mark.parametrize(
         ("field", "value"),
-        [pytest.param("mode", "unknown", id="invalid-mode"), pytest.param("exit_code", 2, id="invalid-exit-code")],
+        [
+            pytest.param("mode", "unknown", id="invalid-mode"),
+            pytest.param("exit_code", 2, id="invalid-exit-code"),
+        ],
     )
     def test_present_new_fields_are_validated(self, field: str, value: object) -> None:
         """Optional additions remain constrained when a producer includes them.

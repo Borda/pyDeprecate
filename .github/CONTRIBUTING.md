@@ -854,8 +854,9 @@ def decorated_sum_warn_only(a: int, b: int = 5) -> int:
 - **One behavior per test** — each test method should verify one specific aspect.
 - **Parametrize look-alike tests** — when tests in one class differ only in inputs or expected values, write one `pytest.mark.parametrize(...)` test with a `pytest.param(..., id=...)` per case, and keep each case's scenario in the docstring. Keep the tests separate when:
   - they need different patch setup or behavior. A patch target that varies by parameter can still use a shared setup.
-  - the shared body would need `if`/`else`;
+  - most of the body would sit inside `if`/`else` branches. An `if`/`else` on a parameter is fine while most of the code (such as setup, the call under test and assertions) stays shared by all cases; when branches hold the bulk of the body, parametrizing defeats its own point.
   - the parameters would be large multi-line literals that read worse than separate tests.
+- **One `pytest.param` per line** — put each `pytest.param(...)` of a case list on its own line, never beside another case or the opening bracket. A trailing comma after the last case makes `ruff format` keep that layout.
 - **Static mocks are decorators** — when the target and the replacement are known at import time, use `@patch`, `@patch.object` or `@patch.dict` instead of a `with patch(...)` block or a `monkeypatch.setattr`/`setitem`/`setenv` call in the test body. Patch in the body only when:
   - the value comes from a fixture, a local variable or a test parameter;
   - the patch must cover only part of the test;

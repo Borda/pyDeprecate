@@ -29,7 +29,10 @@ from tests.collections.pep702 import stacked_callable
 
 @pytest.mark.parametrize(
     "decorator",
-    [pytest.param(deprecated, id="front-door"), pytest.param(deprecated_callable, id="strict")],
+    [
+        pytest.param(deprecated, id="front-door"),
+        pytest.param(deprecated_callable, id="strict"),
+    ],
 )
 def test_nameless_callable_has_curated_error(decorator: Callable) -> None:
     """Reject a callable instance with the plain-object migration guidance.

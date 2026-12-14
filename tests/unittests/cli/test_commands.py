@@ -1560,7 +1560,11 @@ class TestPolicyVersionGaps:
     """A version ``min-grace`` cannot parse is a gap of the ``policy`` run, so strict mode fails on it."""
 
     @pytest.mark.parametrize(
-        ("strict", "exit_code"), [pytest.param(True, 1, id="strict"), pytest.param(False, 0, id="lax")]
+        ("strict", "exit_code"),
+        [
+            pytest.param(True, 1, id="strict"),
+            pytest.param(False, 0, id="lax"),
+        ],
     )
     @pytest.mark.parametrize("static", [False, True])
     @pytest.mark.parametrize(("versions", "gap_kind"), _MISTYPED_VERSIONS)
@@ -1781,7 +1785,10 @@ class TestSuppression:
 
     @pytest.mark.parametrize(
         "ignore_value",
-        [pytest.param('["mypkg:*"]', id="list"), pytest.param('"mypkg:*"', id="single-string")],
+        [
+            pytest.param('["mypkg:*"]', id="list"),
+            pytest.param('"mypkg:*"', id="single-string"),
+        ],
     )
     def test_all_suppressed_passes(self, ignore_value: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """With every finding accepted the gate passes and says nothing was found, plus the suppressed count.
@@ -1817,7 +1824,10 @@ class TestSuppression:
 
     @pytest.mark.parametrize(
         "baseline_root",
-        [pytest.param("", id="relative-to-pyproject"), pytest.param("{root}/", id="absolute")],
+        [
+            pytest.param("", id="relative-to-pyproject"),
+            pytest.param("{root}/", id="absolute"),
+        ],
     )
     def test_pyproject_baseline_is_found(
         self, baseline_root: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -2383,7 +2393,10 @@ class TestMultiPath:
 
     @pytest.mark.parametrize(
         "second",
-        [pytest.param("{pkg}", id="same-path"), pytest.param("{pkg}/sub", id="own-subpackage")],
+        [
+            pytest.param("{pkg}", id="same-path"),
+            pytest.param("{pkg}/sub", id="own-subpackage"),
+        ],
     )
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_covered_path_is_scanned_once(
@@ -2649,7 +2662,10 @@ class TestMultiPath:
 
     @pytest.mark.parametrize(
         ("distribution", "expected"),
-        [pytest.param("ownpkg-component", 2, id="own-distribution"), pytest.param("other-dist", 0, id="none")],
+        [
+            pytest.param("ownpkg-component", 2, id="own-distribution"),
+            pytest.param("other-dist", 0, id="none"),
+        ],
     )
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_dotted_component_with_own_distribution_is_refused(
@@ -2791,7 +2807,10 @@ class TestMultiPath:
 
     @pytest.mark.parametrize(
         ("broken", "expected"),
-        [pytest.param("a", 1, id="gap-of-strict-path-fails"), pytest.param("b", 0, id="gap-of-other-path-passes")],
+        [
+            pytest.param("a", 1, id="gap-of-strict-path-fails"),
+            pytest.param("b", 0, id="gap-of-other-path-passes"),
+        ],
     )
     @pytest.mark.filterwarnings("ignore:audit. skipped pkg_.\\.broken:UserWarning")
     def test_strict_mode_applies_per_path(

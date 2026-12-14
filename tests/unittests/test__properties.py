@@ -592,7 +592,10 @@ class TestPropertyOrderAgnostic:
 
     @pytest.mark.parametrize(
         "descriptor",
-        [pytest.param(property, id="property"), pytest.param(cached_property, id="cached_property")],
+        [
+            pytest.param(property, id="property"),
+            pytest.param(cached_property, id="cached_property"),
+        ],
     )
     def test_inner_deprecated_descriptor_fires_on_access(self, descriptor: type) -> None:
         """Inner ``@descriptor @deprecated`` order: FutureWarning fires on attribute access, descriptor preserved.
@@ -620,7 +623,10 @@ class TestPropertyOrderAgnostic:
 
     @pytest.mark.parametrize(
         "descriptor",
-        [pytest.param(property, id="property"), pytest.param(cached_property, id="cached_property")],
+        [
+            pytest.param(property, id="property"),
+            pytest.param(cached_property, id="cached_property"),
+        ],
     )
     def test_outer_deprecated_descriptor_fires_on_access(self, descriptor: type) -> None:
         """Outer ``@deprecated @descriptor`` order: FutureWarning fires on attribute access, descriptor preserved.
@@ -647,7 +653,10 @@ class TestPropertyOrderAgnostic:
 
     @pytest.mark.parametrize(
         "descriptor",
-        [pytest.param(property, id="property"), pytest.param(cached_property, id="cached_property")],
+        [
+            pytest.param(property, id="property"),
+            pytest.param(cached_property, id="cached_property"),
+        ],
     )
     def test_outer_deprecated_descriptor_no_decoration_time_warning(self, descriptor: type) -> None:
         """Outer ``@deprecated @descriptor`` order: no UserWarning at decoration time (transparent unwrap).
@@ -1159,7 +1168,10 @@ class TestDescriptorStacklevel:
 
     @pytest.mark.parametrize(
         "descriptor",
-        [pytest.param(property, id="property"), pytest.param(cached_property, id="cached_property")],
+        [
+            pytest.param(property, id="property"),
+            pytest.param(cached_property, id="cached_property"),
+        ],
     )
     def test_warn_filename_points_to_caller_on_descriptor_path(self, descriptor: type) -> None:
         """Property and cached_property paths: decoration-time UserWarning attributes to caller's frame.

@@ -345,11 +345,17 @@ class TestCliBoolFlags:
 
     @pytest.mark.parametrize(
         ("subcommand", "command"),
-        [pytest.param("check", cmd_check, id="check"), pytest.param("chains", cmd_chains, id="chains")],
+        [
+            pytest.param("check", cmd_check, id="check"),
+            pytest.param("chains", cmd_chains, id="chains"),
+        ],
     )
     @pytest.mark.parametrize(
         "flags",
-        [pytest.param((), id="defaults"), pytest.param(("--no-recursive", "--no-exit-zero"), id="explicit-booleans")],
+        [
+            pytest.param((), id="defaults"),
+            pytest.param(("--no-recursive", "--no-exit-zero"), id="explicit-booleans"),
+        ],
     )
     def test_second_path_never_binds_to_an_option(
         self, subcommand: str, command: Callable[..., int], flags: tuple[str, ...]
@@ -423,7 +429,11 @@ class TestCliCrashExitCode:
     """A run that crashes exits 3, never 1, so CI can tell a broken audit from findings."""
 
     @pytest.mark.parametrize(
-        "exit_zero", [pytest.param((), id="gating"), pytest.param(("--exit-zero",), id="advisory")]
+        "exit_zero",
+        [
+            pytest.param((), id="gating"),
+            pytest.param(("--exit-zero",), id="advisory"),
+        ],
     )
     @patch("deprecate._cli.commands.cmd_check", autospec=True)
     def test_internal_error_exits_three(

@@ -232,7 +232,11 @@ class TestArgsMapping:
         assert not repeated
 
     @pytest.mark.parametrize(
-        ("num_warns", "expected"), [pytest.param(1, 1, id="limited"), pytest.param(-1, 2, id="unlimited")]
+        ("num_warns", "expected"),
+        [
+            pytest.param(1, 1, id="limited"),
+            pytest.param(-1, 2, id="unlimited"),
+        ],
     )
     def test_replacement_shares_call_warning_budget(self, num_warns: int, expected: int) -> None:
         """A distinct replacement uses one call budget for both the old and canonical names.

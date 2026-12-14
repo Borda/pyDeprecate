@@ -161,7 +161,13 @@ class TestFindDeprecationWrappersPep702:
         }
         assert actual == expected
 
-    @pytest.mark.parametrize("marker", [None, pytest.param(b"Use `pep702_target` instead.", id="bytes")])
+    @pytest.mark.parametrize(
+        "marker",
+        [
+            None,
+            pytest.param(b"Use `pep702_target` instead.", id="bytes"),
+        ],
+    )
     def test_non_string_marker_is_not_reported(self, marker: object, monkeypatch: pytest.MonkeyPatch) -> None:
         """A ``__deprecated__`` that is not a string is not a PEP 702 marker and yields no row.
 

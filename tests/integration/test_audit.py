@@ -1073,7 +1073,10 @@ class TestCheckModuleDeprecationExpiry:
 
     @pytest.mark.parametrize(
         "current_version",
-        [pytest.param("invalid", id="non-numeric"), pytest.param("", id="empty-string")],
+        [
+            pytest.param("invalid", id="non-numeric"),
+            pytest.param("", id="empty-string"),
+        ],
     )
     def test_invalid_current_version_raises_before_scan(self, current_version: str) -> None:
         """Malformed current_version raises ValueError before any callable is checked.

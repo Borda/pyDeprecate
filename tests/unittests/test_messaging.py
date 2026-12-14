@@ -83,7 +83,10 @@ class TestWarnBudgetRelease:
 
     @pytest.mark.parametrize(
         ("reason_callable", "reason_argument"),
-        [pytest.param(True, None, id="callable"), pytest.param(False, {"old": None}, id="argument")],
+        [
+            pytest.param(True, None, id="callable"),
+            pytest.param(False, {"old": None}, id="argument"),
+        ],
     )
     def test_released_slot_warns_again(
         self, reason_callable: bool, reason_argument: dict[str, str | None] | None
@@ -525,7 +528,11 @@ class TestRaiseWarnStacklevel:
         assert "stacklevel" in calls[0][1]
 
     @pytest.mark.parametrize(
-        "as_partial", [pytest.param(False, id="adapter"), pytest.param(True, id="partial-of-adapter")]
+        "as_partial",
+        [
+            pytest.param(False, id="adapter"),
+            pytest.param(True, id="partial-of-adapter"),
+        ],
     )
     def test_passthrough_stream_delivers_through_decorator(self, as_partial: bool) -> None:
         """A ``functools.wraps``-style pass-through around a message-only sink works as ``@deprecated(stream=...)``.

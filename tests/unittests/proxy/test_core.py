@@ -847,7 +847,10 @@ class TestProxyClassProperty:
 
     @pytest.mark.parametrize(
         "expected_type",
-        [pytest.param(dict, id="wrapped_builtin_type"), pytest.param(Mapping, id="against_abc")],
+        [
+            pytest.param(dict, id="wrapped_builtin_type"),
+            pytest.param(Mapping, id="against_abc"),
+        ],
     )
     def test_isinstance_of_wrapped_dict(self, expected_type: type) -> None:
         """Type checks on a deprecated config dict pass as they do on the dict itself.
