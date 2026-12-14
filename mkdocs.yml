@@ -77,6 +77,10 @@ plugins:
             show_symbol_type_toc: true
 
 extra:
+  # GA4 measurement ID; public by design, it ships in every page.
+  analytics:
+    provider: google
+    property: G-BBGEX0Y6TM
   version:
     provider: mike
     default: stable
