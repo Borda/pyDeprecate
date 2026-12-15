@@ -409,7 +409,7 @@ def _take_keyword_overflow(
     kwargs: dict[str, Any],
     bound: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Split off the caller's keywords that the source binds to its ``**kwargs`` instead of a positional-only slot.
+    """Keep caller keywords out of positional-only slots so Python can bind or reject them.
 
     Python never binds a keyword to a POSITIONAL_ONLY parameter: in ``def f(x=1, /, **kwargs)``, ``f(x=99)`` keeps the
     default ``x`` and puts ``x=99`` into ``kwargs``.  The wrapper converts positionals to keywords internally and later
@@ -418,8 +418,8 @@ def _take_keyword_overflow(
     the same-named keyword belongs to the extra options.
 
     Args:
-        overflow_names: :attr:`~deprecate._types._CallFacts.source_keyword_overflow` — the source's positional-only
-            names when it declares ``**kwargs``, otherwise empty.
+        overflow_names: The source's positional-only names when it declares ``**kwargs`` or the remap calls
+            the source directly, otherwise empty.
         mapping: The wrapper's ``args_mapping``.
         kwargs: The caller's keyword arguments.
         bound: Names already supplied positionally.
@@ -1270,9 +1270,14 @@ def _build_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: dict[s
     if not verbatim:
         # Held out before positionals become keywords, so a keyword named like a positional-only parameter can never
         # take that parameter's slot; it is handed back as a keyword when the call is made.
-        if facts.source_keyword_overflow:
+        # A remap back to the source must also leave invalid keywords for Python to reject when there is
+        # no **kwargs. Only renamed or injected values may fill an omitted positional-only slot.
+        overflow_names = (
+            facts.source_positional_only if ctx.target is TargetMode.ARGS_REMAP else facts.source_keyword_overflow
+        )
+        if overflow_names:
             kwargs, keyword_overflow = _take_keyword_overflow(
-                overflow_names=facts.source_keyword_overflow,
+                overflow_names=overflow_names,
                 mapping=ctx.cfg.args_mapping,
                 kwargs=kwargs,
                 bound=facts.source_positional_names[: len(args)],  # parameters the caller already filled positionally
@@ -1353,6 +1358,23 @@ def _reorder_kwargs_for_surplus(
     return pos_args, kw_args
 
 
+def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[str, Any]) -> dict[str, Any]:
+    """Reinsert positional-only keyword overflow at the caller's original positions after renaming."""
+    if not plan.keyword_overflow:
+        return kw_args
+    merged = _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=ctx.source.__name__)
+    mapping = ctx.cfg.args_mapping or {}
+    ordered = {}
+    for key in plan.original_kwargs:
+        # Split-off keywords bypass renaming even if the corresponding positional value was renamed.
+        name = key if key in plan.keyword_overflow else mapping.get(key) or key
+        if name in merged:
+            ordered[name] = merged[name]
+    # Preserve defaults, injected values and any names supplied positionally.
+    ordered.update(merged)
+    return ordered
+
+
 def _var_positional_source_call(
     ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]
 ) -> tuple[list[Any], dict[str, Any]]:
@@ -1380,9 +1402,7 @@ def _var_positional_source_call(
         else:
             raise TypeError(f"{ctx.source.__name__}() missing 1 required positional argument: '{name}'")
     pos_args.extend(args[len(names) :])
-    return pos_args, _merge_keyword_overflow(
-        kw_args=kw_args, overflow=plan.keyword_overflow, source_name=ctx.source.__name__
-    )
+    return pos_args, _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=kw_args)
 
 
 def _resolve_source_call_shape(
@@ -1409,13 +1429,12 @@ def _resolve_source_call_shape(
     facts = ctx.facts
     if facts.source_has_var_positional:
         return _var_positional_source_call(ctx, plan, args)
-    source_name = ctx.source.__name__
     if facts.source_positional_only:
         pos_args, kw_args = _split_positional_only_kwargs(
             facts.source_positional_only_order, plan.resolved_kwargs, facts.source_positional_only
         )
-        return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=source_name)
-    return [], _merge_keyword_overflow(plan.resolved_kwargs, plan.keyword_overflow, source_name=source_name)
+        return pos_args, _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=kw_args)
+    return [], _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=plan.resolved_kwargs)
 
 
 def _resolve_target_call_shape(
@@ -1435,18 +1454,16 @@ def _resolve_target_call_shape(
     """
     target_func = cast(Callable, plan.target_func)
     facts = ctx.facts
-    # The caller called the source, so a duplicate keyword is reported under its name, not the target's.
-    source_name = ctx.source.__name__
     surplus = args[facts.source_var_positional_prefix :] if facts.source_has_var_positional else ()
     if surplus:
         pos_args, kw_args = _reorder_kwargs_for_surplus(ctx, target_func, surplus, plan.resolved_kwargs)
-        return [*pos_args, *surplus], _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=source_name)
+        return [*pos_args, *surplus], _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=kw_args)
     if facts.target_positional_only:
         pos_args, kw_args = _split_positional_only_kwargs(
             facts.target_positional_only_order, plan.resolved_kwargs, facts.target_positional_only
         )
-        return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=source_name)
-    return [], _merge_keyword_overflow(plan.resolved_kwargs, plan.keyword_overflow, source_name=source_name)
+        return pos_args, _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=kw_args)
+    return [], _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=plan.resolved_kwargs)
 
 
 async def _invoke_async(ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]) -> Any:  # noqa: ANN401

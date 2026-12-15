@@ -1297,6 +1297,44 @@ def test_rename_to_positional_only_slot(extra: dict[str, int], expected: int) ->
     assert wrapped(7, old=10, new=11) == (1, expected, (), {"old": 10, "new": 11})
 
 
+def test_remapping_rejects_positional_only_keyword() -> None:
+    """Reject a caller keyword masquerading as a positional-only value.
+
+    A legacy option triggers a rewrite of a variadic function. That rewrite must not allow an unrelated
+    positional-only keyword to reach the body when the function accepts no extra keywords.
+    """
+    calls: list[int] = []
+
+    def options(x: int = 1, /, *items: int, old: int = 0, new: int = 0) -> None:
+        calls.append(x)
+
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    with pytest.raises(TypeError, match="positional-only arguments passed as keyword"):
+        wrapped(**{"x": 99, "old": 3})
+    assert calls == []
+
+
+@pytest.mark.parametrize("tail", [pytest.param((), id="defaults"), pytest.param((1, 2), id="surplus")])
+def test_keyword_overflow_preserves_option_order(tail: tuple[int, ...]) -> None:
+    """Preserve the order of options surrounding a positional-only name.
+
+    A function uses keyword order as the order of transformations. Renaming a flag must not move an option
+    whose name also belongs to the positional prefix behind options the caller supplied later.
+    """
+
+    def options(
+        a: int = 0, /, *items: int, new: int = 0, **kwargs: int
+    ) -> tuple[int, tuple[int, ...], int, tuple[tuple[str, int], ...]]:
+        return a, items, new, tuple(kwargs.items())
+
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    assert wrapped(*tail, first=1, a=42, old=3, last=2) == options(*tail, first=1, a=42, new=3, last=2)
+
+
 def test_required_renamed_slot_cannot_consume_tail() -> None:
     """Refuse to slide variadic values into a vacated required slot.
 
