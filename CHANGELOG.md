@@ -19,6 +19,12 @@
 
 - **Incompatible coroutine targets fail at decoration for unconditional forwarding.** This includes async callable objects and partials over detectable coroutine targets. A callable `skip_if` defers the error until forwarding is attempted. Generator-based coroutine sources can pass a coroutine through to their awaiting caller. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 
+**Audit API**
+
+- **Import audits find deprecated methods one class level deeper.** A public nested class such as `Catalog.Product` now contributes its own and inherited methods. Use `include_members=False` or `--no-include-members` for a module-only scan. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
+- **Import audits report more kinds of gap, and they fail `--strict`.** Incomplete member inspection, unreadable package paths, namespace children and inner deprecations that cannot be read are reported as gaps. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
+- **Stacked deprecations are audited layer by layer.** The expiry and `min-grace` checks each report the first violation among distinct schedules under the public wrapper’s finding id, and still report a later layer whose version cannot be read. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
+
 **Modules**
 
 - **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. Replacement names keep the replacement's listing; the shim's own names exclude names bound to modules, `typing` and `__future__` names and pyDeprecate functions, while imported classes stay listed. Names removed by a mapping and dunders available only on the replacement drop from both sides. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
@@ -26,10 +32,11 @@
 
 ### Fixed
 
-- **A deprecated object whose class overrides `__dict__` no longer aborts the audit.** `find_deprecation_wrappers` reads wrapped namespaces only through built-in descriptors and reports an unreadable one as an `inner deprecation not audited` gap instead of running the hook. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **An `async def` function forwarding to an object with `async def __call__` returns the awaited value.** An ordinary synchronous target still passes its result through, including an awaitable value. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Enum members using standard by-value reduction pickle after in-place deprecation.** They load back as the same member, across pickle protocols, without a warning. Custom reducers in place at decoration continue to receive the requested protocol. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Two deprecated modules whose `attrs_mapping` sends a name to each other raise `AttributeError`.** A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until `RecursionError`. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
+- **Import audits no longer pass silently over code they missed.** They report public re-exports of private wrappers, nested classes a subclass republishes from its base, and original methods still available through one or more proxies. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
+- **A deprecated object whose class overrides `__dict__` no longer aborts the audit.** `find_deprecation_wrappers` reads wrapped namespaces only through built-in descriptors and reports an unreadable one as an `inner deprecation not audited` gap instead of running the hook. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
 
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates
 
