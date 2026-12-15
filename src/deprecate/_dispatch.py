@@ -12,7 +12,7 @@ import contextlib
 import copy
 import inspect
 import warnings
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from inspect import Parameter
@@ -1293,6 +1293,10 @@ def _build_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: dict[s
     _emit_call_warning(ctx, reason_callable, reason_argument)
     target_func: Optional[Callable[..., Any]] = None
     if not verbatim:
+        if ctx.target is TargetMode.ARGS_REMAP and facts.source_has_var_positional:
+            kwargs, keyword_overflow = _split_kept_keywords(
+                ctx=ctx, kwargs=kwargs, original_kwargs=original_kwargs, overflow=keyword_overflow
+            )
         kwargs, target_func = _resolve_forward_kwargs(ctx, kwargs, reason_callable)
     return _CallPlan(
         short_circuit=False,
@@ -1302,6 +1306,27 @@ def _build_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: dict[s
         verbatim=verbatim,
         keyword_overflow=keyword_overflow,
     )
+
+
+def _split_kept_keywords(
+    ctx: _WrapperContext, kwargs: dict[str, Any], original_kwargs: dict[str, Any], overflow: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Move caller keywords kept under a positional-only name to the split-off keywords once they have been reported.
+
+    Python never binds such a keyword to the parameter. From here on every value left under that name, such as one
+    renamed to it, belongs to the positional slot.
+
+    """
+    mapping = ctx.cfg.args_mapping or {}
+    kept = [
+        name
+        for name in ctx.facts.source_positional_only
+        if mapping.get(name) == "" and name in original_kwargs and name not in overflow
+    ]
+    if not kept:
+        return kwargs, overflow
+    remaining = {name: value for name, value in kwargs.items() if name not in kept}
+    return remaining, {**overflow, **{name: original_kwargs[name] for name in kept}}
 
 
 def _reorder_kwargs_for_surplus(
@@ -1371,33 +1396,40 @@ def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[
         # An empty redirect keeps the name. Split-off keywords bypass renaming even if the corresponding positional
         # value was renamed.
         name = key if redirect == "" or key in plan.keyword_overflow else redirect
-        # A dropped keyword maps to None and holds no place for another keyword renamed to its old name.
-        if name is not None and name in merged:
+        # A dropped keyword maps to None and holds no place for another keyword renamed to its old name. Neither does a
+        # renamed one whose value went to a positional slot: the split-off keyword of that name has its own place.
+        if name is not None and name in merged and (key == name or name not in plan.keyword_overflow):
             ordered[name] = merged[name]
     # Preserve defaults, injected values and any names supplied positionally.
     ordered.update(merged)
     return ordered
 
 
-def _stacked_mapped_names(source: Callable[..., Any]) -> frozenset[str]:
-    """Return every argument name that *source* or a deprecation stacked below it maps.
+def _default_affects_inner_rename(source: Callable[..., Any], name: str, supplied: Collection[str]) -> bool:
+    """Return whether passing the default of *name* to *source* would change what a deprecation below it does.
+
+    An inner wrapper cannot tell a restored default from an argument the caller passed. It acts on one in two cases:
+    it maps *name* itself, or it renames a *supplied* argument to *name* and would then see both. The whole chain of
+    wrapped functions is read, so a decorator between the deprecations does not hide the inner one.
 
     Examples:
         >>> from deprecate import TargetMode, deprecated
-        >>> @deprecated(TargetMode.ARGS_REMAP, args_mapping={"a": "b"}, deprecated_in="2", remove_in="3")
-        ... @deprecated(TargetMode.ARGS_REMAP, args_mapping={"c": "d"}, deprecated_in="1", remove_in="2")
-        ... def func(a=0, b=0, c=0, d=0): ...
-        >>> sorted(_stacked_mapped_names(func))
-        ['a', 'c']
+        >>> @deprecated(TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, deprecated_in="1", remove_in="2")
+        ... def func(new=0, old=0, other=0): ...
+        >>> [_default_affects_inner_rename(func, name, ()) for name in ("old", "new", "other")]
+        [True, False, False]
+        >>> _default_affects_inner_rename(func, "new", ("old",))
+        True
 
     """
-    names: set[str] = set()
     layer: Any = source
     while layer is not None:
         config = get_deprecation_config(layer)
-        names.update((config.args_mapping if config is not None else None) or ())
+        mapping = (config.args_mapping if config is not None else None) or {}
+        if name in mapping or any(new == name and old in supplied for old, new in mapping.items()):
+            return True
         layer = getattr(layer, "__wrapped__", None)
-    return frozenset(names)
+    return False
 
 
 def _var_positional_source_call(
@@ -1408,9 +1440,8 @@ def _var_positional_source_call(
     A rename can vacate an earlier slot. Restore its default so later values stay in their own slots, including when a
     rename or injected value reaches a positional-only destination beyond the caller's prefix.
 
-    A keyword kept under the name of a positional-only parameter stays a keyword, as Python binds it. A default is not
-    restored into a slot that a stacked inner deprecation maps, because that wrapper would take it for an argument the
-    caller passed.
+    A default is not restored where a stacked inner deprecation would take it for an argument the caller passed and act
+    on it.
 
     Raises:
         TypeError: When a vacated slot is required, or its default would trigger an inner deprecation.
@@ -1422,17 +1453,14 @@ def _var_positional_source_call(
     names = facts.source_positional_names
     kw_args = dict(plan.resolved_kwargs)
     width = min(len(names), len(args))
-    mapping = ctx.cfg.args_mapping or {}
-    kept = {name for name in names[width : len(facts.source_positional_only)] if mapping.get(name) == ""}
     for index in range(width, len(facts.source_positional_only)):
-        if names[index] in kw_args and names[index] not in kept:
+        if names[index] in kw_args:
             width = index + 1
-    inner_names = _stacked_mapped_names(ctx.source) if ctx.is_stacked else frozenset()
     pos_args = []
     for name in names[:width]:
-        if name in kw_args and name not in kept:
+        if name in kw_args:
             pos_args.append(kw_args.pop(name))
-        elif name in inner_names:
+        elif name in facts.source_defaults and _default_affects_inner_rename(ctx.source, name, plan.resolved_kwargs):
             raise TypeError(
                 f"{ctx.source.__name__}() cannot restore the default of `{name}`, which a stacked deprecation also"
                 " maps; pass it by position"

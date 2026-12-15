@@ -11,6 +11,7 @@ import traceback
 import warnings
 from collections.abc import Iterator
 from dataclasses import replace
+from functools import wraps
 from typing import Any, Callable, Optional, Union, cast
 from unittest import mock
 
@@ -1364,6 +1365,11 @@ def test_dropped_keyword_holds_no_place(mapping: dict[str, Optional[str]]) -> No
         pytest.param({"keep": ""}, (1,), {"keep": 10, "a": 2, "last": 3}, (1, 0, ("keep", "a", "last")), id="order"),
         pytest.param({"a": ""}, (), {"a": 7, "last": 3}, (0, 0, ("a", "last")), id="positional-only-name"),
         pytest.param({"a": "", "old": "b"}, (), {"a": 7, "old": 5}, (0, 5, ("a",)), id="beside-rename"),
+        pytest.param({"a": "b", "b": ""}, (5,), {}, (0, 5, ()), id="positional-value-under-kept-name"),
+        pytest.param({"a": "", "old": "a"}, (), {"old": 5, "last": 1, "a": 7}, (5, 0, ("last", "a")), id="both-names"),
+        pytest.param(
+            {"old": "a", "keep": ""}, (), {"old": 5, "keep": 7, "a": 9}, (5, 0, ("keep", "a")), id="after-used-rename"
+        ),
     ],
 )
 def test_kept_keyword_stays_where_the_caller_wrote_it(
@@ -1407,6 +1413,37 @@ def test_restored_default_never_looks_like_a_deprecated_argument(notify: bool) -
     with pytest.raises(TypeError, match="cannot restore the default of `height`"):
         outer(legacy=9)
     assert outer(5, legacy=9) == (1, 9, 5)
+
+
+@pytest.mark.parametrize("opaque", [pytest.param(False, id="adjacent"), pytest.param(True, id="foreign-decorator")])
+def test_restored_default_never_displaces_an_inner_rename(opaque: bool) -> None:
+    """Refuse a call whose restored default would compete with a value an inner deprecation renames.
+
+    The inner release renamed ``old`` to ``size``, the outer one ``legacy`` to ``width``. Restoring the default of
+    ``size`` would look like a caller who passed both names, and the value under ``old`` would be dropped. A decorator
+    of the application may sit between the two without copying their metadata. Without ``old`` the default is harmless.
+    """
+
+    def options(size: int = 100, width: int = 2, /, *items: int, legacy: int = 0, old: int = 0) -> tuple[int, int]:
+        return size, width
+
+    source: Any = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "size"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    if opaque:
+        inner = source
+
+        @wraps(inner, updated=())
+        def source(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            return inner(*args, **kwargs)
+
+    outer = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"legacy": "width"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(source)
+    with pytest.raises(TypeError, match="cannot restore the default of `size`"):
+        outer(legacy=9, old=7)
+    assert outer(legacy=9) == (100, 9)
+    assert outer(old=7) == (7, 2)
 
 
 def test_required_renamed_slot_cannot_consume_tail() -> None:
