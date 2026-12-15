@@ -5,7 +5,7 @@ from typing import Callable
 
 import pytest
 
-from deprecate._gaps import _INNER_DEPRECATION
+from deprecate._gaps import _INNER_DEPRECATION, _GapKind
 from deprecate.audit import find_deprecation_wrappers
 from tests.unittests.static._helpers import _DEP, _EXPIRED, _PKG, _read_package, _rows, _write
 from tests.unittests.static._helpers import probe_package as probe_package
@@ -96,7 +96,16 @@ class TestInstanceProxyInput:
 class TestImportedClassAlias:
     """A class body that aliases a name imported from a sibling module keeps what that name holds."""
 
-    def test_alias_of_imported_wrapper_keeps_row(self, probe_package: Callable[..., Path]) -> None:
+    @pytest.mark.parametrize(
+        ("statement", "source"),
+        [
+            pytest.param("from .sibling import _old", "_old", id="bare"),
+            pytest.param("from . import sibling", "sibling._old", id="qualified"),
+        ],
+    )
+    def test_alias_of_imported_wrapper_keeps_row(
+        self, probe_package: Callable[..., Path], statement: str, source: str
+    ) -> None:
         """Static and import audits both find the member a class body binds to an imported deprecated function.
 
         A service class re-exposes a private deprecated helper from a sibling module under its public method name.
@@ -104,14 +113,72 @@ class TestImportedClassAlias:
         """
         pkg = probe_package(
             {
-                "__init__.py": "from .sibling import _old\nclass Service:\n    old = _old\n",
+                "__init__.py": f"{statement}\nclass Service:\n    old = {source}\n",
                 "sibling.py": f"{_DEP}@{_EXPIRED}\ndef _old(): pass\n",
             }
         )
         wrappers, gaps = _read_package(pkg)
         assert _rows(wrappers) == [f"{_PKG}:Service.old"]
+        assert (wrappers[0].api_type, wrappers[0].deprecated_info.remove_in) == ("class method", "2.0")
         assert gaps == []
         assert _rows(find_deprecation_wrappers(_PKG)) == _rows(wrappers)
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            pytest.param("from . import sibling", id="dynamic-attribute"),
+            pytest.param("from .sibling import helpers as sibling", id="opaque-owner"),
+        ],
+    )
+    def test_unresolved_sibling_method_reports_gap(self, tmp_path: Path, statement: str) -> None:
+        """Report an unread method supplied by a sibling module.
+
+        A module provides a retired helper through dynamic attribute lookup. A service exposes it as a method,
+        so a strict audit needs to know when the source alone cannot identify the wrapper.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": f"{statement}\nclass Service:\n    old = sibling._old\n",
+                "sibling.py": _DEP + f"@{_EXPIRED}\ndef _hidden(): pass\ndef __getattr__(name): return _hidden\n"
+                "import sys\nhelpers = sys.modules[__name__]\n",
+            },
+        )
+        wrappers, gaps = _read_package(pkg)
+        assert wrappers == []
+        (gap,) = gaps
+        assert gap.kind is _GapKind.STATIC_UNRESOLVED
+        assert "sibling._old" in gap.detail
+        assert "member `old`" in gap.detail
+
+    @pytest.mark.parametrize(
+        ("setup", "value"),
+        [
+            pytest.param("import os\nclass Settings:\n", "os.sep", id="external-module"),
+            pytest.param("from . import os\nclass Settings:\n    import os\n", "os.sep", id="class-local-import"),
+            pytest.param(
+                "import os\nfrom . import sibling\nclass Settings:\n    sibling = os\n",
+                "sibling.path.join",
+                id="shadowed-package",
+            ),
+        ],
+    )
+    def test_external_attribute_stays_silent(self, tmp_path: Path, setup: str, value: str) -> None:
+        """Leave external settings out of the audit.
+
+        A service exposes a path utility from the standard library. A local import or alias can hide a sibling
+        package with a retired function under the same name.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": setup + f"    utility = {value}\n",
+                "os.py": "",
+                "sibling/__init__.py": "",
+                "sibling/path.py": _DEP + f"@{_EXPIRED}\ndef join(): pass\n",
+            },
+        )
+        assert _read_package(pkg, recursive=False) == ([], [])
 
     def test_alias_of_plain_import_has_no_gap(self, tmp_path: Path) -> None:
         """An imported constant that a class body copies is no deprecation and needs no gap.

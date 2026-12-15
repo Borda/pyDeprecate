@@ -5,6 +5,7 @@ import builtins
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from functools import cached_property
 from typing import Callable, Optional, Union
 
 from deprecate._static.consts import (
@@ -697,6 +698,15 @@ class _ModuleAnalyzer:
             self._class_statement(info, stmt, body_scope, accessors)
         return info
 
+    @cached_property
+    def _module_stars(self) -> list[tuple[int, int]]:
+        """Locate possible module-level star imports once, including those inside compound statements."""
+        return [
+            (node.lineno, node.col_offset)
+            for node, module_scope, _ in _executed_nodes(self.parsed.tree, deferred=self.deferred)
+            if module_scope and isinstance(node, ast.ImportFrom) and node.names[0].name == "*"
+        ]
+
     def _class_branch(self, info: _PlainClass, stmt: ast.If) -> Optional[list[ast.stmt]]:
         """Choose the active class branch when a literal flag settles an inherited override."""
         if self._qualified(stmt.test) in _TYPE_CHECKING_FLAGS:
@@ -704,12 +714,17 @@ class _ModuleAnalyzer:
         if not info.bases:
             return None
         flag = stmt.test
-        if isinstance(flag, ast.Name) and flag.id not in info.members and not self.foreign_star:
+        if isinstance(flag, ast.Name) and flag.id not in info.members:
             event = self._settled_binding(flag.id)
             # Only a preceding, unconditional module assignment supplies a known flag.
             if event is None or event.kind != "assign" or event.value not in self._direct_kind_values:
                 return None
             if flag.id not in self.bindings or not isinstance(event.value, ast.Constant):
+                return None
+            # A star can overwrite the literal without leaving a named binding in the scope inventory.
+            assigned = (event.value.lineno, event.value.col_offset)
+            use = (flag.lineno, flag.col_offset)
+            if assigned >= use or any(assigned < star < use for star in self._module_stars):
                 return None
             flag = event.value
         if isinstance(flag, ast.Constant) and isinstance(flag.value, bool):
@@ -742,7 +757,7 @@ class _ModuleAnalyzer:
             for target in targets:
                 if isinstance(target, ast.Name):
                     info.conditional_members.discard(target.id)
-                    if isinstance(stmt.value, ast.Name):
+                    if isinstance(stmt.value, (ast.Name, ast.Attribute)):
                         info.members[target.id] = self._class_alias(info=info, source=stmt.value, target=target.id)
                     else:
                         # any other value is a member wrapper only when it builds one, reading class locals first
@@ -753,19 +768,28 @@ class _ModuleAnalyzer:
             self._opaque_members(info, stmt)
 
     def _class_alias(
-        self, info: _PlainClass, source: ast.Name, target: str
+        self, info: _PlainClass, source: Union[ast.Name, ast.Attribute], target: str
     ) -> Union[_SourceWrapper, _PlainClass, None]:
         """Resolve a class or module binding and classify it under the exposed member name."""
-        # an in-tree import is followed to the wrapper it names, so ``old = _old`` keeps the row of an imported ``_old``
+        # A class local hides the module import even when the class binds it to an opaque value.
+        if isinstance(source, ast.Attribute):
+            root = _base_expression(base=source)[1]
+            if isinstance(root, ast.Name) and root.id in info.members and info.members[root.id] is None:
+                return None
         member = self._factory_input(obj=source, members=info.members)
-        if isinstance(member, _PlainClass) and source.id in info.members:
+        if isinstance(member, _PlainClass) and isinstance(source, ast.Name) and source.id in info.members:
             return member
         if isinstance(member, _ImportRef) and self.resolve is not None and self.resolve(member)[1]:
             # an import cycle leaves the wrapper unread, and no other line reports it: say that the member is skipped
             self.lookup_gaps.append(
-                f"{self.where}:{source.lineno}: `{source.id}` is imported from `{member.module}` through an import"
-                f" cycle that is not followed, so member `{target}` is not audited"
+                f"{self.where}:{source.lineno}: `{ast.unparse(source)}` is imported from `{member.module}`"
+                f" through an import cycle that is not followed, so member `{target}` is not audited"
             )
+        elif isinstance(source, ast.Attribute) and (
+            isinstance(member, _ImportRef) or (member is None and self.in_tree(self._qualified(source.value) or ""))
+        ):
+            # An opaque sibling attribute can be the only public route to a private wrapper.
+            self._unfollowed(node=source, reason=f"is not resolved, so member `{target}` is not audited")
         if not isinstance(member, _SourceWrapper):
             return None
         descriptor = (

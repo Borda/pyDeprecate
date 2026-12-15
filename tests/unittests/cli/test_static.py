@@ -2876,6 +2876,45 @@ def test_conditional_inherited_alias_reports_gap(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("setup", "later", "gapped"),
+    [
+        pytest.param(
+            "FLAG = True\nwith warnings.catch_warnings():\n    from .flags import *", "", True, id="nested-star"
+        ),
+        pytest.param("FLAG = True\nif enabled():\n    from .flags import *", "", True, id="conditional-star"),
+        pytest.param("FLAG = True; from .flags import *", "", True, id="same-line-star"),
+        pytest.param("from .flags import *; FLAG = True", "", False, id="earlier-star"),
+        pytest.param("from .flags import *", "FLAG = True", True, id="later-assignment"),
+        pytest.param("FLAG = True", "from .flags import *", False, id="later-star"),
+        pytest.param("FLAG = True", "", False, id="literal-only"),
+    ],
+)
+def test_strict_flags_possible_star_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setup: str, later: str, gapped: bool
+) -> None:
+    """Keep inherited expiry visible when a star import can replace a feature flag.
+
+    A service disables an expired method by default. Importing deployment settings can re-enable it before
+    the subclass is defined, so a strict audit cannot rely on the earlier default.
+    """
+    source = (
+        _DEP
+        + _WIDGET_CLASS
+        + "import warnings\ndef enabled(): return True\n"
+        + f"{setup}\nclass Widget(_Widget):\n    if FLAG: old = None\n{later}\n"
+    )
+    pkg = _write(tmp_path, {"__init__.py": source, "flags.py": "FLAG = False\n"})
+    monkeypatch.setattr(sys, "argv", ["pydeprecate", "expiry", str(pkg), "--static", "--strict", "--version=3"])
+    with pytest.raises(SystemExit) as exited:
+        cli()
+    assert exited.value.code == int(gapped)
+    rows, gaps = _read_package(pkg)
+    assert rows == []
+    assert [gap.kind for gap in gaps] == ([_GapKind.STATIC_UNRESOLVED] if gapped else [])
+    assert all("conditional override of `old`" in gap.detail for gap in gaps)
+
+
+@pytest.mark.parametrize(
     ("flag", "override", "expected", "gap"),
     [
         pytest.param("False", "", ["Outer.Child.old"], False, id="inactive"),
@@ -3333,6 +3372,107 @@ def test_nested_member_expiry(
         == _rows(find_deprecation_wrappers(module=_PKG, exclude=exclude))
         == [f"{_PKG}:Outer"]
     )
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        pytest.param("", id="single"),
+        pytest.param("_Widget = deprecated_class(deprecated_in='1', remove_in='3')(_Widget)\n", id="stacked"),
+    ],
+)
+def test_in_place_proxies_keep_expired_method(tmp_path: Path, inner: str) -> None:
+    """Report the original method once under the public proxy name.
+
+    A library retires a private implementation and later wraps it again for its public facade.
+    The method's earlier deadline remains visible through every in-place proxy.
+    """
+    source = (
+        _DEP
+        + "from deprecate import deprecated_class\n"
+        + _WIDGET_CLASS
+        + inner
+        + "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_Widget)\n"
+    )
+    rows, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
+    assert [(row.function, row.deprecated_info.remove_in) for row in rows] == [("Widget", "4"), ("Widget.old", "2.0")]
+    assert not gaps
+
+
+@pytest.mark.parametrize(
+    ("outer_keys", "expected"),
+    [
+        pytest.param({"old": None, "save": None}, ["Widget", "Widget.old"], id="overlap"),
+        pytest.param({"save": None}, ["Widget"], id="disjoint"),
+    ],
+)
+def test_stacked_proxies_intersect_fallbacks(tmp_path: Path, outer_keys: dict[str, None], expected: list[str]) -> None:
+    """Keep only fallback methods available through every proxy.
+
+    Two replacements preserve different parts of a retired API. A method hidden by either replacement
+    cannot be reached through the public name.
+    """
+    source = (
+        _DEP
+        + "from deprecate import deprecated_instance\n"
+        + _WIDGET_CLASS
+        + f"    @{_EXPIRED}\n    def load(self): pass\n    @{_EXPIRED}\n    def save(self): pass\n"
+        + "_Widget = deprecated_instance(_Widget, target={}, attrs_mapping={'old': None, 'load': None}, "
+        "deprecated_in='1', remove_in='3')\n"
+        f"Widget = deprecated_instance(_Widget, target={{}}, attrs_mapping={outer_keys!r}, "
+        "deprecated_in='1', remove_in='4')\n"
+    )
+    rows, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
+    assert [row.function for row in rows] == expected
+    assert not gaps
+
+
+@pytest.mark.parametrize(
+    ("body", "gapped"),
+    [
+        pytest.param(_WIDGET_CLASS, True, id="expired-method"),
+        pytest.param("class _Widget: pass\n", False, id="empty-source"),
+    ],
+)
+def test_unsettled_inner_proxy_reports_only_auditable_members(tmp_path: Path, body: str, gapped: bool) -> None:
+    """Report an uncertain inner replacement once when it might expose a retired method.
+
+    An outer proxy keeps the inner API intact, but a runtime switch controls whether callers see the
+    original methods. A class with no deprecated members needs no warning.
+    """
+    source = (
+        _DEP
+        + "from deprecate import deprecated_class\nclass New: pass\n"
+        + body
+        + "_Widget = deprecated_class(target=New, skip_if=lambda: False, deprecated_in='1', remove_in='3')(_Widget)\n"
+        + "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_Widget)\n"
+    )
+    rows, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
+    assert [row.function for row in rows] == ["Widget"]
+    assert [gap.detail for gap in gaps] == (
+        [f"{_PKG}.Widget: a dynamic skip_if may expose additional source members"] if gapped else []
+    )
+
+
+def test_proxy_import_cycle_reports_gap(tmp_path: Path) -> None:
+    """Stop when a proxy's input leads back to the same proxy.
+
+    A facade wraps an implementation imported from a bridge module. The bridge re-exports the facade's own
+    binding, leaving no source class whose methods the scanner can audit.
+    """
+    pkg = _write(
+        tmp_path,
+        {
+            "__init__.py": "from deprecate import deprecated_class\nfrom .bridge import _input\n"
+            "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_input)\n",
+            "bridge.py": "from . import Widget as _input\n",
+        },
+    )
+    rows, gaps = _read_package(pkg)
+    assert [row.function for row in rows] == ["Widget"]
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
+    assert "cycle" in gap.detail
 
 
 def test_proxy_reexport_excludes_implementation_members(probe_package: Callable[..., Path]) -> None:

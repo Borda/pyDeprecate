@@ -137,6 +137,32 @@ def _module_rows(
     return rows
 
 
+def _proxy_source(
+    reader: _TreeReader, wrapper: _SourceWrapper
+) -> tuple[Optional[_PlainClass], Optional[set[str]], Optional[str]]:
+    """Find the original class and the source names reachable through every proxy layer."""
+    seen: set[_SourceWrapper] = set()
+    only: Optional[set[str]] = None
+    reason = None
+    while wrapper not in seen:
+        seen.add(wrapper)
+        wrapped, cycle = reader.resolve(value=wrapper.wrapped)
+        if cycle:
+            return None, None, _CYCLE
+        target, _ = reader.resolve(value=wrapper.target_binding)
+        served, unsettled = _served_source(wrapper=wrapper, same_class=target is wrapped)
+        # An unrestricted layer preserves earlier restrictions, including an empty intersection.
+        if served is not None:
+            only = served if only is None else only & served
+        reason = reason or unsettled
+        if isinstance(wrapped, _PlainClass):
+            return wrapped, only, reason
+        if not isinstance(wrapped, _SourceWrapper) or not wrapped.proxy:
+            return None, None, None
+        wrapper = wrapped
+    return None, None, _CYCLE
+
+
 def _proxy_members(
     reader: _TreeReader,
     module: str,
@@ -154,13 +180,17 @@ def _proxy_members(
     # a function wrapper has no source members; one of unknown kind may still wrap a class
     if wrapper.proxy is False:
         return []
-    wrapped, _ = reader.resolve(value=wrapper.wrapped)
+    wrapped, only, reason = _proxy_source(reader=reader, wrapper=wrapper)
+    if wrapped is None:
+        if reason:
+            reader.gaps.append(
+                _FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {reason}", subject=(module, name))
+            )
+        return []
     # only a retained class that no pattern excludes has members to scan; an excluded source module is left out of the
     # audit on purpose, so it stays silent here too, as the import scan skips it
-    if not isinstance(wrapped, _PlainClass) or _is_excluded(wrapped.module, exclude):
+    if _is_excluded(wrapped.module, exclude):
         return []
-    target, _ = reader.resolve(value=wrapper.target_binding)
-    only, reason = _served_source(wrapper=wrapper, same_class=target is wrapped)
     if wrapped.may_be_replaced:
         # a decorator may have swapped the class, so its members cannot be audited; that matters only while the proxy
         # may still serve some of them, and only here, where member scanning is on
@@ -375,6 +405,8 @@ def _read_static(
     source: _StaticSource, *, recursive: bool, include_members: bool, exclude: Sequence[str]
 ) -> tuple[list[DeprecationWrapperInfo], list[_FoundGap]]:
     """Return wrappers and ordered gaps for everything a located source alone does not settle, without printing."""
+    # Only a package scanned without its submodules keeps re-exports under the importing module.
+    attribute = recursive or source.kind != "package"
     reader = _TreeReader(source)
     if source.portions:
         modules = list(_walk_namespace(source.portions, source.name, reader.gaps, recursive=recursive, exclude=exclude))
@@ -384,8 +416,6 @@ def _read_static(
         modules = list(_plain_modules(source.location, exclude, reader.gaps))
     else:
         modules = [(source.name, source.location)]
-    # the import scan turns re-export attribution off only for a package scanned without its submodules
-    attribute = not (source.kind == "package" and not recursive)
     rows: list[DeprecationWrapperInfo] = []
     seen: set[int] = set()
     deferred: dict[_SourceWrapper, tuple[str, str]] = {}
