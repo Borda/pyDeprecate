@@ -2,6 +2,16 @@
 
 All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
+## [0.8.1] - 2026-12-15
+
+### Changed
+
+- `audit`: cross-check public aliases of private definitions, members omitted from custom directory listings, methods of classes deprecated in place, nested classes, subdirectories without package initializers and inner schedules in decorator stacks; an outer deadline never proves an inner layer passed.
+- `audit`, `sunset`: check star-imported wrapped objects at the call, and note that development builds scan one level of public nested plain classes.
+- `sunset`: per-kind `min-grace` windows are marked unreleased, with the allowed kinds, defaults and the instance opt-out.
+- `prune`: list surviving exports in `__all__` for in-place module removals.
+- Test guidance: rename checks, deletion refused by a descriptor, constant `skip_if` inside context-manager blocks, warning-counter semantics and empty callable collectors.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added
