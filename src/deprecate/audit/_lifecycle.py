@@ -278,14 +278,13 @@ def _expiry_findings(
 ) -> list[_Finding]:
     """Return one ``expired`` finding per wrapper whose ``remove_in`` is at or before *current_version*.
 
-    A stacked wrapper is judged on its own schedule first and then on each inner one (see
-    :func:`~deprecate.audit._wrappers._schedule_layers`); the first layer that is due gives its one finding. A wrapper
-    with an unparsable ``remove_in`` is skipped with a warning, so one typo never aborts the batch.
+    Check every schedule from outermost to innermost and report only the first expired layer. Each layer with
+    an unparsable ``remove_in`` is skipped with a warning, even after an earlier layer has expired.
 
     Args:
         results: Pre-scanned wrapper info list.
         current_version: Current package version string for comparison (PEP 440).
-        on_unparsable: Called with each wrapper skipped for an unparsable ``remove_in``, before its warning, so a
+        on_unparsable: Called with each layer skipped for an unparsable ``remove_in``, before its warning, so a
             caller can record the skip on a channel the audited package cannot silence (the CLI records a gap). For an
             inner layer it receives the wrapper with that layer's versions.
 
@@ -297,11 +296,13 @@ def _expiry_findings(
     current_ver = _parse_version(current_version)
     expired: list[_Finding] = []
     for info in results:
+        # Later layers can still expose gaps in strict mode after the first finding.
+        reported = False
         for layer, subject in _schedule_layers(info):
             finding = _layer_expiry(layer, subject, current_ver, current_version, on_unparsable)
-            if finding is not None:
+            if finding is not None and not reported:
                 expired.append(finding)
-                break
+                reported = True
     return expired
 
 

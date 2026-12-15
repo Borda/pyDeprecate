@@ -1064,6 +1064,46 @@ class TestInnerSchedules:
 
     @_requires_packaging
     @pytest.mark.parametrize(
+        ("start", "end", "expected_skips", "warning"),
+        [
+            pytest.param("one", "1.1", ["deprecated_in"], "unparsable `deprecated_in`", id="invalid-start"),
+            pytest.param("1.0", "two", ["remove_in"], "unparsable `remove_in`", id="invalid-end"),
+            pytest.param("1.0", "1!1.1", ["epoch"], "PEP 440 epoch change", id="forward-epoch"),
+            pytest.param("1.0", "1.1", [], "", id="both-too-short"),
+            pytest.param("1.0", "1.3", [], "", id="inner-clears"),
+        ],
+    )
+    def test_short_outer_window_preserves_inner_skips(
+        self, start: str, end: str, expected_skips: list[str], warning: str
+    ) -> None:
+        """Report only the outer violation while recording each skipped inner check.
+
+        A team accepts a short window for a new deprecation. Strict CI still needs to flag an older schedule
+        whose grace period cannot be measured.
+        """
+        info = DeprecationWrapperInfo(
+            module="pkg",
+            function="old",
+            deprecated_info=DeprecationConfig(deprecated_in="2.0", remove_in="2.1"),
+            _inner_schedules=(DeprecationConfig(deprecated_in=start, remove_in=end),),
+        )
+        skipped: list[tuple[str, str, str]] = []
+
+        def _record_skip(layer: DeprecationWrapperInfo, field: str) -> None:
+            config = layer.deprecated_info
+            skipped.append((config.deprecated_in, config.remove_in, field))
+
+        with warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always")
+            findings = _policy_findings([info], _build_policy_spec("0.3", False), on_unparsable=_record_skip)
+
+        assert [(f.id, f.deprecated_in, f.remove_in) for f in findings] == [("min-grace:pkg:old", "2.0", "2.1")]
+        assert skipped == [(start, end, field) for field in expected_skips]
+        assert len(warned) == len(expected_skips)
+        assert all("inner deprecation" in str(w.message) and warning in str(w.message) for w in warned)
+
+    @_requires_packaging
+    @pytest.mark.parametrize(
         ("inner", "expected"),
         [
             pytest.param(
