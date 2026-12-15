@@ -888,7 +888,7 @@ class TestValidateStream:
         ],
     )
     def test_accepts_none_or_callable(self, stream: object) -> None:
-        """``None`` silences and every callable receives warnings, even one whose truth value is false."""
+        """``None`` and every callable pass the check, even a callable whose truth value is false."""
         _validate_stream(stream)  # no exception raised = accepted
 
     @pytest.mark.parametrize("stream", _NON_CALLABLE_STREAMS)

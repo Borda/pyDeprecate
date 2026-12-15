@@ -26,6 +26,7 @@ from deprecate._types import (
     _CallFacts,
     _CallPlan,
     _WrapperState,
+    get_deprecation_config,
 )
 from deprecate._validate import _MAJOR_BREAK_VERSION, _classmethod_target_error, _warn_target_positional_only
 from deprecate.messaging import (
@@ -1366,14 +1367,37 @@ def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[
     mapping = ctx.cfg.args_mapping or {}
     ordered = {}
     for key in plan.original_kwargs:
-        # Split-off keywords bypass renaming even if the corresponding positional value was renamed.
-        name = key if key in plan.keyword_overflow else mapping.get(key, key)
+        redirect = mapping.get(key, key)
+        # An empty redirect keeps the name. Split-off keywords bypass renaming even if the corresponding positional
+        # value was renamed.
+        name = key if redirect == "" or key in plan.keyword_overflow else redirect
         # A dropped keyword maps to None and holds no place for another keyword renamed to its old name.
         if name is not None and name in merged:
             ordered[name] = merged[name]
     # Preserve defaults, injected values and any names supplied positionally.
     ordered.update(merged)
     return ordered
+
+
+def _stacked_mapped_names(source: Callable[..., Any]) -> frozenset[str]:
+    """Return every argument name that *source* or a deprecation stacked below it maps.
+
+    Examples:
+        >>> from deprecate import TargetMode, deprecated
+        >>> @deprecated(TargetMode.ARGS_REMAP, args_mapping={"a": "b"}, deprecated_in="2", remove_in="3")
+        ... @deprecated(TargetMode.ARGS_REMAP, args_mapping={"c": "d"}, deprecated_in="1", remove_in="2")
+        ... def func(a=0, b=0, c=0, d=0): ...
+        >>> sorted(_stacked_mapped_names(func))
+        ['a', 'c']
+
+    """
+    names: set[str] = set()
+    layer: Any = source
+    while layer is not None:
+        config = get_deprecation_config(layer)
+        names.update((config.args_mapping if config is not None else None) or ())
+        layer = getattr(layer, "__wrapped__", None)
+    return frozenset(names)
 
 
 def _var_positional_source_call(
@@ -1384,6 +1408,13 @@ def _var_positional_source_call(
     A rename can vacate an earlier slot. Restore its default so later values stay in their own slots, including when a
     rename or injected value reaches a positional-only destination beyond the caller's prefix.
 
+    A keyword kept under the name of a positional-only parameter stays a keyword, as Python binds it. A default is not
+    restored into a slot that a stacked inner deprecation maps, because that wrapper would take it for an argument the
+    caller passed.
+
+    Raises:
+        TypeError: When a vacated slot is required, or its default would trigger an inner deprecation.
+
     """
     if plan.short_circuit:
         return list(args), plan.original_kwargs
@@ -1391,13 +1422,21 @@ def _var_positional_source_call(
     names = facts.source_positional_names
     kw_args = dict(plan.resolved_kwargs)
     width = min(len(names), len(args))
+    mapping = ctx.cfg.args_mapping or {}
+    kept = {name for name in names[width : len(facts.source_positional_only)] if mapping.get(name) == ""}
     for index in range(width, len(facts.source_positional_only)):
-        if names[index] in kw_args:
+        if names[index] in kw_args and names[index] not in kept:
             width = index + 1
+    inner_names = _stacked_mapped_names(ctx.source) if ctx.is_stacked else frozenset()
     pos_args = []
     for name in names[:width]:
-        if name in kw_args:
+        if name in kw_args and name not in kept:
             pos_args.append(kw_args.pop(name))
+        elif name in inner_names:
+            raise TypeError(
+                f"{ctx.source.__name__}() cannot restore the default of `{name}`, which a stacked deprecation also"
+                " maps; pass it by position"
+            )
         elif name in facts.source_defaults:
             pos_args.append(facts.source_defaults[name])
         else:

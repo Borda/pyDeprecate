@@ -1358,6 +1358,57 @@ def test_dropped_keyword_holds_no_place(mapping: dict[str, Optional[str]]) -> No
     assert wrapped(a=42, gone=10, middle=20, old=30) == options(a=42, middle=20, gone=30)
 
 
+@pytest.mark.parametrize(
+    ("mapping", "args", "kwargs", "expected"),
+    [
+        pytest.param({"keep": ""}, (1,), {"keep": 10, "a": 2, "last": 3}, (1, 0, ("keep", "a", "last")), id="order"),
+        pytest.param({"a": ""}, (), {"a": 7, "last": 3}, (0, 0, ("a", "last")), id="positional-only-name"),
+        pytest.param({"a": "", "old": "b"}, (), {"a": 7, "old": 5}, (0, 5, ("a",)), id="beside-rename"),
+    ],
+)
+def test_kept_keyword_stays_where_the_caller_wrote_it(
+    mapping: dict[str, Optional[str]], args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+) -> None:
+    """Leave a keyword mapped to an empty string among the extra options, at its own position.
+
+    A library announces that an option will go without renaming it yet, so the mapping keeps its name. Its options run
+    in keyword order, and one of them shares the name of a positional-only parameter, which a keyword never fills.
+    """
+
+    def options(a: int = 0, b: int = 0, /, *items: int, **kwargs: int) -> tuple[object, ...]:
+        return a, b, tuple(kwargs)
+
+    wrapped = deprecated(target=TargetMode.ARGS_REMAP, args_mapping=mapping, stream=None, **_DEPRS_CASE_STD_ARGS)(
+        options
+    )
+    assert wrapped(*args, **kwargs) == expected
+
+
+@pytest.mark.parametrize("notify", [pytest.param(False, id="adjacent"), pytest.param(True, id="layer-between")])
+def test_restored_default_never_looks_like_a_deprecated_argument(notify: bool) -> None:
+    """Refuse a call whose vacated slot an inner deprecation would take for a deprecated argument.
+
+    Two releases each renamed an option of one function. A caller passes only the option renamed last, as a keyword,
+    which leaves the first slot to its default. The inner wrapper cannot tell that default from a value the caller
+    passed, so the call must fail instead of overwriting ``size``. Passing the first slot too keeps working.
+    """
+
+    def options(height: int = 1, width: int = 2, /, *items: int, legacy: int = 0, size: int = 100) -> tuple[int, ...]:
+        return height, width, size
+
+    inner = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"height": "size"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    if notify:
+        inner = deprecated(target=TargetMode.NOTIFY, stream=None, **_DEPRS_CASE_STD_ARGS)(inner)
+    outer = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"legacy": "width"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(inner)
+    with pytest.raises(TypeError, match="cannot restore the default of `height`"):
+        outer(legacy=9)
+    assert outer(5, legacy=9) == (1, 9, 5)
+
+
 def test_required_renamed_slot_cannot_consume_tail() -> None:
     """Refuse to slide variadic values into a vacated required slot.
 
