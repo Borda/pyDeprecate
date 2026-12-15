@@ -1638,3 +1638,90 @@ class TestServingFieldCycleGuard:
 
         assert served is first
         assert served_name == "old"
+
+
+class _ForeignType:
+    """Value whose ``__class__`` getter runs application code, as a lazy object's does."""
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        raise RuntimeError("class getter ran")
+
+    def __call__(self, name: str) -> None:
+        """Stand in for a callable ``__delattr__``."""
+
+
+class TestFieldProbeStaysStatic:
+    """The probe that decides which layer holds a field never runs code of a stored value or a deleter."""
+
+    @pytest.mark.parametrize(
+        ("action", "expected"),
+        [
+            pytest.param(lambda proxy: setattr(proxy, "client", 2), {"client": 2}, id="overwrite"),
+            pytest.param(lambda proxy: delattr(proxy, "client"), {}, id="delete"),
+        ],
+    )
+    def test_stored_value_is_not_asked_for_its_class(
+        self, action: Callable[[Any], object], expected: dict[str, object]
+    ) -> None:
+        """Replace or delete a lazy object without loading it.
+
+        A settings object keeps a lazy client that fails to load outside production. A migration script replaces or
+        removes that client through the deprecated name, which needs no look inside the client itself.
+        """
+        source = SimpleNamespace(client=1)
+        replacement = SimpleNamespace(client=_ForeignType())
+        proxy = deprecated_instance(
+            source,
+            target=replacement,
+            attrs_mapping={"client": None},
+            stream=None,
+            deprecated_in="1.0",
+            remove_in="2.0",
+        )
+        action(proxy)
+        assert vars(replacement) == expected
+        assert vars(source) == {"client": 1}
+
+    def test_callable_deleter_is_not_asked_for_its_class(self) -> None:
+        """Leave a deletion to a replacement whose deleter is a lazy callable object.
+
+        The replacement handles deletion through an object, not a function. Asking that object for its class fails,
+        while calling it works, so the deletion must reach it and the source must keep its value.
+        """
+
+        class Store:
+            __delattr__ = _ForeignType()
+
+        source = SimpleNamespace(client=1)
+        proxy = deprecated_instance(
+            source, target=Store(), attrs_mapping={"client": None}, stream=None, **_DEPRS_CASE_STD_ARGS
+        )
+        del proxy.client
+        assert vars(source) == {"client": 1}
+
+    def test_delete_follows_shared_proxy_under_both_names(self) -> None:
+        """Delete the value that a read returns when one proxy is reached under two names.
+
+        A release renames ``old`` to ``new`` over an object whose ``new`` is not set yet, and a later layer falls back
+        to the same object under ``old``. A read gives the replacement's value, so a deletion must remove that value
+        and leave the retired source alone.
+        """
+
+        class Config:
+            __slots__ = ("new", "old")
+            new: str
+            old: str
+
+        versions: dict[str, Any] = {"stream": None, **_DEPRS_CASE_STD_ARGS}
+        replacement, source = Config(), SimpleNamespace(old="retired")
+        replacement.old = "kept"
+        shared = deprecated_instance(replacement, **versions)
+        notify = deprecated_instance(shared, target=shared, attrs_mapping={"old": None, "new": None}, **versions)
+        renamed = deprecated_instance(notify, attrs_mapping={"old": "new"}, **versions)
+        middle = deprecated_instance(shared, target=renamed, attrs_mapping={"old": None}, **versions)
+        outer = deprecated_instance(source, target=middle, attrs_mapping={"old": None}, **versions)
+        assert outer.old == "kept"
+        del outer.old
+        assert not hasattr(replacement, "old")
+        assert vars(source) == {"old": "retired"}

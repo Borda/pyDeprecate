@@ -146,12 +146,13 @@ class _AttributeOperation:
     def destination(self, proxy: "_DeprecatedProxy", name: str, operation: str) -> tuple[Any, str]:
         """Run each selected layer's mutation guards and warnings in order, even after a field probe."""
         owner: Any = proxy
-        seen: set[int] = set()
+        # One proxy can be reached under two names, so only the same proxy under the same name closes a cycle.
+        seen: set[tuple[int, str]] = set()
         # A redirect can name a proxy's own marker. Let its metadata handler perform that mutation.
         while issubclass(type(owner), _DeprecatedProxy) and name != "__deprecated__":
-            if id(owner) in seen:
+            if (id(owner), name) in seen:
                 raise RecursionError("cyclic proxy attribute destination")
-            seen.add(id(owner))
+            seen.add((id(owner), name))
             owner, name = owner._attribute_destination(name, operation, self)
         return owner, name
 
@@ -179,12 +180,13 @@ def _serving_field(
     """
     if route is None:
         route = _AttributeOperation()
-    seen: set[int] = set()
+    # One proxy can be reached under two names, so only the same proxy under the same name closes a cycle.
+    seen: set[tuple[int, str]] = set()
     fallbacks: list[tuple[Any, str]] = []
     while True:
         # Keep each warn-only source under its own name, before any deeper rename.
-        while issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__" and id(obj) not in seen:
-            seen.add(id(obj))
+        while issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__" and (id(obj), name) not in seen:
+            seen.add((id(obj), name))
             active, live = route.activation(obj)
             mapping = obj._cfg.attrs_mapping
             if live and mapping and name in mapping:
@@ -219,7 +221,8 @@ def _owns_deletion(obj: Any) -> bool:  # noqa: ANN401
         return False
     # the deleter Python actually calls: the first ``__delattr__`` along the type's MRO
     deleter = inspect.getattr_static(obj=type(obj), attr="__delattr__")
-    return not isinstance(deleter, types.WrapperDescriptorType)
+    # its nominal type, so a ``__class__`` getter of a callable deleter never runs
+    return not issubclass(type(deleter), types.WrapperDescriptorType)
 
 
 def _holds_field(obj: Any, name: str) -> bool:  # noqa: ANN401
@@ -249,7 +252,7 @@ def _holds_field(obj: Any, name: str) -> bool:  # noqa: ANN401
                 return name in storage.__get__(obj, type(obj))
         return False
     # a slot descriptor of the instance's own class reads the slot without running user code
-    if isinstance(attr, types.MemberDescriptorType) and issubclass(type(obj), attr.__objclass__):
+    if issubclass(type(attr), types.MemberDescriptorType) and issubclass(type(obj), attr.__objclass__):
         try:
             attr.__get__(obj, type(obj))
         except AttributeError:
