@@ -784,9 +784,7 @@ class TestContextExitPairing:
 class TestDeniedFrameInspection:
     """A host that forbids frame inspection must never keep a resource the proxy acquired."""
 
-    @pytest.mark.parametrize(
-        "skip_if", [pytest.param(False, id="constant"), pytest.param(lambda: False, id="callable")]
-    )
+    @pytest.mark.parametrize("dynamic", [pytest.param(False, id="constant"), pytest.param(True, id="callable")])
     @pytest.mark.parametrize("asynchronous", [pytest.param(False, id="with"), pytest.param(True, id="async-with")])
     def test_lock_is_released(self, dynamic: bool, asynchronous: bool) -> None:
         """Release the lock whether or not the block could be entered.
