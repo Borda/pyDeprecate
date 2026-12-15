@@ -4,10 +4,11 @@ import threading
 import warnings
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
+from deprecate import DeprecatedError
 from deprecate._types import TargetMode
 from deprecate.deprecation import deprecated
 from deprecate.proxy import deprecated_class, deprecated_instance
@@ -343,22 +344,37 @@ class TestDeprecatedAttrs:
     def test_inner_read_only_refusal_follows_outer_warning(self, action: Callable[[Any], object]) -> None:
         """An outer warn-only layer has already warned when a read-only inner proxy refuses the mutation.
 
-        A migration puts a warn-only ``old`` proxy in front of a replacement that is itself a read-only proxy. The
-        outer layer cannot know that the inner one will refuse, and re-checking the inner ``skip_if`` before warning
-        would race with it, so a write or deletion warns once and the inner refusal then propagates. Neither object
-        changes, and this is the documented limit that a refusal deeper in a stack comes after the outer warning.
+        A migration puts a warn-only alias in front of a read-only replacement. A write or deletion spends the
+        outer warning before the inner guard refuses it. The inner warning stays available for the first read.
         """
         messages: list[str] = []
+        skip = Mock(return_value=False)
         replacement = SimpleNamespace(old=0)
-        inner = make_warn_after_success_proxy(replacement, read_only=True, stream=None)
+        inner = make_warn_after_success_proxy(
+            replacement,
+            read_only=True,
+            attrs_mapping={"old": None},
+            skip_if=skip,
+            stream=lambda msg: messages.append("inner"),
+        )
         source = SimpleNamespace(old=1)
-        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=messages.append)
+        outer = make_warn_after_success_proxy(
+            source, target=inner, attrs_mapping={"old": None}, stream=lambda msg: messages.append("outer")
+        )
 
         with pytest.raises(AttributeError, match="read-only"):
             action(outer)
 
-        assert len(messages) == 1
+        assert messages == ["outer"]
         assert (vars(source), vars(replacement)) == ({"old": 1}, {"old": 0})
+        skip.assert_called_once_with()
+        # Refusal leaves the inner warning available for the first successful read.
+        assert outer.old == 0
+        assert messages == ["outer", "inner"]
+        assert skip.call_count == 2
+        assert outer.old == 0
+        assert messages == ["outer", "inner"]
+        assert skip.call_count == 3
 
     @pytest.mark.parametrize(
         "proxy",
@@ -737,16 +753,17 @@ class TestDeprecatedAttrs:
         The replacement reads settings from an unavailable service. It has no stored attribute
         or custom deletion hook, so clearing the legacy setting should stay local.
         """
+        requested: list[str] = []
 
         class _Remote:
             def __getattr__(self, name: str) -> object:
-                if name == "old":
-                    raise RuntimeError("unexpected read of old")
+                requested.append(name)
                 raise AttributeError(name)
 
         source = SimpleNamespace(old=1)
         proxy = make_warn_after_success_proxy(obj=source, target=_Remote(), attrs_mapping={"old": None}, stream=None)
         del proxy.old
+        assert "old" not in requested
         assert vars(source) == {}
 
     def test_nested_warn_only_fallback_keeps_inner_descriptor(self) -> None:
@@ -853,6 +870,135 @@ class TestDeprecatedAttrs:
         source = SimpleNamespace(old=1)
         outer = make_warn_after_success_proxy(obj=source, target=inner, attrs_mapping={"old": None}, stream=None)
         assert (action(outer), vars(source)) == expected
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            pytest.param(lambda proxy: setattr(proxy, "old", 2), id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), id="delete"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("fatal", "error"),
+        [
+            pytest.param(False, AttributeError, id="immutable"),
+            pytest.param(True, DeprecatedError, id="fatal"),
+        ],
+    )
+    def test_stacked_refusal_preserves_inner_source(
+        self, action: Callable[[Any], object], fatal: bool, error: type[Exception]
+    ) -> None:
+        """A replacement's immutable field refuses changes even if the migration flag flips.
+
+        A legacy setting stays writable on the inner source. Once the outer alias finds a read-only replacement
+        field, a second flag check could bypass the inner fatal check or the field's own refusal.
+        """
+        source = SimpleNamespace(old=1)
+        inner_skip = Mock(side_effect=[False, True])
+        outer_skip = Mock(return_value=False)
+        inner = make_warn_after_success_proxy(
+            source,
+            target=complex(3, 4),
+            attrs_mapping={"old": "real"},
+            skip_if=inner_skip,
+            as_exception=fatal,
+            stream=None,
+        )
+        outer = make_warn_after_success_proxy(
+            SimpleNamespace(old=0), target=inner, attrs_mapping={"old": None}, skip_if=outer_skip, stream=None
+        )
+
+        with pytest.raises(error):
+            action(outer)
+        assert vars(source) == {"old": 1}
+        inner_skip.assert_called_once_with()
+        outer_skip.assert_called_once_with()
+
+    @pytest.mark.parametrize(
+        ("initial", "message"),
+        [
+            pytest.param(False, "not initialized", id="getter"),
+            pytest.param(AttributeError("flag unavailable"), "flag unavailable", id="skip-error"),
+        ],
+    )
+    def test_stacked_read_preserves_inner_error(self, initial: object, message: str) -> None:
+        """A failing replacement getter or flag lookup stays visible when the migration flag changes.
+
+        Only the replacement has the renamed setting. A second flag check would find an empty inner source
+        and silently return the outer source's stale value instead of reporting failed initialization.
+        """
+        inner_skip = Mock(side_effect=[initial, True])
+        middle_skip = Mock(return_value=False)
+        inner = make_warn_after_success_proxy(
+            SimpleNamespace(), target=_LazyField(), attrs_mapping={"old": "new"}, skip_if=inner_skip, stream=None
+        )
+        middle = make_warn_after_success_proxy(inner, skip_if=middle_skip, stream=None)
+        outer = make_warn_after_success_proxy(
+            SimpleNamespace(old="stale"), target=middle, attrs_mapping={"old": None}, stream=None
+        )
+
+        with pytest.raises(AttributeError, match=message):
+            _ = outer.old
+        inner_skip.assert_called_once_with()
+        middle_skip.assert_called_once_with()
+
+    @pytest.mark.parametrize(
+        ("name", "first_target"),
+        [
+            pytest.param("real", "builtins.float", id="descriptor"),
+            pytest.param("kind", "float.__class__", id="class-alias"),
+        ],
+    )
+    def test_callable_warning_uses_inner_decision(self, name: str, first_target: str) -> None:
+        """A warning identifies the same replacement class as the attribute read.
+
+        A migration redirects a numeric type and exposes its class through an alias. Formatting the outer warning
+        looks up the class name after the read, by which time the migration flag may have changed.
+        """
+        skip = Mock(return_value=False)
+        messages: list[str] = []
+        inner = make_warn_after_success_proxy(complex, target=float, skip_if=skip, stream=messages.append)
+        middle = make_warn_after_success_proxy(
+            str, target=inner, attrs_mapping={"kind": "__class__"}, stream=messages.append
+        )
+        outer = make_warn_after_success_proxy(int, target=middle, stream=messages.append)
+        # Ignore construction probes and flip the flag only during the read.
+        skip.reset_mock()
+        skip.side_effect = [False, True]
+
+        # A class proxy reports its proxy type to prevent accidental metaclass dispatch.
+        expected = type(inner) if name == "kind" else float.real
+        assert getattr(outer, name) is expected
+        assert len(messages) == 2
+        assert first_target in messages[0]
+        assert "deprecate.proxy.float" in messages[1]
+        skip.assert_called_once_with()
+
+    def test_dynamic_write_keeps_inner_decision(self) -> None:
+        """A dynamic setting stays on the replacement selected during the field check.
+
+        A computed default can be shadowed by assignment. Probing for the default and storing the override
+        must use the same migration flag even though the probe itself reads through the inner proxy.
+        """
+
+        class _Defaults:
+            def __getattr__(self, name: str) -> int:
+                if name == "old":
+                    return 1
+                raise AttributeError(name)
+
+        target = _Defaults()
+        skip = Mock(return_value=False)
+        messages: list[str] = []
+        inner = make_warn_after_success_proxy(target, skip_if=skip, stream=messages.append, num_warns=-1)
+        outer = make_warn_after_success_proxy(
+            SimpleNamespace(old=0), target=inner, attrs_mapping={"old": None}, stream=None
+        )
+
+        outer.old = 2
+        assert vars(target) == {"old": 2}
+        assert len(messages) == 1
+        skip.assert_called_once_with()
 
     def test_stacked_rename_surfaces_replacement_getter_error(self) -> None:
         """An inner proxy's rename decides which field an outer warn-only name reads.

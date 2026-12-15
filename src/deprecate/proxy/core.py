@@ -96,7 +96,73 @@ def _is_dunder(name: str) -> bool:
 _NO_SOURCE: Any = object()
 
 
-def _serving_field(obj: Any, name: str, *, deleting: bool = False) -> tuple[Any, str]:  # noqa: ANN401
+class _AttributeOperation:
+    """Share routing decisions only between the probes and forwarding steps of one attribute operation."""
+
+    def __init__(self) -> None:
+        """Start with no decisions, including for a re-entrant operation on the same proxy."""
+        self._decisions: dict[int, Union[tuple[Any, bool], AttributeError]] = {}
+
+    def activation(self, proxy: "_DeprecatedProxy") -> tuple[Any, bool]:
+        """Choose each layer's active object once, without hashing or comparing the proxy."""
+        key = id(proxy)
+        if key not in self._decisions:
+            try:
+                self._decisions[key] = proxy._activation()
+            except AttributeError as error:
+                # The missing-field check must propagate a failed flag lookup without retrying it.
+                self._decisions[key] = error
+                raise
+        decision = self._decisions[key]
+        if isinstance(decision, AttributeError):
+            raise decision
+        return decision
+
+    def read(self, obj: Any, name: str) -> Any:  # noqa: ANN401
+        """Read through an inner proxy while giving its own attributes normal lookup priority."""
+        if not issubclass(type(obj), _DeprecatedProxy):
+            return getattr(obj, name)
+        # A redirect to __class__ follows the active chain too.
+        if name == "__class__":
+            return obj._reported_class(self)
+        # A regular getattr would start a fresh operation when the proxy needs to forward the name.
+        try:
+            return object.__getattribute__(obj, name)
+        except AttributeError:
+            pass
+        return obj._read_attribute(name, self)
+
+    def callable_name(self, proxy: "_DeprecatedProxy") -> tuple[str, str]:
+        """Name a callable proxy in a warning without starting another lookup of the active object."""
+        try:
+            name = self.read(proxy, "__name__")
+        except AttributeError:
+            name = None
+        # Match the callable display fallback for instances without a string name.
+        if not isinstance(name, str):
+            return _callable_display_name(type(proxy))
+        return name, f"{proxy.__module__}.{name}"
+
+    def destination(self, proxy: "_DeprecatedProxy", name: str, operation: str) -> tuple[Any, str]:
+        """Run each selected layer's mutation guards and warnings in order, even after a field probe."""
+        owner: Any = proxy
+        seen: set[int] = set()
+        # A redirect can name a proxy's own marker. Let its metadata handler perform that mutation.
+        while issubclass(type(owner), _DeprecatedProxy) and name != "__deprecated__":
+            if id(owner) in seen:
+                raise RecursionError("cyclic proxy attribute destination")
+            seen.add(id(owner))
+            owner, name = owner._attribute_destination(name, operation, self)
+        return owner, name
+
+
+def _serving_field(
+    obj: Any,  # noqa: ANN401
+    name: str,
+    *,
+    deleting: bool = False,
+    route: Optional[_AttributeOperation] = None,
+) -> tuple[Any, str]:
     """Return the object and field name that a lookup of *name* on *obj* finally reaches, without running a getter.
 
     Stacked proxies are followed to the object they serve under their ``skip_if`` decision, and each live inner string
@@ -111,13 +177,15 @@ def _serving_field(obj: Any, name: str, *, deleting: bool = False) -> tuple[Any,
         (namespace(size=1), 'size')
 
     """
+    if route is None:
+        route = _AttributeOperation()
     seen: set[int] = set()
     fallbacks: list[tuple[Any, str]] = []
     while True:
         # Keep each warn-only source under its own name, before any deeper rename.
         while issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__" and id(obj) not in seen:
             seen.add(id(obj))
-            active, live = obj._activation()
+            active, live = route.activation(obj)
             mapping = obj._cfg.attrs_mapping
             if live and mapping and name in mapping:
                 redirect = mapping[name]
@@ -679,7 +747,7 @@ class _DeprecatedProxy:
             self._refuse_fatal(arg_name)
         return active, live
 
-    def _refuse_fatal(self, arg_name: Optional[str] = None) -> None:
+    def _refuse_fatal(self, arg_name: Optional[str] = None, *, route: Optional[_AttributeOperation] = None) -> None:
         """Raise ``DeprecatedError`` when this live deprecation is fatal; otherwise do nothing.
 
         Raises:
@@ -689,11 +757,13 @@ class _DeprecatedProxy:
         """
         dep = self._dep
         if _resolve_as_exception(dep.as_exception):
-            msg = _build_proxy_warn_msg(self, arg_name, dep, self._cfg)
+            msg = _build_proxy_warn_msg(self, arg_name, dep, self._cfg, route=route)
             if msg is not None:
                 raise DeprecatedError(msg)
 
-    def _deliver(self, live: bool, *, arg_name: Optional[str] = None) -> None:
+    def _deliver(
+        self, live: bool, *, arg_name: Optional[str] = None, route: Optional[_AttributeOperation] = None
+    ) -> None:
         """Emit the deprecation warning for an operation whose gate returned *live*, if the warn budget allows.
 
         Re-evaluates neither ``skip_if`` nor the fatal switch: *live* is the decision the operation was gated on.
@@ -701,6 +771,7 @@ class _DeprecatedProxy:
         Args:
             live: The second element of the pair returned by :meth:`_gate` or :meth:`_activation`.
             arg_name: Per-argument tracking key, as for :meth:`_warn`.
+            route: Decisions from a plain attribute read, reused when naming a callable target.
 
         """
         # Every delivery is a data-producing use of the deprecated object — structural probes (``__eq__``, ordering,
@@ -720,7 +791,7 @@ class _DeprecatedProxy:
             return
         # Build the message before taking the lock: attrs_mapping miss returns None (no warning, no budget spent),
         # and message building is pure CPU work with no IO.
-        msg = _build_proxy_warn_msg(self, arg_name, self._dep, cfg)
+        msg = _build_proxy_warn_msg(self, arg_name, self._dep, cfg, route=route)
         if msg is None:
             return
         # One budget for every deprecation path: the proxy-wide counter is the callable-level ``warned_calls``; a
@@ -852,6 +923,10 @@ class _DeprecatedProxy:
         wrapped so that calling them raises :class:`AttributeError` instead of mutating the underlying object.
 
         """
+        return self._read_attribute(name, _AttributeOperation())
+
+    def _read_attribute(self, name: str, route: _AttributeOperation) -> Any:  # noqa: ANN401
+        """Forward a missing name using the same decisions as any enclosing field check."""
         # ``__deprecated__`` is proxy metadata (see ``__setattr__``); reaching here means it was deleted from the
         # proxy, so report it missing instead of falling through to the wrapped object's own marker.
         if name == "__deprecated__":
@@ -864,11 +939,11 @@ class _DeprecatedProxy:
         except AttributeError:
             raise AttributeError(name) from None
         # One ``skip_if`` decision serves the lookup and its warning.
-        active, live = self._activation()
+        active, live = route.activation(self)
         # skip_if active — deprecation machinery inactive: serve the wrapped source directly, with no
         # warning, no attrs_mapping redirect, and no read-only mutator guard.
         if not live:
-            return getattr(active, name)
+            return route.read(active, name)
         attrs_mapping = cfg.attrs_mapping
         if attrs_mapping is not None:
             if name in attrs_mapping:
@@ -876,21 +951,21 @@ class _DeprecatedProxy:
                 # resolve first, as below: a failed lookup raises without warning or burning this name's budget.
                 arg_name = f"__attr__:{name}"
                 self._refuse_fatal(arg_name)
-                attr_name, attr = self._resolve_mapped_attr(attrs_mapping, name, active)
+                attr_name, attr = self._resolve_mapped_attr(attrs_mapping, name, active, route)
                 self._deliver(live, arg_name=arg_name)
                 return self._guard_read_only_mutator(attr, attr_name)
             # Not a deprecated attr — silent passthrough, no warning.
-            attr = getattr(active, name)
+            attr = route.read(active, name)
             return self._guard_read_only_mutator(attr, name)
         # Resolve first so a missing attribute raises without warning or burning the warn budget.
-        attr = getattr(active, name)
+        attr = route.read(active, name)
         # ARGS_REMAP deprecates constructor argument names only; attribute access is unrelated
         # to the deprecated call signature and must not emit a spurious global warning.
         # Dunder reads are silent machinery — see the docstring above.
         if self._dep.target is not TargetMode.ARGS_REMAP and not _is_dunder(name):
             # A plain read resolves first, so a fatal deprecation is refused only once the lookup has succeeded.
-            self._refuse_fatal()
-            self._deliver(live)
+            self._refuse_fatal(route=route)
+            self._deliver(live, route=route)
         return self._guard_read_only_mutator(attr, name)
 
     def _resolve_mapped_attr(
@@ -898,6 +973,7 @@ class _DeprecatedProxy:
         attrs_mapping: dict[str, Optional[str]],
         name: str,
         active: Any,  # noqa: ANN401
+        route: _AttributeOperation,
     ) -> tuple[str, Any]:
         """Look up the attribute a deprecated ``attrs_mapping`` alias reads, returning its resolved name and value.
 
@@ -910,19 +986,19 @@ class _DeprecatedProxy:
         """
         redirect = attrs_mapping[name]
         if redirect is not None:
-            return redirect, getattr(active, redirect)
+            return redirect, route.read(active, redirect)
         try:
-            return name, getattr(active, name)
+            return name, route.read(active, name)
         except AttributeError:
             # A descriptor can raise AttributeError from its getter. Preserve that error and never retry
             # on the very same object, even if a dynamic attribute disappeared during the lookup.
-            if active is self._cfg.obj or _holds_field(*_serving_field(obj=active, name=name)):
+            if active is self._cfg.obj or _holds_field(*_serving_field(obj=active, name=name, route=route)):
                 raise
-            return name, getattr(self._cfg.obj, name)
+            return name, route.read(self._cfg.obj, name)
 
-    def _attribute_destination(self, name: str, operation: str) -> tuple[Any, str]:
-        """Resolve a write or deletion once so a refused mutation cannot be retried on a different object."""
-        active, live = self._activation()
+    def _attribute_destination(self, name: str, operation: str, route: _AttributeOperation) -> tuple[Any, str]:
+        """Check this layer's mutation policy and choose the next owner using the field probe's decision."""
+        active, live = route.activation(self)
         if not live:
             return active, name
         self._check_read_only(operation=f"{operation} attribute '{name}'")
@@ -939,14 +1015,18 @@ class _DeprecatedProxy:
         if active is source:
             return active, name
         deleting = operation == "Deleting"
-        served, served_name = _serving_field(obj=active, name=name, deleting=deleting)
+        served, served_name = _serving_field(obj=active, name=name, deleting=deleting, route=route)
         # Custom deleters can own unreadable names. Stored fields include descriptors that may refuse mutation.
         if (deleting and _owns_deletion(obj=served)) or _holds_field(obj=served, name=served_name):
             return active, name
         # A dynamically readable value can be shadowed by assignment, but does not establish deletion ownership.
-        if not deleting and hasattr(active, name):
-            return active, name
-        return source, name
+        if deleting:
+            return source, name
+        try:
+            route.read(active, name)
+        except AttributeError:
+            return source, name
+        return active, name
 
     def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401
         """Forward attribute mutation to the active object, raising in read-only mode.
@@ -965,7 +1045,7 @@ class _DeprecatedProxy:
         if name == "__deprecated__":
             object.__setattr__(self, name, value)
             return
-        owner, attr_name = self._attribute_destination(name=name, operation="Setting")
+        owner, attr_name = _AttributeOperation().destination(self, name, "Setting")
         setattr(owner, attr_name, value)
 
     def __delattr__(self, name: str) -> None:
@@ -982,7 +1062,7 @@ class _DeprecatedProxy:
         if name == "__deprecated__":
             object.__delattr__(self, name)
             return
-        owner, attr_name = self._attribute_destination(name=name, operation="Deleting")
+        owner, attr_name = _AttributeOperation().destination(self, name, "Deleting")
         delattr(owner, attr_name)
 
     # ------------------------------------------------------------------
@@ -1279,8 +1359,15 @@ class _DeprecatedProxy:
         transparency is provided by ``__instancecheck__``/``__subclasscheck__`` instead.
 
         """
+        return self._reported_class()
+
+    def _reported_class(self, route: Optional[_AttributeOperation] = None) -> type:
+        """Resolve the proxy's class using any decisions already made by an enclosing attribute lookup."""
         # An audit reads the configuration statically, so it never runs a user's ``skip_if`` condition.
-        active = _get_static_attr_owner(_DeprecatedProxy, self) if _STATIC_TYPE_VIEW.get() else _innermost_active(self)
+        if _STATIC_TYPE_VIEW.get():
+            active = _get_static_attr_owner(_DeprecatedProxy, self)
+        else:
+            active = _innermost_active(self, route=route)
         if issubclass(type(active), _DeprecatedProxy) or isinstance(active, type):
             return type(self)
         return type(active)
@@ -1563,7 +1650,7 @@ def _static_type_view(func: _AuditFn) -> _AuditFn:
     return cast(_AuditFn, wrapper)
 
 
-def _innermost_active(obj: Any) -> Any:  # noqa: ANN401
+def _innermost_active(obj: Any, *, route: Optional[_AttributeOperation] = None) -> Any:  # noqa: ANN401
     """Resolve a live proxy chain silently, honoring each layer's ``skip_if`` decision.
 
     A cycle or a proxy awaiting copy/unpickle initialization is returned unresolved; type-check callers can reject
@@ -1583,7 +1670,8 @@ def _innermost_active(obj: Any) -> Any:  # noqa: ANN401
         state = object.__getattribute__(obj, "__dict__")
         if "_DeprecatedProxy__config" not in state or "__deprecation_config__" not in state:
             break
-        obj = obj._get_active()
+        # A mapped class lookup and a later warning can visit the same layer.
+        obj = obj._get_active() if route is None else route.activation(obj)[0]
     return obj
 
 
@@ -1927,6 +2015,8 @@ def _build_proxy_warn_msg(
     arg_name: Optional[str],
     dep: DeprecationConfig,
     cfg: _ProxyConfig,
+    *,
+    route: Optional[_AttributeOperation] = None,
 ) -> Optional[str]:
     """Build the warning message string for a proxy warning emission.
 
@@ -1985,7 +2075,10 @@ def _build_proxy_warn_msg(
         )
     if callable(target):
         # ``functools.partial`` and callable-instance targets carry no ``__name__``; the helper names them.
-        target_name, target_path = _callable_display_name(target)
+        if route is not None and issubclass(type(target), _DeprecatedProxy):
+            target_name, target_path = route.callable_name(target)
+        else:
+            target_name, target_path = _callable_display_name(target)
         return _format_deprecation_message(
             custom_template or TEMPLATE_WARNING_CALLABLE,
             dep.name,
