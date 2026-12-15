@@ -355,6 +355,7 @@ class TestDerivedAll:
         exec(f"from {mod.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
         assert {k: v for k, v in namespace.items() if k != "__builtins__"} == {"kept": 2}
         assert not hasattr(mod, "gone")
+        assert vars(mod)["gone"] == 1
 
     @pytest.mark.parametrize(
         ("hidden", "mapping"),

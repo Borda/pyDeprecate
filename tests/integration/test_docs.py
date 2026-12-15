@@ -123,15 +123,18 @@ class TestDocsTestGenerator:
         The page must become a flat ``test_<path>.py`` file and every written test must use LF line endings only.
         """
         (project / "docs" / "usage").mkdir()
-        (project / "docs" / "usage" / "intro-guide.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        guide = _EXAMPLE_PAGE.replace("print(1)", "print(2)")
+        (project / "docs" / "usage" / "intro-guide.md").write_text(guide, encoding="utf-8")
         (project / "docs" / "_hidden.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
         _DOCS_TESTS_GENERATOR.main()
         page_test = project / "tests" / "docs" / "test_usage_intro_guide.py"
         readme_test = project / "tests" / "integration" / "test_readme.py"
-        assert page_test.is_file()
-        assert readme_test.is_file()
-        assert b"\r" not in page_test.read_bytes()
-        assert b"\r" not in readme_test.read_bytes()
+        for generated, example in ((page_test, b"print(2)"), (readme_test, b"print(1)")):
+            content = generated.read_bytes()
+            assert b"\r" not in content
+            # one test function that holds the example of its own page
+            assert content.count(b"\ndef test_") == 1
+            assert content.count(b"print(") == content.count(example) == 1
         assert sorted(path.name for path in (project / "tests" / "docs").glob("test_*.py")) == [page_test.name]
 
     def test_retires_stale_tests_and_keeps_other_files(self, project: Path) -> None:
