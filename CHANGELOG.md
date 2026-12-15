@@ -24,11 +24,15 @@
 - **A redirect module without `__all__` derives it from its target.** The list combines the replacement's exports and the shim's own public names, including deprecated aliases. Replacement names keep the replacement's listing; the shim's own names exclude names bound to modules, `typing` and `__future__` names and pyDeprecate functions, while imported classes stay listed. Names removed by a mapping and dunders available only on the replacement drop from both sides. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 - **A private name listed in `__all__` warns and is forwarded like a public name.** On a deprecated module, `_name` takes the warning path, `attrs_mapping` and `target` forwarding only when the module's `__all__` lists it; other underscore names keep normal module lookup, and dunders never warn. ([#282](https://github.com/Borda/pyDeprecate/pull/282))
 
-### Fixed
+**Audit API**
 
 - **Import and static audits find deprecated methods one class level deeper.** A public nested class such as `Catalog.Product` now contributes its own and inherited methods. Use `include_members=False` or `--no-include-members` for a module-only scan. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+- **Audits report more kinds of gap, and they fail `--strict`.** Incomplete member inspection, names a module copied from its package before they were rebound, namespace children and unchecked inner deprecations are reported as gaps. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+
+### Fixed
+
 - **Static audits follow the object wrapped after a star import.** For imports within the scanned package, the scanner uses the name bound at the call, including private names listed in a literal `__all__`. It reports a gap when the object cannot be resolved or an inner deprecation remains unchecked. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
-- **Audits no longer pass silently over code they missed.** Both modes report public re-exports of private wrappers and original methods still available through a proxy, including warn-only fallbacks. The static scan also keeps an inherited nested method when the module aliases its class. Incomplete member inspection, names a module copied from its package before they were rebound, namespace children and unchecked inner deprecations are reported as gaps, which fail `--strict`. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+- **Audits no longer pass silently over code they missed.** Both modes report public re-exports of private wrappers and original methods still available through a proxy, including warn-only fallbacks. The static scan also keeps an inherited nested method when the module aliases its class. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **Positional renames keep their value before a variadic tail, and genuine duplicate arguments raise.** ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **A `with` block on a proxy leaves the object it entered.** If a callable `skip_if` changed inside the block, exit reached the other object and a lock stayed locked. This covers `async with`, nested blocks, overlapping tasks and generators closed elsewhere. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **An empty callable warning collector receives warnings.** ([#292](https://github.com/Borda/pyDeprecate/pull/292))

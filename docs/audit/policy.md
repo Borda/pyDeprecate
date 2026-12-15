@@ -252,6 +252,8 @@ A static scan skips grace checks for a disabled kind, even when its versions are
 
     An empty `args_mapping` or `attrs_mapping` (`{}`) carries no actual rename. The rule treats it like no mapping.
 
+    An explicit `TargetMode.NOTIFY` wrapper needs a custom `message_template`; a mapping beside it does not count.
+
     A deprecated module passes with a custom `message_template`. The auto-rendered text stored by `deprecated_module()` does **not** count; otherwise, every module would pass trivially. A module using only `target` or `attrs_mapping` needs at least one non-empty value.
 
     A `deprecated_instance()` proxy over a dict or settings instance needs a custom `message_template` or an `attrs_mapping` for the default policy. The object is never called, so its `args_mapping` never applies. A `target=` replacement is served under the old name but is absent from the built-in warning.
