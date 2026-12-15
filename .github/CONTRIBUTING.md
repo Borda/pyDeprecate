@@ -336,9 +336,13 @@ When a proposed feature conflicts with simplicity, complexity wins only when rob
 - Write meaningful variable and function names — prefer `expired_callables` over `lst`, `source_func` over `f`
 - Write Python code that is readable on its own — good names and structure are the primary documentation. Add an inline comment only when it carries context the code cannot:
   - Explain **why** a non-obvious choice was made, a hidden constraint, a subtle invariant, or a workaround for a specific external behaviour.
-  - Keep it to one short line; never explain what the code does.
+  - Keep it to one short line; apart from the complex statements below, never restate what the code does.
+  - **Complex statements always get a comment** — an `if` condition, `return` statement or assignment that typically spans several lines or combines several tests carries a compact plain-English comment on the line above it, saying what it decides, returns or builds (for example `# keep public wrappers whose removal version is already reached`). Write it for a reader who has not yet parsed the expression; a short one-line statement needs none.
+  - **Parenthesised sub-expressions get their own inline comment** — when such a statement holds a sub-group in `(...)` (a grouped condition, a computed argument, a nested call), add a short `# ...` comment on that line or the line above it saying what that group means, in addition to the comment on the whole statement.
+- When passing several arguments to a call, prefer keyword arguments over positional ones (`deprecated(target=new_func, deprecated_in="1.0", remove_in="2.0")`, not positional values); whenever the keyword form takes the same number of lines as the positional one, always use keywords; positional stays only for a single obvious argument where keywords would add lines
 - When changing existing behavior, scan changed files for stale inline comments — update or remove them (stale comments mislead more than none)
 - No bare `except:` — always catch specific exceptions (e.g., `except ValueError:`, `except ImportError:`)
+- To ignore an expected exception use `with contextlib.suppress(SomeError):` instead of a `try`/`except` whose body is only `pass`; put the reason in a comment on the line above the `with`
 
 > [!TIP]
 >

@@ -827,7 +827,7 @@ class _DeprecatedProxy:
         except AttributeError:
             # A descriptor can raise AttributeError from its getter. Preserve that error and never retry
             # on the very same object, even if a dynamic attribute disappeared during the lookup.
-            if active is self._cfg.obj or _has_static_attribute(_DeprecatedProxy, active, name):
+            if active is self._cfg.obj or _has_static_attribute(proxy_type=_DeprecatedProxy, obj=active, name=name):
                 raise
             return name, getattr(self._cfg.obj, name)
 
@@ -836,13 +836,13 @@ class _DeprecatedProxy:
         active, live = self._activation()
         if not live:
             return active, name
-        self._check_read_only(f"{operation} attribute '{name}'")
+        self._check_read_only(operation=f"{operation} attribute '{name}'")
         mapping = self._cfg.attrs_mapping
         if mapping is None or name not in mapping:
             return active, name
         arg_name = f"__attr__:{name}"
-        self._refuse_fatal(arg_name)
-        self._deliver(live, arg_name=arg_name)
+        self._refuse_fatal(arg_name=arg_name)
+        self._deliver(live=live, arg_name=arg_name)
         redirect = mapping[name]
         if redirect is not None:
             return active, redirect
@@ -853,12 +853,14 @@ class _DeprecatedProxy:
         deletes_itself = (
             operation == "Deleting"
             and not issubclass(type(active), _DeprecatedProxy)
+            # some non-builtin class in its MRO defines __delattr__
             and any("__delattr__" in vars(cls) for cls in type(active).__mro__ if cls not in _BASE_DELETERS)
         )
+        # keep the active object when it is the source, owns the deletion or already has the name
         if (
             active is source
             or deletes_itself
-            or _has_static_attribute(_DeprecatedProxy, active, name)
+            or _has_static_attribute(proxy_type=_DeprecatedProxy, obj=active, name=name)
             or hasattr(active, name)
         ):
             return active, name
@@ -881,7 +883,7 @@ class _DeprecatedProxy:
         if name == "__deprecated__":
             object.__setattr__(self, name, value)
             return
-        owner, attr_name = self._attribute_destination(name, "Setting")
+        owner, attr_name = self._attribute_destination(name=name, operation="Setting")
         setattr(owner, attr_name, value)
 
     def __delattr__(self, name: str) -> None:
@@ -898,7 +900,7 @@ class _DeprecatedProxy:
         if name == "__deprecated__":
             object.__delattr__(self, name)
             return
-        owner, attr_name = self._attribute_destination(name, "Deleting")
+        owner, attr_name = self._attribute_destination(name=name, operation="Deleting")
         delattr(owner, attr_name)
 
     # ------------------------------------------------------------------

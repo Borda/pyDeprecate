@@ -152,15 +152,16 @@ class _TreeReader:
             # a ``target`` read follows imports through syntax and aliases only, never another module's analysis, so
             # the isolated table may follow them as well
             aliases = self.aliases(parsed)
+            # analyze the module; an isolated run skips the resolver, configured lookups and star-import listing
             return _ModuleAnalyzer(
-                parsed,
-                aliases,
-                self.in_tree,
-                self._sibling_binding,
-                None if isolated else self.resolve,
-                configured,
-                self.imported_target,
-                star_names=None if isolated else self._star_names,
+                parsed=parsed,
+                aliases=aliases,
+                in_tree=self.in_tree,
+                sibling_binding=self._sibling_binding,
+                resolve=None if isolated else self.resolve,  # isolated: follow no reference into another module
+                imported_configured=configured,
+                imported_target=self.imported_target,
+                star_names=None if isolated else self._star_names,  # isolated: list no star-imported names
             ).run()
         except (RecursionError, MemoryError) as err:
             self._errors.setdefault(parsed.name, f"its source is nested too deeply to analyze: {err!r}")
@@ -180,18 +181,19 @@ class _TreeReader:
         if module not in self._facts:
             self._in_progress.add(module)
             facts = self._analyze(parsed, isolated=False) if parsed is not None else None
+            # check sibling imports only for an analyzed module of a plain directory
             if facts is not None and self.source.kind == "plain" and parsed is not None:
                 # Sibling imports may expose wrappers even when the sibling is excluded from the walk.
-                module_nodes = _module_level_nodes(parsed.tree)
+                module_nodes = _module_level_nodes(tree=parsed.tree)
                 for node in ast.walk(parsed.tree):
                     if (
                         # a module-level ``from sibling import ...`` whose sibling is a file or package here
                         isinstance(node, ast.ImportFrom)
                         and id(node) in module_nodes
                         and node.module
-                        and (
-                            (self.source.location / f"{node.module}.py").is_file()
-                            or (self.source.location / node.module / "__init__.py").is_file()
+                        and (  # the sibling exists in the scanned directory
+                            (self.source.location / f"{node.module}.py").is_file()  # as a module file
+                            or (self.source.location / node.module / "__init__.py").is_file()  # as a package
                         )
                     ):
                         facts.gaps.append(f"{module}: import from `{node.module}` is not audited in a plain directory")
@@ -214,14 +216,19 @@ class _TreeReader:
         """List bindings copied at a star import, or explain why its exports cannot be read."""
         if origin in self._in_progress:
             return "is part of an import cycle"
-        facts = self.facts(origin)
-        parsed = self.parse(origin)
+        facts = self.facts(module=origin)
+        parsed = self.parse(module=origin)
         if facts is None or parsed is None:
             return []  # the source failure already has a module gap
-        exports = _literal_all(parsed.tree)
+        exports = _literal_all(tree=parsed.tree)
         if isinstance(exports, str):
             return exports
-        return [name for name in facts.bindings if (name in exports if exports is not None else _is_public(name))]
+        # keep the names a literal ``__all__`` lists, or every public name when there is none
+        return [
+            name
+            for name in facts.bindings
+            if (name in exports if exports is not None else _is_public(name=name))  # listed, or public without a list
+        ]
 
     def configured(self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()) -> _Lookup:
         """Return the configured factory an in-tree module binds *name* to, following its re-exports to the end.
@@ -272,7 +279,14 @@ class _TreeReader:
             return None
         try:
             imported = functools.partial(self.imported_target, seen=seen | {(module, name)})
-            targets = _TargetClassifier(parsed, self.aliases(parsed), self._scope(parsed), self.in_tree, imported)
+            # classify targets from this module's bindings, following in-tree imports through *imported*
+            targets = _TargetClassifier(
+                parsed=parsed,
+                aliases=self.aliases(parsed=parsed),  # the names this module binds to pyDeprecate
+                scope=self._scope(parsed=parsed),  # the module-level bindings, scanned once and cached
+                in_tree=self.in_tree,
+                imported=imported,
+            )
             return targets.classify(ast.Name(id=name, ctx=ast.Load()), {}, depth=0)
         except (RecursionError, MemoryError):  # a value nested too deeply to unparse settles nothing
             return _SettingValue(("expr", name), f"`target` is `{name}`, whose source is nested too deeply to analyze")
@@ -280,31 +294,34 @@ class _TreeReader:
     def _scope(self, parsed: _ParsedModule) -> _ModuleScope:
         """Share one scan of module bindings across imported targets and repeated base resolution."""
         if parsed.name not in self._scopes:
-            self._scopes[parsed.name] = _module_scope(parsed)
+            self._scopes[parsed.name] = _module_scope(parsed=parsed)
         return self._scopes[parsed.name]
 
     def _sibling_binding(self, package: str, name: str, importer: str) -> _Value:
         """Prefer the package attribute unless rebinding makes its value at import time uncertain."""
-        parsed = self.parse(package)
+        parsed = self.parse(module=package)
         if parsed is None:
             return None
-        scope = self._scope(parsed)
+        scope = self._scope(parsed=parsed)
         events = scope.events.get(name, ())
+        # computed global writes or a repeated binding leave no single value to read
         if scope.unsettled or len(events) > 1:
             return None
         # A facade imported here sees only attributes already installed by the initializer.
+        # bind the single binding as ``first`` and check it is a node with a source position
         if events and isinstance(first := events[0].value, (ast.stmt, ast.expr)):
-            before = self._imports_before(parsed, importer, first)
+            before = self._imports_before(package=parsed, module=importer, binding=first)
             if before is None:
                 return None
             if before:
-                return _ModuleRef(f"{package}.{name}")
+                return _ModuleRef(module=f"{package}.{name}")
         facts = self._facts.get(package)
-        if events or (facts is not None and name in facts.bindings):
-            return _ImportRef(package, name)
+        # a name the package binds itself, directly or through its analysis, reads as that binding
+        if events or (facts is not None and name in facts.bindings):  # or the package's analysis binds it
+            return _ImportRef(module=package, name=name)
         if "__getattr__" in scope.events:
             return None
-        return _ModuleRef(f"{package}.{name}")
+        return _ModuleRef(module=f"{package}.{name}")
 
     def _imports_before(
         self, package: _ParsedModule, module: str, binding: Union[ast.stmt, ast.expr]
@@ -312,30 +329,34 @@ class _TreeReader:
         """Check direct imports before a package binding, leaving conditional and indirect imports unsettled."""
         indirect = False
         direct = set(package.tree.body)
-        module_level = _module_level_nodes(package.tree)
+        module_level = _module_level_nodes(tree=package.tree)
         for stmt in ast.walk(package.tree):
+            # consider only import statements that run at module level
             if not isinstance(stmt, (ast.Import, ast.ImportFrom)) or id(stmt) not in module_level:
                 continue
             if (stmt.lineno, stmt.col_offset) >= (binding.lineno, binding.col_offset):
                 continue
             if isinstance(stmt, ast.Import):
-                if stmt in direct and any(alias.name == module for alias in stmt.names):
+                # an unconditional top-level ``import module`` runs before the binding
+                if stmt in direct and any(alias.name == module for alias in stmt.names):  # it imports the consumer
                     return True
-                indirect |= any(self.in_tree(alias.name) for alias in stmt.names)
+                indirect |= any(self.in_tree(module=alias.name) for alias in stmt.names)
             else:
-                origin = _absolute_import(package.name, True, stmt)
-                if stmt in direct and (
+                origin = _absolute_import(module=package.name, is_package=True, node=stmt)
+                # an unconditional top-level ``from module import ...`` or ``from pkg import module`` runs first
+                if stmt in direct and (  # it imports from the consumer, or imports the consumer as a submodule
                     origin == module or any(f"{origin}.{alias.name}" == module for alias in stmt.names)
                 ):
                     return True
                 # Another in-tree module may load the consumer before this initializer resumes.
-                indirect |= self.in_tree(origin)
+                indirect |= self.in_tree(module=origin)
         return None if indirect else False
 
     def resolve(self, value: _Value) -> tuple[_Value, bool]:
         """Follow in-tree import references to the wrapper or class they name; also tell whether they form a cycle."""
         seen: set[_ImportRef] = set()
         while isinstance(value, _ImportRef):
+            # a reference seen before, or into a module still being analyzed, closes an import cycle
             if value in seen or value.module in self._in_progress:
                 return None, True
             seen.add(value)
@@ -343,9 +364,15 @@ class _TreeReader:
             if facts is None:
                 return None, False
             if value.name not in facts.bindings:
-                package = self.parse(value.module)
-                if package and package.is_package and _module_source_file(value.name, [package.path.parent]):
-                    return _ModuleRef(f"{value.module}.{value.name}"), False
+                package = self.parse(module=value.module)
+                # a name the package does not bind may still be one of its submodules
+                if (
+                    package
+                    and package.is_package
+                    # the package directory holds a source file for that submodule
+                    and _module_source_file(module=value.name, roots=[package.path.parent])
+                ):
+                    return _ModuleRef(module=f"{value.module}.{value.name}"), False
                 return None, False
             value = facts.bindings[value.name]
         return value, False
@@ -373,7 +400,8 @@ class _TreeReader:
         """Return the C3 linearization of *info* over the bases the reader resolves, noting the others."""
         bases: list[_PlainClass] = []
         for base in info.bases:
-            resolved = info.local_bases.get(base) or self._base(info.module, base)
+            # a sibling class of the enclosing class body wins over a lookup in the module
+            resolved = info.local_bases.get(base) or self._base(module=info.module, base=base)
             if isinstance(resolved, _PlainClass) and resolved.may_be_replaced:
                 resolved = "a decorator may replace the class"
             if isinstance(resolved, _PlainClass) and depth < _BASE_DEPTH:
@@ -396,7 +424,7 @@ class _TreeReader:
         # the base must be a name (or attribute chain on one) of a module the reader could analyze
         if not isinstance(root, ast.Name) or facts is None or parsed is None:
             return "not a name the source settles"
-        scope = self._scope(parsed)
+        scope = self._scope(parsed=parsed)
         if scope.unsettled or len(scope.events.get(root.id, [])) > 1:
             return "not a class the source settles after rebinding"
         if isinstance(base, ast.Name):
@@ -414,7 +442,7 @@ class _TreeReader:
             if isinstance(event.value, ast.ImportFrom)
             else root.id
         )
-        resolved = self._qualified_base(base, facts.bindings.get(root.id))
+        resolved = self._qualified_base(base=base, binding=facts.bindings.get(root.id))
         if resolved is not None:
             return resolved
         if self.in_tree(origin):
@@ -427,11 +455,12 @@ class _TreeReader:
         """Read a qualified base from the object the import actually bound."""
         if not isinstance(base, ast.Attribute) or not isinstance(base.value, ast.Name):
             return None
-        owner, _ = self.resolve(binding)
+        owner, _ = self.resolve(value=binding)
+        # read the attribute off a class no decorator may replace, else off an in-tree module
         if isinstance(owner, _PlainClass) and not owner.may_be_replaced:
             resolved = owner.members.get(base.attr)
         elif isinstance(owner, _ModuleRef):
-            resolved, _ = self.resolve(_ImportRef(owner.module, base.attr))
+            resolved, _ = self.resolve(value=_ImportRef(module=owner.module, name=base.attr))
         else:
             return None
         return resolved if isinstance(resolved, _PlainClass) else None

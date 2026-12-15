@@ -72,7 +72,10 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **Zero runtime dependencies** — never add to `install_requires`
 - **Type hints required** — all function signatures must have type hints
 - **No bare `except:`** — always catch specific exceptions
+- **`suppress` over `except: pass`** — to ignore an expected exception use `with contextlib.suppress(SomeError):`, not a `try`/`except` whose body is only `pass`; put the reason in a comment above the `with`
 - **Fast imports** — no expensive module-level code
+- **Keyword arguments first** — when a call passes several arguments, use keyword arguments rather than positional ones; whenever the keyword form takes the same number of lines as the positional one, always use keywords; positional stays only for a single obvious argument where keywords would add lines
+- **Comment complex statements** — every `if` condition, `return` statement or assignment that is complex (typically multi-line) gets a compact plain-English comment on the line above saying what it decides, returns or builds; short one-line statements need none. A parenthesised sub-expression inside such a statement (a grouped condition, a computed argument, a nested call) gets its own compact inline `# ...` comment as well
 - See [Coding Standards](.github/CONTRIBUTING.md#-coding-standards) for complete rules
 
 ### Test Organization

@@ -99,11 +99,11 @@ def main() -> None:
     args = parser.parse_args()
 
     sync_cases = {
-        "plain function": _sync_case(plain),
-        "NOTIFY stream=None": _sync_case(notify_silent),
-        "NOTIFY default stream, budget spent": _sync_case(notify_spent),
-        "callable forward, budget spent": _sync_case(forward_spent),
-        "ARGS_REMAP migrated caller": _sync_case(remap_migrated),
+        "plain function": _sync_case(func=plain),
+        "NOTIFY stream=None": _sync_case(func=notify_silent),
+        "NOTIFY default stream, budget spent": _sync_case(func=notify_spent),
+        "callable forward, budget spent": _sync_case(func=forward_spent),
+        "ARGS_REMAP migrated caller": _sync_case(func=remap_migrated),
         "ARGS_REMAP old keyword": lambda: remap_migrated(1, old_y=2),  # type: ignore[call-arg]
         "ARGS_REMAP positional before tail": lambda: remap_tail(1, 2, 3),
     }

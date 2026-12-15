@@ -424,6 +424,7 @@ def _take_keyword_overflow(
     """
     names = overflow_names.intersection(kwargs)
     if names and mapping:
+        # leave a deprecated keyword for the rename unless a positional value already fills its slot
         names = frozenset(name for name in names if name not in mapping or name in bound)
     if not names:
         return kwargs, {}
@@ -1023,6 +1024,7 @@ def _resolve_forward_kwargs(
     if mapping and ctx.remap_active:
         kwargs = _remap_kwargs(mapping, kwargs, name=source.__name__, stream=ctx.stream)
     if extra and ctx.remap_active:
+        # copy before injecting extras unless the rename or the defaults merge already built a new dict
         if not mapping and not reason_callable:
             kwargs = dict(kwargs)
         kwargs.update(extra)
@@ -1073,6 +1075,7 @@ def _skips_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: Mappin
     if not (ctx.fast_notify or ctx.fast_remap):
         return False
     state, facts = ctx.state, ctx.facts
+    # the one-time misconfiguration warning is still pending and has a stream to go to
     misconfig_due = ctx.cfg.misconfigured and ctx.stream is not None and not state.warned_misconfigured
     limit = facts.source_positional_limit
     # bail out to the full path when a misconfiguration warning is still due or more positionals
@@ -1080,7 +1083,10 @@ def _skips_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: Mappin
     if misconfig_due or (limit is not None and len(args) > limit):
         return False
     if ctx.fast_notify:
-        spent = ctx.stream is None or (ctx.num_warns >= 0 and state.warned_calls >= ctx.num_warns)
+        # nothing left to warn: the stream is silenced or a limited warn budget is used up
+        spent = ctx.stream is None or (
+            ctx.num_warns >= 0 and state.warned_calls >= ctx.num_warns  # a limited budget that is already used up
+        )
         return spent and not _resolve_as_exception(ctx.cfg.as_exception)
     return _is_verbatim_call(ctx.target, ctx.cfg, args, kwargs, facts.source_positional_names)
 
@@ -1240,7 +1246,10 @@ def _build_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: dict[s
         # take that parameter's slot; it is handed back as a keyword when the call is made.
         if facts.source_keyword_overflow:
             kwargs, keyword_overflow = _take_keyword_overflow(
-                facts.source_keyword_overflow, ctx.cfg.args_mapping, kwargs, facts.source_positional_names[: len(args)]
+                overflow_names=facts.source_keyword_overflow,
+                mapping=ctx.cfg.args_mapping,
+                kwargs=kwargs,
+                bound=facts.source_positional_names[: len(args)],  # parameters the caller already filled positionally
             )
         kwargs = _update_kwargs_with_args(args, kwargs, facts)
     if ctx.source_receiver is not None:
@@ -1345,7 +1354,7 @@ def _var_positional_source_call(
         else:
             raise TypeError(f"{ctx.source.__name__}() missing 1 required positional argument: '{name}'")
     pos_args.extend(args[len(names) :])
-    return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow)
+    return pos_args, _merge_keyword_overflow(kw_args=kw_args, overflow=plan.keyword_overflow)
 
 
 def _resolve_source_call_shape(

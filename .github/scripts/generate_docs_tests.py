@@ -27,10 +27,11 @@ def main() -> None:
             raise ValueError(f"{page} and {pages[destination]} generate the same test file")
         pages[destination] = page
 
-    tests = {dest: testfile(page.as_posix(), skips=["phmdoctest:skip"]) for dest, page in pages.items()}
+    tests = {dest: testfile(markdown_file=page.as_posix(), skips=["phmdoctest:skip"]) for dest, page in pages.items()}
     for dest, content in tests.items():
         dest.write_text(content, encoding="utf-8")
     for stale in output.glob("test_*.py"):
+        # delete only a generated docs test whose source page no longer exists
         if stale not in tests and stale.read_text(encoding="utf-8").startswith('"""pytest file built from docs/'):
             stale.unlink()
 

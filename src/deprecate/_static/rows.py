@@ -38,7 +38,7 @@ def _row(
     """
     # Report hidden schedules only for public rows that survived selection and member filtering.
     if reader is not None:
-        wrapped, _ = reader.resolve(wrapper.wrapped)
+        wrapped, _ = reader.resolve(value=wrapper.wrapped)
         reason = None
         if wrapper.stacked or isinstance(wrapped, _SourceWrapper):
             reason = _INNER_DEPRECATION
@@ -48,7 +48,9 @@ def _row(
             reason = f"factory input `{wrapper.unresolved_input}` is not resolved"
         if reason:
             reader.gaps.append(
-                _FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{function}: {reason}", subject=(module, function))
+                _FoundGap(
+                    kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{function}: {reason}", subject=(module, function)
+                )
             )
     config = replace(wrapper.config, name=function.rsplit(".", 1)[-1] if function else module)
     return _StaticWrapperInfo(
@@ -77,11 +79,11 @@ def _module_rows(
     """Return one module's rows in import-scan order: the module itself, then its public bindings by name."""
     rows: list[DeprecationWrapperInfo] = []
     if facts.module_wrapper is not None:
-        rows.append(_row(module, "", facts.module_wrapper, reader))
+        rows.append(_row(module=module, function="", wrapper=facts.module_wrapper, reader=reader))
     resolved = {
         name: reader.resolve(facts.bindings[name]) for name in sorted(facts.bindings) if not name.startswith("_")
     }
-    owners = _class_names({name: value for name, (value, _) in resolved.items()})
+    owners = _class_names(bindings={name: value for name, (value, _) in resolved.items()})
     # a wrapper kept under a second public name is reported under the binding named like itself, as the import scan does
     canonical = {
         id(value)
@@ -97,17 +99,33 @@ def _module_rows(
             # a wrapper bound under several public names keeps only the binding named like itself
             if id(value) in canonical and name != value.own_name:
                 continue
-            if attribute and value.proxy is False and value.module != module and reader.in_tree(value.module):
+            # defer a re-exported in-tree function wrapper; its defining module has first claim on the row
+            if attribute and value.proxy is False and value.module != module and reader.in_tree(module=value.module):
                 deferred.setdefault(value, (module, name))
                 continue
-            wrapper_rows = _wrapper_rows(module, name, value, reader, attribute=attribute, seen=seen)
+            # the row of this public binding, unless another binding or module owns the wrapper
+            wrapper_rows = _wrapper_rows(
+                module=module, name=name, value=value, reader=reader, attribute=attribute, seen=seen
+            )
             rows.extend(wrapper_rows)
             if include_members and wrapper_rows:
-                rows.extend(_proxy_members(reader, module, name, value, exclude))
+                rows.extend(_proxy_members(reader=reader, module=module, name=name, wrapper=value, exclude=exclude))
+        # audit the members of a class this module defines itself; classes imported from elsewhere are audited there
         elif isinstance(value, _PlainClass) and include_members and value.module == module:
+            # a class a decorator may replace is reported once, under its owning name
             if value.may_be_replaced and owners[value] != name:
                 continue
-            rows.extend(_member_rows(reader, module, name, value, exclude, owners if owners[value] == name else None))
+            rows.extend(
+                _member_rows(
+                    reader=reader,
+                    module=module,
+                    name=name,
+                    value=value,
+                    exclude=exclude,
+                    # nested classes are scanned only under the class's owning name
+                    module_classes=owners if owners[value] == name else None,
+                )
+            )
     return rows
 
 
@@ -117,31 +135,52 @@ def _proxy_members(
     """Scan retained classes under the public proxy binding, including re-exports."""
     if not wrapper.proxy:
         return []
-    wrapped, _ = reader.resolve(wrapper.wrapped)
-    if not isinstance(wrapped, _PlainClass) or wrapped.may_be_replaced or _is_excluded(wrapped.module, exclude):
+    wrapped, _ = reader.resolve(value=wrapper.wrapped)
+    # only a retained class that no decorator may replace and no pattern excludes has members to scan
+    if (
+        not isinstance(wrapped, _PlainClass)
+        or wrapped.may_be_replaced
+        or _is_excluded(modname=wrapped.module, exclude=exclude)
+    ):
         return []
     unresolved = "target" in wrapper.unresolved
-    if wrapper.skip_if is True or (not unresolved and not _is_replacement_target(wrapper.config.target)):
-        return _member_rows(reader, module, name, wrapped, exclude, {})
+    # an always-true skip_if or a settled non-replacement target leaves every source member reachable
+    if wrapper.skip_if is True or (
+        # the target is settled and names no replacement object
+        not unresolved and not _is_replacement_target(target=wrapper.config.target)
+    ):
+        return _member_rows(reader=reader, module=module, name=name, value=wrapped, exclude=exclude, module_classes={})
 
     only: set[str] = set()
     reason = None
     if unresolved:
         reason = "an unresolved target may expose source members"
-    elif wrapper.fallback_attrs is None or (wrapper.fallback_attrs and wrapper.target_type is None):
+    # fallback attributes unknown, or listed without a target type to check them against
+    elif wrapper.fallback_attrs is None or (
+        # some fallback attributes are listed, but no target type to check them against
+        wrapper.fallback_attrs and wrapper.target_type is None
+    ):
         reason = "cannot determine which warn-only attributes fall back to the source"
     elif wrapper.target_type is not None:
         # Literal replacements have no instance attributes. Check their type, never the placeholder object.
         only = {
-            key for key in wrapper.fallback_attrs if not any(key in vars(base) for base in wrapper.target_type.__mro__)
+            # keep fallback attributes that no class in the target type's MRO defines
+            key
+            for key in wrapper.fallback_attrs
+            if not any(key in vars(base) for base in wrapper.target_type.__mro__)
         }
     if wrapper.skip_if is None:
         reason = "a dynamic skip_if may expose additional source members"
     if reason:
-        reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {reason}", subject=(module, name)))
+        reader.gaps.append(
+            _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {reason}", subject=(module, name))
+        )
     if not only:
         return []
-    return _member_rows(reader, module, name, wrapped, exclude, {}, only=only)
+    # scan only the source members a warn-only fallback still exposes
+    return _member_rows(
+        reader=reader, module=module, name=name, value=wrapped, exclude=exclude, module_classes={}, only=only
+    )
 
 
 def _class_names(bindings: Mapping[str, object]) -> dict[_PlainClass, str]:
@@ -149,10 +188,11 @@ def _class_names(bindings: Mapping[str, object]) -> dict[_PlainClass, str]:
     owners: dict[_PlainClass, str] = {}
     for name in sorted(bindings):
         value = bindings[name]
+        # take the first public alias of a class, letting the class's own name replace it
         if (
             isinstance(value, _PlainClass)
             and not name.startswith("_")
-            and (value not in owners or name == value.own_name)
+            and (value not in owners or name == value.own_name)  # first alias seen, or the class's own name
         ):
             owners[value] = name
     return owners
@@ -170,38 +210,47 @@ def _member_rows(
 ) -> list[DeprecationWrapperInfo]:
     """Collect inherited and declared members, retaining diagnostics for unread bases."""
     if value.may_be_replaced:
+        # report the gap only when the class has bases, deprecated members or nested classes to audit
         if value.bases or any(value.members.values()):
             reader.gaps.append(
                 _FoundGap(
-                    _GapKind.STATIC_UNRESOLVED,
-                    f"{module}.{name}: a decorator may replace the class; its members are not audited",
+                    kind=_GapKind.STATIC_UNRESOLVED,
+                    detail=f"{module}.{name}: a decorator may replace the class; its members are not audited",
                     subject=(module, name),
                 )
             )
         return []
     unaudited: list[str] = []
-    members = reader.class_members(value, unaudited)
+    members = reader.class_members(info=value, unaudited=unaudited)
     if only is not None:
         members = {key: member for key, member in members.items() if key in only}
     for base in dict.fromkeys(unaudited):
         reader.gaps.append(
-            _FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: members inherited from {base} are not audited")
+            _FoundGap(
+                kind=_GapKind.STATIC_UNRESOLVED,
+                detail=f"{module}.{name}: members inherited from {base} are not audited",
+            )
         )
     # A nested class also exposed at module level already has a direct scan there.
-    owners = _class_names(members) if module_classes is not None else {}
+    owners = _class_names(bindings=members) if module_classes is not None else {}
     rows: list[DeprecationWrapperInfo] = []
     for attr in sorted(members):
         member = members[attr]
         qualified = f"{name}.{attr}"
         if isinstance(member, _SourceWrapper):
-            rows.append(_row(module, qualified, member, reader))
+            rows.append(_row(module=module, function=qualified, wrapper=member, reader=reader))
+        # recurse once into a nested class under its own name, unless excluded or bound at module level
         elif (
             module_classes is not None
             and member not in module_classes
             and owners.get(member) == attr
-            and not _is_excluded(member.module, exclude)
+            and not _is_excluded(modname=member.module, exclude=exclude)
         ):
-            rows.extend(_member_rows(reader, module, qualified, member, exclude, None))
+            rows.extend(
+                _member_rows(
+                    reader=reader, module=module, name=qualified, value=member, exclude=exclude, module_classes=None
+                )
+            )
     return rows
 
 
@@ -227,7 +276,7 @@ def _wrapper_rows(
     if (attribute and value.proxy is False and foreign) or id(value) in seen:
         return []
     seen.add(id(value))
-    return [_row(module, name, value, reader)]
+    return [_row(module=module, function=name, wrapper=value, reader=reader)]
 
 
 def _read_static(
@@ -261,9 +310,9 @@ def _read_static(
             seen = set()  # each top-level module of a plain directory is scanned on its own
         rows.extend(
             _module_rows(
-                reader,
-                module,
-                facts,
+                reader=reader,
+                module=module,
+                facts=facts,
                 include_members=include_members,
                 attribute=attribute,
                 seen=seen,
@@ -272,11 +321,12 @@ def _read_static(
             )
         )
     walked = {module for module, _ in modules}
+    # report a deferred wrapper under its re-export name when its walked defining module did not report it
     rows.extend(
-        _row(owner, name, wrapper, reader)
+        _row(module=owner, function=name, wrapper=wrapper, reader=reader)
         for wrapper, (owner, name) in deferred.items()
         if id(wrapper) not in seen and wrapper.module in walked
     )
-    for detail in reader.unwalked_gaps(walked):
+    for detail in reader.unwalked_gaps(walked=walked):
         reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))
     return [row for row in rows if not _is_excluded(row.module, exclude)], reader.gaps

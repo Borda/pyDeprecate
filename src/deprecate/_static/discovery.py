@@ -5,6 +5,7 @@ import importlib.util
 import inspect
 import os
 from collections.abc import Iterator, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
@@ -146,12 +147,10 @@ def _walk_package(
         yield name, pkg_dir / "__init__.py" if (pkg_dir / "__init__.py").is_file() else None
     if not recursive:
         return
-    try:
-        for missing in _namespace_omissions(pkg_dir, name, exclude):
-            gaps.append(_FoundGap(_GapKind.MODULE_NOT_AUDITED, f"{missing}: {_NAMESPACE_CHILD}"))
-    except OSError:
-        # The package listing below records an unreadable directory with its location.
-        pass
+    # The package listing below records an unreadable directory with its location.
+    with suppress(OSError):
+        for missing in _namespace_omissions(directory=pkg_dir, package=name, exclude=exclude):
+            gaps.append(_FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{missing}: {_NAMESPACE_CHILD}"))
     for sub, is_package in _package_entries(pkg_dir, name, gaps):
         modname = f"{name}.{sub}"
         if _is_excluded(modname, exclude):
