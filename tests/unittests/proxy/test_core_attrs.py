@@ -670,6 +670,75 @@ class TestDeprecatedAttrs:
             _ = proxy.old
         assert config.reads == 1
 
+    @pytest.mark.parametrize(
+        ("action", "stored", "dynamic"),
+        [
+            pytest.param(lambda proxy: setattr(proxy, "old", 5), 5, {"old": 2}, id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), None, {}, id="delete"),
+        ],
+    )
+    def test_dynamic_field_looked_up_once(
+        self, action: Callable[[Any], object], stored: Optional[int], dynamic: dict[str, int]
+    ) -> None:
+        """Access a dynamic value only once when mutating a warn-only field.
+
+        A replacement stores its initial setting privately. Assignment shadows the dynamic value, while deletion
+        reads the current setting before removing it. An extra lookup could repeat an expensive load.
+        """
+
+        class _Dynamic:
+            def __init__(self) -> None:
+                self.values = {"old": 2}
+                self.lookups = 0
+
+            def __getattr__(self, name: str) -> int:
+                if name not in self.values:
+                    raise AttributeError(name)
+                self.lookups += 1
+                return self.values[name]
+
+            def __delattr__(self, name: str) -> None:
+                _ = getattr(self, name)
+                del self.values[name]
+
+        source, target = SimpleNamespace(old=1), _Dynamic()
+        proxy = make_warn_after_success_proxy(obj=source, target=target, attrs_mapping={"old": None}, stream=None)
+        action(proxy)
+        expected = {"values": dynamic, "lookups": 1}
+        assert vars(target) == (expected if stored is None else {**expected, "old": stored})
+        assert vars(source) == {"old": 1}
+
+    def test_nested_warn_only_fallback_keeps_inner_descriptor(self) -> None:
+        """Keep a lazy source property reachable through two warn-only mappings.
+
+        A replacement has dropped a setting whose legacy getter still needs initialization. Its setter remains usable
+        and it refuses deletion. The outer alias must never read or mutate its own stale copy.
+        """
+
+        class _Config:
+            value = ""
+
+            @property
+            def old(self) -> str:
+                raise AttributeError("not initialized")
+
+            @old.setter
+            def old(self, value: str) -> None:
+                self.value = value
+
+        config, source = _Config(), SimpleNamespace(old="legacy")
+        inner = make_warn_after_success_proxy(
+            obj=config, target=SimpleNamespace(), attrs_mapping={"old": None}, stream=None
+        )
+        outer = make_warn_after_success_proxy(obj=source, target=inner, attrs_mapping={"old": None}, stream=None)
+        with pytest.raises(AttributeError, match="not initialized"):
+            _ = outer.old
+        outer.old = "updated"
+        assert config.value == "updated"
+        with pytest.raises(AttributeError):
+            del outer.old
+        assert vars(source) == {"old": "legacy"}
+
     def test_write_uses_setter_without_reading_property(self) -> None:
         """A write can initialize a field whose getter currently raises.
 

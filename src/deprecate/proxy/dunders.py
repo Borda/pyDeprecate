@@ -48,23 +48,6 @@ def _coroutine_wrapper_type() -> type:
 _COROUTINE_WRAPPER_TYPE = _coroutine_wrapper_type()
 
 
-def _exit_acquired(context: Any, *exc_info: Any) -> None:  # noqa: ANN401
-    """Unwind a context the proxy entered, handing its ``__exit__`` the error that aborted the entry.
-
-    Whatever ``__exit__`` returns is ignored: the caller re-raises that error, so a suppressing context cannot hide it.
-
-    Example:
-        >>> class Context:
-        ...     def __exit__(self, *exc_info):
-        ...         print("exit", exc_info)
-        ...         return True
-        >>> _exit_acquired(Context(), None, None, None)
-        exit (None, None, None)
-
-    """
-    context.__exit__(*exc_info)
-
-
 def _held_by(owner: Any) -> list[Any]:  # noqa: ANN401
     """List *owner* and the objects it references directly, looking one level into an instance ``__dict__``.
 
@@ -164,12 +147,13 @@ def _record_entry(proxy: _DeprecatedProxy, manager: Any) -> None:  # noqa: ANN40
     proxy._cfg.entered.append(_ContextEntry(manager=manager, frame_id=id(frame), code=code, instruction=position))
 
 
-def _claim_entered(proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
+def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  # noqa: ANN401
     """Return the manager to leave: the one this block entered, else the object the proxy serves now.
 
-    The latest open entry of the calling frame belongs to the block being left. Without one, a helper such as
-    ``contextlib.ExitStack`` drives the two halves: prefer an entry of the object served now, which is what a condition
-    that stayed constant selects, then the latest entry. With no open entry the exit is forwarded as it is.
+    Rollback runs at the same instruction as the failed entry. A normal block exits at a different instruction. Without
+    a matching entry in the calling frame, a helper such as ``contextlib.ExitStack`` drives the two halves: prefer an
+    entry of the object served now, which is what a condition that stayed constant selects, then the latest entry. With
+    no open entry the exit is forwarded as it is.
 
     The list is read and updated without a lock, because the garbage collector may close a suspended generator, and so
     run this function, at any point of the same thread.
@@ -178,14 +162,14 @@ def _claim_entered(proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
     entered = proxy._cfg.entered
     frame = _calling_frame()
     while entries := entered[::-1]:
-        # the latest entry made by this very frame, at another instruction than the one leaving now
+        # Match the latest entry from this frame, distinguishing rollback from normal exit.
         entry = next(
             (
                 entry
                 for entry in entries
                 if frame is not None
                 and (entry.frame_id, entry.code) == (id(frame), frame.f_code)
-                and entry.instruction != frame.f_lasti
+                and (entry.instruction == frame.f_lasti) == rollback
             ),
             None,
         )
@@ -199,13 +183,24 @@ def _claim_entered(proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
     return proxy._get_active()
 
 
+def _rollback_manager(manager: Any) -> Any:  # noqa: ANN401
+    """Follow nested proxies to the acquired manager while the caller is still at the entry instruction."""
+    while issubclass(type(manager), _DeprecatedProxy):
+        manager = _claim_entered(proxy=manager, rollback=True)
+    return manager
+
+
 def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     """Enter the active context, unwinding it if warning delivery after acquisition fails."""
     active, live = self._gate()
     entered = active.__enter__()
     # Python will not invoke __exit__ when entry raises. Unwind the context we acquired,
     # even if the stream changed skip state, and never suppress the emission failure.
-    self._deliver_or_release(live, _exit_acquired, active)
+    try:
+        self._deliver(live)
+    except BaseException:
+        _rollback_manager(manager=active).__exit__(*sys.exc_info())
+        raise
     _record_entry(proxy=self, manager=active)
     return entered
 
@@ -225,7 +220,7 @@ async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
         # Entry has acquired the resource, but Python will not call __aexit__ on its failure.
         # Release the acquired context via __aexit__, then re-raise the delivery error unchanged, whatever
         # __aexit__ returns: its return value is ignored, so a suppressing context cannot swallow the error.
-        await active.__aexit__(*sys.exc_info())
+        await _rollback_manager(manager=active).__aexit__(*sys.exc_info())
         raise
     _record_entry(proxy=self, manager=active)
     return entered

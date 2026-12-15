@@ -483,6 +483,43 @@ class TestEntryWarningCleanup:
         assert resource.entries == 1
 
 
+async def _check_overlapping_locks(
+    worker: Callable[[int, asyncio.Event, asyncio.Event], typing.Coroutine[Any, Any, None]],
+    source: asyncio.Lock,
+    target: asyncio.Lock,
+) -> None:
+    """Start two acquisitions in sequence and finish them in the same order, surfacing worker failures."""
+
+    async def _run(index: int, entered: asyncio.Event) -> None:
+        try:
+            await worker(index, entered, finish[index])
+        finally:
+            # Wake the parent even when acquisition failed before signalling readiness.
+            entered.set()
+
+    finish = [asyncio.Event(), asyncio.Event()]
+    workers: list[asyncio.Task[None]] = []
+    try:
+        for index in range(2):
+            entered = asyncio.Event()
+            task = asyncio.create_task(_run(index=index, entered=entered))
+            workers.append(task)
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            if task.done():
+                await task
+        assert (source.locked(), target.locked()) == (True, True)
+        finish[0].set()
+        await asyncio.wait_for(workers[0], timeout=5)
+        assert (source.locked(), target.locked()) == (True, False)
+    finally:
+        finish[0].set()
+        finish[1].set()
+        await asyncio.wait_for(asyncio.gather(*workers, return_exceptions=True), timeout=5)
+        for task in workers:
+            task.result()
+    assert (source.locked(), target.locked()) == (False, False)
+
+
 class TestContextExitPairing:
     """A block leaves the manager it entered, even when a callable ``skip_if`` changes its answer in between."""
 
@@ -556,25 +593,14 @@ class TestContextExitPairing:
         source, target = asyncio.Lock(), asyncio.Lock()
         flag = {"skip": False}
         proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
-        entered, finish = [asyncio.Event(), asyncio.Event()], [asyncio.Event(), asyncio.Event()]
 
-        async def _worker(index: int) -> None:
+        async def _worker(index: int, entered: asyncio.Event, finish: asyncio.Event) -> None:
+            flag["skip"] = bool(index)
             async with proxy:
-                entered[index].set()
-                await finish[index].wait()
+                entered.set()
+                await finish.wait()
 
-        first = asyncio.create_task(_worker(0))
-        await entered[0].wait()
-        flag["skip"] = True
-        second = asyncio.create_task(_worker(1))
-        await entered[1].wait()
-        assert (source.locked(), target.locked()) == (True, True)
-        finish[0].set()
-        await first
-        assert (source.locked(), target.locked()) == (True, False)
-        finish[1].set()
-        await second
-        assert (source.locked(), target.locked()) == (False, False)
+        await _check_overlapping_locks(worker=_worker, source=source, target=target)
 
     @pytest.mark.parametrize("threaded", [pytest.param(False, id="same-thread"), pytest.param(True, id="other-thread")])
     def test_interleaved_generators_release_their_own_lock(self, threaded: bool) -> None:
@@ -644,25 +670,17 @@ class TestContextExitPairing:
         source, target = asyncio.Lock(), asyncio.Lock()
         skip: ContextVar[bool] = ContextVar("skip", default=False)
         proxy = make_warn_after_success_proxy(obj=source, target=target, skip_if=skip.get, stream=None)
-        entered, finish = [asyncio.Event(), asyncio.Event()], [asyncio.Event(), asyncio.Event()]
 
-        async def _worker(index: int) -> None:
+        async def _worker(index: int, entered: asyncio.Event, finish: asyncio.Event) -> None:
             skip.set(bool(index))
             await asyncio.wait_for(proxy.__aenter__(), timeout=5)
-            entered[index].set()
-            await finish[index].wait()
-            await asyncio.wait_for(proxy.__aexit__(None, None, None), timeout=5)
+            try:
+                entered.set()
+                await finish.wait()
+            finally:
+                await asyncio.wait_for(proxy.__aexit__(None, None, None), timeout=5)
 
-        workers = []
-        for index in range(2):
-            workers.append(asyncio.create_task(_worker(index)))
-            await entered[index].wait()
-        finish[0].set()
-        await workers[0]
-        assert (source.locked(), target.locked()) == (True, False)
-        finish[1].set()
-        await workers[1]
-        assert (source.locked(), target.locked()) == (False, False)
+        await _check_overlapping_locks(worker=_worker, source=source, target=target)
 
     def test_stacked_proxy_pairs_inner_entry(self) -> None:
         """A silent outer alias leaves the manager its inner proxy entered.
@@ -695,6 +713,31 @@ class TestContextExitPairing:
         flag["skip"] = True
         proxy.__exit__(None, None, None)
         assert (len(source.exits), len(target.exits)) == (1, 1)
+
+    @pytest.mark.parametrize("drive", [pytest.param(_drive_enter, id="sync"), pytest.param(_drive_aenter, id="async")])
+    def test_failed_alias_entry_preserves_enclosing_context(self, drive: Callable[[Any], object]) -> None:
+        """Roll back only the acquisition made through a failing alias.
+
+        A warning sink restores the migration flag before raising. The replacement still protects an enclosing
+        block, so only the original resource should receive the error and the replacement must remain open.
+        """
+        source, target = RecordingEntryContext(), RecordingEntryContext()
+        flag = {"skip": False}
+        inner = make_flag_switched_proxy(source=source, target=target, flag=flag)
+
+        def _fail(*args: object, **kwargs: object) -> None:
+            flag["skip"] = False
+            raise RuntimeError("delivery failed")
+
+        outer = make_warn_after_success_proxy(obj=inner, stream=_fail)
+        with inner:
+            flag["skip"] = True
+            with pytest.raises(RuntimeError, match="^delivery failed$") as raised:
+                drive(outer)
+            assert target.exits == []
+            assert len(source.exits) == 1
+            assert source.exits[0][1] is raised.value
+        assert target.exits == [(None, None, None)]
 
     def test_failed_delivery_leaves_no_open_entry(self) -> None:
         """An entry undone by a failing warning sink is not paired with a later exit.

@@ -96,12 +96,14 @@ def _is_dunder(name: str) -> bool:
 _NO_SOURCE: Any = object()
 
 
-def _serving_field(obj: Any, name: str) -> tuple[Any, str]:  # noqa: ANN401
+def _serving_field(obj: Any, name: str, *, deleting: bool = False) -> tuple[Any, str]:  # noqa: ANN401
     """Return the object and field name that a lookup of *name* on *obj* finally reaches, without running a getter.
 
     Stacked proxies are followed to the object they serve under their ``skip_if`` decision, and each live inner string
     ``attrs_mapping`` redirect renames the field on the way. A skipped layer serves its source under the same name. A
-    proxy never forwards its own ``__deprecated__`` marker, so the walk stops at the proxy for that name.
+    proxy never forwards its own ``__deprecated__`` marker, so the walk stops at the proxy for that name. When a
+    replacement lacks the field, check warn-only sources from the innermost layer out. For deletion, a custom
+    deleter also owns names with no readable field.
 
     Examples:
         >>> from types import SimpleNamespace
@@ -110,15 +112,23 @@ def _serving_field(obj: Any, name: str) -> tuple[Any, str]:  # noqa: ANN401
 
     """
     seen: set[int] = set()
-    # walk stacked proxies down to the object serving the name; a cycle guard keeps a malformed chain finite
-    while issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__" and id(obj) not in seen:
-        seen.add(id(obj))
-        active, live = obj._activation()
-        # a live layer's rename for the name; a skipped layer, or one without a mapping, keeps the name
-        redirect = (obj._cfg.attrs_mapping or {}).get(name) if live else None
-        # an inner string redirect renames the field; a warn-only ``None`` keeps the name
-        name = name if redirect is None else redirect
-        obj = active
+    fallbacks: list[tuple[Any, str]] = []
+    while True:
+        # Keep each warn-only source under its own name, before any deeper rename.
+        while issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__" and id(obj) not in seen:
+            seen.add(id(obj))
+            active, live = obj._activation()
+            mapping = obj._cfg.attrs_mapping
+            if live and mapping and name in mapping:
+                redirect = mapping[name]
+                if redirect is not None:
+                    name = redirect
+                elif active is not obj._cfg.obj:
+                    fallbacks.append((obj._cfg.obj, name))
+            obj = active
+        if not fallbacks or _holds_field(obj=obj, name=name) or (deleting and _owns_deletion(obj=obj)):
+            break
+        obj, name = fallbacks.pop()
     return obj, name
 
 
@@ -740,11 +750,9 @@ class _DeprecatedProxy:
     ) -> None:
         """Deliver the warning for an operation that already acquired something, releasing it if delivery raises.
 
-        Python never runs the release half of a protocol (``__exit__``, closing an unused coroutine) when the acquiring
-        call itself raises, so the proxy does it: on a delivery error, ``release(*release_args, *sys.exc_info())`` runs
-        and the delivery error is then re-raised unchanged, whatever *release* returns. Context entry passes
-        :func:`_exit_acquired`; ``__anext__`` and ``__await__`` pass :func:`_close_abandoned`. ``__aenter__`` repeats
-        the same steps inline, because its release (``__aexit__``) has to be awaited.
+        Async iteration and awaiting pass :func:`~deprecate.proxy.dunders._close_abandoned` to close an unused
+        coroutine before re-raising the delivery error. Context entry handles cleanup in the forwarding methods
+        so nested proxies can identify the caller that made the entry.
 
         Args:
             live: The decision the operation was gated on, as for :meth:`_deliver`.
@@ -925,7 +933,7 @@ class _DeprecatedProxy:
         # usable even while its getter raises, and a missing deleter must leave the source untouched.
         source = self._cfg.obj
         # the object and field a lookup through any inner proxies finally reaches
-        served, served_name = _serving_field(obj=active, name=name)
+        served, served_name = _serving_field(obj=active, name=name, deleting=operation == "Deleting")
         # A replacement with its own deleter may remove names it never exposes for reading, so it decides.
         deletes_itself = operation == "Deleting" and _owns_deletion(obj=served)
         # keep the active object when it is the source, owns the deletion or already has the name
