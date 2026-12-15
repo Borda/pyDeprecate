@@ -5,9 +5,25 @@ unreadable page cannot silently leave the suite partially refreshed.
 
 """
 
+import os
+from collections.abc import Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from phmdoctest.main import testfile
+
+
+def _pages(docs: Path) -> Iterator[Path]:
+    """Walk visible pages and propagate scan failures before any generated tests are retired."""
+
+    def _raise_error(error: OSError) -> None:
+        raise error
+
+    for root, directories, files in os.walk(docs, onerror=_raise_error):
+        directories[:] = [name for name in directories if not name.startswith("_")]
+        for name in files:
+            if not name.startswith("_") and Path(name).match("*.md"):
+                yield Path(root) / name
 
 
 def main() -> None:
@@ -17,24 +33,29 @@ def main() -> None:
         raise FileNotFoundError("Run from the repository root with the docs directory present")
     output = Path("tests/docs")
     pages = {Path("tests/integration/test_readme.py"): Path("README.md")}
-    for page in sorted(docs.rglob("*.md")):
+    destinations: dict[str, Path] = {}
+    for page in sorted(_pages(docs)):
         relative = page.relative_to(docs)
-        if any(part.startswith("_") for part in relative.parts):
-            continue
         slug = relative.with_suffix("").as_posix().replace("/", "_").replace("-", "_")
         destination = output / f"test_{slug}.py"
-        if destination in pages:
-            raise ValueError(f"{page} and {pages[destination]} generate the same test file")
+        # Reject collisions on every host so a checkout also works on case-insensitive volumes.
+        key = destination.name.casefold()
+        if key in destinations:
+            raise ValueError(f"{page} and {pages[destinations[key]]} generate the same test file")
+        destinations[key] = destination
         pages[destination] = page
 
     tests = {dest: testfile(markdown_file=page.as_posix(), skips=["phmdoctest:skip"]) for dest, page in pages.items()}
     for dest, content in tests.items():
-        # keep LF line endings on every platform so regenerated files do not differ by OS
-        with dest.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
+        # Replace the entry without opening an existing link. Close the LF-only file before renaming on Windows.
+        with TemporaryDirectory(dir=dest.parent) as staging:
+            fresh = Path(staging) / dest.name
+            fresh.write_bytes(content.encode("utf-8"))
+            fresh.replace(dest)
     for stale in output.glob("test_*.py"):
-        # every test_*.py here is a gitignored generated file, so drop each one that has no page anymore
-        if stale not in tests:
+        # A case-only rename can leave the old spelling pointing to the freshly generated file.
+        current = destinations.get(stale.name.casefold())
+        if current is None or stale.is_symlink() or not stale.samefile(current):
             stale.unlink()
 
 
