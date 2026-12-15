@@ -165,6 +165,7 @@ class _TreeReader:
                 imported_configured=configured,
                 imported_target=self.imported_target,
                 star_names=None if isolated else self._star_names,  # isolated: list no star-imported names
+                class_members=None if isolated else self.class_members,
             ).run()
         except (RecursionError, MemoryError) as err:
             self._errors.setdefault(parsed.name, f"its source is nested too deeply to analyze: {err!r}")
@@ -475,11 +476,21 @@ class _TreeReader:
         """
         merged: dict[str, Union[_SourceWrapper, _PlainClass, None]] = {}
         unknown: dict[tuple[str, str], _PlainClass] = {}
+        conditional: set[str] = set()
         for cls in self._mro(info, unaudited, unknown, depth=0):
             if cls in unknown.values():
                 break  # an unread base may hide any member of a later base
             for attr, wrapper in cls.members.items():
-                merged.setdefault(attr, wrapper)
+                if attr in merged:
+                    continue
+                if attr in cls.conditional_members:
+                    conditional.add(attr)
+                    continue
+                # Only an actual inherited schedule or nested class makes the uncertain override relevant.
+                if attr in conditional and wrapper is not None:
+                    unaudited.append(f"`{cls.own_name}` (conditional override of `{attr}`)")
+                    wrapper = None
+                merged[attr] = wrapper
         return {attr: wrapper for attr, wrapper in merged.items() if wrapper is not None}
 
     def _mro(
@@ -507,7 +518,8 @@ class _TreeReader:
     def _base(self, module: str, base: ast.expr) -> Union[_PlainClass, str, None]:
         """Return the in-tree class a base expression names, ``None`` for a memberless one, else why it is unread."""
         base, root = _base_expression(base)
-        facts = self.facts(module)
+        # An exported alias can request the MRO while this module is still being analyzed.
+        facts = self.table(module) if module in self._in_progress else self.facts(module)
         parsed = self.parse(module)
         # the base must be a name (or attribute chain on one) of a module the reader could analyze
         if not isinstance(root, ast.Name) or facts is None or parsed is None:

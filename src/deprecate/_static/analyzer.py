@@ -148,6 +148,7 @@ class _ModuleAnalyzer:
         imported_configured: Callable[[str, str], _Lookup],
         imported_target: Callable[[str, str], Optional[_SettingValue]],
         star_names: Optional[Callable[[str], Union[list[str], str]]],
+        class_members: Optional[Callable[[_PlainClass, list[str]], dict[str, Union[_SourceWrapper, _PlainClass]]]],
     ) -> None:
         self.parsed = parsed
         self.aliases = aliases
@@ -156,6 +157,7 @@ class _ModuleAnalyzer:
         self.resolve = resolve
         self.imported_configured = imported_configured
         self.star_names = star_names
+        self.class_members = class_members
         module_scope = _module_scope(parsed)
         self.scope = module_scope.events
         self._direct_kind_values = self._direct_kind_bindings(parsed.tree.body)
@@ -389,12 +391,7 @@ class _ModuleAnalyzer:
             if isinstance(owner, _ModuleRef):
                 return _ImportRef(module=owner.module, name=node.attr)
             if isinstance(owner, _PlainClass):
-                member = owner.members.get(node.attr)
-                if owner.may_be_replaced:
-                    if member is not None or owner.bases:
-                        self._unfollowed(node=node, reason="may be replaced by a class decorator and is not audited")
-                    return None
-                return member
+                return self._class_attribute(owner=owner, node=node)
             # Neither an unsettled package attribute nor a class local can fall back to a module import.
             if (
                 isinstance(owner, _ImportRef)
@@ -404,6 +401,22 @@ class _ModuleAnalyzer:
                 return None
         module, _, name = (self._qualified(node=node) or "").rpartition(".")
         return _ImportRef(module=module, name=name) if self.in_tree(module) else None
+
+    def _class_attribute(self, owner: _PlainClass, node: ast.Attribute) -> _Value:
+        """Resolve a class attribute through the same inheritance order used for member discovery."""
+        member = owner.members.get(node.attr)
+        if owner.may_be_replaced:
+            if member is not None or owner.bases:
+                self._unfollowed(node=node, reason="may be replaced by a class decorator and is not audited")
+            return None
+        # A conditional local binding may still expose an inherited method through a public alias.
+        inherited = node.attr not in owner.members or node.attr in owner.conditional_members
+        if owner.bases and inherited and self.class_members is not None:
+            unaudited: list[str] = []
+            member = self.class_members(owner, unaudited).get(node.attr)
+            if unaudited and member is None:
+                self._unfollowed(node=node, reason="may inherit a deprecation and is not audited")
+        return member
 
     def _factory_call(
         self, node: ast.expr, kinds: tuple[_Factory, ...], shadow: Mapping[str, list]
@@ -640,12 +653,14 @@ class _ModuleAnalyzer:
         if outer is not None:
             # Base expressions run in the enclosing class before the new name is assigned, so a name that body already
             # binds shadows the module-level one even when it holds no class the source settles.
-            info.local_bases = {
-                base: _local_base(base=base, members=outer.members)
-                for base in node.bases
-                # a base rooted at a name the enclosing body binds, generics unwrapped
-                if isinstance(root := _base_expression(base=base)[1], ast.Name) and root.id in outer.members
-            }
+            info.local_bases.update(
+                {
+                    base: _local_base(base=base, members=outer.members)
+                    for base in node.bases
+                    # a base rooted at a name the enclosing body binds, generics unwrapped
+                    if isinstance(root := _base_expression(base=base)[1], ast.Name) and root.id in outer.members
+                }
+            )
         return info
 
     def _class_body(self, node: ast.ClassDef, decorators: Sequence[ast.expr]) -> _PlainClass:
@@ -658,6 +673,13 @@ class _ModuleAnalyzer:
             is_dataclass=_is_dataclass(node=node, qualify=self._qualified),  # carries a dataclass decorator
             own_name=node.name,
         )
+        # Later imports can replace a module binding without changing the existing subclass.
+        for base in node.bases:
+            expression, _ = _base_expression(base=base)
+            if isinstance(expression, (ast.Name, ast.Attribute)) and not self.globals_unsettled:
+                bound = self._factory_input(obj=expression, members=None)
+                if isinstance(bound, _PlainClass):
+                    info.local_bases[base] = bound
         for decorator in decorators:
             name = self._qualified(node=decorator.func if isinstance(decorator, ast.Call) else decorator)
             # a stdlib or look-alike dataclass decorator keeps the members, so it does not make the class replaceable
@@ -679,6 +701,25 @@ class _ModuleAnalyzer:
             self._class_statement(info, stmt, body_scope, accessors)
         return info
 
+    def _class_branch(self, info: _PlainClass, stmt: ast.If) -> Optional[list[ast.stmt]]:
+        """Choose the active class branch when a literal flag settles an inherited override."""
+        if self._qualified(stmt.test) in _TYPE_CHECKING_FLAGS:
+            return stmt.orelse
+        if not info.bases:
+            return None
+        flag = stmt.test
+        if isinstance(flag, ast.Name) and flag.id not in info.members and not self.foreign_star:
+            event = self._settled_binding(flag.id)
+            # Only a preceding, unconditional module assignment supplies a known flag.
+            if event is None or event.kind != "assign" or event.value not in self._direct_kind_values:
+                return None
+            if flag.id not in self.bindings or not isinstance(event.value, ast.Constant):
+                return None
+            flag = event.value
+        if isinstance(flag, ast.Constant) and isinstance(flag.value, bool):
+            return stmt.body if flag.value else stmt.orelse
+        return None
+
     def _class_statement(
         self,
         info: _PlainClass,
@@ -688,20 +729,23 @@ class _ModuleAnalyzer:
     ) -> None:
         """Record what one class-body statement binds as a member; *accessors* holds each property's accessor slots."""
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            info.conditional_members.discard(stmt.name)
             self._member_def(info, stmt, body_scope, accessors)
             return
-        if isinstance(stmt, ast.If) and self._qualified(stmt.test) in _TYPE_CHECKING_FLAGS:
-            for inner in stmt.orelse:  # as in ``_block``: the ``if TYPE_CHECKING:`` body never runs, its ``else`` does
+        if isinstance(stmt, ast.If) and (branch := self._class_branch(info=info, stmt=stmt)) is not None:
+            for inner in branch:
                 self._class_statement(info, inner, body_scope, accessors)
             return
         for name in _scope_events([stmt]):
             accessors.pop(name, None)
         if isinstance(stmt, ast.ClassDef):
+            info.conditional_members.discard(stmt.name)
             info.members[stmt.name] = self._class(node=stmt, outer=info, shadow=body_scope)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             for target in targets:
                 if isinstance(target, ast.Name):
+                    info.conditional_members.discard(target.id)
                     if isinstance(stmt.value, ast.Name):
                         info.members[target.id] = self._class_alias(info=info, source=stmt.value, target=target.id)
                     else:
@@ -756,6 +800,8 @@ class _ModuleAnalyzer:
         for name in _scope_events([stmt]):
             if conditional and isinstance(info.members.get(name), (_SourceWrapper, _PlainClass)):
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
+            elif conditional and info.bases and name not in info.members:
+                info.conditional_members.add(name)
             info.members[name] = None
 
     def _member_def(

@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Optional
 
-from deprecate._gaps import _INNER_DEPRECATION, _FoundGap, _GapKind
+from deprecate._gaps import _FoundGap, _GapKind
 from deprecate._static.consts import _CYCLE
 from deprecate._static.discovery import _plain_modules, _StaticSource, _walk_namespace, _walk_package
 from deprecate._static.model import _inner_layers, _ModuleFacts, _PlainClass, _SourceWrapper, _StaticWrapperInfo
@@ -41,11 +41,8 @@ def _row(
     # Report hidden schedules only for public rows that survived selection and member filtering.
     if reader is not None:
         wrapped, _ = reader.resolve(value=wrapper.wrapped)
-        inner, hidden = _inner_layers(wrapper=wrapper, resolve=reader.resolve)
-        reason = None
-        if hidden:
-            reason = _INNER_DEPRECATION
-        elif wrapped is None and wrapper.unresolved_input:
+        inner, reason = _inner_layers(wrapper=wrapper, resolve=reader.resolve)
+        if reason is None and wrapped is None and wrapper.unresolved_input:
             reason = f"factory input `{wrapper.unresolved_input}` is not resolved"
         if reason:
             reader.gaps.append(

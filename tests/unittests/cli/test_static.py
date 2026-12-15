@@ -17,7 +17,13 @@ from deprecate._cli.static import _report_unresolved, _static_policy_findings
 from deprecate._gaps import _GapKind
 from deprecate._static.checks import _resolved
 from deprecate._static.consts import _GUIDANCE_KEYWORDS
-from deprecate.audit import DeprecationWrapperInfo, _version, find_deprecation_wrappers
+from deprecate.audit import (
+    DeprecationWrapperInfo,
+    _version,
+    find_deprecation_wrappers,
+    find_deprecation_wrappers_static,
+    validate_deprecation_expiry,
+)
 from deprecate.audit._lifecycle import _expiry_findings
 from deprecate.audit._policy import _build_policy_spec, _policy_findings
 from tests.unittests.static._helpers import (
@@ -2733,6 +2739,135 @@ def test_factory_input_at_statement(
     # the wrapped implementation's own schedule rides on the public row, so no gap is left
     assert [[config.remove_in for config in row._inner_schedules] for row in rows][:1] == [["2.0"] if inner else []]
     assert gaps == []
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param("class _Child(_Widget): pass\nold = _Child.old", ["old"], id="exported-alias"),
+        pytest.param("class _Child(_Widget):\n    def old(self): pass\nold = _Child.old", [], id="override"),
+        pytest.param("class Child(_Widget): pass\nfrom .clean import *", ["Child.old"], id="later-star"),
+        pytest.param(
+            f"import {_PKG}.legacy as _base\nclass Child(_base._Widget): pass\nfrom .clean import *",
+            ["Child.old"],
+            id="qualified-base-before-star",
+        ),
+        pytest.param(
+            f"import {_PKG}.legacy as _base\nfrom .clean import *\nclass Child(_base._Widget): pass",
+            [],
+            id="qualified-base-after-star",
+        ),
+        pytest.param("from .clean import *\nclass Child(_Widget): pass", [], id="earlier-star"),
+        pytest.param(
+            "from .legacy import *\nclass Child(_Base): pass\nfrom .clean import *", ["Child.old"], id="two-stars"
+        ),
+    ],
+)
+def test_inherited_deadlines_follow_original_base(
+    probe_package: Callable[..., Path], body: str, expected: list[str]
+) -> None:
+    """Keep the deadline of the base in scope at class creation.
+
+    A facade exposes a private class through a subclass or an alias of its inherited method.
+    A wildcard import replaces the private binding without changing existing subclasses.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + _WIDGET_CLASS + body + "\n",
+            "clean.py": (
+                "__all__ = ['_Widget', '_Base', '_base']\nclass _Widget: pass\n_Base = _Widget\n"
+                "class _base:\n    class _Widget: pass\n"
+            ),
+            "legacy.py": _DEP + "__all__ = ['_Base']\n" + _WIDGET_CLASS + "_Base = _Widget\n",
+        }
+    )
+    rows, gaps = _read_package(pkg)
+    assert gaps == []
+    assert [row.function for row in rows] == [row.function for row in find_deprecation_wrappers(_PKG)] == expected
+    assert _expiry_ids(rows) == [f"expired:{_PKG}:{name}" for name in expected]
+
+
+def test_conditional_inherited_alias_reports_gap(tmp_path: Path) -> None:
+    """Keep uncertainty visible when only the inherited alias is public.
+
+    An application may override a private subclass's method during setup. The exported method
+    can still hold the base's deprecation when the condition is false.
+    """
+    source = _DEP + _WIDGET_CLASS + "class _Child(_Widget):\n    if bool(0): old = None\nold = _Child.old\n"
+    rows, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
+    assert rows == []
+    (gap,) = gaps
+    assert gap.kind is _GapKind.STATIC_UNRESOLVED
+    assert "_Child.old" in gap.detail
+
+
+@pytest.mark.parametrize(
+    ("flag", "override", "expected", "gap"),
+    [
+        pytest.param("False", "", ["Outer.Child.old"], False, id="inactive"),
+        pytest.param("True", "", [], False, id="active"),
+        pytest.param("bool(0)", "", [], True, id="unknown"),
+        pytest.param("bool(0)", "        old = None\n", [], False, id="later-definite"),
+    ],
+)
+def test_conditional_inherited_override(
+    tmp_path: Path, flag: str, override: str, expected: list[str], gap: bool
+) -> None:
+    """Distinguish a definite override from an inherited deadline hidden by a feature flag.
+
+    A nested implementation disables its legacy method only on some installations. An unknown
+    flag needs a gap until an unconditional assignment settles the member.
+    """
+    source = (
+        _DEP
+        + f"FLAG = {flag}\nclass Outer:\n"
+        + textwrap.indent(_WIDGET_CLASS, "    ")
+        + "    class Child(_Widget):\n        if FLAG: old = None\n"
+        + override
+    )
+    rows, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
+    assert [row.function for row in rows] == expected
+    assert [item.kind for item in gaps] == ([_GapKind.STATIC_UNRESOLVED] if gap else [])
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        pytest.param("version()", "'4'", id="computed-inner-start"),
+        pytest.param("'1'", "version()", id="computed-outer-end"),
+    ],
+)
+def test_partial_schedule_keeps_expired_inner_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], start: str, end: str
+) -> None:
+    """Fail ordinary expiry for a readable inner deadline despite another computed date.
+
+    A package calculates one version at runtime. The expiry check can still enforce the literal
+    removal date, while grace calculations require a complete pair on the same layer.
+    """
+    source = (
+        _DEP
+        + "from deprecate import TargetMode\ndef version(): return '1'\n"
+        + _RENAME_LAYER.replace("remove_in='4'", f"remove_in={end}")
+        + f"@deprecated(deprecated_in={start}, remove_in='2')\ndef old(before=None, after=None): pass\n"
+    )
+    pkg = _write(tmp_path, {"__init__.py": source})
+    report = tmp_path / "report.json"
+    args = ["pydeprecate", "expiry", str(pkg), "--static", "--version=3", f"--report-json={report}"]
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(SystemExit) as exited:
+        cli()
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert exited.value.code == 1
+    assert [(item["id"], item["remove_in"]) for item in data["findings"]] == [(f"expired:{_PKG}:old", "2")]
+    if end == "version()":
+        assert "outer deadline not checked" in capsys.readouterr().err
+    scan = find_deprecation_wrappers_static(pkg)
+    (gap,) = scan.gaps
+    assert ("deprecated_in" if start == "version()" else "remove_in") in gap
+    (message,) = validate_deprecation_expiry(scan, current_version="3")
+    assert "inner deprecation" in message
+    assert _static_policy_findings(list(scan.wrappers), _build_policy_spec("1.0", False)) == []
 
 
 @pytest.mark.parametrize("static", [False, True])

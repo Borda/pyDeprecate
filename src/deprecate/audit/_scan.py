@@ -223,6 +223,9 @@ def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tup
         proxy = isinstance(obj, _DeprecatedProxy)
         # a proxy may wrap any application object, so the source's metadata is read without attribute hooks
         source = obj.wrapped if isinstance(obj, _DeprecatedProxy) else obj
+        # A bound method stores its wrapper links and deprecation metadata on the underlying function.
+        if type(source) is types.MethodType:
+            source = source.__func__
         namespace = _own_namespace(source)
         if namespace is _UNREADABLE:
             _report_omission(subject=subject, reason=_INNER_DEPRECATION)
@@ -789,7 +792,15 @@ def _proxy_members(
         lacks_key=lambda key: inspect.getattr_static(target, key, missing) is missing,
     )
     subject = f"{info.module}.{info.function}"
-    if reason:
+    # A dynamic condition matters only when the source has schedules the audit could miss.
+    if reason and _scan_class(
+        cls=wrapped,
+        module_name=info.module,
+        cls_name=info.function,
+        include_pep702=include_pep702,
+        module_classes=module_classes,
+        exclude=exclude,
+    ):
         _report_omission(subject=subject, reason=reason)
     if only is not None:
         if not only:

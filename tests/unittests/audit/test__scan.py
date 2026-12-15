@@ -79,6 +79,53 @@ def test_source_methods_served_by_replacement_proxy(
     assert [(row.function, row.deprecated_info.remove_in) for row in rows] == expected_rows
 
 
+def test_exported_bound_method_keeps_inner_deadline(probe_package: Callable[..., Path]) -> None:
+    """Keep the original deadline when a package exports a bound class method.
+
+    A private implementation exposes only its method as a public function. A later argument rename
+    wraps the earlier deprecation, whose deadline still applies to callers of the public export.
+    """
+    package = probe_package(
+        {
+            "__init__.py": "from deprecate import TargetMode, deprecated\n"
+            "class _Widget:\n"
+            "    @classmethod\n"
+            "    @deprecated(TargetMode.ARGS_REMAP, args_mapping={'before': 'after'}, "
+            "deprecated_in='1', remove_in='4')\n"
+            f"    @{_EXPIRED}\n    def old(cls, before=None, after=None): pass\n"
+            "old = _Widget.old\n"
+        }
+    )
+    (static,), gaps = _read_package(package)
+    with _collect_skipped_modules() as skipped:
+        (imported,) = find_deprecation_wrappers(_PKG)
+    assert (gaps, skipped) == ([], {})
+    assert imported.function == static.function == "old"
+    assert _schedules(imported) == _schedules(static) == [("1.0", "2.0")]
+
+
+def test_conditional_replacement_without_source_schedules(probe_package: Callable[..., Path]) -> None:
+    """Avoid reporting a gap when a dynamic replacement cannot hide any schedules.
+
+    An application chooses between two empty classes at runtime. The class deprecation is visible
+    regardless of the choice, so an audit needs no access to the application configuration.
+    """
+    package = probe_package(
+        {
+            "__init__.py": "from deprecate import deprecated_class\n"
+            "class _Widget: pass\n"
+            "class New: pass\n"
+            "Widget = deprecated_class(target=New, skip_if=lambda: missing_config(), "
+            "deprecated_in='1', remove_in='4')(_Widget)\n"
+        }
+    )
+    static, gaps = _read_package(package)
+    with _collect_skipped_modules() as skipped:
+        imported = find_deprecation_wrappers(_PKG)
+    assert [row.function for row in static] == [row.function for row in imported] == ["Widget"]
+    assert (gaps, skipped) == ([], {})
+
+
 def test_conditional_replacement_reports_gap(probe_package: Callable[..., Path]) -> None:
     """Keep unconditional fallbacks and flag members depending on a dynamic skip condition.
 

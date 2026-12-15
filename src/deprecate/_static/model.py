@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Optional, Union
 
+from deprecate._gaps import _INNER_DEPRECATION
 from deprecate._static.consts import _DEPRECATE_MODULES, _Factory
 from deprecate._static.scope import _dotted, _globals_rebinds, _NameBinding, _scope_events, _single
 from deprecate._types import DeprecationConfig
@@ -142,33 +143,34 @@ class _SourceWrapper:
 
 def _inner_layers(
     wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["_Value", bool]]
-) -> tuple[tuple[DeprecationConfig, ...], bool]:
-    """Return the schedule of each deeper wrapper *wrapper* keeps reachable, and whether some layer stays unread.
+) -> tuple[tuple[DeprecationConfig, ...], Optional[str]]:
+    """Return the readable inner deadlines and the reason any schedule remains incomplete.
 
-    A layer whose ``deprecated_in`` or ``remove_in`` the source does not settle, or one stacked over a decorator that
-    may drop the link, leaves an inner schedule the checks cannot judge; *resolve* follows in-tree import references.
+    A computed start leaves grace unknown, but expiry still needs the literal deadline.
+    A decorator may drop a link entirely. *resolve* follows in-tree import references.
 
     Examples:
         >>> outer = _SourceWrapper("pkg", False, "callable", DeprecationConfig(remove_in="4"))
         >>> outer.wrapped = _SourceWrapper("pkg", False, "callable", DeprecationConfig(remove_in="2"))
-        >>> layers, hidden = _inner_layers(outer, resolve=lambda value: (value, False))
-        >>> [config.remove_in for config in layers], hidden
-        (['2'], False)
+        >>> layers, reason = _inner_layers(outer, resolve=lambda value: (value, False))
+        >>> [config.remove_in for config in layers], reason
+        (['2'], None)
 
     """
     layers: list[DeprecationConfig] = []
-    hidden = wrapper.stacked
+    reason = _INNER_DEPRECATION if wrapper.stacked else None
     seen = {id(wrapper)}
     value, _ = resolve(wrapper.wrapped)
     while isinstance(value, _SourceWrapper) and id(value) not in seen:
         seen.add(id(value))
-        if any(key in value.unresolved for key in ("deprecated_in", "remove_in")):
-            hidden = True
-        else:
+        if value.stacked or "remove_in" in value.unresolved:
+            reason = _INNER_DEPRECATION
+        elif "deprecated_in" in value.unresolved and reason is None:
+            reason = f"inner deprecation: {value.unresolved['deprecated_in']}"
+        if "remove_in" not in value.unresolved:
             layers.append(value.config)
-        hidden = hidden or value.stacked
         value, _ = resolve(value.wrapped)
-    return tuple(layers), hidden
+    return tuple(layers), reason
 
 
 #: A definition the source shows and the import scan places a wrapper at.
@@ -201,8 +203,10 @@ class _PlainClass:
     bases: list[ast.expr]
     is_dataclass: bool = False
     own_name: str = ""
-    #: Bases rooted at a name the enclosing class body binds: its plain class, else why that binding is not read.
+    #: Bases captured at class definition, including bindings from the enclosing class body.
     local_bases: dict[ast.expr, Union["_PlainClass", str]] = field(default_factory=dict)
+    #: Names whose first local assignment might leave an inherited member visible.
+    conditional_members: set[str] = field(default_factory=set)
     #: An unknown class decorator can discard every member, even when another decorator is a dataclass.
     may_be_replaced: bool = False
 

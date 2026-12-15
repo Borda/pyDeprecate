@@ -43,9 +43,12 @@ def _report_unresolved(
             rules = frozenset(
                 rule for rule, keys in active_rules.items() if any(unresolved.get(key) == detail for key in keys)
             )
+            subject = _format_subject(info)
+            if _Rule.EXPIRED.value in rules and info._inner_schedules:
+                subject += " outer deadline"
             _print_gap(
                 _GapKind.STATIC_UNRESOLVED,
-                f"{detail} ({_format_subject(info)} not checked)",
+                f"{detail} ({subject} not checked)",
                 subject=(info.module, info.function),
                 rules=rules,
             )
