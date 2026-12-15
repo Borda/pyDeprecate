@@ -57,7 +57,11 @@ Recurse through the replacement's own name instead. See [the cycle error](troubl
 
 ### Item writes never warn
 
-`proxy["key"] = value` and `del proxy["key"]` pass through silently, like attribute writes, and they honour `skip_if`. With `read_only=True` they raise `AttributeError` unless `skip_if` is active. See [deprecated_instance](usage/classes.md).
+`proxy["key"] = value` and `del proxy["key"]` pass through silently, like attribute writes outside `attrs_mapping`, and they honour `skip_if`. With `read_only=True` they raise `AttributeError` unless `skip_if` is active. See [deprecated_instance](usage/classes.md).
+
+### An outer proxy warns before an inner proxy refuses a mapped write
+
+A write or deletion of an `attrs_mapping` name warns before it runs, so when a read-only or fatal inner proxy refuses it, the outer layer has already spent that name's budget; set `num_warns=-1` on the outer layer to report every attempt.
 
 ### `read_only` covers only the standard mutators
 
@@ -198,6 +202,10 @@ A generator or async generator runs in its consumer's context. While it is suspe
 !!! warning "Open and close the scope within one step"
 
     If the generator is closed from another task (`aclose()` elsewhere, garbage collection), the scope stays open in the consumer's context. See [The global switch](usage/functions.md#the-global-switch).
+
+### Overlapping manual entries need a constant `skip_if`
+
+A `with` or `async with` block always leaves the object it entered, even when a callable `skip_if` changes inside it. Only code that calls `__enter__` and `__exit__` itself, or through a helper such as `contextlib.ExitStack`, can be ambiguous: if the condition changes while **several such entries overlap**, the proxy cannot tell which one is ending. Use a `with` statement there, or keep the condition unchanged until the last entry ends.
 
 ## Static checkers
 

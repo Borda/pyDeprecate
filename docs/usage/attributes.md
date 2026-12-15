@@ -317,7 +317,9 @@ Combine `target=NewClass` and `attrs_mapping` for full class replacement with re
 
 - Listed deprecated aliases resolve against `NewClass`.
 - Unlisted attributes and instantiation calls also forward to `NewClass`.
-- `None` entries keep their original names. For example, `attrs_mapping={"size": None}` warns before reading, writing, or deleting `NewClass.size`.
+- `None` entries keep their original names. For example, `attrs_mapping={"size": None}` warns on a successful read of `NewClass.size` and before a write or deletion.
+
+The proxy falls back to the source **only when the active replacement lacks the attribute**; an unassigned `__slots__` field counts as missing. If the replacement is another proxy, its renames and its `skip_if` decision determine which field to check for that read, write or deletion. If an existing property raises `AttributeError`, the error propagates. A replacement whose type defines `__delattr__` in Python (the metaclass, for a class target) handles a deletion itself, even when it lacks the name or sits behind another proxy; a built-in type such as `SimpleNamespace` does not count. A refused write or deletion leaves the source untouched. A read-only proxy refuses a mutation before spending its own warning budget, but an outer proxy layer has already warned when an inner one refuses. This also applies to `deprecated_instance`.
 
 ```python
 from deprecate import deprecated_class

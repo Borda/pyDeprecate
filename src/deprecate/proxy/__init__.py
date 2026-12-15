@@ -22,7 +22,8 @@ protocol for proxies. Every proxy carries ``__wrapped__`` (the source object) an
 (the source's signature) so ``inspect.unwrap``, ``inspect.signature``, Sphinx autodoc, and IDEs
 resolve through the proxy to the original — reading either attribute emits no deprecation warning.
 
-Context entry releases an acquired resource if warning delivery raises. ``next`` warns before it advances the
+Context entry releases an acquired resource if warning delivery raises, and a block leaves the object it entered even
+if a callable ``skip_if`` changes inside it. ``next`` warns before it advances the
 iterator, so a failing delivery loses no item. Async next and await warnings fire when the underlying awaitable or
 iterator is obtained, before deferred execution; if that delivery raises, a coroutine the acquisition created is
 closed unstarted instead of being left unawaited.
