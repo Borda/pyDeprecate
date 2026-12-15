@@ -526,7 +526,7 @@ WARNING:root:`clean` is deprecated, call `normalize` instead.
 WARNING:root:`clean` is deprecated, call `normalize` instead.
 ```
 
-- `stream` accepts any callable that takes the message, including `print` or an initially empty callable collector. `stream=None` silences the notice; `deprecated_module` still warns with it until v1.0. Any other non-callable value, such as `False`, raises `TypeError` at decoration.
+- `stream` accepts any callable that takes the message, including `print` or an initially empty callable collector. `stream=None` silences the notice; `deprecated_module` still warns with it until v1.0. Functions and proxies reject other non-callable values such as `False` with `TypeError` at decoration. A module raises only when it tries to deliver a notice, so a zero warning budget can hide the error.
 - `num_warns=1` gives each wrapper one **whole-call notice** by default. Argument-only remaps get one notice per deprecated argument, and proxy attribute maps get one per listed name. `-1` allows unlimited attempts.
 - `deprecated_module` defaults to `-1` and warns on each public access. A finite module budget covers all names. Python’s warning filters can hide repeated notices.
 - `message_template` always accepts `%(source_name)s`, `%(deprecated_in)s` and `%(remove_in)s`. With a callable `target` it also accepts `%(target_name)s` and `%(target_path)s`.

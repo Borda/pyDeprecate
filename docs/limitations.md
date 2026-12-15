@@ -227,7 +227,7 @@ A package can contain an importable Python subdirectory without an `__init__.py`
 
 Import and static scans cover methods of module-level classes, including classes deprecated in place. They also cover **one level of public nested plain classes**, including inherited methods. For example, the scan checks `Catalog.Product.lookup`. Check methods one level deeper, such as `Catalog.Product.Price.convert`, separately.
 
-On a stack of `@deprecated` function decorators, the audit checks **every schedule**: the expiry and `min-grace` checks judge each inner layer under the public wrapper's own finding id. A decorator that merely copies the same metadata adds no second schedule. Only a `--static` scan that cannot read an inner layer, because its versions are not literals or an unknown decorator sits between the layers, reports an `inner deprecation not audited` gap, which makes `--strict` fail; run without `--static` to check that layer.
+On a stack of `@deprecated` function decorators, expiry and `min-grace` each report the **first violation** among distinct schedules under the public wrapper’s finding id. Copying the same metadata adds no schedule. Static scans can leave gaps for computed dates or an unknown decorator between layers while still checking readable removal dates. Run without `--static` to resolve runtime values. An import scan also reports a gap if reading a wrapped namespace would invoke a custom `__dict__` hook. Gaps fail `--strict`.
 
 ### Dynamic bindings can hide or misplace a finding
 

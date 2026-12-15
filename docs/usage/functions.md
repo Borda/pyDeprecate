@@ -517,7 +517,7 @@ print(any_pow(2, 3))
 
 ### Lifecycle migration (ARGS_REMAP + NOTIFY)
 
-**Both deadlines are audited.** The expiry and `min-grace` checks judge the outer schedule and each distinct inner one, and report a passed inner deadline under the public wrapper's name. Only a `--static` scan that cannot read an inner layer reports an `inner deprecation not audited` gap instead.
+**Each rule reports its first violation.** Expiry and `min-grace` work from the outer schedule inward, using the public wrapper’s name. A readable stack creates no gap by itself. Static expiry can check a literal inner deadline even if another date is computed. See [audit limitations](../limitations.md#audit-tooling) for gaps.
 
 The most common real-world lifecycle has two stages:
 
