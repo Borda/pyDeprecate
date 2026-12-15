@@ -791,7 +791,12 @@ class _ModuleAnalyzer:
             if isinstance(root, ast.Name) and root.id in info.members and info.members[root.id] is None:
                 return None
         member = self._factory_input(obj=source, members=info.members)
-        if isinstance(member, _PlainClass) and isinstance(source, ast.Name) and source.id in info.members:
+        # a class local, or the nested class of a base that this class republishes, keeps its own members
+        if isinstance(member, _PlainClass) and (
+            source.id in info.members
+            if isinstance(source, ast.Name)
+            else self._is_base(info=info, owner=self._factory_input(obj=source.value, members=info.members))
+        ):
             return member
         if isinstance(member, _ImportRef) and self.resolve is not None and self.resolve(member)[1]:
             # an import cycle leaves the wrapper unread, and no other line reports it: say that the member is skipped
@@ -818,6 +823,20 @@ class _ModuleAnalyzer:
             api_type=_member_api_type(target, descriptor)(bool(member.config.args_mapping)),
             policy_api_types=member.policy_api_types or (member.api_type,),
         )
+
+    @staticmethod
+    def _is_base(info: _PlainClass, owner: _Value) -> bool:
+        """Tell whether *owner* is a direct or distant base captured when *info* was defined."""
+        pending, seen = [info], {info}
+        while pending:
+            for base in pending.pop().local_bases.values():
+                if base is owner:
+                    return True
+                # an unread base is kept as text and has no bases of its own to follow
+                if isinstance(base, _PlainClass) and base not in seen:
+                    seen.add(base)
+                    pending.append(base)
+        return False
 
     def _opaque_members(self, info: _PlainClass, stmt: ast.stmt) -> None:
         """Bind each member *stmt* assigns to no wrapper, reporting a deprecated one an ``if`` or ``try`` may replace.

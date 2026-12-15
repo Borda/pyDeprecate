@@ -3375,6 +3375,33 @@ def test_nested_member_expiry(
 
 
 @pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        pytest.param("class Catalog(_Base):\n    Product = _Base.Product\n", ["Catalog.Product.old"], id="base"),
+        pytest.param(
+            "class _Middle(_Base): pass\nclass Catalog(_Middle):\n    Product = _Base.Product\n",
+            ["Catalog.Product.old"],
+            id="distant-base",
+        ),
+        pytest.param("class Catalog:\n    Product = _Base.Product\n", [], id="unrelated-owner"),
+    ],
+)
+def test_republished_nested_class_matches_import_scan(
+    probe_package: Callable[..., Path], source: str, expected: list[str]
+) -> None:
+    """Report a base's nested class under the public subclass that republishes it, as the import scan does.
+
+    A catalog inherits from a private base in a sibling module and spells out the product class it exposes. Its
+    expired method has no other public path. A class that only borrows the product class owns none of its members.
+    """
+    nested = f"class _Base:\n    class Product:\n        @{_EXPIRED}\n        def old(self): pass\n"
+    pkg = probe_package({"__init__.py": f"from .base import _Base\n{source}", "base.py": _DEP + nested})
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in expected]
+    assert gaps == []
+
+
+@pytest.mark.parametrize(
     "inner",
     [
         pytest.param("", id="single"),
