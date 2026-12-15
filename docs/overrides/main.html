@@ -197,6 +197,10 @@
   if (!window.location.search) {
     const counter = document.createElement("script");
     counter.dataset.goatcounter = "https://pydeprecate.goatcounter.com/count";
+    // Same-site navigation can expose the previous page's query even when this URL is clean.
+    counter.dataset.goatcounterSettings = JSON.stringify({
+      referrer: document.referrer ? new URL(document.referrer).origin : "",
+    });
     counter.async = true;
     counter.src = "https://gc.zgo.at/count.js";
     document.head.appendChild(counter);

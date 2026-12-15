@@ -227,12 +227,10 @@ class _TreeReader:
         exports = _literal_all(tree=parsed.tree)
         if isinstance(exports, str):
             return exports
-        # keep the names a literal ``__all__`` lists, or every public name when there is none
-        return [
-            name
-            for name in facts.bindings
-            if (name in exports if exports is not None else _is_public(name=name))  # listed, or public without a list
-        ]
+        # Import can load a listed child module even when the initializer never binds its name.
+        if exports is not None:
+            return sorted(exports)
+        return [name for name in facts.bindings if _is_public(name=name)]
 
     def configured(self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()) -> _Lookup:
         """Return the configured factory an in-tree module binds *name* to, following its re-exports to the end.

@@ -159,7 +159,8 @@ def _proxy_members(
     # audit on purpose, so it stays silent here too, as the import scan skips it
     if not isinstance(wrapped, _PlainClass) or _is_excluded(wrapped.module, exclude):
         return []
-    only, reason = _served_source(wrapper=wrapper)
+    target, _ = reader.resolve(value=wrapper.target_binding)
+    only, reason = _served_source(wrapper=wrapper, same_class=target is wrapped)
     if wrapped.may_be_replaced:
         # a decorator may have swapped the class, so its members cannot be audited; that matters only while the proxy
         # may still serve some of them, and only here, where member scanning is on
@@ -205,7 +206,7 @@ def _has_auditable_members(reader: _TreeReader, value: _PlainClass) -> bool:
     return bool(reader.class_members(info=value, unaudited=unaudited)) or bool(unaudited)
 
 
-def _served_source(wrapper: _SourceWrapper) -> tuple[Optional[set[str]], Optional[str]]:
+def _served_source(wrapper: _SourceWrapper, *, same_class: bool = False) -> tuple[Optional[set[str]], Optional[str]]:
     """Return the source members a class proxy may serve (``None`` for all of them) and why that is not settled.
 
     The rule is the import scan's own (:func:`~deprecate.proxy.resolve._served_source_names`), fed from what the source
@@ -221,10 +222,13 @@ def _served_source(wrapper: _SourceWrapper) -> tuple[Optional[set[str]], Optiona
         (None, None)
 
     """
+    # An alias pointing back to the source keeps all of its methods reachable.
+    replaces: Optional[bool] = not same_class and _is_replacement_target(target=wrapper.config.target)
+    if not same_class and "target" in wrapper.unresolved:
+        replaces = None
     target_type = wrapper.target_type
     return _served_source_names(
-        # a target the source leaves unresolved is not settled either way
-        replaces=None if "target" in wrapper.unresolved else _is_replacement_target(target=wrapper.config.target),
+        replaces=replaces,
         skip_if=wrapper.skip_if,
         fallback_keys=wrapper.fallback_attrs,
         # Literal replacements have no instance attributes. Check their type, never the placeholder object.

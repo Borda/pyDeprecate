@@ -150,10 +150,9 @@ def _record_entry(proxy: _DeprecatedProxy, manager: Any) -> None:  # noqa: ANN40
 def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  # noqa: ANN401
     """Return the manager to leave: the one this block entered, else the object the proxy serves now.
 
-    Rollback runs at the same instruction as the failed entry. A normal block exits at a different instruction. Without
-    a matching entry in the calling frame, a helper such as ``contextlib.ExitStack`` drives the two halves: prefer an
-    entry of the object served now, which is what a condition that stayed constant selects, then the latest entry. With
-    no open entry the exit is forwarded as it is.
+    Rollback runs at the same instruction as the failed entry. A normal block exits at a different instruction. Helpers
+    such as ``contextlib.ExitStack`` may exit from another frame. Take a sole entry directly. When several remain,
+    prefer the object served now, then the latest entry. With no open entry, forward the exit as it is.
 
     The list is read and updated without a lock, because the garbage collector may close a suspended generator, and so
     run this function, at any point of the same thread.
@@ -173,6 +172,9 @@ def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  
             ),
             None,
         )
+        # ExitStack may run after the caller has dismantled the state read by skip_if.
+        if entry is None and len(entries) == 1:
+            entry = entries[0]
         if entry is None:
             active = proxy._get_active()
             entry = next((entry for entry in entries if entry.manager is active), entries[0])

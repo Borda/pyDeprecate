@@ -46,6 +46,8 @@ def _report_unresolved(
             subject = _format_subject(info)
             if _Rule.EXPIRED.value in rules and info._inner_schedules:
                 subject += " outer deadline"
+            elif _Rule.MIN_GRACE.value in rules and info._inner_schedules:
+                subject += " outer schedule"
             _print_gap(
                 _GapKind.STATIC_UNRESOLVED,
                 f"{detail} ({subject} not checked)",

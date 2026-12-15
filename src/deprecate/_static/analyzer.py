@@ -39,8 +39,10 @@ from deprecate._static.model import (
     _Value,
 )
 from deprecate._static.scope import (
+    _deferred_annotations,
     _dotted,
     _escaped_names,
+    _executed_nodes,
     _is_dataclass,
     _is_memberless_module,
     _is_namespace,
@@ -103,7 +105,7 @@ def _local_base(
     return "bound in the enclosing class body to no class the source settles"
 
 
-def _may_interrupt_execution(stmt: ast.stmt) -> bool:
+def _may_interrupt_execution(stmt: ast.stmt, *, deferred: bool = False) -> bool:
     """Detect calls or imports executed while a module-level statement runs, which may raise before later bindings.
 
     Examples:
@@ -113,26 +115,11 @@ def _may_interrupt_execution(stmt: ast.stmt) -> bool:
         True
 
     """
-    stack: list[ast.AST] = [stmt]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.Call, ast.Import, ast.ImportFrom)):
-            return True
-        if isinstance(node, ast.GeneratorExp):
-            # The first iterable runs now; the generator's remaining expressions run during iteration.
-            stack.append(node.generators[0].iter)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            # Defaults, annotations and decorators may execute at definition time; function bodies do not.
-            for field, value in ast.iter_fields(node):
-                if field == "body":
-                    continue
-                if isinstance(value, ast.AST):
-                    stack.append(value)
-                elif isinstance(value, list):
-                    stack.extend(child for child in value if isinstance(child, ast.AST))
-        else:
-            stack.extend(ast.iter_child_nodes(node))
-    return False
+    # Use the same definition-time evaluation rules as the namespace walk.
+    return any(
+        isinstance(node, (ast.Call, ast.Import, ast.ImportFrom))
+        for node, _, _ in _executed_nodes(stmt, deferred=deferred)
+    )
 
 
 class _ModuleAnalyzer:
@@ -151,6 +138,7 @@ class _ModuleAnalyzer:
         class_members: Optional[Callable[[_PlainClass, list[str]], dict[str, Union[_SourceWrapper, _PlainClass]]]],
     ) -> None:
         self.parsed = parsed
+        self.deferred = _deferred_annotations(parsed.tree)
         self.aliases = aliases
         self.in_tree = in_tree
         self.sibling_binding = sibling_binding
@@ -218,12 +206,19 @@ class _ModuleAnalyzer:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             wrapper = self._decorated_def(node=stmt, attr=None, shadow={})
             plain = _PlainFunction(module=self.parsed.name, name=stmt.name) if not stmt.decorator_list else None
+            # Capture decorator inputs before applying definition-time writes and publishing the result.
+            self._rebind_opaque(stmt)
             self._set(name=stmt.name, value=wrapper or plain)
         elif isinstance(stmt, ast.ClassDef):
-            self._set(name=stmt.name, value=self._class(node=stmt, outer=None, shadow={}))
+            defined = self._class(node=stmt, outer=None, shadow={})
+            self._rebind_opaque(stmt)
+            self._set(name=stmt.name, value=defined)
         # a namespace write under a computed key may rebind any name; a block reaches it through its own statements, and
         # a function body that is never called writes nothing
-        elif not isinstance(stmt, (ast.With, ast.AsyncWith, ast.If)) and _written_names(stmt=stmt)[1]:
+        elif (
+            not isinstance(stmt, (ast.With, ast.AsyncWith, ast.If))
+            and _written_names(stmt=stmt, deferred=self.deferred)[1]
+        ):
             self._rebind_opaque(stmt)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             self._assign(stmt)
@@ -262,7 +257,7 @@ class _ModuleAnalyzer:
         for inner in body:
             if not isinstance(stmt, ast.If) and not non_suppressing:
                 # A context manager may suppress an exception before a binding, a literal namespace write included.
-                for name in _written_names(stmt=inner)[0]:
+                for name in _written_names(stmt=inner, deferred=self.deferred)[0]:
                     if may_interrupt or self._may_hold_wrapper(name=name):
                         self.lookup_gaps.append(self._rebound_gap(stmt, name))
                 if isinstance(inner, ast.Raise):
@@ -270,7 +265,7 @@ class _ModuleAnalyzer:
                 if may_interrupt:
                     self._rebind_opaque(inner)
                     continue
-                may_interrupt = _may_interrupt_execution(inner)
+                may_interrupt = _may_interrupt_execution(inner, deferred=self.deferred)
             self._statement(inner)
 
     def _rebind_opaque(self, stmt: ast.stmt) -> None:
@@ -282,12 +277,13 @@ class _ModuleAnalyzer:
 
         """
         # names the statement stores, literal namespace keys included, and whether it also writes a computed key
-        names, computed = _written_names(stmt=stmt)
+        uncertain: set[str] = set()
+        names, computed = _written_names(stmt=stmt, deferred=self.deferred, uncertain=uncertain)
         if computed:
             names += [name for name in self.bindings if name not in names and self._may_hold_wrapper(name=name)]
         unsettled = computed or isinstance(stmt, _CONDITIONAL_STATEMENTS)
         for name in names:
-            if unsettled and self._may_hold_wrapper(name=name):
+            if (unsettled or name in uncertain) and self._may_hold_wrapper(name=name):
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
             self._set(name, None)
 
@@ -1200,6 +1196,8 @@ class _ModuleAnalyzer:
         template = self._string(args, "message_template", shadow, None)
         if template.reason is None and template.value is None:
             template = self._string(args, "template_mgs", shadow, None)
+        # Capture the target before a later assignment can rebind its name.
+        target = args.given.get("target")
         skip = args.given.get("skip_if")
         skip_if: Optional[bool] = False
         # a given ``skip_if``, or one a splat may hide, is settled only by a literal bool, else it is unknown
@@ -1214,6 +1212,7 @@ class _ModuleAnalyzer:
             args_mapping=self._mapping(args, "args_mapping", shadow),
             attrs_mapping=self._mapping(args, "attrs_mapping", shadow),
             target=self._target(args, shadow),
+            target_binding=self._binding(node=target) if target is not None else None,
             skip_if=skip_if,
         )
 
@@ -1265,6 +1264,7 @@ class _ModuleAnalyzer:
             config=config,
             unresolved=unresolved,
             skip_if=settings.skip_if,
+            target_binding=settings.target_binding,
             fallback_attrs=self._fallback_attrs(mapping=settings.attrs_mapping),  # warn-only keys served by the source
         )
         if at is not None:

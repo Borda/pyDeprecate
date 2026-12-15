@@ -986,6 +986,41 @@ class TestCollectSkippedModules:
         assert ([row.function for row in rows], reads) == (["state"], [])
         assert skipped == {"guarded_state_mod.state": "inner deprecation not audited"}
 
+    @pytest.mark.parametrize("include_pep702", [False, True])
+    def test_namespace_properties_stay_inert(self, include_pep702: bool) -> None:
+        """Read a nested class through the stored namespaces without invoking application properties.
+
+        A lazy module exposes a class that inherits a nested API. Its owner and module both intercept dictionary
+        access before initialization, but the retired method is already stored and must be audited.
+        """
+        reads: list[str] = []
+
+        def _unavailable(owner: object) -> dict[str, Any]:
+            reads.append(type(owner).__name__)
+            raise ValueError("not initialized")
+
+        class LazyModule(types.ModuleType):
+            Catalog: type
+            __dict__ = property(_unavailable)
+
+        class LazyMeta(type):
+            __dict__ = property(_unavailable)  # type: ignore[misc]
+            __mro__ = property(_unavailable)
+
+        class Base(metaclass=LazyMeta):
+            class Product:
+                old = col.decorated_sum
+
+        class Catalog(Base):
+            pass
+
+        module = LazyModule(__name__)
+        module.Catalog = Catalog
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module=module, recursive=False, include_pep702=include_pep702)
+
+        assert ([row.function for row in rows], reads, skipped) == (["Catalog.Product.old"], [], {})
+
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.
 

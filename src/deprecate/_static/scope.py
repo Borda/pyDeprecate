@@ -14,6 +14,7 @@ from typing import Callable, NamedTuple, Optional, Union
 
 from deprecate import TargetMode
 from deprecate._static.consts import (
+    _CONDITIONAL_STATEMENTS,
     _DATACLASS,
     _DEPRECATE_MODULES,
     _DICT_MUTATORS,
@@ -263,11 +264,22 @@ def _escaped_names(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> 
     }
 
 
-def _globals_rebinds(tree: ast.AST) -> Optional[set[str]]:
+def _deferred_annotations(tree: ast.Module) -> bool:
+    """Check whether the interpreter or the module postpones annotation evaluation."""
+    # Python 3.14 defers annotations by default. Earlier versions need the future import.
+    return sys.version_info >= (3, 14) or any(
+        isinstance(stmt, ast.ImportFrom)
+        and stmt.module == "__future__"
+        and any(alias.name == "annotations" for alias in stmt.names)
+        for stmt in tree.body
+    )
+
+
+def _globals_rebinds(tree: ast.Module) -> Optional[set[str]]:
     r"""Return the names the module rebinds through ``globals()``, ``vars()`` or ``setattr(sys.modules[...], ...)``.
 
     ``None`` when such a write names no literal key (``globals().update(...)``, ``globals()[key] = ...``), so it may
-    rebind any name. Every node counts, a function body included, because the function may be called later.
+    rebind any name. Function bodies count here too because a helper may be called later.
 
     Examples:
         >>> tree = ast.parse("import sys\nglobals()['A'] = 1\nsetattr(sys.modules[__name__], 'B', 2)")
@@ -277,56 +289,79 @@ def _globals_rebinds(tree: ast.AST) -> Optional[set[str]]:
         True
 
     """
-    return _namespace_writes(ast.walk(tree))
+    return _namespace_writes(_executed_nodes(tree, deferred=_deferred_annotations(tree), include_bodies=True))
 
 
-def _executed_nodes(tree: ast.AST) -> Iterator[ast.AST]:
-    r"""Yield *tree* and every node that runs when it runs, leaving out the body of a function or lambda.
+def _executed_nodes(
+    tree: ast.AST, *, deferred: bool, include_bodies: bool = False
+) -> Iterator[tuple[ast.AST, bool, bool]]:
+    r"""Yield nodes with flags for module scope and conditional execution.
 
-    A ``def`` or ``lambda`` body runs only when the function is called, but its decorators, defaults and annotations run
-    with the definition, as does the whole body of a ``class``. The walk keeps its own stack, so a deeply nested
-    expression cannot exhaust the interpreter's recursion limit.
+    Only the whole-module binding inventory includes function bodies. The statement walk visits
+    decorators, defaults and eager annotations in the enclosing scope and class bodies in their own.
 
     Examples:
         >>> tree = ast.parse("@deco\ndef f(a=default):\n    return body")
-        >>> sorted(node.id for node in _executed_nodes(tree) if isinstance(node, ast.Name))
+        >>> sorted(n.id for n, _, _ in _executed_nodes(tree, deferred=False) if isinstance(n, ast.Name))
         ['deco', 'default']
 
     """
-    stack: list[ast.AST] = [tree]
+    stack = [(tree, True, False)]
     while stack:
-        node = stack.pop()
-        yield node
-        children = list(ast.iter_child_nodes(node))
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            # the body is a list of statements; the other children (decorators, arguments, return annotation) run
-            children = [child for child in children if child not in node.body]
-        elif isinstance(node, ast.Lambda):
-            children = [child for child in children if child is not node.body]
-        stack.extend(children)
-
-
-def _namespace_writes(nodes: Iterable[ast.AST]) -> Optional[set[str]]:
-    """Return the literal keys *nodes* write into a module namespace, or ``None`` when a write names no literal key."""
-    found: set[str] = set()
-    for node in nodes:
-        key: Optional[ast.expr] = None
-        # ``globals()["NAME"] = ...``: a subscript write into a module namespace; its slice is the key
-        if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)) and _is_namespace(node.value):
-            key = node.slice
-        # ``sys.modules[__name__].NAME = ...``: an attribute write into a module namespace
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            if _is_namespace(node.value):
-                found.add(node.attr)  # ``sys.modules[__name__].NAME = ...``
+        node, module_scope, conditional = stack.pop()
+        yield node, module_scope, conditional
+        if isinstance(node, ast.GeneratorExp) and not include_bodies:
+            # Only the outer iterable runs when the generator is constructed.
+            stack.append((node.generators[0].iter, module_scope, conditional))
             continue
+        for field_name, value in ast.iter_fields(node):
+            if deferred and field_name in ("annotation", "returns"):
+                continue
+            child_module_scope = module_scope
+            # Defaults and decorators still use the enclosing namespace, even on a nested definition.
+            if field_name == "body" and isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+            ):
+                if not include_bodies and not isinstance(node, ast.ClassDef):
+                    continue
+                child_module_scope = False
+            # A class body or default can contain a guarded write even when the definition itself always runs.
+            guarded = (
+                conditional
+                or isinstance(node, _CONDITIONAL_STATEMENTS)
+                or (
+                    isinstance(node, ast.IfExp) and field_name != "test"  # only one branch is evaluated
+                )
+            )
+            children = value if isinstance(value, list) else (value,)
+            for index, child in enumerate(children):
+                if isinstance(child, ast.AST):
+                    # Boolean operations can short-circuit after their first operand.
+                    may_skip = guarded or (isinstance(node, ast.BoolOp) and index > 0)
+                    stack.append((child, child_module_scope, may_skip))
+
+
+def _namespace_writes(
+    nodes: Iterable[tuple[ast.AST, bool, bool]], *, uncertain: Optional[set[str]] = None
+) -> Optional[set[str]]:
+    """Return literal keys written into the module namespace, or ``None`` for a computed key."""
+    found: set[str] = set()
+    for node, module_scope, conditional in nodes:
+        # Treat both sys.modules[__name__].NAME and globals()["NAME"] as writes to the same namespace.
+        if (
+            isinstance(node, (ast.Subscript, ast.Attribute))
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and _is_namespace(node.value, module_scope=module_scope)
+        ):
+            key = node.slice if isinstance(node, ast.Subscript) else ast.Constant(value=node.attr)
         # ``globals().update(...)`` and kin change a namespace with no literal key, so any name may be rebound
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _DICT_MUTATORS:
-            if _is_namespace(node.func.value):
+            if _is_namespace(node.func.value, module_scope=module_scope):
                 return None
             continue
         # ``setattr(<namespace>, key, value)`` and ``delattr(<namespace>, key)``: the second argument is the key
         elif isinstance(node, ast.Call) and _dotted(node.func) in ("setattr", "delattr") and len(node.args) >= 2:
-            if not _is_namespace(node.args[0]):
+            if not _is_namespace(node.args[0], module_scope=module_scope):
                 continue
             key = node.args[1]
         else:
@@ -335,16 +370,21 @@ def _namespace_writes(nodes: Iterable[ast.AST]) -> Optional[set[str]]:
         if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
             return None
         found.add(key.value)
+        if conditional and uncertain is not None:
+            uncertain.add(key.value)
     return found
 
 
-def _written_names(stmt: ast.stmt) -> tuple[list[str], bool]:
+def _written_names(
+    stmt: ast.stmt, *, deferred: bool = False, uncertain: Optional[set[str]] = None
+) -> tuple[list[str], bool]:
     r"""Return the names *stmt* binds, literal namespace keys included, and whether it also writes a computed key.
 
+    When supplied, *uncertain* collects keys written under a condition nested in a definition.
     A namespace write under a computed key (``globals()[key] = ...``, ``globals().update(...)``) may bind any module
     name, so the caller treats every name that holds a wrapper as possibly rebound. Only code that runs with *stmt*
     counts: the body of a function or lambda it defines runs when the function is called, so it writes nothing yet,
-    while a decorator, a default, an annotation or a class body runs with the definition.
+    while a decorator, a default, an eager annotation or a class body runs with the definition.
 
     Examples:
         >>> _written_names(ast.parse("if flag: globals()['old'] = None").body[0])
@@ -356,13 +396,13 @@ def _written_names(stmt: ast.stmt) -> tuple[list[str], bool]:
 
     """
     # only code that runs with the statement counts: an uncalled function body writes nothing yet
-    keys = _namespace_writes(_executed_nodes(tree=stmt))
+    keys = _namespace_writes(_executed_nodes(tree=stmt, deferred=deferred), uncertain=uncertain)
     # the plain stores first, then each literal namespace key once, in a stable order
     names = dict.fromkeys([*_scope_events(body=[stmt]), *sorted(keys or ())])
     return list(names), keys is None
 
 
-def _is_namespace(node: ast.expr) -> bool:
+def _is_namespace(node: ast.expr, *, module_scope: bool = True) -> bool:
     """Tell whether *node* spells a module namespace: ``globals()``, ``vars()`` or ``sys.modules[...]``.
 
     Examples:
@@ -375,7 +415,9 @@ def _is_namespace(node: ast.expr) -> bool:
 
     """
     if isinstance(node, ast.Call):
-        return _dotted(node.func) in ("globals", "vars") and not node.args and not node.keywords
+        # Bare vars() returns the current frame's locals, including the class dictionary in a class body.
+        name = _dotted(node.func)
+        return not node.args and not node.keywords and (name == "globals" or (module_scope and name == "vars"))
     return isinstance(node, ast.Subscript) and _dotted(node.value) == "sys.modules"
 
 

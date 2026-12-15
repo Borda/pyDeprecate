@@ -13,7 +13,7 @@ import pkgutil
 import types
 import warnings
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import cached_property
@@ -56,23 +56,31 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
     # ``dir`` can execute application hooks, including imports; those must observe the live proxy view.
     token = _STATIC_TYPE_VIEW.set(False)
     try:
-        try:
-            names = set(dir(obj))
-        except (Exception, SystemExit):
-            # Application hooks can fail on arbitrary configuration or imports. Inspect known bindings directly.
-            names = set()
-        # A custom directory can omit live bindings, including inherited methods.
-        owners = type.__getattribute__(obj, "__mro__") if inspect.isclass(obj) else (obj,)
-        for owner in owners:
-            # the built-in namespace lookup, never a module's or object's own ``__getattribute__`` hook
-            getter = type.__getattribute__ if inspect.isclass(owner) else object.__getattribute__
-            namespace = getter(owner, "__dict__")
-            names.update(name for name in namespace if isinstance(name, str))
+        # Even the default dir() reads __dict__ dynamically when a property shadows the built-in descriptor.
+        namespace_owner = type if inspect.isclass(obj) else types.ModuleType
+        names: set[str] = set()
+        if inspect.getattr_static(type(obj), "__dict__", None) is vars(namespace_owner)["__dict__"]:
+            try:
+                names.update(dir(obj))
+            except (Exception, SystemExit):
+                # Application hooks can fail on arbitrary configuration or imports. Inspect known bindings directly.
+                names.clear()
+        # Merge from base to subclass so a fallback binding respects Python's method resolution order.
+        bindings: dict[str, Any] = {}
+        if inspect.isclass(obj):
+            for owner in reversed(type.__dict__["__mro__"].__get__(obj)):
+                bindings.update(_own_namespace(owner))
+        else:
+            bindings.update(_own_namespace(obj))
+        names.update(name for name in bindings if isinstance(name, str))
         members: list[tuple[str, Any]] = []
-        for name in names:
-            with suppress(AttributeError):
-                members.append((name, inspect.getattr_static(obj, name)))
-        return sorted(members, key=lambda item: item[0])
+        missing = object()
+        for name in sorted(names):
+            # Static lookup can miss stored members when __dict__ is shadowed.
+            value = inspect.getattr_static(obj, name, bindings.get(name, missing))
+            if value is not missing:
+                members.append((name, value))
+        return members
     finally:
         _STATIC_TYPE_VIEW.reset(token)
 
@@ -160,7 +168,7 @@ _UNREADABLE = object()
 def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
     """Return *obj*'s own namespace through a built-in descriptor, ``None`` without one, else :data:`_UNREADABLE`.
 
-    A class is read through ``type``'s own descriptor. Any other object is read only when its type stores the namespace
+    Classes and modules use their built-in descriptors. Other objects are read only when their type stores the namespace
     the built-in way (a getset or member descriptor), so a ``__dict__`` property of the object's class never runs; such
     a namespace, or a built-in read that fails, is unreadable and callers report it rather than guess.
 
@@ -178,6 +186,8 @@ def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
     namespace_of = type.__dict__["__dict__"].__get__
     if issubclass(type(obj), type):
         return namespace_of(obj)
+    if issubclass(type(obj), types.ModuleType):
+        return vars(types.ModuleType)["__dict__"].__get__(obj)
     # the first class in the MRO that declares how its instances store ``__dict__``
     owner = next(
         (base for base in type.__dict__["__mro__"].__get__(type(obj)) if "__dict__" in namespace_of(base)),
@@ -456,7 +466,7 @@ def _pep702_member_names(cls: Any) -> frozenset[str]:  # noqa: ANN401
         ['__init_subclass__']
 
     """
-    members = vars(cls)
+    members = _own_namespace(cls)
     names = frozenset(members)
     class_message = _pep702_message(cls)
     if class_message is None:
@@ -499,7 +509,7 @@ def _nested_class_names(
         # A class-valued attribute may just refer to an unrelated class, including the owner itself.
         owner = next(
             # classes in the MRO whose own namespace defines the attribute
-            (base for base in type.__getattribute__(cls, "__mro__") if attr in type.__getattribute__(base, "__dict__")),
+            (base for base in type.__dict__["__mro__"].__get__(cls) if attr in _own_namespace(base)),
             None,
         )
         if owner is None:
@@ -784,7 +794,7 @@ def _proxy_members(
     # applies the same rule. A warn-only key falls back to the source only when the replacement lacks it, and no lookup
     # hook ever runs.
     only, reason = _served_source_names(
-        replaces=_is_replacement_target(target=target),
+        replaces=target is not wrapped and _is_replacement_target(target=target),
         # a callable condition is evaluated at call time, so the scan cannot settle it
         skip_if=True if skip_if is True else (None if callable(skip_if) else False),
         # empty without attrs_mapping

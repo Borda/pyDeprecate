@@ -40,12 +40,12 @@ def _resolved(wrappers: Sequence[DeprecationWrapperInfo], keywords: Sequence[str
         1
 
     """
-    # Expiry skips an unset outer deadline and still checks each readable inner deadline.
-    expiry = tuple(keywords) == _EXPIRY_KEYWORDS
+    # Schedule rules skip unset outer dates but still inspect readable inner layers.
+    schedule = tuple(keywords) in (_EXPIRY_KEYWORDS, _GRACE_KEYWORDS)
     return [
         info
         for info in wrappers
-        if (expiry and info._inner_schedules) or not any(key in _unresolved(info) for key in keywords)
+        if (schedule and info._inner_schedules) or not any(key in _unresolved(info) for key in keywords)
     ]
 
 

@@ -708,6 +708,47 @@ class TestDeprecatedAttrs:
         assert vars(target) == (expected if stored is None else {**expected, "old": stored})
         assert vars(source) == {"old": 1}
 
+    def test_delete_preserves_source_for_shadowed_storage(self) -> None:
+        """Delete a replacement field even when a property obscures its storage.
+
+        A subclass hides its instance dictionary from introspection. Both objects store the same
+        name, so falling back would silently discard the source value.
+        """
+
+        class _Base:
+            old: int
+
+        def _unavailable(owner: object) -> dict[str, object]:
+            raise AssertionError("unexpected dictionary read")
+
+        class _Target(_Base):
+            __dict__ = property(_unavailable)
+
+        source, target = SimpleNamespace(old=1), _Target()
+        target.old = 2
+        proxy = make_warn_after_success_proxy(obj=source, target=target, attrs_mapping={"old": None}, stream=None)
+        del proxy.old
+        assert vars(source) == {"old": 1}
+        assert not hasattr(target, "old")
+
+    def test_delete_avoids_dynamic_read(self) -> None:
+        """Delete a source-only setting without fetching a computed replacement value.
+
+        The replacement reads settings from an unavailable service. It has no stored attribute
+        or custom deletion hook, so clearing the legacy setting should stay local.
+        """
+
+        class _Remote:
+            def __getattr__(self, name: str) -> object:
+                if name == "old":
+                    raise RuntimeError("unexpected read of old")
+                raise AttributeError(name)
+
+        source = SimpleNamespace(old=1)
+        proxy = make_warn_after_success_proxy(obj=source, target=_Remote(), attrs_mapping={"old": None}, stream=None)
+        del proxy.old
+        assert vars(source) == {}
+
     def test_nested_warn_only_fallback_keeps_inner_descriptor(self) -> None:
         """Keep a lazy source property reachable through two warn-only mappings.
 

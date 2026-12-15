@@ -647,7 +647,8 @@ class TestContextExitPairing:
         await asyncio.create_task(stream.aclose())  # type: ignore[arg-type]  # an ``aclose`` awaitable is a coroutine
         assert (source.locked(), target.locked()) == (False, False)
 
-    def test_helper_driven_exit_releases_entered_lock(self) -> None:
+    @pytest.mark.parametrize("teardown", [pytest.param(False, id="changed"), pytest.param(True, id="removed")])
+    def test_helper_driven_exit_releases_entered_lock(self, teardown: bool) -> None:
         """Enter and leave through ``contextlib.ExitStack``, whose two halves run in different functions.
 
         No ``with`` statement of the caller owns the entry, so it is paired by being the only one still open.
@@ -657,7 +658,12 @@ class TestContextExitPairing:
         proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
         with contextlib.ExitStack() as stack:
             stack.enter_context(proxy)
-            flag["skip"] = True
+            assert target.locked()
+            # Teardown can remove the setting that the entry predicate requires.
+            if teardown:
+                flag.clear()
+            else:
+                flag["skip"] = True
         assert (source.locked(), target.locked()) == (False, False)
 
     @pytest.mark.asyncio

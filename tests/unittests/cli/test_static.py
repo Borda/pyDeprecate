@@ -2787,6 +2787,80 @@ def test_inherited_deadlines_follow_original_base(
     assert _expiry_ids(rows) == [f"expired:{_PKG}:{name}" for name in expected]
 
 
+@pytest.mark.parametrize("computed", [pytest.param("deprecated_in", id="start"), pytest.param("remove_in", id="end")])
+def test_inner_grace_with_computed_outer_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], computed: str
+) -> None:
+    """Enforce an inner grace window even when a release function supplies an outer date.
+
+    A package renames a parameter on an already deprecated function. The outer schedule needs a runtime
+    value but the inner one gives callers only one minor release to migrate.
+    """
+    literal = "deprecated_in='1'" if computed == "deprecated_in" else "remove_in='4'"
+    outer = _RENAME_LAYER.replace(literal, f"{computed}=date()")
+    # Keep the inner schedule literal while varying which outer date needs runtime evaluation.
+    source = (
+        _DEP
+        + "from deprecate import TargetMode\ndef date(): return '3.0'\n"
+        + outer
+        + "@deprecated(deprecated_in='1.0', remove_in='1.1')\ndef old(before=None, after=None): pass\n"
+    )
+    pkg = _write(tmp_path, {"__init__.py": source})
+    report = tmp_path / "policy.json"
+    monkeypatch.setattr(sys, "argv", ["pydeprecate", "policy", str(pkg), "--static", f"--report-json={report}"])
+    with pytest.raises(SystemExit) as exited:
+        cli()
+    assert exited.value.code == 1
+    assert "outer schedule not checked" in capsys.readouterr().err
+    data = json.loads(report.read_text(encoding="utf-8"))
+    (finding,) = data["findings"]
+    assert finding["id"] == f"min-grace:{_PKG}:old"
+    assert (finding["deprecated_in"], finding["remove_in"]) == ("1.0", "1.1")
+    assert computed in data["gaps"][0]["detail"]
+
+
+def test_star_import_of_unbound_child_module(probe_package: Callable[..., Path]) -> None:
+    """Resolve a submodule exported by a package that never explicitly imports it.
+
+    A public facade uses a star import to access a child named in the package export list.
+    Only the facade exposes the child's private deprecated function.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": "from .pkg import *\nold = child._old\n",
+            "pkg/__init__.py": "__all__ = ['child']\n",
+            "pkg/child.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
+        }
+    )
+    rows, gaps = _read_package(pkg)
+    assert gaps == []
+    assert _expiry_ids(rows) == _expiry_ids(find_deprecation_wrappers(_PKG)) == [f"expired:{_PKG}:old"]
+
+
+@pytest.mark.parametrize("shadowed", [pytest.param(True, id="module-first"), pytest.param(False, id="package-first")])
+def test_namespace_child_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shadowed: bool) -> None:
+    """Only descend into the first regular child on a namespace package's search path.
+
+    A project module shadows a vendor package containing an unscanned namespace grandchild.
+    Reversing the path order makes the vendor package visible and its gap relevant again.
+    """
+    local, vendor = tmp_path / "local", tmp_path / "vendor"
+    _write_namespace_portion(local, "child")
+    child = vendor / _NAMESPACE / "child"
+    (child / "hidden").mkdir(parents=True)
+    (child / "__init__.py").touch()
+    (child / "hidden" / "api.py").touch()
+    for entry in (vendor, local) if shadowed else (local, vendor):
+        monkeypatch.syspath_prepend(str(entry))
+    scan = find_deprecation_wrappers_static(_NAMESPACE)
+    assert [row.function for row in scan.wrappers] == (["old"] if shadowed else [])
+    if shadowed:
+        assert not scan.gaps
+    else:
+        (gap,) = scan.gaps
+        assert f"{_NAMESPACE}.child.hidden" in gap
+
+
 def test_conditional_inherited_alias_reports_gap(tmp_path: Path) -> None:
     """Keep uncertainty visible when only the inherited alias is public.
 
@@ -3366,6 +3440,46 @@ def test_replaced_class_gap_follows_member_scan(
     assert len(found) == gaps
 
 
+@pytest.mark.parametrize("static", [False, True])
+@pytest.mark.parametrize(
+    ("target", "members"),
+    [
+        pytest.param("_Widget", True, id="same-class"),
+        pytest.param("_Alias", True, id="same-class-alias"),
+        pytest.param("_Other", False, id="distinct-class"),
+    ],
+)
+@pytest.mark.parametrize(
+    "expression",
+    [
+        pytest.param("deprecated_class({settings})(_Widget)", id="class"),
+        pytest.param("deprecated_instance(_Widget, {settings})", id="instance"),
+    ],
+)
+def test_proxy_target_identity(
+    probe_package: Callable[..., Path], expression: str, target: str, members: bool, static: bool
+) -> None:
+    """Keep expired methods when a proxy still serves the same class.
+
+    A package publishes a private class only through a deprecated alias. The old method remains reachable unless
+    the target names a different class, even when two names refer to the private class.
+    """
+    settings = f"target={target}, deprecated_in='1', remove_in='4'"
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP
+            + "from deprecate import deprecated_class, deprecated_instance\n"
+            + _WIDGET_CLASS
+            + "_Alias = _Widget\nclass _Other: pass\n"
+            + f"Widget = {expression.format(settings=settings)}\n"
+        }
+    )
+    rows, gaps = _read_package(pkg) if static else (find_deprecation_wrappers(_PKG), [])
+    expected = [("Widget", "4"), ("Widget.old", "2.0")] if members else [("Widget", "4")]
+    assert [(row.function, row.deprecated_info.remove_in) for row in rows] == expected
+    assert not gaps
+
+
 @pytest.mark.parametrize(
     ("settings", "members"),
     [
@@ -3397,3 +3511,75 @@ def test_proxy_source_share_matches_import_scan(
     expected = [f"{_PKG}:Widget", f"{_PKG}:Widget.old"] if members else [f"{_PKG}:Widget"]
     assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == expected
     assert not gaps
+
+
+@pytest.mark.parametrize(
+    ("future", "definition", "live", "uncertain"),
+    [
+        pytest.param(
+            False, "def helper(x=setattr(sys.modules[__name__], 'old', None)): pass", False, False, id="default"
+        ),
+        pytest.param(False, "def helper(): globals()['old'] = None", True, False, id="uncalled"),
+        pytest.param(False, "class Helper: globals()['old'] = None", False, False, id="class-global"),
+        pytest.param(False, "if True:\n    class Helper: vars()['old'] = None", True, False, id="class-local"),
+        pytest.param(False, "if True:\n    class Helper: globals()['old'] = None", False, True, id="guarded-global"),
+        pytest.param(True, "if True:\n    def helper(x: globals().update(old=None)): pass", True, False, id="future"),
+        pytest.param(
+            True, "if True:\n    def helper(x=globals().update(old=None)): pass", False, True, id="future-default"
+        ),
+        pytest.param(True, "@(globals().update(old=None) or str)\ndef helper(): pass", False, True, id="decorator"),
+        pytest.param(
+            False,
+            "if True:\n    def helper() -> globals().update(old=None): pass",
+            sys.version_info >= (3, 14),
+            sys.version_info < (3, 14),
+            id="runtime-annotation",
+        ),
+    ],
+)
+def test_definition_namespace_writes(
+    probe_package: Callable[..., Path], future: bool, definition: str, live: bool, uncertain: bool
+) -> None:
+    """Track only module writes executed while defining helpers.
+
+    A facade exports an expired function before installing helpers. A definition can replace the export,
+    but a class-local write or deferred expression leaves the original deadline visible.
+    """
+    prefix = "from __future__ import annotations\n" if future else ""
+    pkg = probe_package(
+        {
+            "__init__.py": f"{prefix}import sys\nfrom .core import _old as old\n{definition}\n",
+            "core.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
+        }
+    )
+    static, gaps = _read_package(pkg)
+    expected = [f"{_PKG}:old"] if live else []
+    assert _rows(find_deprecation_wrappers(_PKG)) == expected
+    assert _rows(static) == expected
+    assert any("`old` may be rebound" in gap.detail for gap in gaps) == uncertain
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        pytest.param("class Helper:\n    if enabled: globals()['old'] = None", id="conditional-class-write"),
+        pytest.param("def helper(x=enabled and setattr(sys.modules[__name__], 'old', None)): pass", id="short-circuit"),
+    ],
+)
+def test_conditional_definition_write(probe_package: Callable[..., Path], definition: str) -> None:
+    """Keep a possible overwrite visible as a gap when evaluation depends on a runtime option.
+
+    A helper clears a legacy export only in selected environments. The live wrapper must never
+    disappear silently from a strict audit in environments where the option is disabled.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": f"import sys\nfrom .core import _old as old\nenabled = bool(0)\n{definition}\n",
+            "core.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
+        }
+    )
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:old"]
+    rows, gaps = _read_package(pkg)
+    assert rows == []
+    (gap,) = gaps
+    assert "`old` may be rebound" in gap.detail

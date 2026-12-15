@@ -173,6 +173,12 @@ def _holds_field(obj: Any, name: str) -> bool:  # noqa: ANN401
     try:
         attr = inspect.getattr_static(obj=obj, attr=name)
     except AttributeError:
+        # A shadowed __dict__ hides stored values from getattr_static. Read only the original storage
+        # descriptor, never a subclass property or dynamic attribute hook.
+        for base in type.__dict__["__mro__"].__get__(type(obj)):
+            storage = type.__dict__["__dict__"].__get__(base).get("__dict__")
+            if isinstance(storage, (types.GetSetDescriptorType, types.MemberDescriptorType)):
+                return name in storage.__get__(obj, type(obj))
         return False
     # a slot descriptor of the instance's own class reads the slot without running user code
     if isinstance(attr, types.MemberDescriptorType) and issubclass(type(obj), attr.__objclass__):
@@ -929,15 +935,16 @@ class _DeprecatedProxy:
         redirect = mapping[name]
         if redirect is not None:
             return active, redirect
-        # Probe dynamic names only when static lookup finds no field or descriptor. A setter may be
-        # usable even while its getter raises, and a missing deleter must leave the source untouched.
         source = self._cfg.obj
-        # the object and field a lookup through any inner proxies finally reaches
-        served, served_name = _serving_field(obj=active, name=name, deleting=operation == "Deleting")
-        # A replacement with its own deleter may remove names it never exposes for reading, so it decides.
-        deletes_itself = operation == "Deleting" and _owns_deletion(obj=served)
-        # keep the active object when it is the source, owns the deletion or already has the name
-        if active is source or deletes_itself or _holds_field(obj=served, name=served_name) or hasattr(active, name):
+        if active is source:
+            return active, name
+        deleting = operation == "Deleting"
+        served, served_name = _serving_field(obj=active, name=name, deleting=deleting)
+        # Custom deleters can own unreadable names. Stored fields include descriptors that may refuse mutation.
+        if (deleting and _owns_deletion(obj=served)) or _holds_field(obj=served, name=served_name):
+            return active, name
+        # A dynamically readable value can be shadowed by assignment, but does not establish deletion ownership.
+        if not deleting and hasattr(active, name):
             return active, name
         return source, name
 

@@ -137,6 +137,7 @@ class _SourceWrapper:
     unresolved_input: Optional[str] = None
     #: Proxy routing facts. None means the source does not settle the corresponding choice.
     skip_if: Optional[bool] = False
+    target_binding: "_Value" = None
     target_type: Optional[type] = None
     fallback_attrs: Optional[set[str]] = field(default_factory=set)
 
@@ -332,6 +333,7 @@ class _FactorySettings(NamedTuple):
     args_mapping: _SettingValue
     attrs_mapping: _SettingValue
     target: _SettingValue
+    target_binding: _Value
     skip_if: Optional[bool]
 
 
