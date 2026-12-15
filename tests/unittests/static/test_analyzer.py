@@ -1,6 +1,5 @@
 """Unit tests for the static module analyzer."""
 
-import re
 from pathlib import Path
 from typing import Callable
 
@@ -60,14 +59,16 @@ class TestNamespaceWriteScope:
 
 
 class TestInstanceProxyInput:
-    """A proxy over a deprecated function hides that function's schedule in both audit modes."""
+    """A proxy over a deprecated function keeps that function's schedule as an inner layer in both audit modes."""
 
-    def test_deprecated_function_input_is_an_inner_schedule(self, probe_package: Callable[..., Path]) -> None:
-        """Static and import audits both report the schedule a proxy hides.
+    def test_deprecated_function_input_is_an_inner_schedule(
+        self, probe_package: Callable[..., Path], recwarn: pytest.WarningsRecorder
+    ) -> None:
+        """Static and import audits both audit the schedule a proxy wraps instead of reporting it as unread.
 
         A package keeps a private function that is already deprecated and publishes an instance proxy over it with a
-        later deadline. Callers reach the inner schedule through the proxy, so a source read must name the same
-        omission as importing the package does.
+        later deadline. Callers reach the inner schedule through the proxy, so a source read must carry the same inner
+        layer as importing the package does, and neither scan reports the layer as missed because both can read it.
         """
         pkg = probe_package(
             {
@@ -76,13 +77,20 @@ class TestInstanceProxyInput:
                 "legacy = deprecated_instance(_inner, deprecated_in='1.0', remove_in='3.0')\n"
             }
         )
-        expected = f"{_PKG}.legacy: {_INNER_DEPRECATION}"
         wrappers, gaps = _read_package(pkg)
         assert _rows(wrappers) == [f"{_PKG}:legacy"]
-        assert [gap.detail for gap in gaps] == [expected]
-        with pytest.warns(UserWarning, match=re.escape(expected)):
-            imported = find_deprecation_wrappers(_PKG)
+        # a readable inner layer is audited, so the "not audited" gap stays absent
+        assert [gap.detail for gap in gaps] == []
+        imported = find_deprecation_wrappers(_PKG)
         assert _rows(imported) == _rows(wrappers)
+        # both scans carry the wrapped function's own schedule next to the proxy's
+        assert [[(c.deprecated_in, c.remove_in) for c in row._inner_schedules] for row in wrappers] == [
+            [("1.0", "2.0")]
+        ]
+        assert [[(c.deprecated_in, c.remove_in) for c in row._inner_schedules] for row in imported] == [
+            [("1.0", "2.0")]
+        ]
+        assert not [w for w in recwarn if _INNER_DEPRECATION in str(w.message)]
 
 
 class TestImportedClassAlias:
