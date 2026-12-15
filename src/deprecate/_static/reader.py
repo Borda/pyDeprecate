@@ -9,7 +9,7 @@ from typing import Optional, Union
 
 from deprecate._gaps import _FoundGap, _GapKind
 from deprecate._static.analyzer import _base_expression, _ModuleAnalyzer
-from deprecate._static.consts import _BASE_DEPTH, _CYCLE, _DEPRECATE_MODULES
+from deprecate._static.consts import _BASE_DEPTH, _CONDITIONAL_STATEMENTS, _CYCLE, _DEPRECATE_MODULES
 from deprecate._static.discovery import _StaticSource
 from deprecate._static.model import (
     _ImportRef,
@@ -25,13 +25,16 @@ from deprecate._static.model import (
     _Value,
 )
 from deprecate._static.scope import (
+    _deferred_annotations,
     _direct_aliases,
+    _executed_nodes,
     _globals_rebinds,
     _is_memberless_module,
     _module_level_nodes,
     _PyDeprecateNames,
     _scope_events,
     _single,
+    _written_names,
 )
 from deprecate._static.targets import _TargetClassifier
 from deprecate.audit._version import _absolute_import, _literal_all, _module_source_file
@@ -230,7 +233,13 @@ class _TreeReader:
         # Import can load a listed child module even when the initializer never binds its name.
         if exports is not None:
             return sorted(exports)
-        return [name for name in facts.bindings if _is_public(name=name)]
+        deleted, uncertain = _star_deletions(parsed.tree)
+        # A conditional deletion can leave the importer's own wrapper live even when the exporter held none.
+        for name in sorted(uncertain):
+            if _is_public(name) and name in facts.bindings and facts.bindings[name] is None:
+                detail = f"{origin}: `{name}` may be deleted, so its star export is not settled"
+                self.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))
+        return [name for name in facts.bindings if _is_public(name) and name not in deleted]
 
     def configured(self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()) -> _Lookup:
         """Return the configured factory an in-tree module binds *name* to, following its re-exports to the end.
@@ -259,11 +268,13 @@ class _TreeReader:
         return self.configured(value.module, value.name, seen) if isinstance(value, _ImportRef) else None
 
     def _star_lists(self, origin: str, name: str) -> bool:
-        """Tell whether ``from origin import *`` may copy *name*: listed by a literal ``__all__``, else public."""
+        """Check the export list or, without one, whether a public name may still be bound."""
         parsed = self.parse(origin)
         exports = _literal_all(parsed.tree) if parsed is not None else None
-        # no literal ``__all__``: every public name is copied; with one, only the names it lists
-        return (exports is None and _is_public(name)) or (isinstance(exports, set) and name in exports)
+        if exports is not None:
+            return isinstance(exports, set) and name in exports
+        # Isolated factory lookups must skip the same deletions as a full star import.
+        return _is_public(name) and (parsed is None or name not in _star_deletions(parsed.tree)[0])
 
     def imported_target(
         self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()
@@ -562,6 +573,33 @@ class _TreeReader:
         else:
             return None
         return resolved if isinstance(resolved, _PlainClass) else None
+
+
+def _star_deletions(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Separate names deleted outright from names a block may delete before a star import."""
+    deleted: set[str] = set()
+    uncertain: set[str] = set()
+    deferred = _deferred_annotations(tree)
+    for stmt in tree.body:
+        # A later write restores a name even if the analyzer cannot identify its value.
+        if deleted or uncertain:
+            guarded: set[str] = set()
+            names, computed = _written_names(stmt, deferred=deferred, uncertain=guarded)
+            # A computed write or another star import could restore any deleted name.
+            if computed or (isinstance(stmt, ast.ImportFrom) and stmt.names[0].name == "*"):
+                guarded.update(deleted)
+            if isinstance(stmt, _CONDITIONAL_STATEMENTS):
+                guarded.update(names)
+            uncertain.update(deleted & guarded)
+            uncertain.difference_update(set(names) - guarded)
+            deleted.difference_update(guarded, names)
+        # Only a direct del is certain. Ignore deletions local to a class or function.
+        if not isinstance(stmt, (*_CONDITIONAL_STATEMENTS, ast.With, ast.AsyncWith, ast.Delete)):
+            continue
+        for node, module_scope, _ in _executed_nodes(stmt, deferred=deferred):
+            if module_scope and isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
+                (deleted if isinstance(stmt, ast.Delete) else uncertain).add(node.id)
+    return deleted, uncertain
 
 
 def _is_public(name: str) -> bool:

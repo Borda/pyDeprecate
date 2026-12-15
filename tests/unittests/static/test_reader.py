@@ -172,6 +172,85 @@ class TestFactoryNames:
 class TestBindingIdentity:
     """Rows follow the import scan's one-row-per-public-binding rule within the scanned tree."""
 
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            pytest.param("old = None\ndel old\n", ["old"], id="deleted"),
+            pytest.param("old = None\ndel old\n[old for old in ()]\n", ["old"], id="local-loop-target"),
+            pytest.param("old = object()\n", [], id="unknown-value"),
+            pytest.param("old = None\ndel old\nold = object()\n", [], id="rebound"),
+        ],
+    )
+    def test_star_import_preserves_wrapper_only_after_deletion(
+        self, tmp_path: Path, source: str, expected: list[str]
+    ) -> None:
+        """A deleted export leaves the importing module's expired wrapper visible.
+
+        A facade defines a compatibility function before importing public names from a helper. Only a name still
+        present in the helper can replace the function, even when the reader cannot identify its value.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n",
+                "helper.py": source,
+            },
+        )
+        rows, gaps = _read_package(pkg)
+        assert [row.function for row in rows] == expected
+        assert not gaps
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param("if __debug__:\n    del old\n", id="conditional-deletion"),
+            pytest.param("del old\n[setattr(sys.modules[__name__], 'old', None) for x in ()]\n", id="skipped-write"),
+        ],
+    )
+    def test_conditional_export_leaves_star_import_unresolved(self, tmp_path: Path, change: str) -> None:
+        """A guarded change leaves the importing module's wrapper uncertain.
+
+        A helper drops a temporary name in debug builds or restores it only while processing items. The facade's
+        expired wrapper survives whenever the name stays absent, even though the helper never held a wrapper.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n",
+                "helper.py": f"import sys\nold = None\n{change}",
+            },
+        )
+        rows, gaps = _read_package(pkg)
+        assert not rows
+        assert any(gap.kind is _GapKind.STATIC_UNRESOLVED and "`old`" in gap.detail for gap in gaps)
+
+    @pytest.mark.parametrize(
+        ("later", "remove_in"),
+        [
+            pytest.param("", "2.0", id="deleted"),
+            pytest.param("from .settings import *\n", "3.0", id="rebound-by-star"),
+        ],
+    )
+    def test_reexported_factory_uses_last_live_schedule(self, tmp_path: Path, later: str, remove_in: str) -> None:
+        """A deleted name cannot displace a configured decorator unless the helper exports it again.
+
+        A package shares its removal schedule through a decorator defined before a star import. A consumer
+        importing that decorator by name sees the local schedule unless the helper publishes a replacement.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": "from .facade import legacy\n@legacy\ndef old(): pass\n",
+                "facade.py": f"{_DEP}legacy = {_EXPIRED}\nfrom .helper import *\n",
+                "helper.py": f"legacy = None\ndel legacy\n{later}",
+                "settings.py": f"{_DEP}legacy = deprecated(deprecated_in='1.0', remove_in='3.0')\n",
+            },
+        )
+        rows, gaps = _read_package(pkg)
+        assert _rows(rows) == [f"{_PKG}:old"]
+        assert rows[0].deprecated_info.remove_in == remove_in
+        assert not gaps
+
     def test_imported_configured_decorator(self, tmp_path: Path) -> None:
         """A decorator configured in one module and applied in another is read with the settings it was given.
 

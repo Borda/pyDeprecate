@@ -203,6 +203,9 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
             elif node.value is not None:
                 events[target.id].append(_NameBinding("assign", node.value))
         return rest
+    if isinstance(node, ast.comprehension):
+        # A comprehension's loop variable is local, even when it reuses a deleted module name.
+        return [node.iter, *node.ifs]
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         _import_events(node, events)
     # a name stored or deleted anywhere else (loop target, ``with ... as``, walrus, ``del``) binds it opaquely
@@ -314,6 +317,7 @@ def _executed_nodes(
             # Only the outer iterable runs when the generator is constructed.
             stack.append((node.generators[0].iter, module_scope, conditional))
             continue
+        comprehension = isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp))
         for field_name, value in ast.iter_fields(node):
             if deferred and field_name in ("annotation", "returns"):
                 continue
@@ -325,19 +329,20 @@ def _executed_nodes(
                 if not include_bodies and not isinstance(node, ast.ClassDef):
                     continue
                 child_module_scope = False
-            # A class body or default can contain a guarded write even when the definition itself always runs.
+            # An empty iterable skips the result expression, loop target and filters. The first iterable
+            # inherits the enclosing condition, while each later clause depends on a previous iteration.
             guarded = (
                 conditional
                 or isinstance(node, _CONDITIONAL_STATEMENTS)
-                or (
-                    isinstance(node, ast.IfExp) and field_name != "test"  # only one branch is evaluated
-                )
+                or (isinstance(node, ast.IfExp) and field_name != "test")
+                or (comprehension and field_name != "generators")
+                or (isinstance(node, ast.comprehension) and field_name != "iter")
             )
             children = value if isinstance(value, list) else (value,)
             for index, child in enumerate(children):
                 if isinstance(child, ast.AST):
                     # Boolean operations can short-circuit after their first operand.
-                    may_skip = guarded or (isinstance(node, ast.BoolOp) and index > 0)
+                    may_skip = guarded or (index > 0 and (comprehension or isinstance(node, ast.BoolOp)))
                     stack.append((child, child_module_scope, may_skip))
 
 
