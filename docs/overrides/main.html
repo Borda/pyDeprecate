@@ -192,7 +192,16 @@
 {% endif %}
 
 {# GoatCounter page-view counter (cookieless), dashboard at https://pydeprecate.goatcounter.com/ #}
-<script data-goatcounter="https://pydeprecate.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+<script>
+  // Skip the counter entirely when the URL could expose search terms or other query values.
+  if (!window.location.search) {
+    const counter = document.createElement("script");
+    counter.dataset.goatcounter = "https://pydeprecate.goatcounter.com/count";
+    counter.async = true;
+    counter.src = "https://gc.zgo.at/count.js";
+    document.head.appendChild(counter);
+  }
+</script>
 
 {# Follow a section that moved to another page: when the URL hash names a heading this page no longer has, jump to the page holding it (extra.anchor_moves in mkdocs.yml). #}
 <script>

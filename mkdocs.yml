@@ -81,12 +81,13 @@ extra:
   analytics:
     provider: google
     property: G-BBGEX0Y6TM
-  # Material's cookie consent banner; Google Analytics loads only after the visitor accepts. GoatCounter is cookieless and stays ungated.
+  # Material's cookie consent banner; Google Analytics loads only after the visitor accepts. GoatCounter skips URLs with a query string.
   consent:
     title: Cookie consent
     description: >-
-      We use Google Analytics cookies to understand how this documentation is used and to improve it.
-      Analytics load only if you accept.
+      We load Google Analytics and its cookies only if you accept.
+      We also count visits without cookies using GoatCounter, even before you choose or if you decline.
+      We skip this count on pages with a query string.
     cookies:
       analytics: Google Analytics
   version:

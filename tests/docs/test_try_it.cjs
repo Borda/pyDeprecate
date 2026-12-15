@@ -184,3 +184,26 @@ test("partial output survives a run that raises, and the run's own error is kept
   );
   assert.deepEqual(lines, ["partial"]);
 });
+
+test("the page counter loads only on URLs without a query string", () => {
+  const template = fs.readFileSync(path.join(__dirname, "../../docs/overrides/main.html"), "utf8");
+  const scripts = [...template.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter((match) =>
+    match[0].includes("gc.zgo.at/count.js"),
+  );
+  assert.equal(scripts.length, 1);
+  const [, attributes, code] = scripts[0];
+  assert.doesNotMatch(attributes, /\bsrc=/);
+  for (const search of ["?private=example", ""]) {
+    const loaded = [];
+    const document = {
+      createElement: () => ({ dataset: {} }),
+      head: { appendChild: (element) => loaded.push(element) },
+    };
+    vm.runInNewContext(code, { document, window: { location: { search } } });
+    assert.equal(loaded.length, search ? 0 : 1);
+    if (!search) {
+      assert.equal(loaded[0].src, "https://gc.zgo.at/count.js");
+      assert.equal(loaded[0].dataset.goatcounter, "https://pydeprecate.goatcounter.com/count");
+    }
+  }
+});
