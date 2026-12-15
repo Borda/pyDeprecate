@@ -12,19 +12,25 @@ import inspect
 import pkgutil
 import types
 import warnings
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
-from functools import cached_property
+from functools import cached_property, partial
 from importlib.machinery import all_suffixes
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Optional, Union, cast
 
 from deprecate._frames import _caller_stacklevel
 from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD
 from deprecate._properties import _DeprecatedProperty
-from deprecate._types import DeprecationConfig, _has_deprecation_meta, get_deprecation_config
+from deprecate._types import (
+    _DEPRECATION_CONFIG_ATTR,
+    _LEGACY_DEPRECATED_ATTR,
+    DeprecationConfig,
+    _has_deprecation_meta,
+    get_deprecation_config,
+)
 from deprecate.audit._wrappers import (
     DeprecationWrapperInfo,
     _classify_wrapper_api_type,
@@ -33,7 +39,7 @@ from deprecate.audit._wrappers import (
     validate_deprecation_wrapper,
 )
 from deprecate.proxy import _DeprecatedProxy
-from deprecate.proxy.core import _STATIC_TYPE_VIEW, _static_type_view
+from deprecate.proxy.core import _STATIC_TYPE_VIEW, _innermost_source, _proxy_sources, _static_type_view
 from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
 
 
@@ -56,10 +62,13 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
     # ``dir`` can execute application hooks, including imports; those must observe the live proxy view.
     token = _STATIC_TYPE_VIEW.set(False)
     try:
-        # Even the default dir() reads __dict__ dynamically when a property shadows the built-in descriptor.
+        # Even the default dir() reads __dict__ dynamically through a property or an attribute hook.
         namespace_owner = type if inspect.isclass(obj) else types.ModuleType
         names: set[str] = set()
-        if inspect.getattr_static(type(obj), "__dict__", None) is vars(namespace_owner)["__dict__"]:
+        if (
+            inspect.getattr_static(type(obj), "__dict__", None) is vars(namespace_owner)["__dict__"]
+            and inspect.getattr_static(type(obj), "__getattribute__") is vars(namespace_owner)["__getattribute__"]
+        ):
             try:
                 names.update(dir(obj))
             except (Exception, SystemExit):
@@ -121,6 +130,10 @@ def _scan_callable(
 ) -> Optional[DeprecationWrapperInfo]:
     """Emit a result if ``obj`` carries ``__deprecation_config__`` metadata."""
     if _has_deprecation_meta(obj):
+        # Validation follows proxy sources to locate the definition and needs a concrete end to the chain.
+        if issubclass(type(obj), _DeprecatedProxy) and issubclass(type(_innermost_source(obj)), _DeprecatedProxy):
+            _report_omission(subject=f"{module_name}.{qualified_name}", reason="cannot resolve proxy source")
+            return None
         info = validate_deprecation_wrapper(obj)
         api_type = _classify_wrapper_api_type(obj, info, member_name=member_name, descriptor_kind=descriptor_kind)
         # A rename still has an effect. An alias of an in-place proxy keeps the self-reference finding.
@@ -230,25 +243,25 @@ def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tup
     seen: set[int] = set()
     while obj is not None and id(obj) not in seen:
         seen.add(id(obj))
-        proxy = isinstance(obj, _DeprecatedProxy)
-        # a proxy may wrap any application object, so the source's metadata is read without attribute hooks
-        source = obj.wrapped if isinstance(obj, _DeprecatedProxy) else obj
         # A bound method stores its wrapper links and deprecation metadata on the underlying function.
-        if type(source) is types.MethodType:
-            source = source.__func__
-        namespace = _own_namespace(source)
+        if type(obj) is types.MethodType:
+            obj = obj.__func__
+        namespace = _own_namespace(obj)
         if namespace is _UNREADABLE:
             _report_omission(subject=subject, reason=_INNER_DEPRECATION)
             break
-        if proxy:
-            obj = source
-            inner = None if namespace is None else namespace.get("__deprecation_config__")
-        else:
-            obj = None if namespace is None else namespace.get("__wrapped__")
-            inner = None if obj is None else get_deprecation_config(obj=obj)
+        if namespace is None:
+            break
+        # A custom instance dictionary can override get() too. Class namespaces are built-in mapping proxies.
+        lookup = partial(dict.get, namespace) if issubclass(type(namespace), dict) else namespace.get
+        # Mirror get_deprecation_config's legacy fallback without dispatching attribute hooks on a wrapped object.
+        inner = lookup(_DEPRECATION_CONFIG_ATTR)
+        if not issubclass(type(inner), DeprecationConfig):
+            inner = lookup(_LEGACY_DEPRECATED_ATTR)
         # a schedule of its own: neither the outer one nor one already listed, which a copying decorator repeats
-        if isinstance(inner, DeprecationConfig) and inner is not outer and all(inner is not s for s in schedules):
-            schedules.append(inner)
+        if issubclass(type(inner), DeprecationConfig) and inner is not outer and all(inner is not s for s in schedules):
+            schedules.append(cast(DeprecationConfig, inner))
+        obj = cast(_DeprecatedProxy, obj).wrapped if issubclass(type(obj), _DeprecatedProxy) else lookup("__wrapped__")
     return tuple(schedules)
 
 
@@ -502,28 +515,34 @@ def _nested_class_names(
     cls: type, members: Sequence[tuple[str, Any]], module_name: str, exclude: Sequence[str]
 ) -> dict[int, str]:
     """Choose one public binding for each class defined directly inside an owner in the MRO."""
+    mro = type.__dict__["__mro__"].__get__(cls)
+    namespaces: list[Mapping[str, Any]] = []
+    for base in mro:
+        namespace = _own_namespace(base)
+        if not isinstance(namespace, Mapping):
+            owner = type.__dict__["__name__"].__get__(cls)
+            _report_omission(subject=f"{module_name}.{owner}", reason="cannot read class namespace")
+            return {}
+        namespaces.append(namespace)
+
     names: dict[int, str] = {}
     for attr, obj in members:
         if attr.startswith("_") or not issubclass(type(obj), type):
             continue
-        # A class-valued attribute may just refer to an unrelated class, including the owner itself.
-        owner = next(
-            # classes in the MRO whose own namespace defines the attribute
-            (base for base in type.__dict__["__mro__"].__get__(cls) if attr in _own_namespace(base)),
-            None,
-        )
-        if owner is None:
+        # A metaclass attribute alone is not a binding on the scanned class.
+        if not any(attr in namespace for namespace in namespaces):
             continue
         module = type.__dict__["__module__"].__get__(obj)
         # skip classes without a module name, from another package, or from an excluded module
         if not isinstance(module, str) or not _same_top_package(module, module_name) or _is_excluded(module, exclude):
             continue
         name = type.__dict__["__name__"].__get__(obj)
-        parent = type.__dict__["__qualname__"].__get__(owner)
-        # skip classes not defined directly in the owner's class body
-        if (
-            module != type.__dict__["__module__"].__get__(owner)
-            or type.__dict__["__qualname__"].__get__(obj) != f"{parent}.{name}"
+        qualified = type.__dict__["__qualname__"].__get__(obj)
+        # A subclass can rebind a base's nested class. Its defining parent need not own the public alias.
+        if not any(
+            module == type.__dict__["__module__"].__get__(base)
+            and qualified == f"{type.__dict__['__qualname__'].__get__(base)}.{name}"
+            for base in mro
         ):
             continue
         # prefer the binding named like the class, otherwise keep the first binding seen
@@ -762,6 +781,27 @@ def _canonical_wrapper_ids(members: Sequence[tuple[str, Any]]) -> frozenset[int]
     )
 
 
+def _proxy_source_names(proxy: _DeprecatedProxy) -> tuple[Optional[set[str]], Optional[str]]:
+    """Determine which names one proxy serves from its source without invoking a condition or lookup hook."""
+    config = proxy._dep
+    target = config.target
+    skip_if = proxy._cfg.skip_if
+    missing = object()
+    only, reason = _served_source_names(
+        replaces=target is not proxy.wrapped and _is_replacement_target(target=target),
+        skip_if=True if skip_if is True else (None if callable(skip_if) else False),
+        fallback_keys={key for key, redirect in (config.attrs_mapping or {}).items() if redirect is None},
+        lacks_key=lambda key: inspect.getattr_static(target, key, missing) is missing,
+    )
+    # A dynamic replacement can provide a warn-only key even when static lookup found no binding.
+    if only and (
+        inspect.getattr_static(type(target), "__getattr__", None) is not None
+        or not inspect.ismethoddescriptor(inspect.getattr_static(type(target), "__getattribute__"))
+    ):
+        return set(), reason or "dynamic replacement attributes may shadow source members"
+    return only, reason
+
+
 def _proxy_members(
     obj: object,
     info: DeprecationWrapperInfo,
@@ -776,32 +816,26 @@ def _proxy_members(
     of the source that is also bound at module level is reported once, under that binding.
 
     """
-    if not isinstance(obj, _DeprecatedProxy):
+    if not issubclass(type(obj), _DeprecatedProxy):
         return []
-    wrapped = obj.wrapped
-    # The first public alias owns both rows, even if the package initializer claimed the proxy first.
-    # scan only a class source defined in this package and not excluded
-    if (
-        not inspect.isclass(wrapped)
-        or _defined_in_other_package(obj=wrapped, mod_name=info.module)
-        or _is_excluded(modname=wrapped.__module__, exclude=exclude)
-    ):
+    *layers, wrapped = _proxy_sources(obj)
+    if not issubclass(type(wrapped), type):
         return []
-    target = info.deprecated_info.target
-    skip_if = obj._cfg.skip_if
-    missing = object()
-    # while the replacement can be active, the source serves only the names the replacement lacks; the static reader
-    # applies the same rule. A warn-only key falls back to the source only when the replacement lacks it, and no lookup
-    # hook ever runs.
-    only, reason = _served_source_names(
-        replaces=target is not wrapped and _is_replacement_target(target=target),
-        # a callable condition is evaluated at call time, so the scan cannot settle it
-        skip_if=True if skip_if is True else (None if callable(skip_if) else False),
-        # empty without attrs_mapping
-        fallback_keys={key for key, redirect in (info.deprecated_info.attrs_mapping or {}).items() if redirect is None},
-        lacks_key=lambda key: inspect.getattr_static(target, key, missing) is missing,
-    )
-    subject = f"{info.module}.{info.function}"
+    module = type.__dict__["__module__"].__get__(wrapped)
+    if not isinstance(module, str):
+        _report_omission(subject=f"{info.module}.{info.function}", reason="cannot identify proxy source module")
+        return []
+    if not _same_top_package(module, info.module) or _is_excluded(modname=module, exclude=exclude):
+        return []
+
+    only: Optional[set[str]] = None
+    reason = None
+    for layer in layers:
+        # A name reaches the original class only if every layer passes it through. None leaves all names open.
+        served, unsettled = _proxy_source_names(layer)
+        if served is not None:
+            only = served if only is None else only & served
+        reason = reason or unsettled
     # A dynamic condition matters only when the source has schedules the audit could miss.
     if reason and _scan_class(
         cls=wrapped,
@@ -811,16 +845,9 @@ def _proxy_members(
         module_classes=module_classes,
         exclude=exclude,
     ):
-        _report_omission(subject=subject, reason=reason)
-    if only is not None:
-        if not only:
-            return []
-        # give up when a custom __getattr__ or __getattribute__ may serve names that static lookup cannot see
-        if inspect.getattr_static(type(target), "__getattr__", None) is not None or not inspect.ismethoddescriptor(
-            inspect.getattr_static(type(target), "__getattribute__")  # the replacement type's __getattribute__
-        ):
-            _report_omission(subject=subject, reason="dynamic replacement attributes may shadow source members")
-            return []
+        _report_omission(subject=f"{info.module}.{info.function}", reason=reason)
+    if only is not None and not only:
+        return []
     return _scan_class(
         cls=wrapped,
         module_name=info.module,
@@ -1020,8 +1047,9 @@ def _collect_skipped_modules() -> Iterator[dict[str, str]]:
     ``__init__``), as can ``PYTHONWARNINGS=ignore``. This record bypasses :mod:`warnings` entirely, so the CLI can
     always print it. The warning itself is still emitted for library callers.
 
-    A recursive walk that stops early (an unreadable package directory) is recorded under ``<package>.*``, since the
-    package's own wrappers were audited but the submodules after the stop were not.
+    A recursive walk that stops early is recorded under ``<package>.*``, since the package's own wrappers were audited
+    but the submodules after the stop were not. A failed path probe adds the path after the wildcard so separate
+    entries in a split package do not overwrite each other's omissions.
 
     Yields:
         Mapping of skipped module name (or ``<package>.*`` for a stopped walk) to the reason, filled while the block
@@ -1070,40 +1098,63 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
         False
 
     """
-    for path in child.rglob("*"):
-        # the module name with its full suffix removed, so ``api.cpython-313-darwin.so`` gives ``api``
-        stem = inspect.getmodulename(path.name)
-        if stem is None or not path.is_file():
-            continue
-        parts = (*path.relative_to(child).parent.parts, stem)
-        # an importable module: every part a valid name outside a bytecode cache, its dotted name not excluded
-        if (
-            "__pycache__" not in parts
-            and all(part.isidentifier() for part in parts)
-            and not _is_excluded(modname=".".join((package, *parts)), exclude=exclude)
-        ):
-            return True
+    # Path.rglob suppresses directory listing errors. Visit directories explicitly so each failure is visible.
+    pending = [(child, package)]
+    while pending:
+        directory, parent = pending.pop()
+        try:
+            for path in directory.iterdir():
+                if path.name.isidentifier() and path.name != "__pycache__" and path.is_dir():
+                    name = f"{parent}.{path.name}"
+                    if not path.is_symlink() and not _is_excluded(name, exclude):
+                        pending.append((path, name))
+                    continue
+                # Remove the full extension suffix, including an interpreter tag on a compiled module.
+                stem = inspect.getmodulename(path.name)
+                if not stem or not stem.isidentifier() or stem == "__pycache__":
+                    continue
+                if not _is_excluded(f"{parent}.{stem}", exclude) and path.is_file():
+                    return True
+        except OSError as exc:
+            _report_omission(subject=f"{parent}: {directory}", reason=f"cannot inspect namespace: {exc!r}")
     return False
 
 
 def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[str]:
     """Identify namespace children with importable modules missed by regular package traversal."""
-    if not directory.is_dir():
+    try:
+        children = sorted(directory.iterdir()) if directory.is_dir() else []
+    except OSError as exc:
+        _report_omission(subject=f"{package}.*: {directory}", reason=f"cannot inspect package path: {exc!r}")
         return
-    for child in sorted(directory.iterdir()):
+    for child in children:
         name = f"{package}.{child.name}"
-        # skip invalid names, caches, excluded children, files, and regular packages or modules
-        if (
-            not child.name.isidentifier()
-            or child.name == "__pycache__"
-            or _is_excluded(modname=name, exclude=exclude)
-            or not child.is_dir()
-            # the child is a regular package or is shadowed by a same-named module
-            or _is_regular_child(directory=directory, name=child.name)
-        ):
+        if not child.name.isidentifier() or child.name == "__pycache__" or _is_excluded(modname=name, exclude=exclude):
             continue
-        if _holds_module(child=child, package=name, exclude=exclude):
-            yield name
+        # A failed stat or recursive listing must not cost the remaining siblings their inspection.
+        try:
+            if not child.is_dir() or _is_regular_child(directory=directory, name=child.name):
+                continue
+            if _holds_module(child=child, package=name, exclude=exclude):
+                yield name
+        except OSError as exc:
+            _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
+
+
+def _report_namespace_omissions(locations: Sequence[Path], package: str, exclude: Sequence[str]) -> None:
+    """Check all package paths for regular modules that shadow a namespace child."""
+    for location in locations:
+        for missing in _namespace_omissions(directory=location, package=package, exclude=exclude):
+            child_name = missing.rpartition(".")[2]
+            # A failed shadow check on one path says nothing about the remaining entries.
+            for other in locations:
+                try:
+                    if other != location and _is_regular_child(directory=other, name=child_name):
+                        break
+                except OSError as exc:
+                    _report_omission(subject=f"{package}.*: {other}", reason=f"cannot inspect package path: {exc!r}")
+            else:
+                _report_omission(subject=missing, reason=_NAMESPACE_CHILD)
 
 
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
@@ -1119,12 +1170,7 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
 
     """
     locations = [Path(location) for location in package.__path__]
-    for location in locations:
-        for missing in _namespace_omissions(directory=location, package=package.__name__, exclude=exclude):
-            # import prefers a regular module or package found in any path entry over a namespace directory
-            child_name = missing.rpartition(".")[2]
-            if not any(_is_regular_child(directory=other, name=child_name) for other in locations):
-                _report_omission(subject=missing, reason=_NAMESPACE_CHILD)
+    _report_namespace_omissions(locations, package.__name__, exclude)
     for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
         if _is_excluded(modname, exclude):
             continue
