@@ -339,7 +339,11 @@ When a proposed feature conflicts with simplicity, complexity wins only when rob
   - Keep it to one short line; apart from the complex statements below, never restate what the code does.
   - **Complex statements always get a comment** — an `if` condition, `return` statement or assignment that typically spans several lines or combines several tests carries a compact plain-English comment on the line above it, saying what it decides, returns or builds (for example `# keep public wrappers whose removal version is already reached`). Write it for a reader who has not yet parsed the expression; a short one-line statement needs none.
   - **Parenthesised sub-expressions get their own inline comment** — when such a statement holds a sub-group in `(...)` (a grouped condition, a computed argument, a nested call), add a short `# ...` comment on that line or the line above it saying what that group means, in addition to the comment on the whole statement.
-- When passing several arguments to a call, prefer keyword arguments over positional ones (`deprecated(target=new_func, deprecated_in="1.0", remove_in="2.0")`, not positional values); whenever the keyword form takes the same number of lines as the positional one, always use keywords; positional stays only for a single obvious argument where keywords would add lines
+- **Positional or keyword arguments** — pass a simple, obvious call positionally, and use keywords whenever they cost no extra line:
+  - keywords that do not increase the line count under the configured formatter (`ruff format`, settings in `pyproject.toml`) → use keywords: `_row(module=owner, function=name, wrapper=wrapper)`
+  - keywords that would add lines → keep a simple, obvious call positional, such as `_is_excluded(module, exclude)`; a call with a bare `None`, `True` or number, or with a computed value, is not obvious and uses keywords anyway
+  - a call with one obvious argument stays positional: `len(rows)`
+  - apply this to the calls a change touches; never rewrite other calls or files only for this rule
 - When changing existing behavior, scan changed files for stale inline comments — update or remove them (stale comments mislead more than none)
 - No bare `except:` — always catch specific exceptions (e.g., `except ValueError:`, `except ImportError:`)
 - To ignore an expected exception use `with contextlib.suppress(SomeError):` instead of a `try`/`except` whose body is only `pass`; put the reason in a comment on the line above the `with`

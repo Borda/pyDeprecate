@@ -446,7 +446,7 @@ def deprecated_instance(
             returning ``bool``, evaluated at access time.  When it evaluates ``True``, the proxy transparently
             serves *obj* with no warning and no ``read_only`` enforcement.  The condition may be consulted more
             than once per proxy operation; a callable that returns a non-``bool`` raises :class:`TypeError` at
-            access time. Keep the condition constant inside a ``with`` block: exit looks up the active object again.
+            access time. A ``with`` block leaves the object it entered even if the condition changes inside it.
             For picklable proxies, use a module-level callable or a plain ``bool`` (same constraint
             as *stream*).
         read_only: If ``True``, block attribute and item writes, in-place operators, and calls to methods named

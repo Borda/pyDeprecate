@@ -215,6 +215,10 @@ class _ModuleFacts:
     configured: dict[str, tuple["_Factory", "_FactorySettings"]] = field(default_factory=dict)
     #: The statement position of each name's last module-level binding, so a star import binds in statement order.
     positions: dict[str, int] = field(default_factory=dict)
+    #: Every readable value a name was bound to, in statement order; a circular import may have copied any of them.
+    history: dict[str, list[_Value]] = field(default_factory=dict)
+    #: Names imported from the module's own package whose value at import time the source does not settle.
+    uncertain_imports: dict[str, _ImportRef] = field(default_factory=dict)
 
 
 class _ParsedModule(NamedTuple):

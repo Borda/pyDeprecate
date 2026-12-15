@@ -113,11 +113,17 @@ def main() -> None:
             case()
         asyncio.run(notify_async_spent(1))
 
-    rows = [(name, _best_ns(case, args.number, args.repeat, 1)) for name, case in sync_cases.items()]
+    rows = [
+        (name, _best_ns(stmt=case, number=args.number, repeat=args.repeat, calls_per_run=1))
+        for name, case in sync_cases.items()
+    ]
     # one asyncio.run per timing run, so the event-loop start-up is amortised over `number` awaits
     async_cases = {"plain coroutine": plain_async, "async NOTIFY, budget spent": notify_async_spent}
     async_rows = [
-        (name, _best_ns(_async_case(func, args.number), 1, args.repeat, args.number))
+        (
+            name,
+            _best_ns(stmt=_async_case(func, args.number), number=1, repeat=args.repeat, calls_per_run=args.number),
+        )
         for name, func in async_cases.items()
     ]
 

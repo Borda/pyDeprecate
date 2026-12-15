@@ -85,6 +85,8 @@ def _module_rows(
         name: reader.resolve(facts.bindings[name]) for name in sorted(facts.bindings) if not name.startswith("_")
     }
     owners = _class_names(bindings={name: value for name, (value, _) in resolved.items()})
+    # only a class this module defines has a scan of its own here; an alias of a foreign one must not hide its members
+    defined = {value: name for value, name in owners.items() if value.module == module}
     # a wrapper kept under a second public name is reported under the binding named like itself, as the import scan does
     canonical = {
         id(value)
@@ -105,9 +107,7 @@ def _module_rows(
                 deferred.setdefault(value, (module, name))
                 continue
             # the row of this public binding, unless another binding or module owns the wrapper
-            wrapper_rows = _wrapper_rows(
-                module=module, name=name, value=value, reader=reader, attribute=attribute, seen=seen
-            )
+            wrapper_rows = _wrapper_rows(module, name, value, reader, attribute=attribute, seen=seen)
             rows.extend(wrapper_rows)
             if include_members and wrapper_rows:
                 rows.extend(_proxy_members(reader=reader, module=module, name=name, wrapper=value, exclude=exclude))
@@ -124,7 +124,7 @@ def _module_rows(
                     value=value,
                     exclude=exclude,
                     # nested classes are scanned only under the class's owning name
-                    module_classes=owners if owners[value] == name else None,
+                    module_classes=defined if owners[value] == name else None,
                 )
             )
     return rows
@@ -138,11 +138,7 @@ def _proxy_members(
         return []
     wrapped, _ = reader.resolve(value=wrapper.wrapped)
     # only a retained class that no decorator may replace and no pattern excludes has members to scan
-    if (
-        not isinstance(wrapped, _PlainClass)
-        or wrapped.may_be_replaced
-        or _is_excluded(modname=wrapped.module, exclude=exclude)
-    ):
+    if not isinstance(wrapped, _PlainClass) or wrapped.may_be_replaced or _is_excluded(wrapped.module, exclude):
         return []
     only, reason = _served_source(wrapper=wrapper)
     if reason:
@@ -304,6 +300,42 @@ def _wrapper_rows(
     return [_row(module=module, function=name, wrapper=value, reader=reader)]
 
 
+def _deferred_rows(
+    reader: _TreeReader, deferred: Mapping[_SourceWrapper, tuple[str, str]], seen: set[int], walked: set[str]
+) -> list[DeprecationWrapperInfo]:
+    """Report a deferred wrapper under its re-export name when its walked defining module did not report it."""
+    rows: list[DeprecationWrapperInfo] = []
+    for wrapper, (module, name) in deferred.items():
+        if id(wrapper) not in seen and wrapper.module in walked:
+            seen.add(id(wrapper))
+            rows.append(_row(module=module, function=name, wrapper=wrapper, reader=reader))
+    return rows
+
+
+def _captured_gaps(reader: _TreeReader, modules: Sequence[str], reported: set[int], *, attribute: bool) -> None:
+    """Report wrappers a public name may hold from a circular import when no other row covers them, once each."""
+    captured: dict[_SourceWrapper, tuple[str, str]] = {}
+    for module in modules:
+        facts = reader.facts(module)
+        for name in sorted(facts.bindings) if facts is not None else ():
+            if not name.startswith("_"):
+                for wrapper in reader.captured_wrappers(module=module, name=name):
+                    captured.setdefault(wrapper, (module, name))
+    for wrapper, (module, name) in captured.items():
+        # the import scan also leaves out a re-exported function wrapper whose defining module it does not scan
+        unscanned = attribute and wrapper.proxy is False and wrapper.module not in modules
+        if id(wrapper) in reported or unscanned:
+            continue
+        reader.gaps.append(
+            _FoundGap(
+                kind=_GapKind.STATIC_UNRESOLVED,
+                detail=f"{module}.{name}: may hold a deprecation wrapper from `{wrapper.module}` that its package"
+                " rebinds or deletes later; it is not audited",
+                subject=(module, name),
+            )
+        )
+
+
 def _read_static(
     source: _StaticSource, *, recursive: bool, include_members: bool, exclude: Sequence[str]
 ) -> tuple[list[DeprecationWrapperInfo], list[_FoundGap]]:
@@ -346,11 +378,12 @@ def _read_static(
             )
         )
     walked = {module for module, _ in modules}
-    # report a deferred wrapper under its re-export name when its walked defining module did not report it
-    rows.extend(
-        _row(module=owner, function=name, wrapper=wrapper, reader=reader)
-        for wrapper, (owner, name) in deferred.items()
-        if id(wrapper) not in seen and wrapper.module in walked
+    rows.extend(_deferred_rows(reader=reader, deferred=deferred, seen=seen, walked=walked))
+    _captured_gaps(
+        reader=reader,
+        modules=[module for module, path in modules if path is not None],
+        reported=seen,
+        attribute=attribute,
     )
     for detail in reader.unwalked_gaps(walked=walked):
         reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))

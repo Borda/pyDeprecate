@@ -1122,13 +1122,13 @@ def test_empty_collector_keeps_misconfiguration_notice() -> None:
     """
     cfg = DeprecationConfig(target=TargetMode.NOTIFY, misconfigured=True, **_DEPRS_CASE_STD_ARGS)
     ctx = replace(_make_context(double_value, cfg, TargetMode.NOTIFY), stream=_Collector(), num_warns=0)
-    assert not _skips_call_plan(ctx, (3,), {})
+    assert not _skips_call_plan(ctx=ctx, args=(3,), kwargs={})
     with captured_warnings() as caught:
-        _build_call_plan(ctx, (3,), {})
-        _build_call_plan(ctx, (3,), {})
+        _build_call_plan(ctx=ctx, args=(3,), kwargs={})
+        _build_call_plan(ctx=ctx, args=(3,), kwargs={})
     assert [record.category for record in caught] == [UserWarning]
     assert "invalid deprecation configuration" in str(caught[0].message)
-    assert _skips_call_plan(ctx, (3,), {})
+    assert _skips_call_plan(ctx=ctx, args=(3,), kwargs={})
 
 
 @pytest.mark.parametrize(

@@ -2528,9 +2528,9 @@ def test_star_factory_function_owner(probe_package: Callable[..., Path], origin:
         }
     )
     exclude = (f"{_PKG}.impl",)
-    rows, gaps = _read_package(pkg, exclude=exclude)
+    rows, gaps = _read_package(pkg=pkg, exclude=exclude)
     assert not gaps
-    assert rows == find_deprecation_wrappers(_PKG, exclude=exclude) == []
+    assert rows == find_deprecation_wrappers(module=_PKG, exclude=exclude) == []
 
 
 @pytest.mark.parametrize(
@@ -2568,8 +2568,8 @@ def test_star_without_private_export(tmp_path: Path) -> None:
     overwritten wrapper must not multiply the gap or claim methods that the star import never supplied.
     """
     pkg = _write(
-        tmp_path,
-        {
+        root=tmp_path,
+        files={
             "__init__.py": "from deprecate import deprecated_class\nfrom .impl import *\n"
             + _PUBLIC_WIDGET
             + "Second = Widget\n_hidden = "
@@ -2592,8 +2592,8 @@ def test_star_factory_cycle(tmp_path: Path) -> None:
     losing the class that the compatibility module itself defines.
     """
     pkg = _write(
-        tmp_path,
-        {
+        root=tmp_path,
+        files={
             "__init__.py": "from deprecate import deprecated_class\nfrom .impl import *\n" + _PUBLIC_WIDGET,
             "impl.py": "from . import *\n" + _STAR_WIDGET,
         },
@@ -2853,10 +2853,10 @@ def test_discovery_respects_excluded_and_inert_bindings(probe_package: Callable[
         }
     )
     exclude = (f"{_PKG}.impl", f"{_PKG}.nested")
-    rows, gaps = _read_package(pkg, exclude=exclude)
+    rows, gaps = _read_package(pkg=pkg, exclude=exclude)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        imported = find_deprecation_wrappers(_PKG, exclude=exclude)
+        imported = find_deprecation_wrappers(module=_PKG, exclude=exclude)
     assert not gaps
     assert _rows(rows) == _rows(imported) == [f"{_PKG}:cached"]
 
@@ -2934,6 +2934,88 @@ def test_nested_member_ownership(probe_package: Callable[..., Path], body: str, 
     assert _expiry_ids(static) == _expiry_ids(imported)
 
 
+@pytest.mark.parametrize("alias", ["", "Product = _Base.Product\n"], ids=["inherited-only", "module-alias"])
+def test_foreign_nested_class_alias(probe_package: Callable[..., Path], alias: str) -> None:
+    """Keep the inherited nested method when the module also aliases the nested class it did not define.
+
+    A package builds its public class on a private base from another module and exposes the nested class directly too.
+    The alias has no scan of its own, because its class belongs to the other module, so it must not hide the method.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": f"from .base import _Base\nclass Catalog(_Base): pass\n{alias}",
+            "base.py": _DEP + f"class _Base:\n    class Product:\n        @{_EXPIRED}\n        def old(self): pass\n",
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert not gaps
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Catalog.Product.old"]
+
+
+@pytest.mark.parametrize(
+    "sibling", [pytest.param({"sub.py": ""}, id="sibling-file"), pytest.param({}, id="no-sibling-file")]
+)
+@pytest.mark.parametrize("load", ["from . import sub as public", f"from {_PKG} import sub as public"])
+@pytest.mark.parametrize("later", ["del sub", "from .impl import clean as sub"])
+def test_wrapper_captured_before_package_rebinds(
+    probe_package: Callable[..., Path], sibling: dict[str, str], load: str, later: str
+) -> None:
+    """Report a wrapper a facade captured from the package before the initializer dropped or replaced the name.
+
+    The initializer lends an expired private function to its facade under a temporary name. The facade keeps it under a
+    public name, while the finished package no longer shows it, so a strict static gate must not pass silently.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": f"from .impl import _old as sub\nfrom .api import public\n{later}\n",
+            "impl.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\ndef clean(): pass\n",
+            "api.py": f"{load}\n",
+            **sibling,
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:public"]
+    assert static == []
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "public"))
+    assert f"`{_PKG}.impl`" in gap.detail
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        pytest.param(
+            {
+                "__init__.py": "from .impl import old as sub\nfrom .api import public\ndel sub\n",
+                "impl.py": _DEP + f"@{_EXPIRED}\ndef old(): pass\n",
+            },
+            [f"{_PKG}.impl:old"],
+            id="reported-by-its-own-module",
+        ),
+        pytest.param(
+            {
+                "__init__.py": "from .impl import clean as sub\nfrom .api import public\ndel sub\n",
+                "impl.py": "def clean(): pass\n",
+            },
+            [],
+            id="no-wrapper-involved",
+        ),
+    ],
+)
+def test_captured_name_without_missed_wrapper(
+    probe_package: Callable[..., Path], files: dict[str, str], expected: list[str]
+) -> None:
+    """Stay quiet when a captured name hides no finding.
+
+    The same temporary name is lent to the facade, but either the wrapper has a public name in its own module, which
+    the scan reports there, or the function is not deprecated. A gap would fail a strict run for no reason.
+    """
+    pkg = probe_package({**files, "api.py": "from . import sub as public\n", "sub.py": ""})
+    static, gaps = _read_package(pkg)
+    assert not gaps
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == expected
+
+
 @pytest.mark.parametrize("static", [False, True])
 @pytest.mark.parametrize("flags", [pytest.param([], id="members"), pytest.param(["--no-include-members"], id="skip")])
 def test_nested_member_expiry(
@@ -2957,8 +3039,8 @@ def test_nested_member_expiry(
     assert exited.value.code == int(not flags)
     exclude = (f"{_PKG}.impl",)
     assert (
-        _rows(_read_package(pkg, exclude=exclude)[0])
-        == _rows(find_deprecation_wrappers(_PKG, exclude=exclude))
+        _rows(_read_package(pkg=pkg, exclude=exclude)[0])
+        == _rows(find_deprecation_wrappers(module=_PKG, exclude=exclude))
         == [f"{_PKG}:Outer"]
     )
 
@@ -2977,14 +3059,14 @@ def test_proxy_reexport_excludes_implementation_members(probe_package: Callable[
         }
     )
     exclude = (f"{_PKG}.impl",)
-    static, gaps = _read_package(pkg, exclude=exclude)
-    imported = find_deprecation_wrappers(_PKG, exclude=exclude)
+    static, gaps = _read_package(pkg=pkg, exclude=exclude)
+    imported = find_deprecation_wrappers(module=_PKG, exclude=exclude)
     assert not gaps
     assert _rows(static) == _rows(imported) == [f"{_PKG}:Widget"]
-    shallow, gaps = _read_package(pkg, recursive=False)
+    shallow, gaps = _read_package(pkg=pkg, recursive=False)
     assert not gaps
     assert (
         _rows(shallow)
-        == _rows(find_deprecation_wrappers(_PKG, recursive=False))
+        == _rows(find_deprecation_wrappers(module=_PKG, recursive=False))
         == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
     )

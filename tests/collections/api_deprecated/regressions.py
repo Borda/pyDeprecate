@@ -952,6 +952,14 @@ def make_switching_entry_proxy(source: object, target: object) -> Any:  # noqa: 
     )
 
 
+def make_flag_switched_proxy(source: object, target: object, flag: dict[str, bool]) -> Any:  # noqa: ANN401
+    """Serve *source* while ``flag["skip"]`` is true and *target* otherwise, without emitting warnings.
+
+    The caller keeps *flag*, so a test can change which object the proxy serves while a block is open.
+    """
+    return make_warn_after_success_proxy(obj=source, target=target, skip_if=lambda: flag["skip"], stream=None)
+
+
 def make_skip_gated_target_proxy(source: object, target: object, skip_if: Callable[[], bool]) -> Any:  # noqa: ANN401
     """Wrap *source* as ``legacy_box`` forwarding to *target* while *skip_if* is false, with the default budget."""
     return _DeprecatedProxy(

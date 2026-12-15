@@ -557,7 +557,7 @@ class TestDeprecatedAttrs:
         """
         source = SimpleNamespace(real=1)
         target = complex(2, 1)
-        proxy = make_warn_after_success_proxy(source, target=target, attrs_mapping={"real": None}, stream=None)
+        proxy = make_warn_after_success_proxy(obj=source, target=target, attrs_mapping={"real": None}, stream=None)
         with pytest.raises(AttributeError):
             del proxy.real
         assert (source.real, proxy.real) == (1, 2)
@@ -581,7 +581,7 @@ class TestDeprecatedAttrs:
         config = _Config()
         source = SimpleNamespace(old="source") if redirect else config
         proxy = make_warn_after_success_proxy(
-            source, target=config if redirect else None, attrs_mapping={"old": None}, stream=None
+            obj=source, target=config if redirect else None, attrs_mapping={"old": None}, stream=None
         )
         with pytest.raises(AttributeError, match="not initialized"):
             _ = proxy.old
@@ -608,7 +608,7 @@ class TestDeprecatedAttrs:
                 self.value = value
 
         source, target = SimpleNamespace(old="source"), _Config()
-        proxy = make_warn_after_success_proxy(source, target=target, attrs_mapping={"old": None}, stream=None)
+        proxy = make_warn_after_success_proxy(obj=source, target=target, attrs_mapping={"old": None}, stream=None)
         proxy.old = "updated"
         assert (target.value, target.reads, source.old) == ("updated", 0, "source")
 
@@ -626,7 +626,7 @@ class TestDeprecatedAttrs:
             __slots__ = ("old",)
 
         source, target = SimpleNamespace(old=1), _Replacement()
-        proxy = make_warn_after_success_proxy(source, target=target, attrs_mapping={"old": None}, stream=None)
+        proxy = make_warn_after_success_proxy(obj=source, target=target, attrs_mapping={"old": None}, stream=None)
         assert (action(proxy), vars(source)) == expected
         assert not hasattr(target, "old")
 
@@ -651,14 +651,14 @@ class TestDeprecatedAttrs:
         inner layer serves neither its replacement nor its rename.
         """
         inner = make_warn_after_success_proxy(
-            SimpleNamespace(),
+            obj=SimpleNamespace(),
             target=SimpleNamespace(old=0, new=0),
             attrs_mapping=inner_mapping,
             skip_if=True,
             stream=None,
         )
         source = SimpleNamespace(old=1)
-        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
+        outer = make_warn_after_success_proxy(obj=source, target=inner, attrs_mapping={"old": None}, stream=None)
         assert (action(outer), vars(source)) == expected
 
     def test_stacked_rename_serves_replacement_property(self) -> None:
@@ -686,9 +686,9 @@ class TestDeprecatedAttrs:
 
         target, source = _Lazy(), SimpleNamespace(old="legacy")
         inner = make_warn_after_success_proxy(
-            SimpleNamespace(), target=target, attrs_mapping={"old": "new"}, stream=None
+            obj=SimpleNamespace(), target=target, attrs_mapping={"old": "new"}, stream=None
         )
-        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
+        outer = make_warn_after_success_proxy(obj=source, target=inner, attrs_mapping={"old": None}, stream=None)
         with pytest.raises(AttributeError, match="not initialized"):
             _ = outer.old
         outer.old = "updated"
@@ -702,13 +702,13 @@ class TestDeprecatedAttrs:
         A proxy never forwards its own marker to the object it wraps. Once the marker is removed from the inner proxy,
         the outer layer serves its own legacy value, not the wrapped object's marker or the inner lookup error.
         """
-        marked = make_warn_after_success_proxy(SimpleNamespace(old="wrapped", __deprecated__="marker"), stream=None)
+        marked = make_warn_after_success_proxy(obj=SimpleNamespace(old="wrapped", __deprecated__="marker"), stream=None)
         inner = make_warn_after_success_proxy(
-            SimpleNamespace(), target=marked, attrs_mapping={"old": "__deprecated__"}, stream=None
+            obj=SimpleNamespace(), target=marked, attrs_mapping={"old": "__deprecated__"}, stream=None
         )
         del marked.__deprecated__
         outer = make_warn_after_success_proxy(
-            SimpleNamespace(old="legacy"), target=inner, attrs_mapping={"old": None}, stream=None
+            obj=SimpleNamespace(old="legacy"), target=inner, attrs_mapping={"old": None}, stream=None
         )
         assert outer.old == "legacy"
 
@@ -1236,7 +1236,7 @@ class TestCustomDeleterOwnsDeletion:
         source = SimpleNamespace(old=1)
         target = _Replacement()
         proxy = deprecated_instance(
-            source, target=wrap(target), attrs_mapping={"old": None}, deprecated_in="1", remove_in="2", stream=None
+            obj=source, target=wrap(target), attrs_mapping={"old": None}, deprecated_in="1", remove_in="2", stream=None
         )
 
         del proxy.old
@@ -1259,6 +1259,6 @@ class TestCustomDeleterOwnsDeletion:
         remove the legacy value from the source instead of failing on the replacement.
         """
         source = SimpleNamespace(old=1)
-        proxy = make_warn_after_success_proxy(source, target=replacement, attrs_mapping={"old": None}, stream=None)
+        proxy = make_warn_after_success_proxy(obj=source, target=replacement, attrs_mapping={"old": None}, stream=None)
         del proxy.old
         assert not hasattr(source, "old")

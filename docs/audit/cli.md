@@ -668,6 +668,7 @@ If the scan cannot resolve the wrapped object, it reports one gap for the select
 | Star-import exports             | A star import cannot be settled if its `__all__` is computed or the module also changes it in place or reads it (`__all__.append(...)`).                                                                                                                             |
 | Replaced class members          | A deprecated class member that an `if`, `try` or loop in the class body may replace cannot be settled.                                                                                                                                                               |
 | Import cycles                   | An import cycle cannot be settled.                                                                                                                                                                                                                                   |
+| Names borrowed from the package | A module may copy a wrapper from its own package before the package deletes or rebinds that name. It is a gap when no other row covers the wrapper.                                                                                                                  |
 
 A module whose source cannot be parsed, or is nested too deeply to analyze, is a `module not audited` gap. The rest of the package is still read.
 

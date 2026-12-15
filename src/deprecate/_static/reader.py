@@ -305,11 +305,7 @@ class _TreeReader:
         scope = self._scope(parsed=parsed)
         events = scope.events.get(name, ())
         # computed global writes, a repeated binding, or a star import that may copy the name leave no single value
-        if (
-            scope.unsettled
-            or len(events) > 1
-            or (not events and self._star_may_bind(package=parsed, name=name, importer=importer))
-        ):
+        if scope.unsettled or len(events) > 1 or (not events and self._star_may_bind(parsed, name, importer)):
             return None
         if not events:
             return self._submodule(package=parsed, name=name)
@@ -422,6 +418,34 @@ class _TreeReader:
                 return None, False
             value = facts.bindings[value.name]
         return value, False
+
+    def captured_wrappers(self, module: str, name: str) -> list[_SourceWrapper]:
+        """Return the wrappers *name* may hold because a module imported them from its own package too early to settle.
+
+        A module the package initializer loads copies what a package name holds at that moment. The initializer may then
+        delete or rebind the name, so the finished package shows another value, or none. Re-exports of *name* are
+        followed to every such import, and the wrappers its package name held besides the final one are returned.
+
+        """
+        captured: list[_SourceWrapper] = []
+        seen: set[tuple[str, str]] = set()
+        while (module, name) not in seen:
+            seen.add((module, name))
+            facts = self.facts(module)
+            if facts is None:
+                break
+            binding = facts.bindings.get(name)
+            ref = binding if isinstance(binding, _ImportRef) else facts.uncertain_imports.get(name)
+            if ref is None:
+                break
+            owner = self.facts(ref.module) if module.startswith(f"{ref.module}.") else None
+            if owner is not None:
+                # an unsettled import has no final value to set apart from the others
+                final = self.resolve(value=ref)[0] if ref is binding else None
+                held = (self.resolve(value=value)[0] for value in owner.history.get(ref.name, ()))
+                captured.extend(value for value in held if isinstance(value, _SourceWrapper) and value is not final)
+            module, name = ref.module, ref.name
+        return captured
 
     def class_members(self, info: _PlainClass, unaudited: list[str]) -> dict[str, Union[_SourceWrapper, _PlainClass]]:
         """Return deprecated members and nested classes, including those inherited from bases in the scanned tree.

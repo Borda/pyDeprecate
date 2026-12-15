@@ -821,7 +821,7 @@ class TestCollectSkippedModules:
 
         module = types.ModuleType("lazy_settings_mod")
         vars(module)["settings"] = deprecated_instance(
-            LazySettings(), name="settings", deprecated_in="1.0", remove_in="2.0"
+            obj=LazySettings(), name="settings", deprecated_in="1.0", remove_in="2.0"
         )
         with _collect_skipped_modules() as skipped:
             rows = find_deprecation_wrappers(module)
@@ -835,9 +835,9 @@ class TestCollectSkippedModules:
         are already stored, so the scan must read them through the built-in module dictionary and report the wrapper
         instead of skipping the whole module.
         """
-        module = _DictGuardedModule(col.__name__, {"decorated_sum": col.decorated_sum})
+        module = _DictGuardedModule(name=col.__name__, bindings={"decorated_sum": col.decorated_sum})
         with _collect_skipped_modules() as skipped:
-            rows = find_deprecation_wrappers(module, recursive=False)
+            rows = find_deprecation_wrappers(module=module, recursive=False)
 
         assert ([row.function for row in rows], skipped) == (["decorated_sum"], {})
 
@@ -869,7 +869,7 @@ class TestCollectSkippedModules:
         (package / "plugins").mkdir()
         (package / "plugins" / "api.py").touch()
         with _collect_skipped_modules() as skipped:
-            rows = find_deprecation_wrappers("collskip_split_pkg", recursive=True)
+            rows = find_deprecation_wrappers(module="collskip_split_pkg", recursive=True)
 
         assert [(row.module, row.function) for row in rows] == [("collskip_split_pkg.child", "old")]
         assert skipped == {"collskip_split_pkg.plugins": "namespace child has Python files but no __init__.py"}
@@ -902,7 +902,7 @@ class TestCollectSkippedModules:
         else:
             entry.touch()
         with _collect_skipped_modules() as skipped:
-            find_deprecation_wrappers(_PKG, recursive=True)
+            find_deprecation_wrappers(module=_PKG, recursive=True)
 
         expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if reported else {}
         assert skipped == expected
@@ -924,7 +924,7 @@ class TestCollectSkippedModules:
             encoding="utf-8",
         )
         with _collect_skipped_modules() as skipped:
-            rows = find_deprecation_wrappers("collskip_bytecode_pkg", recursive=True)
+            rows = find_deprecation_wrappers(module="collskip_bytecode_pkg", recursive=True)
 
         assert [(row.module, row.function) for row in rows] == [("collskip_bytecode_pkg.compiled.api", "old")]
         assert skipped == {}
@@ -945,7 +945,7 @@ class TestCollectSkippedModules:
         (package / "plugins").mkdir()
         (package / "plugins" / "api.py").touch()
         with _collect_skipped_modules() as skipped:
-            find_deprecation_wrappers("collskip_shadow_pkg", recursive=True)
+            find_deprecation_wrappers(module="collskip_shadow_pkg", recursive=True)
 
         assert skipped == {"collskip_shadow_pkg.plugins": "namespace child has Python files but no __init__.py"}
 

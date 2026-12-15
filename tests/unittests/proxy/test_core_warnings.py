@@ -183,7 +183,7 @@ class TestProxyWarnStream:
                 self.append(message)
 
         messages = _Collector([seed] if seed else [])
-        proxy = make_warn_after_success_proxy([1], stream=messages, num_warns=budget)
+        proxy = make_warn_after_success_proxy(obj=[1], stream=messages, num_warns=budget)
         assert proxy[0] == proxy[0] == 1
         assert len(messages) == bool(seed) + count
         assert "legacy_box" in messages[-1]

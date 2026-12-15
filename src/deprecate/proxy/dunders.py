@@ -8,14 +8,16 @@ each proxy class built by :mod:`deprecate.proxy.core` then carries only the forw
 """
 
 import collections.abc
+import contextlib
 import gc
 import math
 import operator
 import os
 import sys
 import types
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
+from deprecate._types import _ContextEntry
 from deprecate.proxy.core import _DeprecatedProxy, _innermost_active, _proxy_sources, _register_protocol_forward
 
 __all__: list[str] = []
@@ -133,6 +135,70 @@ def _close_abandoned(acquired: Any, owner: Any, *exc_info: Any) -> None:  # noqa
     acquired.close()
 
 
+def _calling_frame() -> Optional[types.FrameType]:
+    """Return the innermost running frame outside this module: the one whose block enters or leaves the proxy.
+
+    Looking past this module's own frames lets a stack of proxies see the same caller at every layer. An awaited
+    ``__aenter__`` sees the coroutine that awaits it. A suspended generator keeps its frame, so the frame identifies the
+    block whichever task or thread later resumes or closes it.
+
+    Example:
+        >>> def enter_block():
+        ...     return _calling_frame().f_code.co_name
+        >>> enter_block()
+        'enter_block'
+
+    """
+    frame: Optional[types.FrameType] = sys._getframe()
+    while frame is not None and frame.f_globals is globals():
+        frame = frame.f_back
+    return frame
+
+
+def _record_entry(proxy: _DeprecatedProxy, manager: Any) -> None:  # noqa: ANN401
+    """Remember the *manager* a block entered, when a callable ``skip_if`` could pick another one at its exit."""
+    if not callable(proxy._cfg.skip_if):
+        return
+    frame = _calling_frame()
+    code, position = (frame.f_code, frame.f_lasti) if frame is not None else (None, -1)
+    proxy._cfg.entered.append(_ContextEntry(manager=manager, frame_id=id(frame), code=code, instruction=position))
+
+
+def _claim_entered(proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
+    """Return the manager to leave: the one this block entered, else the object the proxy serves now.
+
+    The latest open entry of the calling frame belongs to the block being left. Without one, a helper such as
+    ``contextlib.ExitStack`` drives the two halves: prefer an entry of the object served now, which is what a condition
+    that stayed constant selects, then the latest entry. With no open entry the exit is forwarded as it is.
+
+    The list is read and updated without a lock, because the garbage collector may close a suspended generator, and so
+    run this function, at any point of the same thread.
+
+    """
+    entered = proxy._cfg.entered
+    frame = _calling_frame()
+    while entries := entered[::-1]:
+        # the latest entry made by this very frame, at another instruction than the one leaving now
+        entry = next(
+            (
+                entry
+                for entry in entries
+                if frame is not None
+                and (entry.frame_id, entry.code) == (id(frame), frame.f_code)
+                and entry.instruction != frame.f_lasti
+            ),
+            None,
+        )
+        if entry is None:
+            active = proxy._get_active()
+            entry = next((entry for entry in entries if entry.manager is active), entries[0])
+        # another thread may have claimed the same entry since the snapshot; choose again from what is left
+        with contextlib.suppress(ValueError):
+            entered.remove(entry)
+            return entry.manager
+    return proxy._get_active()
+
+
 def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     """Enter the active context, unwinding it if warning delivery after acquisition fails."""
     active, live = self._gate()
@@ -140,12 +206,13 @@ def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     # Python will not invoke __exit__ when entry raises. Unwind the context we acquired,
     # even if the stream changed skip state, and never suppress the emission failure.
     self._deliver_or_release(live, _exit_acquired, active)
+    _record_entry(proxy=self, manager=active)
     return entered
 
 
 def __exit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
-    """Exit the active object's context without emitting a warning (cleanup half of the pair)."""
-    return self._get_active().__exit__(*exc_info)
+    """Exit the context this block entered without emitting a warning (cleanup half of the pair)."""
+    return _claim_entered(proxy=self).__exit__(*exc_info)
 
 
 async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
@@ -160,12 +227,13 @@ async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
         # __aexit__ returns: its return value is ignored, so a suppressing context cannot swallow the error.
         await active.__aexit__(*sys.exc_info())
         raise
+    _record_entry(proxy=self, manager=active)
     return entered
 
 
 async def __aexit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
-    """Async-exit the active object's context without emitting a warning (cleanup half of the pair)."""
-    return await self._get_active().__aexit__(*exc_info)
+    """Async-exit the context this block entered without emitting a warning (cleanup half of the pair)."""
+    return await _claim_entered(proxy=self).__aexit__(*exc_info)
 
 
 def __aiter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807

@@ -182,6 +182,8 @@ class _ModuleAnalyzer:
         #: The position of the statement being read, counted over block bodies too, so bindings can be ordered.
         self.position = 0
         self.positions: dict[str, int] = {}
+        self.history: dict[str, list[_Value]] = {}
+        self.uncertain_imports: dict[str, _ImportRef] = {}
         self.where = _display(parsed.path)
 
     def run(self) -> _ModuleFacts:
@@ -190,7 +192,14 @@ class _ModuleAnalyzer:
             self._statement(stmt)
         unrecognized = self._unrecognized()
         return _ModuleFacts(
-            self.bindings, self.module_wrapper, unrecognized, self.star_sources, dict(self.configured), self.positions
+            bindings=self.bindings,
+            module_wrapper=self.module_wrapper,
+            gaps=unrecognized,
+            star_sources=self.star_sources,
+            configured=dict(self.configured),
+            positions=self.positions,
+            history=self.history,
+            uncertain_imports=self.uncertain_imports,
         )
 
     def _set(self, name: str, value: _Value) -> None:
@@ -198,6 +207,9 @@ class _ModuleAnalyzer:
         self.bindings[name] = value
         self.positions[name] = self.position
         self.configured.pop(name, None)
+        self.uncertain_imports.pop(name, None)
+        if value is not None:
+            self.history.setdefault(name, []).append(value)
 
     def _statement(self, stmt: ast.stmt) -> None:
         """Record what one module-level statement binds, dispatching on its kind; others bind their names opaquely."""
@@ -489,7 +501,10 @@ class _ModuleAnalyzer:
                 fallback = _ModuleRef(module=f"{origin}.{alias.name}") if sibling else None
                 self._set(name=local, value=self.bindings.get(alias.name, fallback))
             elif sibling:
-                self._set(name=local, value=self.sibling_binding(origin, alias.name, self.parsed.name))
+                value = self.sibling_binding(origin, alias.name, self.parsed.name)
+                self._set(name=local, value=value)
+                if value is None:
+                    self.uncertain_imports[local] = _ImportRef(module=origin, name=alias.name)
             else:
                 self._set(name=local, value=_ImportRef(module=origin, name=alias.name) if in_tree else None)
 
@@ -823,9 +838,7 @@ class _ModuleAnalyzer:
         binding = self._factory_input(obj=obj, members=members)
         obj_kind, is_dataclass, source = self._name_kind(node=obj, shadow=shadow, binding=binding)
         # the route, type rule, proxy flag and owning module all follow what the wrapped object is
-        route, api_type, proxy, module = self._wrapped_route(
-            kind=kind, obj_kind=obj_kind, is_dataclass=is_dataclass, origin=source
-        )
+        route, api_type, proxy, module = self._wrapped_route(kind, obj_kind, is_dataclass, source)
         display_type = _member_api_type(attr, None) if attr is not None else api_type
         kind_unresolved = route is _TargetRoute.UNKNOWN_FRONT
         # a wrapper that may not be a proxy and belongs to this module copies the name of the callable it wraps

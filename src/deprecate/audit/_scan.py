@@ -507,7 +507,14 @@ def _scan_class(
             results.append(result)
         # descend once into a nested class that has no module-level binding, under its chosen attribute name
         if module_classes is not None and id(obj) not in module_classes and nested_names.get(id(obj)) == attr_name:
-            results.extend(_scan_class(obj, module_name, qualified, attr_name in pep702_names, module_classes=None))
+            nested_rows = _scan_class(
+                cls=obj,
+                module_name=module_name,
+                cls_name=qualified,
+                include_pep702=attr_name in pep702_names,
+                module_classes=None,
+            )
+            results.extend(nested_rows)
     return results
 
 
@@ -869,7 +876,7 @@ def _scan_module(
     for name, obj in members:
         results.extend(
             _scan_module_member(
-                obj,
+                obj=obj,
                 mod_name=mod_name,
                 name=name,
                 include_members=include_members,
@@ -1144,7 +1151,7 @@ def find_deprecation_wrappers(
     visited = {module.__name__}
     results.extend(
         _scan_module(
-            module,
+            mod=module,
             include_members=include_members,
             seen=seen,
             deferred=deferred,

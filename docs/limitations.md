@@ -203,9 +203,9 @@ A generator or async generator runs in its consumer's context. While it is suspe
 
     If the generator is closed from another task (`aclose()` elsewhere, garbage collection), the scope stays open in the consumer's context. See [The global switch](usage/functions.md#the-global-switch).
 
-### Keep `skip_if` constant inside a `with` block
+### Overlapping manual entries need a constant `skip_if`
 
-A proxy looks up the active object again when a `with` or `async with` block exits. If a callable `skip_if` changes inside the block, exit reaches the other object, and a lock can stay locked. Read the condition once and pass a plain `bool`, or keep it unchanged until the block ends.
+A `with` or `async with` block always leaves the object it entered, even when a callable `skip_if` changes inside it. Only code that calls `__enter__` and `__exit__` itself, or through a helper such as `contextlib.ExitStack`, can be ambiguous: if the condition changes while **several such entries overlap**, the proxy cannot tell which one is ending. Use a `with` statement there, or keep the condition unchanged until the last entry ends.
 
 ## Static checkers
 
@@ -231,7 +231,7 @@ On a stack of `@deprecated` function decorators, the audit checks the **outer sc
 
 ### Dynamic bindings can hide or misplace a finding
 
-Audits can miss or misreport a deadline when sibling modules import each other through the package, or when two `@deprecated_class` layers are stacked. Run the import scan on trusted code and check such definitions by hand.
+Audits can miss or misreport a deadline when sibling modules import each other through the package, or when two `@deprecated_class` layers are stacked. If a module may have copied a wrapper from its package before the package deletes or rebinds that name, the static scan reports a gap. Run the import scan on trusted code and check such definitions by hand.
 
 ### The Python static API shares the CLI `--static` blind spots
 

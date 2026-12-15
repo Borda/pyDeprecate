@@ -187,6 +187,8 @@ In-place operators (`+=`, `-=`, etc.) return the active object's result rather t
 
 A warning filter or custom stream can raise after synchronous or asynchronous context entry acquires a resource. The proxy invokes that context's exit method, then propagates the warning error. If the exit method raises, its own exception propagates instead. Failed underlying entry does not invoke exit.
 
+A block leaves **the object it entered**, even when a callable `skip_if` changes its answer inside the block. See [limitations](../limitations.md#overlapping-manual-entries-need-a-constant-skip_if) for code that calls `__enter__` and `__exit__` itself.
+
 `isinstance(DEFAULTS, dict)` returns `True`: the proxy reports the wrapped object's type through `__class__`.
 
 ??? note "Introspection limits"
