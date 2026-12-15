@@ -229,13 +229,20 @@ class _PlainFunction:
 
 
 @dataclass(frozen=True)
+class _PlainValue:
+    """Keep the origin of a bound name with no wrapper, distinct from a missing name during import resolution."""
+
+    module: str
+
+
+@dataclass(frozen=True)
 class _ModuleRef:
     """An in-tree module that can supply a qualified factory input after re-export."""
 
     module: str
 
 
-_Value = Union[_SourceWrapper, _PlainClass, _PlainFunction, _ModuleRef, _ImportRef, None]
+_Value = Union[_SourceWrapper, _PlainClass, _PlainFunction, _PlainValue, _ModuleRef, _ImportRef, None]
 
 
 @dataclass

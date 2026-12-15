@@ -34,6 +34,7 @@ from deprecate._static.model import (
     _ParsedModule,
     _PlainClass,
     _PlainFunction,
+    _PlainValue,
     _qualified_name,
     _SettingValue,
     _SourceWrapper,
@@ -160,6 +161,10 @@ class _ModuleAnalyzer:
         self.targets = _TargetClassifier(parsed, aliases, module_scope, in_tree, imported_target)
         self.consumed: set[int] = set()
         self.bindings: dict[str, _Value] = {}
+        #: Keep ordinary bindings distinct from absent or unsettled names when another module resolves them.
+        self.plain = _PlainValue(module=parsed.name)
+        #: Explicit imports load their child modules even while the parent package is being analyzed.
+        self.imported_modules: set[str] = set()
         #: Names bound to a configured factory call (``_dep = deprecated(...)``), later applied as ``@_dep``.
         self.configured: dict[str, tuple[_Factory, _FactorySettings]] = {}
         #: Every name the module ever bound to a configured factory, whose unconsumed uses are gaps.
@@ -198,7 +203,7 @@ class _ModuleAnalyzer:
         self.positions[name] = self.position
         self.configured.pop(name, None)
         self.uncertain_imports.pop(name, None)
-        if value is not None:
+        if value is not None and not isinstance(value, _PlainValue):
             self.history.setdefault(name, []).append(value)
 
     def _statement(self, stmt: ast.stmt) -> None:
@@ -230,8 +235,9 @@ class _ModuleAnalyzer:
             self._import_from(stmt)
         elif isinstance(stmt, ast.Import):
             for alias in stmt.names:
+                self.imported_modules.add(alias.name)
                 module = alias.name if alias.asname else alias.name.split(".")[0]
-                self._set(name=alias.asname or module, value=_ModuleRef(module) if self.in_tree(module) else None)
+                self._set(name=alias.asname or module, value=_ModuleRef(module) if self.in_tree(module) else self.plain)
         elif isinstance(stmt, (ast.With, ast.AsyncWith, ast.If)):
             self._block(stmt)
         else:
@@ -346,7 +352,7 @@ class _ModuleAnalyzer:
         return None
 
     def _current_module(self, node: ast.expr) -> bool:
-        """Match a write through sys.modules indexed by this module's name."""
+        """Recognize the current module in a namespace write or alias."""
         # only ``sys.modules[__name__]``, resolved through the imports and with ``__name__`` not rebound here
         return (
             isinstance(node, ast.Subscript)
@@ -373,7 +379,9 @@ class _ModuleAnalyzer:
             value = value.args[1]
         if isinstance(value, (ast.Name, ast.Attribute)):
             return self._binding(node=value)
-        return self._wrapper_expr(value, attr=None, shadow={})
+        if self._current_module(node=value):
+            return _ModuleRef(module=self.parsed.name)
+        return self._wrapper_expr(value, attr=None, shadow={}) or self.plain
 
     def _binding(self, node: ast.expr, members: Optional[Mapping[str, _Value]] = None) -> _Value:
         """Read a factory input or alias before assignment, respecting class locals and module imports."""
@@ -381,21 +389,27 @@ class _ModuleAnalyzer:
             if members is not None and node.id in members:
                 return members[node.id]
             return self.bindings.get(node.id)
-        if not isinstance(node, ast.Attribute):
+        if not isinstance(node, ast.Attribute) or not isinstance(node.value, (ast.Name, ast.Attribute)):
             return None
-        if isinstance(node.value, ast.Name):
-            owner = self._factory_input(obj=node.value, members=members)
-            if isinstance(owner, _ModuleRef):
-                return _ImportRef(module=owner.module, name=node.attr)
-            if isinstance(owner, _PlainClass):
-                return self._class_attribute(owner=owner, node=node)
-            # Neither an unsettled package attribute nor a class local can fall back to a module import.
-            if (
-                isinstance(owner, _ImportRef)
-                or (owner is None and node.value.id in self.bindings)  # a root name bound to an opaque value
-                or (members is not None and node.value.id in members)  # a root name that is a class-body local
-            ):
-                return None
+        # Read the owner first so a class or object in a dotted path is never opened as a module.
+        owner = self._factory_input(obj=node.value, members=members)
+        if isinstance(owner, _ModuleRef):
+            # An explicit import can load a submodule before its package has finished initializing.
+            child = f"{owner.module}.{node.attr}"
+            if any(module == child or module.startswith(f"{child}.") for module in self.imported_modules):
+                return _ModuleRef(module=child)
+            return _ImportRef(module=owner.module, name=node.attr)
+        if isinstance(owner, _PlainClass):
+            return self._class_attribute(owner=owner, node=node) or _PlainValue(module=owner.module)
+        if isinstance(owner, _PlainValue):
+            return owner
+        # A known owner or a class local must not fall back to a module with the same spelling.
+        if (
+            isinstance(node.value, ast.Attribute)
+            or node.value.id in self.bindings
+            or (members is not None and node.value.id in members)
+        ):
+            return None
         module, _, name = (self._qualified(node=node) or "").rpartition(".")
         return _ImportRef(module=module, name=name) if self.in_tree(module) else None
 
@@ -516,7 +530,7 @@ class _ModuleAnalyzer:
                 if value is None:
                     self.uncertain_imports[local] = _ImportRef(module=origin, name=alias.name)
             else:
-                self._set(name=local, value=_ImportRef(module=origin, name=alias.name) if in_tree else None)
+                self._set(name=local, value=_ImportRef(module=origin, name=alias.name) if in_tree else self.plain)
 
     def _import_star(self, origin: str) -> None:
         """Expand a star before the next statement, keeping only its position in isolated tables."""
@@ -946,7 +960,8 @@ class _ModuleAnalyzer:
         at = self._definition(obj=obj, shadow=shadow) if source == self.parsed.name else None
         wrapper = self._finish(settings, route, display_type, proxy=proxy, at=at)
         # A factory assignment may be the only public route to the original function or class.
-        wrapper.wrapped = binding
+        # An ordinary binding still leaves the kind of a factory input unknown.
+        wrapper.wrapped = None if isinstance(binding, _PlainValue) else binding
         # a named input whose kind and origin stay unknown is reported by its spelling
         if obj_kind == "other" and origin is None and isinstance(obj, (ast.Name, ast.Attribute)):
             wrapper.unresolved_input = ast.unparse(obj)
@@ -1023,7 +1038,7 @@ class _ModuleAnalyzer:
     def _name_kind(self, node: ast.expr, shadow: Mapping[str, list], binding: _Value) -> tuple[str, bool, str]:
         """Return ``def``, ``class`` or ``other`` for what *node* names, whether it is a dataclass, and its module."""
         here = self.parsed.name
-        if isinstance(binding, _ImportRef):
+        if isinstance(binding, _ImportRef) or (isinstance(binding, _PlainValue) and binding.module != here):
             return "other", False, binding.module
         if isinstance(binding, _PlainClass):
             if binding.may_be_replaced:
@@ -1365,7 +1380,8 @@ class _ModuleAnalyzer:
         else:
             origin, source = self._import_origin(name) or ("", "")
             if self.in_tree(origin):
-                return self.resolve is None or self.resolve(_ImportRef(module=origin, name=source))[0] is None
+                resolved = self.resolve(_ImportRef(module=origin, name=source))[0] if self.resolve else None
+                return resolved is None or isinstance(resolved, _PlainValue)
         return origin.split(".")[0] != "deprecate" and not _is_memberless_module(origin)
 
     def _is_factory_reference(self, node: Union[ast.Name, ast.Attribute]) -> bool:

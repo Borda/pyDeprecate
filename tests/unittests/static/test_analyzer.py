@@ -180,6 +180,53 @@ class TestImportedClassAlias:
         )
         assert _read_package(pkg, recursive=False) == ([], [])
 
+    @pytest.mark.parametrize(
+        ("definition", "value"),
+        [
+            pytest.param("TIMEOUT = 5", "sibling.TIMEOUT", id="constant"),
+            pytest.param("import re\nPATTERN = re.compile('x')", "sibling.PATTERN", id="call-result"),
+            pytest.param("LIMITS = {'requests': 5}", "sibling.LIMITS", id="dict-literal"),
+            pytest.param("from os import path", "sibling.path", id="external-import"),
+            pytest.param("class Base:\n    LIMIT = 5", "sibling.Base.LIMIT", id="class-constant"),
+            pytest.param(
+                "from enum import Enum\nclass Color(Enum):\n    RED = 1", "sibling.Color.RED", id="enum-member"
+            ),
+            pytest.param("import re\nPATTERN = re.compile('x')", "sibling.PATTERN.pattern", id="object-attribute"),
+        ],
+    )
+    def test_dotted_value_has_no_gap(self, tmp_path: Path, definition: str, value: str) -> None:
+        """Ignore ordinary values copied through a sibling module.
+
+        A settings class takes defaults from a shared module, including attributes of classes and compiled patterns.
+        A strict audit must accept these defaults without looking for source files for the objects that own them.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": f"from . import sibling\nclass Settings:\n    default = {value}\n",
+                "sibling.py": f"{definition}\n",
+            },
+        )
+        assert _read_package(pkg) == ([], [])
+
+    def test_dotted_method_keeps_expired_row(self, tmp_path: Path) -> None:
+        """Keep the deadline of a deprecated method copied from a sibling class.
+
+        A service exposes a private method of another class under a public name. Even when the audit skips the
+        sibling module's own rows, it must flag the expired method on the service.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": "from . import sibling\nclass Service:\n    old = sibling.Base._old\n",
+                "sibling.py": f"{_DEP}class Base:\n    @{_EXPIRED}\n    def _old(self): pass\n",
+            },
+        )
+        wrappers, gaps = _read_package(pkg, recursive=False)
+        assert gaps == []
+        assert _rows(wrappers) == [f"{_PKG}:Service.old"]
+        assert wrappers[0].deprecated_info.remove_in == "2.0"
+
     def test_alias_of_plain_import_has_no_gap(self, tmp_path: Path) -> None:
         """An imported constant that a class body copies is no deprecation and needs no gap.
 
