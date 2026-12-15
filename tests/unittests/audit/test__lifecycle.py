@@ -5,6 +5,7 @@ import importlib.metadata
 import importlib.util
 import types
 import warnings
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -412,18 +413,20 @@ class TestExpiryInnerSchedules:
         assert skipped == []
 
     @_requires_packaging
-    def test_expired_outer_preserves_inner_skip(self) -> None:
+    @pytest.mark.parametrize("deadline", [pytest.param("one", id="typo"), pytest.param(1, id="number")])
+    def test_expired_outer_preserves_inner_skip(self, deadline: Any) -> None:  # noqa: ANN401
         """Report the outer expiry and the unreadable inner deadline once each.
 
-        A team baselines an expired wrapper. Strict CI still needs to flag a typo in the older removal schedule.
+        A team baselines an expired wrapper. Strict CI still needs to flag a typo, or a number passed where a version
+        string belongs, in the older removal schedule.
         """
-        info = _stacked(("1.0", "2.0"), ("0.5", "one"))
+        info = _stacked(("1.0", "2.0"), ("0.5", deadline))
         skipped: list[DeprecationWrapperInfo] = []
-        with pytest.warns(UserWarning, match="unparsable `remove_in` version `one`") as warned:
+        with pytest.warns(UserWarning, match=f"unparsable `remove_in` version `{deadline}`") as warned:
             findings = _expiry_findings([info], "3.0", on_unparsable=skipped.append)
 
         assert [(f.id, f.remove_in) for f in findings] == [("expired:pkg:old", "2.0")]
-        assert [row.deprecated_info.remove_in for row in skipped] == ["one"]
+        assert [row.deprecated_info.remove_in for row in skipped] == [deadline]
         assert len(warned) == 1
 
     @_requires_packaging

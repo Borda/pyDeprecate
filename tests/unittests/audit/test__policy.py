@@ -1068,13 +1068,18 @@ class TestInnerSchedules:
         [
             pytest.param("one", "1.1", ["deprecated_in"], "unparsable `deprecated_in`", id="invalid-start"),
             pytest.param("1.0", "two", ["remove_in"], "unparsable `remove_in`", id="invalid-end"),
+            pytest.param("1.0", 3, ["remove_in"], "unparsable `remove_in`", id="number-as-end"),
             pytest.param("1.0", "1!1.1", ["epoch"], "PEP 440 epoch change", id="forward-epoch"),
             pytest.param("1.0", "1.1", [], "", id="both-too-short"),
             pytest.param("1.0", "1.3", [], "", id="inner-clears"),
         ],
     )
     def test_short_outer_window_preserves_inner_skips(
-        self, start: str, end: str, expected_skips: list[str], warning: str
+        self,
+        start: str,
+        end: Any,  # noqa: ANN401
+        expected_skips: list[str],
+        warning: str,
     ) -> None:
         """Report only the outer violation while recording each skipped inner check.
 
