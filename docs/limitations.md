@@ -223,7 +223,7 @@ On a stack of `@deprecated` function decorators, expiry and `min-grace` each rep
 
 ### Dynamic bindings can hide or misplace a finding
 
-Audits can miss or misreport a deadline when sibling modules import each other through the package, or when two `@deprecated_class` layers are stacked. If a module may have copied a wrapper from its package before the package deletes or rebinds that name, the static scan reports a gap. Run the import scan on trusted code and check such definitions by hand.
+Audits can miss or misreport a deadline when sibling modules import each other through the package. For two stacked `@deprecated_class` decorators, the static scan reports a gap and the import scan checks both deadlines. If a module may have copied a wrapper from its package before the package deletes or rebinds that name, the static scan reports a gap. Run the import scan on trusted code and check such definitions by hand.
 
 ### The Python static API shares the CLI `--static` blind spots
 
