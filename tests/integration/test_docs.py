@@ -1,5 +1,6 @@
 """Tests for deprecation documentation strings."""
 
+import os
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -35,6 +36,7 @@ from tests.collections.docstrings import (
     sphinx_args_multiline,
     sphinx_args_removed,
 )
+from tests.unittests.static._helpers import _refusing
 
 _ROOT = Path(__file__).resolve().parents[2]
 _GENERATOR_SPEC = spec_from_file_location("generate_llms_full", _ROOT / ".github/scripts/generate_llms_full.py")
@@ -90,6 +92,142 @@ class TestLlmsFullGenerator:
         assert b"\r" not in written
         source.write_bytes(b"# Contract\n\n- rule one\n")
         assert written == _GENERATOR.render().encode("utf-8")
+
+
+_DOCS_TESTS_SPEC = spec_from_file_location("generate_docs_tests", _ROOT / ".github/scripts/generate_docs_tests.py")
+assert _DOCS_TESTS_SPEC is not None
+assert _DOCS_TESTS_SPEC.loader is not None
+_DOCS_TESTS_GENERATOR = module_from_spec(_DOCS_TESTS_SPEC)
+_DOCS_TESTS_SPEC.loader.exec_module(_DOCS_TESTS_GENERATOR)
+
+_EXAMPLE_PAGE = "# Page\n\n```python\nprint(1)\n```\n"
+
+
+class TestDocsTestGenerator:
+    """Behaviour of the script behind ``make docs-tests`` that builds the example tests from the pages."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        """Create a minimal repository root with a README and the two test output folders, then work inside it."""
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "tests" / "docs").mkdir(parents=True)
+        (tmp_path / "tests" / "integration").mkdir()
+        (tmp_path / "README.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        return tmp_path
+
+    def test_writes_lf_test_for_readme_and_each_page(self, project: Path) -> None:
+        """Build one example test per page, with the README test next to the integration tests.
+
+        A maintainer runs ``make docs-tests`` after editing a nested page whose name has a dash.
+        The page must become a flat ``test_<path>.py`` file and every written test must use LF line endings only.
+        """
+        (project / "docs" / "usage").mkdir()
+        (project / "docs" / "usage" / "intro-guide.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        (project / "docs" / "_hidden.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        _DOCS_TESTS_GENERATOR.main()
+        page_test = project / "tests" / "docs" / "test_usage_intro_guide.py"
+        readme_test = project / "tests" / "integration" / "test_readme.py"
+        assert page_test.is_file()
+        assert readme_test.is_file()
+        assert b"\r" not in page_test.read_bytes()
+        assert b"\r" not in readme_test.read_bytes()
+        assert sorted(path.name for path in (project / "tests" / "docs").glob("test_*.py")) == [page_test.name]
+
+    def test_retires_stale_tests_and_keeps_other_files(self, project: Path) -> None:
+        """Remove the test of a page that was deleted while leaving the tracked helper files in place.
+
+        A page is renamed, so its old generated test no longer has a source.
+        The old test must go, because it would fail or test a page that no longer exists.
+        The ``conftest.py`` and the browser-runner test next to it are tracked files and must survive.
+        """
+        (project / "docs" / "kept.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        output = project / "tests" / "docs"
+        for name in ("test_gone.py", "conftest.py", "test_try_it.cjs"):
+            (output / name).write_text("# marker\n", encoding="utf-8")
+        _DOCS_TESTS_GENERATOR.main()
+        assert not (output / "test_gone.py").exists()
+        assert (output / "test_kept.py").is_file()
+        assert (output / "conftest.py").read_text(encoding="utf-8") == "# marker\n"
+        assert (output / "test_try_it.cjs").is_file()
+
+    def test_replaces_link_without_changing_original(self, project: Path) -> None:
+        """Keep unrelated content intact when a generated filename links to another file.
+
+        A contributor has a hard link in the output directory. Opening the existing entry for writing would
+        truncate both names even if the script checked for symbolic links first.
+        """
+        marker = project / "marker"
+        marker.write_bytes(b"keep")
+        page_test = project / "tests/docs/test_intro.py"
+        os.link(marker, page_test)
+        (project / "docs/intro.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        _DOCS_TESTS_GENERATOR.main()
+        assert marker.read_bytes() == b"keep"
+        assert b"print(1)" in page_test.read_bytes()
+
+    def test_failed_scan_preserves_previous_outputs(self, project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Leave generated tests intact when listing a documentation directory fails.
+
+        A local permissions change hides an entire topic. Its tests must survive, and even the readable
+        README must wait until the generator has a complete list of pages.
+        """
+        usage = Path("docs/usage")
+        usage.mkdir()
+        (usage / "intro.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        page_test = project / "tests/docs/test_usage_intro.py"
+        readme_test = project / "tests/integration/test_readme.py"
+        page_test.write_bytes(b"previous page")
+        readme_test.write_bytes(b"previous README")
+        monkeypatch.setattr(os, "scandir", _refusing(os.scandir, usage, PermissionError("listing denied")))
+        with pytest.raises(PermissionError, match="listing denied"):
+            _DOCS_TESTS_GENERATOR.main()
+        assert page_test.read_bytes() == b"previous page"
+        assert readme_test.read_bytes() == b"previous README"
+
+    def test_keeps_regenerated_test_after_case_only_rename(self, project: Path) -> None:
+        """Keep exactly one updated test after a page name changes case.
+
+        A maintainer lowercases a page name. On case-insensitive volumes the old spelling can still
+        resolve to the new output when the generator prunes obsolete files.
+        """
+        output = project / "tests/docs"
+        (output / "test_Current.py").write_bytes(b"previous")
+        (project / "docs/current.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        _DOCS_TESTS_GENERATOR.main()
+        assert b"print(1)" in (output / "test_current.py").read_bytes()
+        assert len(list(output.glob("test_*.py"))) == 1
+
+    @pytest.mark.parametrize(
+        "second",
+        [
+            pytest.param("a_b.md", id="normalized-slug"),
+            pytest.param("A_b.md", id="case-insensitive-slug"),
+        ],
+    )
+    def test_rejects_pages_that_share_one_test_file(self, project: Path, second: str) -> None:
+        """Refuse two pages whose names flatten to the same test file instead of silently overwriting one.
+
+        A page ``a-b.md`` and a page ``a_b.md`` both become ``test_a_b.py``, even with different case on some volumes.
+        The script must name the conflict so the maintainer renames one page.
+        """
+        (project / "docs" / "a-b.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        (project / "docs" / second).write_text(_EXAMPLE_PAGE, encoding="utf-8")
+        with pytest.raises(ValueError, match="generate the same test file"):
+            _DOCS_TESTS_GENERATOR.main()
+
+    def test_requires_docs_directory(self, project: Path) -> None:
+        """Stop with a clear message when run outside the repository root.
+
+        A maintainer runs the script from a subfolder where there is no ``docs`` directory.
+        The script must fail instead of producing no tests and deleting the existing ones.
+        """
+        (project / "docs").rmdir()
+        stale = project / "tests" / "docs" / "test_existing.py"
+        stale.write_text("# marker\n", encoding="utf-8")
+        with pytest.raises(FileNotFoundError, match="docs directory"):
+            _DOCS_TESTS_GENERATOR.main()
+        assert stale.is_file()
 
 
 _HOOKS_SPEC = spec_from_file_location("mkdocs_hooks", _ROOT / "docs/mkdocs_hooks.py")
