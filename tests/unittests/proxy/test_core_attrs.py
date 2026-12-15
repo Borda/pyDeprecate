@@ -12,7 +12,7 @@ from deprecate import DeprecatedError
 from deprecate._types import TargetMode
 from deprecate.deprecation import deprecated
 from deprecate.proxy import deprecated_class, deprecated_instance
-from deprecate.proxy.core import _DeprecatedProxy, _ProxySpec, _serving_field
+from deprecate.proxy.core import _DeprecatedProxy, _ProxySpec
 from tests._helpers import captured_warnings
 from tests.collections.api_current.core import (
     CombinedAttrsArgsSource,
@@ -971,14 +971,14 @@ class TestDeprecatedAttrs:
         assert getattr(outer, name) is expected
         assert len(messages) == 2
         assert first_target in messages[0]
-        assert "deprecate.proxy.float" in messages[1]
+        assert "`builtins.float`" in messages[1]
         skip.assert_called_once_with()
 
     def test_dynamic_write_keeps_inner_decision(self) -> None:
         """A dynamic setting stays on the replacement selected during the field check.
 
         A computed default can be shadowed by assignment. Probing for the default and storing the override
-        must use the same migration flag even though the probe itself reads through the inner proxy.
+        must use the same migration flag. The probe is no use of the inner proxy, so it must not warn there.
         """
 
         class _Defaults:
@@ -997,7 +997,7 @@ class TestDeprecatedAttrs:
 
         outer.old = 2
         assert vars(target) == {"old": 2}
-        assert len(messages) == 1
+        assert messages == []
         skip.assert_called_once_with()
 
     def test_stacked_rename_surfaces_replacement_getter_error(self) -> None:
@@ -1620,24 +1620,167 @@ class TestCustomDeleterOwnsDeletion:
         assert not hasattr(source, "old")
 
 
-class TestServingFieldCycleGuard:
-    """The walk through stacked proxies ends even when the chain is malformed."""
+class TestStackedFieldOwnership:
+    """Reads, writes and deletions of a warn-only name agree on the object that holds it."""
 
-    def test_cyclic_chain_ends_the_walk(self) -> None:
-        """Two skipped proxies that serve each other leave the field walk at the first proxy it met again.
+    @staticmethod
+    def _stack(source: object, replacement: object, **inner: Any) -> Any:  # noqa: ANN401
+        """Put a warn-only proxy over *source* in front of a second warn-only proxy over *replacement*."""
+        nested = make_warn_after_success_proxy(replacement, attrs_mapping={"old": None}, stream=None, **inner)
+        return make_warn_after_success_proxy(source, target=nested, attrs_mapping={"old": None}, stream=None)
 
-        The decorators cannot build such a loop, but a replaced wrapped object can: this pins that the lookup of a
-        field through it returns instead of spinning forever.
+    def test_thread_local_value_is_deleted_where_it_is_read(self) -> None:
+        """Delete a thread-local setting and leave the retired copy alone.
+
+        A library moves its settings to ``threading.local``, which hides its storage from introspection. Reading and
+        writing reach the new settings, so a deletion must not remove the old ones.
+        """
+        source, settings = SimpleNamespace(old=1), threading.local()
+        settings.old = 2
+        proxy = make_warn_after_success_proxy(source, target=settings, attrs_mapping={"old": None}, stream=None)
+        proxy.old = 3
+        assert (source.old, proxy.old) == (1, 3)
+        del proxy.old
+        assert vars(settings) == {}
+        assert vars(source) == {"old": 1}
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            pytest.param(lambda proxy: proxy.old, id="read"),
+            pytest.param(lambda proxy: setattr(proxy, "old", 3), id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), id="delete"),
+        ],
+    )
+    @pytest.mark.parametrize("broken_flag", [pytest.param(False, id="missing"), pytest.param(True, id="broken-flag")])
+    def test_fatal_layer_refuses_before_anything_behind_it(
+        self, action: Callable[[Any], object], broken_flag: bool
+    ) -> None:
+        """Refuse every use of a name that an inner layer made fatal, even when the field is gone.
+
+        Strict CI turns the inner deprecation into an error. The field may already be missing, or the object behind
+        the fatal layer may depend on configuration that CI never loads. Neither may open the way to the old value.
+        """
+        source, replacement, flag = SimpleNamespace(old=1), SimpleNamespace(old=2), Mock(return_value=False)
+        behind = make_warn_after_success_proxy(replacement, skip_if=flag, stream=None) if broken_flag else replacement
+        proxy = self._stack(source, behind, as_exception=True)
+        flag.reset_mock()
+        flag.side_effect = RuntimeError("configuration not loaded")
+        if not broken_flag:
+            del replacement.old
+        with pytest.raises(DeprecatedError):
+            action(proxy)
+        assert vars(source) == {"old": 1}
+        assert flag.call_count == 0
+
+    @pytest.mark.parametrize(("stored", "expected"), [(True, {"old": 1}), (False, {})])
+    def test_read_only_layer_refuses_only_what_it_holds(self, stored: bool, expected: dict[str, int]) -> None:
+        """Delete the retired value through a read-only replacement only when that replacement lacks the name.
+
+        A frozen settings object replaced a mutable one. It must keep its own values, but it has no say over a retired
+        option that only the old object still carries.
+        """
+        source, replacement = SimpleNamespace(old=1), SimpleNamespace(**({"old": 2} if stored else {}))
+        inner = make_warn_after_success_proxy(replacement, read_only=True, stream=None)
+        proxy = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
+        if stored:
+            with pytest.raises(AttributeError, match="read-only"):
+                del proxy.old
+        else:
+            del proxy.old
+        assert vars(source) == expected
+        assert vars(replacement) == ({"old": 2} if stored else {})
+
+    @pytest.mark.parametrize("read_only", [pytest.param(True, id="refused"), pytest.param(False, id="stored")])
+    def test_write_leaves_inner_read_budget(self, read_only: bool) -> None:
+        """Keep the inner layer's only warning for a real read of a computed default.
+
+        The replacement computes a default, so a write has to find out whether it has the field. That check is no
+        use of the deprecated name. The first read must still warn.
+        """
+
+        class _Defaults:
+            def __getattr__(self, name: str) -> int:
+                if name == "old":
+                    return 7
+                raise AttributeError(name)
+
+        messages: list[str] = []
+        inner = make_warn_after_success_proxy(_Defaults(), read_only=read_only, num_warns=1, stream=messages.append)
+        proxy = make_warn_after_success_proxy(
+            SimpleNamespace(old=1), target=inner, attrs_mapping={"old": None}, stream=None
+        )
+        if read_only:
+            with pytest.raises(AttributeError, match="read-only"):
+                proxy.old = 3
+        else:
+            proxy.old = 3
+        assert messages == []
+        assert proxy.old == (7 if read_only else 3)
+        assert len(messages) == 1
+
+    def test_write_to_computed_field_skips_inner_source_flag(self) -> None:
+        """Store an override on the replacement without asking a flag that guards only the retired copy.
+
+        The inner replacement computes ``old``. Its retired copy sits behind a flag that can no longer be read, which
+        does not matter while the replacement answers for the name.
+        """
+
+        class _Defaults:
+            def __getattr__(self, name: str) -> int:
+                if name == "old":
+                    return 7
+                raise AttributeError(name)
+
+        replacement, flag = _Defaults(), Mock(return_value=False)
+        retired = make_warn_after_success_proxy(SimpleNamespace(old=0), skip_if=flag, stream=None)
+        inner = make_warn_after_success_proxy(retired, target=replacement, attrs_mapping={"old": None}, stream=None)
+        proxy = make_warn_after_success_proxy(
+            SimpleNamespace(old=1), target=inner, attrs_mapping={"old": None}, stream=None
+        )
+        flag.side_effect = RuntimeError("configuration not loaded")
+        proxy.old = 3
+        assert vars(replacement) == {"old": 3}
+
+    def test_stored_slot_descriptor_is_an_ordinary_value(self) -> None:
+        """Delete a stored descriptor object from the replacement that holds it.
+
+        A registry keeps the slot descriptor of its own class as a plain value under another name. The slot itself is
+        unset, which says nothing about the stored value.
+        """
+
+        class _Registry:
+            __slots__ = ("__dict__", "pending")
+
+        source, registry = SimpleNamespace(old=1), _Registry()
+        registry.old = vars(_Registry)["pending"]  # type: ignore[attr-defined]
+        proxy = make_warn_after_success_proxy(source, target=registry, attrs_mapping={"old": None}, stream=None)
+        del proxy.old
+        assert vars(registry) == {}
+        assert vars(source) == {"old": 1}
+
+
+class TestAttributeCycleGuard:
+    """A write or deletion through a malformed chain of proxies ends with an error."""
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            pytest.param(lambda proxy: setattr(proxy, "old", 1), id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), id="delete"),
+        ],
+    )
+    def test_cyclic_chain_raises(self, action: Callable[[Any], object]) -> None:
+        """Two skipped proxies that serve each other raise ``RecursionError`` instead of spinning forever.
+
+        The decorators cannot build such a loop, but a replaced wrapped object can.
         """
         first = make_warn_after_success_proxy(SimpleNamespace(), skip_if=True, stream=None)
         second = make_warn_after_success_proxy(first, skip_if=True, stream=None)
         # close the loop by hand: the first proxy now serves the second, which serves the first
         object.__getattribute__(first, "_DeprecatedProxy__config").obj = second
-
-        served, served_name = _serving_field(obj=first, name="old")
-
-        assert served is first
-        assert served_name == "old"
+        with pytest.raises(RecursionError):
+            action(first)
 
 
 class _ForeignType:

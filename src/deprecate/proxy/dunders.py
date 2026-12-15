@@ -159,6 +159,8 @@ def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  
 
     """
     entered = proxy._cfg.entered
+    if not entered:
+        return proxy._get_active()
     frame = _calling_frame()
     while entries := entered[::-1]:
         # Match the latest entry from this frame, distinguishing rollback from normal exit.
@@ -200,10 +202,11 @@ def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     # even if the stream changed skip state, and never suppress the emission failure.
     try:
         self._deliver(live)
+        # recording inspects the calling frame, which an audit hook may refuse
+        _record_entry(proxy=self, manager=active)
     except BaseException:
         _rollback_manager(manager=active).__exit__(*sys.exc_info())
         raise
-    _record_entry(proxy=self, manager=active)
     return entered
 
 
@@ -218,13 +221,14 @@ async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     entered = await active.__aenter__()
     try:
         self._deliver(live)
+        # recording inspects the calling frame, which an audit hook may refuse
+        _record_entry(proxy=self, manager=active)
     except BaseException:
         # Entry has acquired the resource, but Python will not call __aexit__ on its failure.
         # Release the acquired context via __aexit__, then re-raise the delivery error unchanged, whatever
         # __aexit__ returns: its return value is ignored, so a suppressing context cannot swallow the error.
         await _rollback_manager(manager=active).__aexit__(*sys.exc_info())
         raise
-    _record_entry(proxy=self, manager=active)
     return entered
 
 

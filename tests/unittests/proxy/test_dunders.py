@@ -17,12 +17,14 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from deprecate import DeprecationProxy
 from deprecate.proxy import _DeprecatedProxy, deprecated_instance
 from deprecate.proxy import core as proxy_core
+from deprecate.proxy import dunders as proxy_dunders
 from tests._helpers import captured_warnings
 from tests.collections.api_current.core import ColorEnum, FlakyProtocolBox, GenericBox, TagList, plain_function_target
 from tests.collections.api_current.forwarding import (
@@ -777,6 +779,41 @@ class TestContextExitPairing:
         with proxy:
             assert duplicate(proxy)._cfg.entered == []
         assert resource.exits == [(None, None, None)]
+
+
+class TestDeniedFrameInspection:
+    """A host that forbids frame inspection must never keep a resource the proxy acquired."""
+
+    @pytest.mark.parametrize(
+        "skip_if", [pytest.param(False, id="constant"), pytest.param(lambda: False, id="callable")]
+    )
+    @pytest.mark.parametrize("asynchronous", [pytest.param(False, id="with"), pytest.param(True, id="async-with")])
+    def test_lock_is_released(self, dynamic: bool, asynchronous: bool) -> None:
+        """Release the lock whether or not the block could be entered.
+
+        A sandbox rejects ``sys._getframe``. A constant ``skip_if`` needs no frame at all, so the block runs. A
+        callable one needs it to pair entry and exit, so entry fails, after giving the lock back.
+        """
+        lock: Any = asyncio.Lock() if asynchronous else threading.Lock()
+        skip_if = (lambda: False) if dynamic else False
+        proxy = deprecated_instance(lock, skip_if=skip_if, stream=None, deprecated_in="1.0", remove_in="2.0")
+        entered = []
+
+        async def _enter_async() -> None:
+            async with proxy:
+                entered.append(True)
+
+        def _enter() -> None:
+            with proxy:
+                entered.append(True)
+
+        denied = RuntimeError("frame access disabled")
+        with patch.object(proxy_dunders, "_calling_frame", side_effect=denied):
+            outcome = pytest.raises(RuntimeError, match="frame access") if dynamic else contextlib.nullcontext()
+            with outcome:
+                asyncio.run(_enter_async()) if asynchronous else _enter()
+        assert entered == ([] if dynamic else [True])
+        assert not lock.locked()
 
 
 class TestSkippedInplaceReadOnly:

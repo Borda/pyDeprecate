@@ -444,7 +444,7 @@ print(DEFAULTS["lr"])  # warns: FutureWarning
 FutureWarning: The `DEFAULTS` was deprecated since v1.2. It will be removed in v2.0.
 ```
 
-When `target=` replaces an object, a warn-only attribute falls back to the original object only if the active replacement lacks the attribute. A descriptor that refuses deletion leaves the original object intact.
+When `target=` replaces an object, a warn-only attribute falls back to the original object only if the active replacement lacks the attribute. A value that the replacement computes in `__getattr__` counts for reads and writes, not for deletion. A descriptor that refuses deletion leaves the original object intact.
 
 ### 📁 Deprecate a module
 
