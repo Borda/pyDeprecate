@@ -1368,6 +1368,8 @@ def _proxy_call_with_positional_split(
     args: tuple[Any, ...],
     mapped_kwargs: dict[str, Any],
     keyword_overflow: Optional[dict[str, Any]] = None,
+    *,
+    name: str,
 ) -> Any:  # noqa: ANN401
     """Invoke *ctor*, forwarding kwargs bound to POSITIONAL_ONLY constructor params positionally.
 
@@ -1379,12 +1381,14 @@ def _proxy_call_with_positional_split(
 
     *keyword_overflow* holds caller keywords named like a positional-only parameter of a *ctor* that declares
     ``**kwargs`` (see ``deprecate._dispatch._take_keyword_overflow``); they skip the split and reach *ctor* as keywords.
+    One of them clashing with a remapped keyword raises the duplicate-keyword ``TypeError``, prefixed with *name*, the
+    proxy's display name.
 
     Example:
         >>> facts = _CallFacts(target_positional_only=frozenset({"a"}), target_positional_only_order=("a", "b"))
-        >>> _proxy_call_with_positional_split(lambda *a, **k: (a, k), facts, (), {"a": 1, "b": 2})
+        >>> _proxy_call_with_positional_split(lambda *a, **k: (a, k), facts, (), {"a": 1, "b": 2}, name="f")
         ((1,), {'b': 2})
-        >>> _proxy_call_with_positional_split(lambda *a, **k: (a, k), _CallFacts(), (), {"a": 1})
+        >>> _proxy_call_with_positional_split(lambda *a, **k: (a, k), _CallFacts(), (), {"a": 1}, name="f")
         ((), {'a': 1})
 
     """
@@ -1393,8 +1397,8 @@ def _proxy_call_with_positional_split(
         pos_args, kw_args = _split_positional_only_kwargs(
             facts.target_positional_only_order, mapped_kwargs, facts.target_positional_only, consumed=len(args)
         )
-        return ctor(*args, *pos_args, **_merge_keyword_overflow(kw_args, overflow))
-    return ctor(*args, **_merge_keyword_overflow(mapped_kwargs, overflow))
+        return ctor(*args, *pos_args, **_merge_keyword_overflow(kw_args=kw_args, overflow=overflow, source_name=name))
+    return ctor(*args, **_merge_keyword_overflow(kw_args=mapped_kwargs, overflow=overflow, source_name=name))
 
 
 def _restore_pep702_marker(
@@ -1868,7 +1872,7 @@ def _proxy_call_mapped(
     kwargs, keyword_overflow = _take_keyword_overflow(cfg.facts.source_keyword_overflow, mapping, kwargs)
     mapped_kwargs = _remap_call_kwargs(proxy, dep, args, kwargs)
     mapped_kwargs = proxy._merge_args_extra(mapped_kwargs)
-    return _proxy_call_with_positional_split(active, cfg.facts, args, mapped_kwargs, keyword_overflow)
+    return _proxy_call_with_positional_split(active, cfg.facts, args, mapped_kwargs, keyword_overflow, name=dep.name)
 
 
 def _proxy_source_path(obj: Any, name: str) -> str:  # noqa: ANN401

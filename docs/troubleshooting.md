@@ -2710,7 +2710,7 @@ Suppressed findings do not fail the gate. Every run prints their count, and repo
 
 A stack of `@deprecated` function decorators can have several schedules. The scan checks the outer deadline and reports a gap for the unchecked inner layer. `--strict` fails on the gap even when every deadline is in the future.
 
-Inspect each decorator’s `remove_in` separately. If a static scan reports `inner deprecation not audited` after a star import, check the original function in the exporting module as well as the wrapper applied to it. Also check for [namespace boundaries](limitations.md#audit-tooling) when a Python subdirectory lacks `__init__.py`.
+The audit checks each decorator’s `remove_in` and reports a passed inner deadline under the public wrapper's name. If a static scan reports `inner deprecation not audited`, the inner layer's versions are not literals or an unknown decorator sits between the layers; run the audit without `--static` to check it. Also check for [namespace boundaries](limitations.md#audit-tooling) when a Python subdirectory lacks `__init__.py`.
 
 ### How do I make the CI gate fail when part of the audit did not run?
 

@@ -1,7 +1,7 @@
 """The values the static reader builds and passes around: wrappers, per-module facts and one read setting."""
 
 import ast
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Optional, Union
@@ -138,6 +138,37 @@ class _SourceWrapper:
     skip_if: Optional[bool] = False
     target_type: Optional[type] = None
     fallback_attrs: Optional[set[str]] = field(default_factory=set)
+
+
+def _inner_layers(
+    wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["_Value", bool]]
+) -> tuple[tuple[DeprecationConfig, ...], bool]:
+    """Return the schedule of each deeper wrapper *wrapper* keeps reachable, and whether some layer stays unread.
+
+    A layer whose ``deprecated_in`` or ``remove_in`` the source does not settle, or one stacked over a decorator that
+    may drop the link, leaves an inner schedule the checks cannot judge; *resolve* follows in-tree import references.
+
+    Examples:
+        >>> outer = _SourceWrapper("pkg", False, "callable", DeprecationConfig(remove_in="4"))
+        >>> outer.wrapped = _SourceWrapper("pkg", False, "callable", DeprecationConfig(remove_in="2"))
+        >>> layers, hidden = _inner_layers(outer, resolve=lambda value: (value, False))
+        >>> [config.remove_in for config in layers], hidden
+        (['2'], False)
+
+    """
+    layers: list[DeprecationConfig] = []
+    hidden = wrapper.stacked
+    seen = {id(wrapper)}
+    value, _ = resolve(wrapper.wrapped)
+    while isinstance(value, _SourceWrapper) and id(value) not in seen:
+        seen.add(id(value))
+        if any(key in value.unresolved for key in ("deprecated_in", "remove_in")):
+            hidden = True
+        else:
+            layers.append(value.config)
+        hidden = hidden or value.stacked
+        value, _ = resolve(value.wrapped)
+    return tuple(layers), hidden
 
 
 #: A definition the source shows and the import scan places a wrapper at.

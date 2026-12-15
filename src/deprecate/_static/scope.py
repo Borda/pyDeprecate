@@ -8,7 +8,7 @@ import os
 import sys
 import sysconfig
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Callable, NamedTuple, Optional, Union
 
@@ -267,7 +267,7 @@ def _globals_rebinds(tree: ast.AST) -> Optional[set[str]]:
     r"""Return the names the module rebinds through ``globals()``, ``vars()`` or ``setattr(sys.modules[...], ...)``.
 
     ``None`` when such a write names no literal key (``globals().update(...)``, ``globals()[key] = ...``), so it may
-    rebind any name.
+    rebind any name. Every node counts, a function body included, because the function may be called later.
 
     Examples:
         >>> tree = ast.parse("import sys\nglobals()['A'] = 1\nsetattr(sys.modules[__name__], 'B', 2)")
@@ -277,8 +277,39 @@ def _globals_rebinds(tree: ast.AST) -> Optional[set[str]]:
         True
 
     """
+    return _namespace_writes(ast.walk(tree))
+
+
+def _executed_nodes(tree: ast.AST) -> Iterator[ast.AST]:
+    r"""Yield *tree* and every node that runs when it runs, leaving out the body of a function or lambda.
+
+    A ``def`` or ``lambda`` body runs only when the function is called, but its decorators, defaults and annotations run
+    with the definition, as does the whole body of a ``class``. The walk keeps its own stack, so a deeply nested
+    expression cannot exhaust the interpreter's recursion limit.
+
+    Examples:
+        >>> tree = ast.parse("@deco\ndef f(a=default):\n    return body")
+        >>> sorted(node.id for node in _executed_nodes(tree) if isinstance(node, ast.Name))
+        ['deco', 'default']
+
+    """
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        children = list(ast.iter_child_nodes(node))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # the body is a list of statements; the other children (decorators, arguments, return annotation) run
+            children = [child for child in children if child not in node.body]
+        elif isinstance(node, ast.Lambda):
+            children = [child for child in children if child is not node.body]
+        stack.extend(children)
+
+
+def _namespace_writes(nodes: Iterable[ast.AST]) -> Optional[set[str]]:
+    """Return the literal keys *nodes* write into a module namespace, or ``None`` when a write names no literal key."""
     found: set[str] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         key: Optional[ast.expr] = None
         # ``globals()["NAME"] = ...``: a subscript write into a module namespace; its slice is the key
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)) and _is_namespace(node.value):
@@ -311,16 +342,21 @@ def _written_names(stmt: ast.stmt) -> tuple[list[str], bool]:
     r"""Return the names *stmt* binds, literal namespace keys included, and whether it also writes a computed key.
 
     A namespace write under a computed key (``globals()[key] = ...``, ``globals().update(...)``) may bind any module
-    name, so the caller treats every name that holds a wrapper as possibly rebound.
+    name, so the caller treats every name that holds a wrapper as possibly rebound. Only code that runs with *stmt*
+    counts: the body of a function or lambda it defines runs when the function is called, so it writes nothing yet,
+    while a decorator, a default, an annotation or a class body runs with the definition.
 
     Examples:
         >>> _written_names(ast.parse("if flag: globals()['old'] = None").body[0])
         (['old'], False)
+        >>> _written_names(ast.parse("if flag:\n    def hook(): globals()['old'] = None").body[0])
+        (['hook'], False)
         >>> _written_names(ast.parse("for key in keys: globals()[key] = None").body[0])
         (['key'], True)
 
     """
-    keys = _globals_rebinds(tree=stmt)
+    # only code that runs with the statement counts: an uncalled function body writes nothing yet
+    keys = _namespace_writes(_executed_nodes(tree=stmt))
     # the plain stores first, then each literal namespace key once, in a stable order
     names = dict.fromkeys([*_scope_events(body=[stmt]), *sorted(keys or ())])
     return list(names), keys is None

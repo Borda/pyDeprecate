@@ -517,7 +517,7 @@ print(any_pow(2, 3))
 
 ### Lifecycle migration (ARGS_REMAP + NOTIFY)
 
-**Check the inner deadline manually.** The audit evaluates the outer schedule and reports a gap for a distinct unchecked inner deprecation. A strict check fails on that gap even when both deadlines are in the future.
+**Both deadlines are audited.** The expiry and `min-grace` checks judge the outer schedule and each distinct inner one, and report a passed inner deadline under the public wrapper's name. Only a `--static` scan that cannot read an inner layer reports an `inner deprecation not audited` gap instead.
 
 The most common real-world lifecycle has two stages:
 

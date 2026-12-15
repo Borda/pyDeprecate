@@ -1059,6 +1059,49 @@ class TestUnparsableVersionCallback:
         on_unparsable.assert_not_called()
 
 
+class TestInnerSchedules:
+    """The grace-window rule judges every schedule of a stacked wrapper; guidance is judged on the outer layer only."""
+
+    @_requires_packaging
+    @pytest.mark.parametrize(
+        ("inner", "expected"),
+        [
+            pytest.param(
+                (("1.0", "1.1"),),
+                [("min-grace:pkg:old", "1.0", "1.1", "[min-grace] Callable `pkg.old` (inner deprecation) is")],
+                id="inner-window-too-short",
+            ),
+            pytest.param((("1.0", "1.3"),), [], id="inner-window-clears"),
+            pytest.param(
+                (("1.0", "1.3"), ("0.9", "0.10")),
+                [("min-grace:pkg:old", "0.9", "0.10", "[min-grace] Callable `pkg.old` (inner deprecation) is")],
+                id="deepest-window-too-short",
+            ),
+            pytest.param((), [], id="single-layer"),
+        ],
+    )
+    def test_grace_window_checked_per_layer(
+        self, inner: tuple[tuple[str, str], ...], expected: list[tuple[str, str, str, str]]
+    ) -> None:
+        """Flag a stacked wrapper whose inner layer gives callers too short a warning window.
+
+        A library stacked a well-scheduled deprecation over an older one that promised removal one minor release later.
+        Callers still see the older layer's warning, so the project policy must judge that window too, once per wrapper.
+        """
+        info = DeprecationWrapperInfo(
+            module="pkg",
+            function="old",
+            deprecated_info=DeprecationConfig(deprecated_in="2.0", remove_in="3.0", target=str),
+            _inner_schedules=tuple(DeprecationConfig(deprecated_in=start, remove_in=end) for start, end in inner),
+        )
+
+        findings = _policy_findings([info], _build_policy_spec("0.3", True))
+
+        assert [
+            (f.id, f.deprecated_in, f.remove_in, f.message.partition(" deprecated in")[0]) for f in findings
+        ] == expected
+
+
 def _reject_version_parse(_version_string: str) -> NoReturn:
     """Stand in for ``_parse_version`` on an install that lacks the optional ``packaging`` library."""
     raise ImportError(

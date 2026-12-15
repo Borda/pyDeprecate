@@ -58,6 +58,9 @@ class _TreeReader:
         self._tables: dict[str, Optional[_ModuleFacts]] = {}
         self._aliases: dict[str, _PyDeprecateNames] = {}
         self._scopes: dict[str, _ModuleScope] = {}
+        #: Per module: the origins of its module-level star imports, and its module-level import statements.
+        self._star_origins: dict[str, list[str]] = {}
+        self._imports: dict[str, list[tuple[Union[ast.Import, ast.ImportFrom], bool]]] = {}
         self._in_progress: set[str] = set()
 
     def in_tree(self, module: str) -> bool:
@@ -347,14 +350,7 @@ class _TreeReader:
         skipped.
 
         """
-        module_level = _module_level_nodes(tree=package.tree)
-        for node in ast.walk(package.tree):
-            # a star import that runs at module level, pyDeprecate's own exports aside
-            if not (isinstance(node, ast.ImportFrom) and id(node) in module_level and node.names[0].name == "*"):
-                continue
-            origin = _absolute_import(module=package.name, is_package=True, node=node)
-            if origin in _DEPRECATE_MODULES:
-                continue
+        for origin in self._module_star_origins(package=package):
             if not self.in_tree(module=origin):
                 return True
             if importer is None or origin == importer:
@@ -370,28 +366,50 @@ class _TreeReader:
                 return True
         return False
 
+    def _module_star_origins(self, package: _ParsedModule) -> list[str]:
+        """Return the modules *package* star-imports at module level, pyDeprecate's own exports aside, read once."""
+        if package.name not in self._star_origins:
+            module_level = _module_level_nodes(tree=package.tree)
+            origins: list[str] = []
+            for node in ast.walk(package.tree):
+                # a star import that runs at module level
+                if isinstance(node, ast.ImportFrom) and id(node) in module_level and node.names[0].name == "*":
+                    origin = _absolute_import(module=package.name, is_package=True, node=node)
+                    if origin not in _DEPRECATE_MODULES:
+                        origins.append(origin)
+            self._star_origins[package.name] = origins
+        return self._star_origins[package.name]
+
+    def _module_imports(self, package: _ParsedModule) -> list[tuple[Union[ast.Import, ast.ImportFrom], bool]]:
+        """Return *package*'s module-level import statements, each with whether it is a direct statement of the body."""
+        if package.name not in self._imports:
+            direct = set(package.tree.body)
+            module_level = _module_level_nodes(tree=package.tree)
+            self._imports[package.name] = [
+                (stmt, stmt in direct)
+                for stmt in ast.walk(package.tree)
+                # consider only import statements that run at module level
+                if isinstance(stmt, (ast.Import, ast.ImportFrom)) and id(stmt) in module_level
+            ]
+        return self._imports[package.name]
+
     def _imports_before(
         self, package: _ParsedModule, module: str, binding: Union[ast.stmt, ast.expr]
     ) -> Optional[bool]:
         """Check direct imports before a package binding, leaving conditional and indirect imports unsettled."""
         indirect = False
-        direct = set(package.tree.body)
-        module_level = _module_level_nodes(tree=package.tree)
-        for stmt in ast.walk(package.tree):
-            # consider only import statements that run at module level
-            if not isinstance(stmt, (ast.Import, ast.ImportFrom)) or id(stmt) not in module_level:
-                continue
+        for stmt, is_direct in self._module_imports(package=package):
             if (stmt.lineno, stmt.col_offset) >= (binding.lineno, binding.col_offset):
                 continue
             if isinstance(stmt, ast.Import):
                 # an unconditional top-level ``import module`` runs before the binding
-                if stmt in direct and any(alias.name == module for alias in stmt.names):  # it imports the consumer
+                if is_direct and any(alias.name == module for alias in stmt.names):  # it imports the consumer
                     return True
                 indirect |= any(self.in_tree(module=alias.name) for alias in stmt.names)
             else:
                 origin = _absolute_import(module=package.name, is_package=True, node=stmt)
                 # an unconditional top-level ``from module import ...`` or ``from pkg import module`` runs first
-                if stmt in direct and (  # it imports from the consumer, or imports the consumer as a submodule
+                if is_direct and (  # it imports from the consumer, or imports the consumer as a submodule
                     origin == module or any(f"{origin}.{alias.name}" == module for alias in stmt.names)
                 ):
                     return True

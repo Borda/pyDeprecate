@@ -22,7 +22,7 @@ from deprecate.audit._findings import _MESSAGE_REQUIRED_SLUG, _MIN_GRACE_SLUG, _
 from deprecate.audit._lifecycle import _parse_version, _warn_version_skip
 from deprecate.audit._scan import find_deprecation_wrappers
 from deprecate.audit._static import StaticScanResult, _static_result_rows
-from deprecate.audit._wrappers import DeprecationWrapperInfo, _ApiType, _format_subject
+from deprecate.audit._wrappers import DeprecationWrapperInfo, _ApiType, _format_subject, _schedule_layers
 from deprecate.module import _build_module_warn_msg
 
 
@@ -381,6 +381,7 @@ def _parse_policy_version(
     field_name: str,
     *,
     on_unparsable: Optional[_OnUnparsableVersion] = None,
+    subject: Optional[str] = None,
 ) -> Optional["Version"]:
     """Parse one of a wrapper's version fields, warning instead of raising on a typo.
 
@@ -394,6 +395,7 @@ def _parse_policy_version(
         on_unparsable: Called with *info* and *field_name* when the version is set but not PEP 440, before the warning,
             so a caller can record the skip on a channel the audited package cannot silence (the CLI records a gap).
             An unset field is a deliberate choice, not a skip, and never reaches it.
+        subject: How the warning names the wrapper; ``None`` uses the subject of *info* itself.
 
     Returns:
         The parsed version, or ``None`` when the field is unset or unparsable.
@@ -405,7 +407,7 @@ def _parse_policy_version(
         return _parse_version(raw)
     except ValueError:
         _warn_policy_skip(
-            f"{_format_subject(info)} has an unparsable `{field_name}` version `{raw}`; "
+            f"{subject or _format_subject(info)} has an unparsable `{field_name}` version `{raw}`; "
             "the policy rules depending on it are skipped until the version string is fixed.",
             info,
             field_name,
@@ -477,6 +479,7 @@ def _grace_window_violation(
     window: GraceWindow,
     *,
     on_unparsable: Optional[_OnUnparsableVersion] = None,
+    subject: Optional[str] = None,
 ) -> Optional[str]:
     """Return the ``min-grace`` violation message for one wrapper, or ``None`` when it passes or is skipped.
 
@@ -499,14 +502,16 @@ def _grace_window_violation(
         remove_ver: Parsed version the wrapper is scheduled for removal in.
         window: Minimum number of bumps the policy requires and the version component they are counted in.
         on_unparsable: Callback for an unmeasurable forward epoch change.
+        subject: How the messages name the wrapper; ``None`` uses the subject of *info* itself.
 
     Returns:
         The violation message, or ``None`` when the window is satisfied or the check was skipped.
 
     """
     config = info.deprecated_info
+    subject = subject or _format_subject(info)
     violation = (
-        f"[{PolicyRule.MIN_GRACE.value}] {_format_subject(info)} is deprecated in `{config.deprecated_in}`"
+        f"[{PolicyRule.MIN_GRACE.value}] {subject} is deprecated in `{config.deprecated_in}`"
         f" and scheduled for removal in `{config.remove_in}`; the policy requires a grace window of at least"
         f" {window.describe()}, landing on a clean {_format_release_boundaries(window.unit)} boundary."
     )
@@ -514,7 +519,7 @@ def _grace_window_violation(
         return violation
     if deprecated_ver.epoch != remove_ver.epoch:
         _warn_policy_skip(
-            f"{_format_subject(info)} spans a PEP 440 epoch change between `deprecated_in`"
+            f"{subject} spans a PEP 440 epoch change between `deprecated_in`"
             f" `{config.deprecated_in}` and `remove_in` `{config.remove_in}`; version distance is not"
             " comparable across epochs, so the `min-grace` check is skipped for it.",
             info,
@@ -649,6 +654,34 @@ def _message_required_remedy(api_type: str) -> str:
     return _MESSAGE_REQUIRED_REMEDIES.get(api_type, _MESSAGE_REQUIRED_DEFAULT_REMEDY)
 
 
+def _layer_grace_finding(
+    layer: DeprecationWrapperInfo,
+    subject: str,
+    window: GraceWindow,
+    *,
+    on_unparsable: Optional[_OnUnparsableVersion] = None,
+) -> Optional[_Finding]:
+    """Return the ``min-grace`` finding of one schedule *layer* named *subject*, or ``None`` if it passes or is skipped.
+
+    A layer with an unset or unparsable version is skipped, the unparsable one with a warning, as in
+    :func:`_parse_policy_version`.
+
+    """
+    config = layer.deprecated_info
+    deprecated_ver = _parse_policy_version(
+        config.deprecated_in, layer, "deprecated_in", on_unparsable=on_unparsable, subject=subject
+    )
+    remove_ver = _parse_policy_version(
+        config.remove_in, layer, "remove_in", on_unparsable=on_unparsable, subject=subject
+    )
+    if deprecated_ver is None or remove_ver is None:
+        return None
+    message = _grace_window_violation(
+        layer, deprecated_ver, remove_ver, window, on_unparsable=on_unparsable, subject=subject
+    )
+    return None if message is None else _make_finding(layer, _Rule.MIN_GRACE, _Check.POLICY, message)
+
+
 def _policy_violations_for_wrapper(
     info: DeprecationWrapperInfo, spec: _PolicySpec, *, on_unparsable: Optional[_OnUnparsableVersion] = None
 ) -> list[_Finding]:
@@ -662,9 +695,10 @@ def _policy_violations_for_wrapper(
 
     Returns:
         One finding per violated rule; each message is prefixed with its :class:`~deprecate.audit.PolicyRule` slug.
+        The grace-window rule judges the wrapper's own schedule, then each inner one of a stacked wrapper, and reports
+        the first layer that breaks it; migration guidance is judged on the wrapper's own configuration only.
 
     """
-    config = info.deprecated_info
     violations: list[_Finding] = []
 
     # Parse the version fields only when the grace-window rule is switched on. With it disabled the parse is
@@ -673,14 +707,11 @@ def _policy_violations_for_wrapper(
     # version machinery at all, while the grace-window rule still surfaces the install hint.
     window = spec.grace_for(info)
     if window is not None:
-        deprecated_ver = _parse_policy_version(config.deprecated_in, info, "deprecated_in", on_unparsable=on_unparsable)
-        remove_ver = _parse_policy_version(config.remove_in, info, "remove_in", on_unparsable=on_unparsable)
-        if deprecated_ver is not None and remove_ver is not None:
-            grace_violation = _grace_window_violation(
-                info, deprecated_ver, remove_ver, window, on_unparsable=on_unparsable
-            )
-            if grace_violation is not None:
-                violations.append(_make_finding(info, _Rule.MIN_GRACE, _Check.POLICY, grace_violation))
+        for layer, subject in _schedule_layers(info):
+            grace_finding = _layer_grace_finding(layer, subject, window, on_unparsable=on_unparsable)
+            if grace_finding is not None:
+                violations.append(grace_finding)
+                break
 
     if spec.message_required and not _has_migration_guidance(info):
         message = (

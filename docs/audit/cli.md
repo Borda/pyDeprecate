@@ -647,7 +647,7 @@ Factory names are followed however they are imported. Examples include `import d
 
 For `lookup = deprecated(...)(search)`, static mode follows **the value of `search` when the wrapper is created**. A star import within the scanned package copies names listed in a literal `__all__`, including private names. Without `__all__`, it copies public names. A later assignment or import can replace `search` for subsequent calls without changing an earlier wrapper.
 
-If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. If it resolves to an already deprecated function, the outer schedule is checked and the unchecked inner schedule produces an `inner deprecation not audited` gap. The `target` setting has separate rules below.
+If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. If it resolves to an already deprecated function, both the outer and the inner schedule are checked; only an inner layer whose versions are not literals produces an `inner deprecation not audited` gap. The `target` setting has separate rules below.
 
 ### Unsettled settings
 

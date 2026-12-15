@@ -41,7 +41,6 @@ from deprecate._static.model import (
 from deprecate._static.scope import (
     _dotted,
     _escaped_names,
-    _globals_rebinds,
     _is_dataclass,
     _is_memberless_module,
     _is_namespace,
@@ -220,8 +219,9 @@ class _ModuleAnalyzer:
             self._set(name=stmt.name, value=wrapper or plain)
         elif isinstance(stmt, ast.ClassDef):
             self._set(name=stmt.name, value=self._class(node=stmt, outer=None, shadow={}))
-        # a namespace write under a computed key may rebind any name; a block reaches it through its own statements
-        elif not isinstance(stmt, (ast.With, ast.AsyncWith, ast.If)) and _globals_rebinds(tree=stmt) is None:
+        # a namespace write under a computed key may rebind any name; a block reaches it through its own statements, and
+        # a function body that is never called writes nothing
+        elif not isinstance(stmt, (ast.With, ast.AsyncWith, ast.If)) and _written_names(stmt=stmt)[1]:
             self._rebind_opaque(stmt)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             self._assign(stmt)
@@ -555,6 +555,9 @@ class _ModuleAnalyzer:
     ) -> Optional[_SourceWrapper]:
         """Return the wrapper the outermost ``@deprecated``/``@deprecated_callable`` of a ``def`` builds, if any."""
         found: Optional[_SourceWrapper] = None
+        # the deepest layer linked so far and its decorator position; ``None`` once an inner layer cannot be followed
+        innermost: Optional[_SourceWrapper] = None
+        linked_at = 0
         replaced = False
         descriptor = next(
             (name for d in node.decorator_list if (name := _dotted(d)) in ("classmethod", "staticmethod")), None
@@ -564,18 +567,32 @@ class _ModuleAnalyzer:
             # not a factory decorator, or the outermost one already built the wrapper, or an outer decorator replaced it
             if factory is None or replaced:
                 continue
+            kind, settings = factory
+            route = _TargetRoute.CALLABLE if kind is _Factory.DEPRECATED else _TargetRoute.CALLABLE_STRICT
+            api_type = _member_api_type(attr, descriptor) if attr is not None else _callable_api_type
             if found is not None:
-                found.stacked = True
+                # an inner layer stays reachable through ``__wrapped__`` only across decorators known to keep the link
+                if innermost is not None and all(map(self._transparent, node.decorator_list[linked_at + 1 : index])):
+                    layer = self._finish(settings, route, api_type, proxy=False)
+                    innermost.wrapped = layer
+                    innermost, linked_at = layer, index
+                else:
+                    found.stacked = True
+                    innermost = None
                 continue
             replaced = self._replaced_by_outer(node.decorator_list[:index], decorator)
             if replaced:
                 continue
-            kind, settings = factory
-            route = _TargetRoute.CALLABLE if kind is _Factory.DEPRECATED else _TargetRoute.CALLABLE_STRICT
-            api_type = _member_api_type(attr, descriptor) if attr is not None else _callable_api_type
             found = self._finish(settings, route, api_type, proxy=False, at=node)
             found.own_name = node.name
+            innermost, linked_at = found, index
         return found
+
+    def _transparent(self, decorator: ast.expr) -> bool:
+        """Tell whether *decorator* keeps the object it receives reachable, as the import scan follows it."""
+        name = self._qualified(decorator.func if isinstance(decorator, ast.Call) else decorator)
+        accessor = name is not None and "." in name and name.rpartition(".")[2] in _ACCESSORS
+        return name in _TRANSPARENT_DECORATORS or accessor
 
     def _replaced_by_outer(self, outer: Sequence[ast.expr], factory: ast.expr) -> bool:
         """Tell whether a decorator stacked over *factory* may replace its wrapper, recording the gap when it may.
@@ -586,9 +603,7 @@ class _ModuleAnalyzer:
 
         """
         for decorator in outer:
-            name = self._qualified(decorator.func if isinstance(decorator, ast.Call) else decorator)
-            accessor = name is not None and "." in name and name.rpartition(".")[2] in _ACCESSORS
-            if name in _TRANSPARENT_DECORATORS or accessor:
+            if self._transparent(decorator):
                 continue
             self.lookup_gaps.append(
                 f"{self.where}:{factory.lineno}: `@{ast.unparse(decorator)}` is applied over the deprecation wrapper"
@@ -701,9 +716,16 @@ class _ModuleAnalyzer:
         self, info: _PlainClass, source: ast.Name, target: str
     ) -> Union[_SourceWrapper, _PlainClass, None]:
         """Resolve a class or module binding and classify it under the exposed member name."""
-        member = self._binding(node=source, members=info.members)
+        # an in-tree import is followed to the wrapper it names, so ``old = _old`` keeps the row of an imported ``_old``
+        member = self._factory_input(obj=source, members=info.members)
         if isinstance(member, _PlainClass) and source.id in info.members:
             return member
+        if isinstance(member, _ImportRef) and self.resolve is not None and self.resolve(member)[1]:
+            # an import cycle leaves the wrapper unread, and no other line reports it: say that the member is skipped
+            self.lookup_gaps.append(
+                f"{self.where}:{source.lineno}: `{source.id}` is imported from `{member.module}` through an import"
+                f" cycle that is not followed, so member `{target}` is not audited"
+            )
         if not isinstance(member, _SourceWrapper):
             return None
         descriptor = (
@@ -774,7 +796,11 @@ class _ModuleAnalyzer:
         shadow: Mapping[str, list],
         members: Optional[Mapping[str, _Value]],
     ) -> _SourceWrapper:
-        """Read an instance proxy, retaining its input only when it represents a class."""
+        """Read an instance proxy, retaining its input when it is a class or another deprecation wrapper.
+
+        A class feeds the member rows of the proxy, and a wrapper hides an inner schedule the audit reports.
+
+        """
         self.consumed.add(id(value.func))
         args = self._bind(call=value, factory=_Factory.INSTANCE, shadow=shadow)
         obj = args.given.get("obj")
@@ -789,7 +815,8 @@ class _ModuleAnalyzer:
             proxy=True,
         )
         wrapper.policy_api_types = policy_types
-        wrapper.wrapped = binding if isinstance(binding, _PlainClass) else None
+        # a class, or a wrapper that carries a schedule of its own, stays reachable through the proxy
+        wrapper.wrapped = binding if isinstance(binding, (_PlainClass, _SourceWrapper)) else None
         # Literal replacements have the attribute set of their built-in type.
         target = args.given.get("target")
         if isinstance(target, ast.Constant):

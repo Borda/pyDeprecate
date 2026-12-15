@@ -11,7 +11,7 @@ from typing import NamedTuple, Optional, Union
 
 from deprecate._gaps import _NAMESPACE_CHILD, _FoundGap, _GapKind, _nested_files_gap
 from deprecate._static.model import _display
-from deprecate.audit._scan import _is_excluded, _namespace_omissions
+from deprecate.audit._scan import _is_excluded, _is_regular_child, _namespace_omissions
 
 
 def _plain_dir_modules(directory: Path, exclude: Sequence[str]) -> Iterator[Path]:
@@ -140,9 +140,21 @@ def _package_entries(pkg_dir: Path, package: str, gaps: list[_FoundGap]) -> Iter
 
 
 def _walk_package(
-    pkg_dir: Path, name: str, gaps: list[_FoundGap], *, recursive: bool, exclude: Sequence[str], top: bool = True
+    pkg_dir: Path,
+    name: str,
+    gaps: list[_FoundGap],
+    *,
+    recursive: bool,
+    exclude: Sequence[str],
+    top: bool = True,
+    portions: Sequence[Path] = (),
 ) -> Iterator[tuple[str, Optional[Path]]]:
-    """Yield ``(module name, source file or None)`` for a package and, when *recursive*, its submodules depth-first."""
+    """Yield ``(module name, source file or None)`` for a package and, when *recursive*, its submodules depth-first.
+
+    *portions* lists every directory of a namespace package whose root is *pkg_dir*; a regular package or module of that
+    name in any of them takes the place of a namespace child directory, so it is no omission.
+
+    """
     if top:
         yield name, pkg_dir / "__init__.py" if (pkg_dir / "__init__.py").is_file() else None
     if not recursive:
@@ -150,7 +162,10 @@ def _walk_package(
     # The package listing below records an unreadable directory with its location.
     with suppress(OSError):
         for missing in _namespace_omissions(directory=pkg_dir, package=name, exclude=exclude):
-            gaps.append(_FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{missing}: {_NAMESPACE_CHILD}"))
+            # import prefers a regular module or package found in any path entry over a namespace directory
+            child_name = missing.rpartition(".")[2]
+            if not any(_is_regular_child(directory=other, name=child_name) for other in portions):
+                gaps.append(_FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{missing}: {_NAMESPACE_CHILD}"))
     for sub, is_package in _package_entries(pkg_dir, name, gaps):
         modname = f"{name}.{sub}"
         if _is_excluded(modname, exclude):
@@ -175,7 +190,9 @@ def _walk_namespace(
     """
     claimed: set[str] = set()
     for portion in portions:
-        found = list(_walk_package(portion, name, gaps, recursive=recursive, exclude=exclude, top=False))
+        found = list(
+            _walk_package(portion, name, gaps, recursive=recursive, exclude=exclude, top=False, portions=portions)
+        )
         children = {module[len(name) + 1 :].split(".")[0] for module, _ in found}
         yield from (entry for entry in found if entry[0][len(name) + 1 :].split(".")[0] not in claimed)
         claimed |= children

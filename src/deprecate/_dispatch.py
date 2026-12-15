@@ -190,7 +190,9 @@ def _is_verbatim_call(
     return mapping_names.isdisjoint(kwargs) and mapping_names.isdisjoint(source_positional_names[: len(args)])
 
 
-def _update_kwargs_with_args(fn_args: tuple[Any, ...], fn_kwargs: dict[str, Any], facts: _CallFacts) -> dict[str, Any]:
+def _update_kwargs_with_args(
+    fn_args: tuple[Any, ...], fn_kwargs: dict[str, Any], facts: _CallFacts, *, source_name: str
+) -> dict[str, Any]:
     """Convert positional arguments to keyword arguments using the decoration-time parameter names.
 
     This helper takes positional arguments and converts them to keyword arguments by matching them with the source's
@@ -205,18 +207,27 @@ def _update_kwargs_with_args(fn_args: tuple[Any, ...], fn_kwargs: dict[str, Any]
         fn_args: Tuple of positional arguments passed to the function.
         fn_kwargs: Dictionary of keyword arguments already passed.
         facts: The wrapper's signature facts (see :func:`_check_source_arity`).
+        source_name: Name of the called source, used as the ``name()`` prefix of the duplicate-argument error the way
+            Python names the function in its own message.
 
     Returns:
         Dictionary combining converted positional arguments and existing kwargs, where positional args are now mapped
         to their parameter names.  Conversion stops at the var-positional parameter (``*args``) because its values
         cannot be safely represented as keyword arguments.
 
+    Raises:
+        TypeError: When a positional argument fills a parameter the caller also passed by keyword.
+
     Example:
         >>> from pprint import pprint
         >>> def example_func(a, b, c=3): pass
         >>> facts = _build_call_facts(example_func, TargetMode.NOTIFY, None)
-        >>> pprint(_update_kwargs_with_args((1, 2), {'c': 5}, facts))
+        >>> pprint(_update_kwargs_with_args((1, 2), {'c': 5}, facts, source_name="example_func"))
         {'a': 1, 'b': 2, 'c': 5}
+        >>> _update_kwargs_with_args((1,), {'a': 5}, facts, source_name="example_func")
+        Traceback (most recent call last):
+        ...
+        TypeError: example_func() got multiple values for argument 'a'
 
     """
     if not fn_args:
@@ -225,7 +236,7 @@ def _update_kwargs_with_args(fn_args: tuple[Any, ...], fn_kwargs: dict[str, Any]
     # Check before renaming. A genuine duplicate would otherwise be overwritten and look like a valid binding.
     for name, value in zip(facts.source_positional_names, fn_args):
         if name in fn_kwargs:
-            raise TypeError(f"got multiple values for argument '{name}'")
+            raise TypeError(f"{source_name}() got multiple values for argument '{name}'")
         updated_kwargs[name] = value
     return updated_kwargs
 
@@ -432,23 +443,38 @@ def _take_keyword_overflow(
     return kept, {key: value for key, value in kwargs.items() if key in names}
 
 
-def _merge_keyword_overflow(kw_args: dict[str, Any], overflow: Mapping[str, Any]) -> dict[str, Any]:
+def _merge_keyword_overflow(
+    kw_args: dict[str, Any], overflow: Mapping[str, Any], *, source_name: str
+) -> dict[str, Any]:
     """Hand the split-off ``**kwargs`` keywords of :func:`_take_keyword_overflow` back to the final call as keywords.
+
+    Args:
+        kw_args: The final keywords of the call.
+        overflow: The split-off keywords to hand back.
+        source_name: Name of the called source (or proxy), used as the ``name()`` prefix of the duplicate-keyword
+            error the way Python names the function in its own message.
+
+    Returns:
+        ``kw_args`` itself when there is nothing to hand back, otherwise a new dict holding both.
 
     Raises:
         TypeError: When the final keywords already hold one of these names, as Python raises for a keyword passed
             twice.
 
     Example:
-        >>> _merge_keyword_overflow({"flag": 1}, {"x": 99})
+        >>> _merge_keyword_overflow({"flag": 1}, {"x": 99}, source_name="old_fn")
         {'flag': 1, 'x': 99}
+        >>> _merge_keyword_overflow({"x": 1}, {"x": 99}, source_name="old_fn")
+        Traceback (most recent call last):
+        ...
+        TypeError: old_fn() got multiple values for keyword argument 'x'
 
     """
     if not overflow:
         return kw_args
     clash = sorted(overflow.keys() & kw_args.keys())
     if clash:
-        raise TypeError(f"got multiple values for keyword argument '{clash[0]}'")
+        raise TypeError(f"{source_name}() got multiple values for keyword argument '{clash[0]}'")
     return {**kw_args, **overflow}
 
 
@@ -1251,7 +1277,7 @@ def _build_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: dict[s
                 kwargs=kwargs,
                 bound=facts.source_positional_names[: len(args)],  # parameters the caller already filled positionally
             )
-        kwargs = _update_kwargs_with_args(args, kwargs, facts)
+        kwargs = _update_kwargs_with_args(fn_args=args, fn_kwargs=kwargs, facts=facts, source_name=ctx.source.__name__)
     if ctx.source_receiver is not None:
         # A classmethod descriptor target needs a class as the receiver; reject any other value before warning.
         _check_classmethod_receiver(ctx, kwargs)
@@ -1354,7 +1380,9 @@ def _var_positional_source_call(
         else:
             raise TypeError(f"{ctx.source.__name__}() missing 1 required positional argument: '{name}'")
     pos_args.extend(args[len(names) :])
-    return pos_args, _merge_keyword_overflow(kw_args=kw_args, overflow=plan.keyword_overflow)
+    return pos_args, _merge_keyword_overflow(
+        kw_args=kw_args, overflow=plan.keyword_overflow, source_name=ctx.source.__name__
+    )
 
 
 def _resolve_source_call_shape(
@@ -1381,12 +1409,13 @@ def _resolve_source_call_shape(
     facts = ctx.facts
     if facts.source_has_var_positional:
         return _var_positional_source_call(ctx, plan, args)
+    source_name = ctx.source.__name__
     if facts.source_positional_only:
         pos_args, kw_args = _split_positional_only_kwargs(
             facts.source_positional_only_order, plan.resolved_kwargs, facts.source_positional_only
         )
-        return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow)
-    return [], _merge_keyword_overflow(plan.resolved_kwargs, plan.keyword_overflow)
+        return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=source_name)
+    return [], _merge_keyword_overflow(plan.resolved_kwargs, plan.keyword_overflow, source_name=source_name)
 
 
 def _resolve_target_call_shape(
@@ -1406,16 +1435,18 @@ def _resolve_target_call_shape(
     """
     target_func = cast(Callable, plan.target_func)
     facts = ctx.facts
+    # The caller called the source, so a duplicate keyword is reported under its name, not the target's.
+    source_name = ctx.source.__name__
     surplus = args[facts.source_var_positional_prefix :] if facts.source_has_var_positional else ()
     if surplus:
         pos_args, kw_args = _reorder_kwargs_for_surplus(ctx, target_func, surplus, plan.resolved_kwargs)
-        return [*pos_args, *surplus], _merge_keyword_overflow(kw_args, plan.keyword_overflow)
+        return [*pos_args, *surplus], _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=source_name)
     if facts.target_positional_only:
         pos_args, kw_args = _split_positional_only_kwargs(
             facts.target_positional_only_order, plan.resolved_kwargs, facts.target_positional_only
         )
-        return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow)
-    return [], _merge_keyword_overflow(plan.resolved_kwargs, plan.keyword_overflow)
+        return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=source_name)
+    return [], _merge_keyword_overflow(plan.resolved_kwargs, plan.keyword_overflow, source_name=source_name)
 
 
 async def _invoke_async(ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]) -> Any:  # noqa: ANN401

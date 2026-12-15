@@ -32,11 +32,11 @@ def _write(root: Path, files: dict[str, str]) -> Path:
 
 
 def _read_package(
-    pkg: Path, *, recursive: bool = True, exclude: tuple[str, ...] = ()
+    pkg: Path, *, recursive: bool = True, exclude: tuple[str, ...] = (), include_members: bool = True
 ) -> tuple[list[DeprecationWrapperInfo], list[_FoundGap]]:
     """Read wrappers and ordered gaps of the package directory *pkg*."""
     source = _StaticSource("package", pkg.name, pkg, pkg.parent)
-    return _read_static(source, recursive=recursive, include_members=True, exclude=list(exclude))
+    return _read_static(source, recursive=recursive, include_members=include_members, exclude=list(exclude))
 
 
 def _read_module(name: str) -> tuple[list[DeprecationWrapperInfo], list[_FoundGap]]:

@@ -14,7 +14,7 @@ from deprecate import DeprecatedError
 from deprecate._types import DeprecationConfig
 from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.proxy.core import _build_proxy_warn_msg, _DeprecatedProxy, _ProxySpec
-from tests._helpers import captured_warnings
+from tests._helpers import _Collector, captured_warnings
 from tests.collections.api_current.core import (
     ColorEnum,
     CountingSkipCondition,
@@ -169,7 +169,7 @@ class TestProxyWarnBehavior:
 class TestProxyWarnStream:
     """A custom ``stream`` on a proxy is invoked exactly once per warning, and its own errors reach the caller."""
 
-    @pytest.mark.parametrize("seed", ["", "earlier"])
+    @pytest.mark.parametrize("seed", [pytest.param("", id="empty"), pytest.param("earlier", id="prefilled")])
     @pytest.mark.parametrize(("budget", "count"), [pytest.param(1, 1, id="once"), pytest.param(-1, 2, id="unlimited")])
     def test_callable_list_collects_warnings(self, seed: str, budget: int, count: int) -> None:
         """A warning collector receives its first message even when empty.
@@ -177,11 +177,6 @@ class TestProxyWarnStream:
         A logging sink that stores messages in a list must use the same warning budget whether or not a previous
         operation already populated the list.
         """
-
-        class _Collector(list[str]):
-            def __call__(self, message: str) -> None:
-                self.append(message)
-
         messages = _Collector([seed] if seed else [])
         proxy = make_warn_after_success_proxy(obj=[1], stream=messages, num_warns=budget)
         assert proxy[0] == proxy[0] == 1

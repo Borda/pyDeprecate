@@ -11,7 +11,7 @@ import pytest
 from deprecate._types import TargetMode
 from deprecate.deprecation import deprecated
 from deprecate.proxy import deprecated_class, deprecated_instance
-from deprecate.proxy.core import _DeprecatedProxy, _ProxySpec
+from deprecate.proxy.core import _DeprecatedProxy, _ProxySpec, _serving_field
 from tests._helpers import captured_warnings
 from tests.collections.api_current.core import (
     CombinedAttrsArgsSource,
@@ -49,6 +49,46 @@ _SOURCE_FALLBACK_ACTIONS = [
     pytest.param(lambda proxy: setattr(proxy, "old", 2), (None, {"old": 2}), id="write"),
     pytest.param(lambda proxy: delattr(proxy, "old"), (None, {}), id="delete"),
 ]
+
+#: Ways to hand a replacement to a proxy: as is, or behind a silent inner proxy that serves it.
+_REPLACEMENT_WRAPS = [
+    pytest.param(lambda replacement: replacement, id="direct"),
+    pytest.param(
+        lambda replacement: make_warn_after_success_proxy(SimpleNamespace(), target=replacement, stream=None),
+        id="behind-inner-proxy",
+    ),
+]
+
+
+class _LazyField:
+    """Replacement whose ``new`` getter raises until initialized, while its setter and deleter already work."""
+
+    value = ""
+
+    @property
+    def new(self) -> str:
+        """Fail like a field that is not initialized yet."""
+        raise AttributeError("not initialized")
+
+    @new.setter
+    def new(self, value: str) -> None:
+        """Store the written value."""
+        self.value = value
+
+    @new.deleter
+    def new(self) -> None:
+        """Record the deletion."""
+        self.value = "deleted"
+
+
+def _stacked_lazy_rename() -> tuple[_LazyField, SimpleNamespace, Any]:
+    """Return the lazy replacement, the legacy source and an outer warn-only proxy over an inner ``old`` rename."""
+    target, source = _LazyField(), SimpleNamespace(old="legacy")
+    inner = make_warn_after_success_proxy(
+        obj=SimpleNamespace(), target=target, attrs_mapping={"old": "new"}, stream=None
+    )
+    outer = make_warn_after_success_proxy(obj=source, target=inner, attrs_mapping={"old": None}, stream=None)
+    return target, source, outer
 
 
 class TestCombinedArgAttrsMapping:
@@ -294,6 +334,33 @@ class TestDeprecatedAttrs:
             proxy.color = "blue"  # type: ignore[attr-defined]
 
     @pytest.mark.parametrize(
+        "action",
+        [
+            pytest.param(lambda proxy: setattr(proxy, "old", 2), id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), id="delete"),
+        ],
+    )
+    def test_inner_read_only_refusal_follows_outer_warning(self, action: Callable[[Any], object]) -> None:
+        """An outer warn-only layer has already warned when a read-only inner proxy refuses the mutation.
+
+        A migration puts a warn-only ``old`` proxy in front of a replacement that is itself a read-only proxy. The
+        outer layer cannot know that the inner one will refuse, and re-checking the inner ``skip_if`` before warning
+        would race with it, so a write or deletion warns once and the inner refusal then propagates. Neither object
+        changes, and this is the documented limit that a refusal deeper in a stack comes after the outer warning.
+        """
+        messages: list[str] = []
+        replacement = SimpleNamespace(old=0)
+        inner = make_warn_after_success_proxy(replacement, read_only=True, stream=None)
+        source = SimpleNamespace(old=1)
+        outer = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=messages.append)
+
+        with pytest.raises(AttributeError, match="read-only"):
+            action(outer)
+
+        assert len(messages) == 1
+        assert (vars(source), vars(replacement)) == ({"old": 1}, {"old": 0})
+
+    @pytest.mark.parametrize(
         "proxy",
         [
             pytest.param(DeprecatedAttrsNotifyOnlyCallableTargetDecorated, id="decorator"),
@@ -533,36 +600,52 @@ class TestDeprecatedAttrs:
             del proxy.size  # type: ignore[attr-defined]
         assert not hasattr(Palette, "size")
 
-    def test_deletion_uses_initial_skip_decision(self) -> None:
+    @pytest.mark.parametrize(
+        ("action", "expected_target"),
+        [
+            pytest.param(lambda proxy: setattr(proxy, "old", 5), {"old": 5}, id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), {}, id="delete"),
+        ],
+    )
+    def test_mutation_uses_initial_skip_decision(
+        self, action: Callable[[Any], object], expected_target: dict[str, int]
+    ) -> None:
         """A flag change during warning delivery must not switch the object being modified.
 
-        A logging callback can change the active migration flag. The mutation that triggered the callback still
-        belongs to the object selected before the warning.
+        A logging callback can change the active migration flag. The write or deletion that triggered the callback
+        still belongs to the object selected before the warning, so the legacy value is never touched.
         """
         source, target = SimpleNamespace(old=1), SimpleNamespace(old=2)
         messages: list[str] = []
         proxy = make_warn_after_success_proxy(
             source, target=target, attrs_mapping={"old": None}, stream=messages.append, skip_if=lambda: bool(messages)
         )
-        del proxy.old
+        action(proxy)
         assert len(messages) == 1
         assert vars(source) == {"old": 1}
-        assert not hasattr(target, "old")
+        assert vars(target) == expected_target
 
-    def test_refused_deletion_preserves_source(self) -> None:
-        """A target property without a deleter refuses deletion through the old name.
+    @pytest.mark.parametrize(
+        "action",
+        [
+            pytest.param(lambda proxy: setattr(proxy, "real", 5), id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "real"), id="delete"),
+        ],
+    )
+    def test_refused_mutation_preserves_source(self, action: Callable[[Any], object]) -> None:
+        """A target property without a setter or deleter refuses the mutation through the old name.
 
         A migration can leave a writable field on the old object while exposing a computed value on the replacement.
-        The failed deletion must leave the field available to code still using the source.
+        The failed write or deletion must leave the field available to code still using the source.
         """
         source = SimpleNamespace(real=1)
         target = complex(2, 1)
         proxy = make_warn_after_success_proxy(obj=source, target=target, attrs_mapping={"real": None}, stream=None)
         with pytest.raises(AttributeError):
-            del proxy.real
+            action(proxy)
         assert (source.real, proxy.real) == (1, 2)
 
-    @pytest.mark.parametrize("redirect", [False, True])
+    @pytest.mark.parametrize("redirect", [pytest.param(False, id="source"), pytest.param(True, id="redirect")])
     def test_raising_getter_runs_once(self, redirect: bool) -> None:
         """Propagate a getter error without retrying the lookup.
 
@@ -661,40 +744,34 @@ class TestDeprecatedAttrs:
         outer = make_warn_after_success_proxy(obj=source, target=inner, attrs_mapping={"old": None}, stream=None)
         assert (action(outer), vars(source)) == expected
 
-    def test_stacked_rename_serves_replacement_property(self) -> None:
-        """An inner proxy's rename decides which field an outer warn-only name uses.
+    def test_stacked_rename_surfaces_replacement_getter_error(self) -> None:
+        """An inner proxy's rename decides which field an outer warn-only name reads.
 
         A library renames ``old`` to a lazy ``new`` property, and a second migration layer still lists ``old``. Until
-        ``new`` is initialized its getter raises, yet its setter and deleter work. The outer layer must surface the
-        getter error and send writes and deletions to the property, leaving the legacy value alone.
+        ``new`` is initialized its getter raises; the outer layer must surface that error, not the legacy value.
         """
-
-        class _Lazy:
-            value = ""
-
-            @property
-            def new(self) -> str:
-                raise AttributeError("not initialized")
-
-            @new.setter
-            def new(self, value: str) -> None:
-                self.value = value
-
-            @new.deleter
-            def new(self) -> None:
-                self.value = "deleted"
-
-        target, source = _Lazy(), SimpleNamespace(old="legacy")
-        inner = make_warn_after_success_proxy(
-            obj=SimpleNamespace(), target=target, attrs_mapping={"old": "new"}, stream=None
-        )
-        outer = make_warn_after_success_proxy(obj=source, target=inner, attrs_mapping={"old": None}, stream=None)
+        _, _, outer = _stacked_lazy_rename()
         with pytest.raises(AttributeError, match="not initialized"):
             _ = outer.old
-        outer.old = "updated"
-        assert target.value == "updated"
-        del outer.old
-        assert (target.value, source.old) == ("deleted", "legacy")
+
+    @pytest.mark.parametrize(
+        ("action", "expected"),
+        [
+            pytest.param(lambda proxy: setattr(proxy, "old", "updated"), "updated", id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), "deleted", id="delete"),
+        ],
+    )
+    def test_stacked_rename_sends_changes_to_replacement_property(
+        self, action: Callable[[Any], object], expected: str
+    ) -> None:
+        """Writes and deletions through an outer warn-only name reach the renamed lazy property.
+
+        The lazy ``new`` property's setter and deleter work before its getter does. Code still using ``old`` through
+        both migration layers must update or delete the replacement field and leave the legacy value alone.
+        """
+        target, source, outer = _stacked_lazy_rename()
+        action(outer)
+        assert (target.value, source.old) == (expected, "legacy")
 
     def test_rename_to_deleted_marker_uses_source(self) -> None:
         """A rename to an inner proxy's deleted ``__deprecated__`` marker counts as missing for an outer warn-only name.
@@ -1209,16 +1286,7 @@ class TestAttributeWritesUnderSkipIf:
 class TestCustomDeleterOwnsDeletion:
     """A replacement that implements deletion itself decides what ``del proxy.name`` does."""
 
-    @pytest.mark.parametrize(
-        "wrap",
-        [
-            pytest.param(lambda replacement: replacement, id="direct"),
-            pytest.param(
-                lambda replacement: make_warn_after_success_proxy(SimpleNamespace(), target=replacement, stream=None),
-                id="behind-inner-proxy",
-            ),
-        ],
-    )
+    @pytest.mark.parametrize("wrap", _REPLACEMENT_WRAPS)
     def test_delete_of_unreadable_field_reaches_replacement(self, wrap: Callable[[object], object]) -> None:
         """A warn-only name the replacement cannot read still belongs to its ``__delattr__``.
 
@@ -1244,11 +1312,43 @@ class TestCustomDeleterOwnsDeletion:
         assert target.removed
         assert source.old == 1
 
+    @pytest.mark.parametrize("wrap", _REPLACEMENT_WRAPS)
+    def test_metaclass_deleter_reaches_class_replacement(self, wrap: Callable[[object], object]) -> None:
+        """A class replacement whose metaclass defines ``__delattr__`` decides how a warn-only name is deleted.
+
+        A compatibility class keeps the legacy value privately and lets its metaclass handle removal, and it may sit
+        behind another migration proxy. Deleting through the outer proxy must call the metaclass hook and leave the
+        legacy object's value in place, not remove it from the source.
+        """
+
+        class _Meta(type):
+            def __delattr__(cls, name: str) -> None:
+                type.__setattr__(cls, "removed", True)
+
+        class _Replacement(metaclass=_Meta):
+            removed = False
+
+        source = SimpleNamespace(old=1)
+        proxy = deprecated_instance(
+            obj=source,
+            target=wrap(_Replacement),
+            attrs_mapping={"old": None},
+            deprecated_in="1",
+            remove_in="2",
+            stream=None,
+        )
+
+        del proxy.old
+
+        assert _Replacement.removed
+        assert source.old == 1
+
     @pytest.mark.parametrize(
         "replacement",
         [
             pytest.param(SimpleNamespace(new=2), id="simple-namespace"),
             pytest.param(threading.local(), id="thread-local"),
+            pytest.param(type("_PlainReplacement", (), {"new": 2}), id="plain-class"),
         ],
     )
     def test_builtin_deleter_leaves_deletion_to_source(self, replacement: object) -> None:
@@ -1262,3 +1362,23 @@ class TestCustomDeleterOwnsDeletion:
         proxy = make_warn_after_success_proxy(obj=source, target=replacement, attrs_mapping={"old": None}, stream=None)
         del proxy.old
         assert not hasattr(source, "old")
+
+
+class TestServingFieldCycleGuard:
+    """The walk through stacked proxies ends even when the chain is malformed."""
+
+    def test_cyclic_chain_ends_the_walk(self) -> None:
+        """Two skipped proxies that serve each other leave the field walk at the first proxy it met again.
+
+        The decorators cannot build such a loop, but a replaced wrapped object can: this pins that the lookup of a
+        field through it returns instead of spinning forever.
+        """
+        first = make_warn_after_success_proxy(SimpleNamespace(), skip_if=True, stream=None)
+        second = make_warn_after_success_proxy(first, skip_if=True, stream=None)
+        # close the loop by hand: the first proxy now serves the second, which serves the first
+        object.__getattribute__(first, "_DeprecatedProxy__config").obj = second
+
+        served, served_name = _serving_field(obj=first, name="old")
+
+        assert served is first
+        assert served_name == "old"

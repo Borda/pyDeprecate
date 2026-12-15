@@ -41,7 +41,7 @@ from deprecate._dispatch import (
 from deprecate._types import DeprecationConfig, _CallFacts, _CallPlan, _DeprecatedCallable, _WrapperState
 from deprecate.messaging import deprecation_warning
 from deprecate.utils import _signature_facts
-from tests._helpers import captured_warnings
+from tests._helpers import _Collector, captured_warnings
 from tests.collections.api_current.core import (
     KeywordCallTarget,
     NewCls,
@@ -61,6 +61,7 @@ from tests.collections.api_current.core import (
     source_with_forward_defaults,
     var_positional_target,
 )
+from tests.collections.api_current.forwarding import keyword_overflow_target
 from tests.collections.api_deprecated.core import (
     _DEPRS_CASE_STD_ARGS,
     dep_async_cycle_fn_a,
@@ -100,6 +101,7 @@ from tests.collections.api_deprecated.forwarding import (
     deprecated_positional_only_two_params_source,
     deprecated_positional_only_with_args_mapping_source,
     fn_shared_default,
+    keyword_overflow_source,
     make_deprecated_positional_only_num_warns_one,
 )
 from tests.collections.api_deprecated.regressions import depr_scale_partial_every_call
@@ -115,7 +117,8 @@ class TestUpdateKwargsWithArgs:
         def my_func(a: int, b: int) -> None:
             pass
 
-        result = _update_kwargs_with_args((), {"a": 1}, _build_call_facts(my_func, TargetMode.NOTIFY, None))
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        result = _update_kwargs_with_args((), {"a": 1}, facts, source_name="my_func")
         assert result == {"a": 1}
 
     def test_maps_positional_to_param_names(self) -> None:
@@ -124,7 +127,8 @@ class TestUpdateKwargsWithArgs:
         def my_func(a: int, b: str, c: float = 3.0) -> None:
             pass
 
-        result = _update_kwargs_with_args((1, "hello"), {}, _build_call_facts(my_func, TargetMode.NOTIFY, None))
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        result = _update_kwargs_with_args((1, "hello"), {}, facts, source_name="my_func")
         assert result == {"a": 1, "b": "hello"}
 
     def test_merges_with_existing_kwargs(self) -> None:
@@ -133,7 +137,8 @@ class TestUpdateKwargsWithArgs:
         def my_func(a: int, b: int, c: int = 0) -> None:
             pass
 
-        result = _update_kwargs_with_args((10,), {"c": 99}, _build_call_facts(my_func, TargetMode.NOTIFY, None))
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        result = _update_kwargs_with_args((10,), {"c": 99}, facts, source_name="my_func")
         assert result == {"a": 10, "c": 99}
 
     def test_stops_at_var_positional(self) -> None:
@@ -142,8 +147,23 @@ class TestUpdateKwargsWithArgs:
         def my_func(a: int, *args: int) -> None:
             pass
 
-        result = _update_kwargs_with_args((1, 2, 3), {}, _build_call_facts(my_func, TargetMode.NOTIFY, None))
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        result = _update_kwargs_with_args((1, 2, 3), {}, facts, source_name="my_func")
         assert result == {"a": 1}
+
+    def test_duplicate_names_source(self) -> None:
+        """A value given both positionally and by keyword raises a ``TypeError`` naming the called function.
+
+        A caller writes ``my_func(1, a=2)`` against a deprecated wrapper. Python names the function in its own
+        message, so the wrapper's error must too, or the traceback hides which call was wrong.
+        """
+
+        def my_func(a: int, b: int = 0) -> None:
+            pass
+
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        with pytest.raises(TypeError, match=r"^my_func\(\) got multiple values for argument 'a'$"):
+            _update_kwargs_with_args((1,), {"a": 2}, facts, source_name="my_func")
 
 
 def test_call_plan_rejects_surplus_positionals() -> None:
@@ -1061,13 +1081,6 @@ def _make_context(
     )
 
 
-class _Collector(list[str]):
-    """Record each warning, starting falsey until the first message arrives."""
-
-    def __call__(self, message: str) -> None:
-        self.append(message)
-
-
 @pytest.mark.parametrize("seed", [pytest.param([], id="empty"), pytest.param(["prior"], id="prefilled")])
 @pytest.mark.parametrize(("budget", "count"), [pytest.param(1, 1, id="once"), pytest.param(-1, 2, id="unlimited")])
 def test_collector_receives_budgeted_messages(seed: list[str], budget: int, count: int) -> None:
@@ -1131,20 +1144,136 @@ def test_empty_collector_keeps_misconfiguration_notice() -> None:
     assert _skips_call_plan(ctx=ctx, args=(3,), kwargs={})
 
 
-@pytest.mark.parametrize(
-    "target", [pytest.param(TargetMode.ARGS_REMAP, id="source"), pytest.param(compute_power, id="forward")]
-)
-def test_duplicate_binding_prevents_invocation(target: Union[Callable[..., Any], TargetMode]) -> None:
-    """Reject a repeated argument before renaming a different option.
+#: ``@deprecated`` arguments renaming the legacy ``factor`` to ``scale`` in place, shared by the duplicate cases.
+_REMAP_FACTOR_ARGS: dict[str, Any] = {
+    "target": TargetMode.ARGS_REMAP,
+    "args_mapping": {"factor": "scale"},
+    **_DEPRS_CASE_STD_ARGS,
+}
 
-    A caller uses a positional base and also supplies it by keyword in an options dictionary. Rewriting the factor
-    must preserve the same error as a call with the current spelling.
+
+def _remap_function(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a plain function renaming ``factor`` to ``scale`` in place; ``calls`` records each run of its body."""
+
+    @deprecated(stream=stream, **_REMAP_FACTOR_ARGS)
+    def power(base: float, factor: float = 1, scale: float = 1) -> float:
+        calls.append("power")
+        return base**scale
+
+    return power
+
+
+def _forward_function(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a stub forwarding to a replacement that takes ``scale``; ``calls`` records each run of the replacement."""
+
+    def new_power(base: float, scale: float = 1) -> float:
+        calls.append("new_power")
+        return base**scale
+
+    @deprecated(target=new_power, args_mapping={"factor": "scale"}, stream=stream, **_DEPRS_CASE_STD_ARGS)
+    def power(base: float, factor: float = 1, scale: float = 1) -> float:
+        return void(base, factor, scale)
+
+    return power
+
+
+def _remap_method(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a method renaming ``factor`` in place and return it bound, so the receiver fills the first slot."""
+
+    class _Meter:
+        @deprecated(stream=stream, **_REMAP_FACTOR_ARGS)
+        def power(self, base: float, factor: float = 1, scale: float = 1) -> float:
+            calls.append("power")
+            return base**scale
+
+    return _Meter().power
+
+
+def _remap_coroutine(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a coroutine function renaming ``factor`` in place; the call plan runs when the coroutine is awaited."""
+
+    @deprecated(stream=stream, **_REMAP_FACTOR_ARGS)
+    async def power(base: float, factor: float = 1, scale: float = 1) -> float:
+        calls.append("power")
+        return base**scale
+
+    return power
+
+
+def _remap_generator(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a generator function renaming ``factor`` in place; the call plan runs on the first ``next()``."""
+
+    @deprecated(stream=stream, **_REMAP_FACTOR_ARGS)
+    def power(base: float, factor: float = 1, scale: float = 1) -> Iterator[float]:
+        calls.append("power")
+        yield base**scale
+
+    return power
+
+
+def _call(wrapped: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:  # noqa: ANN401
+    """Call ``wrapped`` and return its result."""
+    return wrapped(*args, **kwargs)
+
+
+def _await(wrapped: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:  # noqa: ANN401
+    """Call ``wrapped`` and run the returned coroutine to completion."""
+    return asyncio.run(wrapped(*args, **kwargs))
+
+
+def _first_item(wrapped: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:  # noqa: ANN401
+    """Call ``wrapped`` and return the first item of the returned generator."""
+    return next(wrapped(*args, **kwargs))
+
+
+@pytest.mark.parametrize(
+    ("build", "drive", "args", "kwargs", "duplicate"),
+    [
+        pytest.param(_remap_function, _call, (2,), {"base": 3, "factor": 4}, "base", id="remap-keyword"),
+        pytest.param(_forward_function, _call, (2,), {"base": 3, "factor": 4}, "base", id="forward-keyword"),
+        pytest.param(_remap_function, _call, (2, 3), {"factor": 4}, "factor", id="remap-old-name-positional"),
+        pytest.param(_remap_method, _call, (2,), {"base": 3, "factor": 4}, "base", id="method-receiver"),
+        pytest.param(_remap_coroutine, _await, (2,), {"base": 3, "factor": 4}, "base", id="async"),
+        pytest.param(_remap_generator, _first_item, (2,), {"base": 3, "factor": 4}, "base", id="generator"),
+    ],
+)
+def test_duplicate_binding_prevents_invocation(
+    build: Callable[[list[str], Callable[[str], None]], Callable[..., Any]],
+    drive: Callable[[Callable[..., Any], tuple[Any, ...], dict[str, Any]], Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    duplicate: str,
+) -> None:
+    """Reject a repeated argument before any warning, budget or body runs, then serve the next valid call.
+
+    A caller passes a value positionally and again by keyword in an options dictionary, next to the deprecated
+    ``factor`` or as ``factor`` itself. The wrapper must raise Python's own ``TypeError``, naming the function, before
+    it warns, spends the single warning or runs the source or the replacement, whatever the form of the function or
+    the slot the duplicate hits; the corrected call then still gets its one warning.
     """
-    wrapped = deprecated(target=target, args_mapping={"factor": "scale"}, stream=None, **_DEPRS_CASE_STD_ARGS)(
-        compute_power
+    calls: list[str] = []
+    collector = _Collector()
+    wrapped = build(calls, collector)
+    with pytest.raises(TypeError, match=rf"^power\(\) got multiple values for argument '{duplicate}'$"):
+        drive(wrapped, args, kwargs)
+    state = wrapped._state  # type: ignore[attr-defined]
+    assert (calls, collector, state.warned_calls, state.warned_args) == ([], [], 0, {})
+    assert drive(wrapped, (2,), {"factor": 3}) == 8
+    assert (len(calls), len(collector)) == (1, 1)
+
+
+def test_keyword_overflow_clash_names_source() -> None:
+    """A renamed keyword landing on a name the caller also passed raises a ``TypeError`` naming the source.
+
+    The legacy function keeps a positional-only ``x`` and takes extra options, so a caller's ``x=`` stays an option,
+    while the deprecated ``a`` is renamed to the replacement's ``x``. Two values for ``x`` must raise the way
+    Python does, with the called function named in the message.
+    """
+    wrapped = deprecated(target=keyword_overflow_target, args_mapping={"a": "x"}, stream=None, **_DEPRS_CASE_STD_ARGS)(
+        keyword_overflow_source
     )
-    with pytest.raises(TypeError, match="multiple values for argument 'base'"):
-        wrapped(2, **{"base": 3, "factor": 4})
+    with pytest.raises(TypeError, match=r"^keyword_overflow_source\(\) got multiple values for keyword argument 'x'$"):
+        wrapped(a=1, x=99)
 
 
 @pytest.mark.parametrize(

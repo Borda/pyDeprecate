@@ -2730,22 +2730,14 @@ def test_factory_input_at_statement(
     assert [(row.module, row.function, row.api_type, row.deprecated_info.remove_in) for row in rows] == [
         (_PKG, *row) for row in expected
     ]
-    assert [(gap.kind, gap.subject, gap.detail) for gap in gaps] == (
-        [
-            (
-                _GapKind.STATIC_UNRESOLVED,
-                (_PKG, expected[0][0]),
-                f"{_PKG}.{expected[0][0]}: inner deprecation not audited",
-            )
-        ]
-        if static and inner
-        else []
-    )
+    # the wrapped implementation's own schedule rides on the public row, so no gap is left
+    assert [[config.remove_in for config in row._inner_schedules] for row in rows][:1] == [["2.0"] if inner else []]
+    assert gaps == []
 
 
 @pytest.mark.parametrize("static", [False, True])
 @pytest.mark.parametrize(
-    ("files", "reason"),
+    ("files", "symbol"),
     [
         pytest.param(
             {
@@ -2754,7 +2746,7 @@ def test_factory_input_at_statement(
                 + _RENAME_LAYER
                 + f"@{_EXPIRED}\ndef old(before=None, after=None): pass\n"
             },
-            "inner deprecation",
+            "old",
             id="stacked-schedule",
         ),
         pytest.param(
@@ -2762,7 +2754,7 @@ def test_factory_input_at_statement(
                 "__init__.py": _DEP + "from deprecate import TargetMode\nfrom functools import lru_cache\n"
                 "@lru_cache\n" + _RENAME_LAYER + f"@{_EXPIRED}\ndef old(before=None, after=None): pass\n"
             },
-            "inner deprecation",
+            "old",
             id="copied-stack",
         ),
         pytest.param(
@@ -2771,7 +2763,7 @@ def test_factory_input_at_statement(
                 f"@{_EXPIRED}\ndef _old(before=None, after=None): pass\n"
                 f"public = {_RENAME_FACTORY}(_old)\n"
             },
-            "inner deprecation",
+            "public",
             id="factory-stack",
         ),
         pytest.param(
@@ -2780,7 +2772,7 @@ def test_factory_input_at_statement(
                 f"public = {_RENAME_FACTORY}(_old)\n",
                 "impl.py": _DEP + f"@{_EXPIRED}\ndef _old(before=None, after=None): pass\n",
             },
-            "inner deprecation",
+            "public",
             id="imported-factory-stack",
         ),
         pytest.param(
@@ -2789,7 +2781,7 @@ def test_factory_input_at_statement(
                 f"public = {_RENAME_FACTORY}(impl._old)\n",
                 "impl.py": _DEP + f"@{_EXPIRED}\ndef _old(before=None, after=None): pass\n",
             },
-            "inner deprecation",
+            "public",
             id="qualified-factory-stack",
         ),
         pytest.param(
@@ -2798,27 +2790,23 @@ def test_factory_input_at_statement(
                 f"    @{_EXPIRED}\n    def old(self, before=None, after=None): pass\n"
                 f"    old = {_RENAME_FACTORY}(old)\n"
             },
-            "inner deprecation",
+            "Table.old",
             id="method-factory-stack",
-        ),
-        pytest.param(
-            {"__init__.py": "", "nested/impl.py": _DEP + f"@{_EXPIRED}\ndef old(): pass\n"},
-            "nested",
-            id="namespace-child",
         ),
     ],
 )
-def test_strict_reports_incomplete_discovery(
+def test_strict_fails_on_expired_inner_schedule(
     probe_package: Callable[..., Path],
     files: dict[str, str],
-    reason: str,
+    symbol: str,
     static: bool,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Fail strict CI when a reachable schedule was left out of the scan.
+    """Fail strict CI on a passed inner deadline behind a wrapper whose own deadline is still ahead.
 
-    A future outer deadline and an empty parent package would otherwise both look clean to a release job.
+    A library gives its public API a new deprecation with a later removal, stacked over an older deprecation that is
+    already due. Both scan modes must report the older deadline as a finding under the public name, not as a gap.
     """
     pkg = probe_package(files)
     report = tmp_path / "report.json"
@@ -2828,11 +2816,104 @@ def test_strict_reports_incomplete_discovery(
         cli()
     data = json.loads(report.read_text(encoding="utf-8"))
     assert exited.value.code == 1
+    assert (data["gate"]["reasons"], data["gaps"]) == (["findings"], [])
+    assert [(finding["id"], finding["remove_in"]) for finding in data["findings"]] == [
+        (f"expired:{_PKG}:{symbol}", "2.0")
+    ]
+
+
+@pytest.mark.parametrize("static", [False, True])
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from deprecate import TargetMode\n"
+                "def _version(): return '2.0'\n"
+                + _RENAME_LAYER
+                + "@deprecated(deprecated_in='1.0', remove_in=_version())\ndef old(before=None, after=None): pass\n"
+            },
+            id="computed-inner-version",
+        ),
+        pytest.param(
+            {
+                "__init__.py": _DEP + "from deprecate import TargetMode\nfrom functools import wraps\n"
+                "def _traced(func):\n    @wraps(func)\n    def inner(*args, **kwargs):\n"
+                "        return func(*args, **kwargs)\n    return inner\n"
+                + _RENAME_LAYER
+                + f"@_traced\n@{_EXPIRED}\ndef old(before=None, after=None): pass\n"
+            },
+            id="unknown-decorator-between",
+        ),
+    ],
+)
+def test_strict_reports_unreadable_inner_schedule(
+    probe_package: Callable[..., Path], files: dict[str, str], static: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail strict CI on a passed inner deadline, or on an inner layer the source alone does not show.
+
+    The inner decorator computes its deadline, or another decorator sits between the two layers. Importing the
+    package reads the inner schedule and reports it as a finding; the static reader cannot, so it reports the gap.
+    """
+    pkg = probe_package(files)
+    args = ["pydeprecate", "expiry", str(pkg), "--strict", "--version=3"]
+    monkeypatch.setattr(sys, "argv", args + (["--static"] if static else []))
+    with pytest.raises(SystemExit) as exited:
+        cli()
+    assert exited.value.code == 1
+    rows, gaps = _read_package(pkg) if static else (find_deprecation_wrappers(_PKG), [])
+    assert [(row.function, [config.remove_in for config in row._inner_schedules]) for row in rows] == [
+        ("old", [] if static else ["2.0"])
+    ]
+    assert [(gap.kind, gap.detail) for gap in gaps] == (
+        [(_GapKind.STATIC_UNRESOLVED, f"{_PKG}.old: inner deprecation not audited")] if static else []
+    )
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_inner_schedules_match_import_scan(probe_package: Callable[..., Path], static: bool) -> None:
+    """Read every inner layer of a three-deep decorator stack the way the import scan reads it.
+
+    A function was deprecated three times over the years, and a cache decorator sits on top. Each layer keeps its own
+    deadline; the cache only copies the outer one. Both scan modes must list the same inner schedules, outermost first.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP
+            + "from deprecate import TargetMode\nfrom functools import lru_cache\n@lru_cache\n"
+            + _RENAME_LAYER
+            + "@deprecated(TargetMode.ARGS_REMAP, args_mapping={'after': 'latest'}, deprecated_in='2', remove_in='3')\n"
+            f"@{_EXPIRED}\ndef old(before=None, after=None, latest=None): pass\n"
+        }
+    )
+    rows, gaps = _read_package(pkg) if static else (find_deprecation_wrappers(_PKG), [])
+    assert [(row.function, [(c.deprecated_in, c.remove_in) for c in row._inner_schedules]) for row in rows] == [
+        ("old", [("2", "3"), ("1.0", "2.0")])
+    ]
+    assert gaps == []
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_strict_reports_incomplete_discovery(
+    probe_package: Callable[..., Path], static: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fail strict CI when a reachable schedule was left out of the scan.
+
+    An empty parent package whose only deprecated code sits in a directory without ``__init__.py`` would otherwise
+    look clean to a release job.
+    """
+    pkg = probe_package({"__init__.py": "", "nested/impl.py": _DEP + f"@{_EXPIRED}\ndef old(): pass\n"})
+    report = tmp_path / "report.json"
+    args = ["pydeprecate", "expiry", str(pkg), "--strict", "--version=3", f"--report-json={report}"]
+    monkeypatch.setattr(sys, "argv", args + (["--static"] if static else []))
+    with pytest.raises(SystemExit) as exited:
+        cli()
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert exited.value.code == 1
     assert data["gate"]["reasons"] == ["gaps"]
     assert len(data["gaps"]) == 1
-    assert reason in data["gaps"][0]["detail"]
-    remedy = "__init__.py" if reason == "nested" else "inner"
-    assert remedy in data["gaps"][0]["hint"]
+    assert "nested" in data["gaps"][0]["detail"]
+    assert "__init__.py" in data["gaps"][0]["hint"]
 
 
 def test_discovery_respects_excluded_and_inert_bindings(probe_package: Callable[..., Path]) -> None:
@@ -3070,3 +3151,114 @@ def test_proxy_reexport_excludes_implementation_members(probe_package: Callable[
         == _rows(find_deprecation_wrappers(module=_PKG, recursive=False))
         == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
     )
+
+
+@pytest.mark.parametrize(
+    ("source_body", "gapped"),
+    [
+        pytest.param("    def keep(self): pass\n", False, id="no-deprecated-members"),
+        pytest.param(f"    @{_EXPIRED}\n    def old(self): pass\n", True, id="deprecated-member"),
+    ],
+)
+def test_unsettled_proxy_share_needs_members_to_gap(
+    probe_package: Callable[..., Path], source_body: str, gapped: bool
+) -> None:
+    """Report an unsettled warn-only fallback only when the source class has members to audit.
+
+    A package keeps a plain source class behind a proxy whose replacement class is named in the source, so the
+    replacement's attributes are not read statically. With nothing deprecated in the source there is nothing the proxy
+    could hide, and a strict run must not fail for it.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + "from deprecate import deprecated_class\nclass New:\n    x = 1\n"
+            f"class _Widget:\n    x = 2\n{source_body}"
+            "Widget = deprecated_class(target=New, deprecated_in='1', remove_in='4', attrs_mapping={'x': None})"
+            "(_Widget)\n"
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget"]
+    assert len(gaps) == int(gapped)
+
+
+def test_proxied_nested_class_bound_at_module_level(probe_package: Callable[..., Path]) -> None:
+    """Report a nested class of a proxied source once, under the module-level alias that already owns it.
+
+    A package keeps a retired catalog class behind a proxy and also exposes its nested product class under a name of its
+    own. Listing the expired method under both ``Catalog.Product`` and ``Product`` would double every finding.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + "from deprecate import deprecated_class\n"
+            f"class _Catalog:\n    class Product:\n        @{_EXPIRED}\n        def lookup(self): pass\n"
+            "Product = _Catalog.Product\n"
+            "Catalog = deprecated_class(deprecated_in='1', remove_in='4')(_Catalog)\n"
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Catalog", f"{_PKG}:Product.lookup"]
+    assert not gaps
+
+
+@pytest.mark.parametrize(
+    ("include_members", "exclude", "gaps"),
+    [
+        pytest.param(True, (), 1, id="members-audited"),
+        pytest.param(False, (), 0, id="members-not-requested"),
+        pytest.param(True, (f"{_PKG}.impl",), 0, id="source-module-excluded"),
+    ],
+)
+def test_replaced_class_gap_follows_member_scan(
+    probe_package: Callable[..., Path], include_members: bool, exclude: tuple[str, ...], gaps: int
+) -> None:
+    """Report a class a decorator may replace only while its members are audited and its module is not excluded.
+
+    A package registers its retired class through a decorator that may return another class, then re-exports a proxy
+    over it. A run that leaves members out, or excludes the module holding the class, asked not to audit them, so a
+    strict run must not fail for members the caller excluded.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": "from .impl import Widget\n",
+            "impl.py": _DEP
+            + "from deprecate import deprecated_class\nclass _New: pass\ndef replace(cls): return _New\n@replace\n"
+            + _WIDGET_CLASS
+            + "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_Widget)\n",
+        }
+    )
+    _, found = _read_package(pkg, include_members=include_members, exclude=exclude)
+    assert len(found) == gaps
+
+
+@pytest.mark.parametrize(
+    ("settings", "members"),
+    [
+        pytest.param("target={}, skip_if=True", True, id="always-skipped"),
+        pytest.param("target=TargetMode.NOTIFY", True, id="no-replacement"),
+        pytest.param("target={}", False, id="replacement-without-fallback"),
+        pytest.param("target={}, attrs_mapping={'copy': None}", False, id="fallback-the-replacement-has"),
+        pytest.param("target={}, attrs_mapping={'old': None}", True, id="fallback-the-replacement-lacks"),
+    ],
+)
+def test_proxy_source_share_matches_import_scan(
+    probe_package: Callable[..., Path], settings: str, members: bool
+) -> None:
+    """Serve the same source members of a proxied class whether the package is imported or read statically.
+
+    A package keeps its retired class behind a proxy that forwards to a literal replacement. Which expired source
+    methods stay reachable depends on the skip condition and the warn-only attributes the replacement lacks; both
+    scans must apply one rule, or a CI gate would change its verdict with the discovery mode.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP
+            + "from deprecate import TargetMode, deprecated_instance\n"
+            + _WIDGET_CLASS
+            + f"Widget = deprecated_instance(_Widget, {settings}, deprecated_in='1', remove_in='4')\n"
+        }
+    )
+    static, gaps = _read_package(pkg)
+    expected = [f"{_PKG}:Widget", f"{_PKG}:Widget.old"] if members else [f"{_PKG}:Widget"]
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == expected
+    assert not gaps

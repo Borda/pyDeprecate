@@ -1593,24 +1593,20 @@ class TestActionOutputSafety:
         assert "::warning title=pyDeprecate::nested files not audited (1): " in result.stdout
 
     @pytest.mark.subprocess
-    def test_stacked_schedule_warns_about_incomplete_coverage(self, tmp_path: Path) -> None:
-        """Annotate unchecked layers even when the ordinary check passes.
-
-        The outer decorators are visible to CI. Their inner schedules still need manual review.
-        """
-        result = _run_action(tmp_path, subcommand="check", path="tests.collections.chains")
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "inner deprecation not audited" in result.stderr
-        assert "::warning title=pyDeprecate::module not audited" in result.stdout
-        assert "inner deprecation" in result.stdout
-
-    @pytest.mark.subprocess
-    def test_clean_scan_raises_no_gap_warning(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            pytest.param("tests.collections.api_current", id="no-wrappers"),
+            pytest.param("tests.collections.chains", id="stacked-wrappers"),
+        ],
+    )
+    def test_clean_scan_raises_no_gap_warning(self, tmp_path: Path, path: str) -> None:
         """A scan that audited everything prints no gap line and raises no gap warning annotation.
 
-        A package with no deprecated bindings must stay quiet, so real warnings on stacked wrappers stand out.
+        A package with no deprecated bindings must stay quiet, so real warnings stand out. So must a package of stacked
+        wrappers: the scan reads every inner layer's schedule, so no part of it is left unaudited.
         """
-        result = _run_action(tmp_path, subcommand="check", path="tests.collections.api_current")
+        result = _run_action(tmp_path, subcommand="check", path=path)
         assert result.returncode == 0, result.stdout + result.stderr
         assert "pydeprecate gap:" not in result.stderr
         assert "::warning title=pyDeprecate::" not in result.stdout

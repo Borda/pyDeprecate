@@ -10,6 +10,7 @@ import fnmatch
 import importlib
 import inspect
 import pkgutil
+import types
 import warnings
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -33,7 +34,7 @@ from deprecate.audit._wrappers import (
 )
 from deprecate.proxy import _DeprecatedProxy
 from deprecate.proxy.core import _STATIC_TYPE_VIEW, _static_type_view
-from deprecate.proxy.resolve import _is_replacement_target
+from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
 
 
 # Note: Proxy objects are discoverable via the generic ``_has_deprecation_meta(obj)`` gate (no ``callable(obj)``
@@ -113,8 +114,6 @@ def _scan_callable(
     """Emit a result if ``obj`` carries ``__deprecation_config__`` metadata."""
     if _has_deprecation_meta(obj):
         info = validate_deprecation_wrapper(obj)
-        if _has_inner_schedule(obj=obj, outer=info.deprecated_info):
-            _report_omission(subject=f"{module_name}.{qualified_name}", reason=_INNER_DEPRECATION)
         api_type = _classify_wrapper_api_type(obj, info, member_name=member_name, descriptor_kind=descriptor_kind)
         # A rename still has an effect. An alias of an in-place proxy keeps the self-reference finding.
         if info.self_reference and _is_renamed_class_proxy(obj, qualified_name.rpartition(".")[2], bindings):
@@ -123,7 +122,14 @@ def _scan_callable(
             (_classify_wrapper_api_type(obj, info),) if member_name and isinstance(obj, _DeprecatedProxy) else ()
         )
         return replace(
-            info, module=module_name, function=qualified_name, api_type=api_type, _policy_api_types=policy_types
+            info,
+            module=module_name,
+            function=qualified_name,
+            api_type=api_type,
+            _policy_api_types=policy_types,
+            _inner_schedules=_inner_schedules(
+                obj=obj, outer=info.deprecated_info, subject=f"{module_name}.{qualified_name}"
+            ),
         )
     return None
 
@@ -143,33 +149,94 @@ def _own_attribute(obj: Any, name: str) -> Any:  # noqa: ANN401
         True
 
     """
-    try:
-        namespace = object.__getattribute__(obj, "__dict__")
-    except AttributeError:
-        return None
-    return namespace.get(name)
+    namespace = _own_namespace(obj)
+    return None if namespace is None or namespace is _UNREADABLE else namespace.get(name)
 
 
-def _has_inner_schedule(obj: object, outer: DeprecationConfig) -> bool:
-    """Follow wrapped links even when a decorator omits metadata or copies the outer schedule.
+#: What :func:`_own_namespace` returns for a namespace that only an application hook could read.
+_UNREADABLE = object()
 
-    A proxy links to its ``wrapped`` source, which is the inner proxy of a stacked class deprecation. That source's
-    metadata is read from its own namespace, so neither the proxy, its condition nor a lookup hook of the source runs.
+
+def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
+    """Return *obj*'s own namespace through a built-in descriptor, ``None`` without one, else :data:`_UNREADABLE`.
+
+    A class is read through ``type``'s own descriptor. Any other object is read only when its type stores the namespace
+    the built-in way (a getset or member descriptor), so a ``__dict__`` property of the object's class never runs; such
+    a namespace, or a built-in read that fails, is unreadable and callers report it rather than guess.
+
+    Examples:
+        >>> class Sample:
+        ...     marker = 1
+        >>> class Slotted:
+        ...     __slots__ = ("value",)
+        >>> "marker" in _own_namespace(Sample), _own_namespace(Sample()), _own_namespace(types)["__name__"]
+        (True, {}, 'types')
+        >>> _own_namespace(Slotted()) is None, _own_namespace(len) is None, _own_namespace(_own_namespace)
+        (True, True, {})
 
     """
+    namespace_of = type.__dict__["__dict__"].__get__
+    if issubclass(type(obj), type):
+        return namespace_of(obj)
+    # the first class in the MRO that declares how its instances store ``__dict__``
+    owner = next(
+        (base for base in type.__dict__["__mro__"].__get__(type(obj)) if "__dict__" in namespace_of(base)),
+        None,
+    )
+    if owner is None:
+        return None
+    getter = namespace_of(owner)["__dict__"]
+    if not isinstance(getter, (types.GetSetDescriptorType, types.MemberDescriptorType)):
+        return _UNREADABLE
+    try:
+        return getter.__get__(obj, type(obj))
+    except AttributeError:
+        return None
+    except (Exception, SystemExit):
+        # a built-in namespace read can still fail on a broken object; report it instead of aborting the scan
+        return _UNREADABLE
+
+
+def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tuple[DeprecationConfig, ...]:
+    """Return every distinct schedule of a deeper stacked layer of *obj*, outermost first.
+
+    Wrapped links are followed even when a decorator omits metadata or copies a schedule; a copy (the same
+    configuration object again, as ``functools.wraps`` leaves it) is no schedule of its own and is listed once. A
+    proxy links to its ``wrapped`` source, which is the inner proxy of a stacked class deprecation. That source's
+    metadata is read from its own namespace, so neither the proxy, its condition nor a lookup hook of the source runs.
+    A namespace only an application hook could read (see :func:`_own_namespace`) ends the walk, and the layers below it
+    are reported as an omission of *subject*.
+
+    Examples:
+        >>> from deprecate import TargetMode, deprecated
+        >>> @deprecated(TargetMode.ARGS_REMAP, args_mapping={"old_arg": "new_arg"}, deprecated_in="2", remove_in="3.0")
+        ... @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="2.0")
+        ... def old(old_arg=None, new_arg=None) -> None: ...
+        >>> [config.remove_in for config in _inner_schedules(old, get_deprecation_config(old), "pkg.old")]
+        ['2.0']
+
+    """
+    schedules: list[DeprecationConfig] = []
     seen: set[int] = set()
     while obj is not None and id(obj) not in seen:
         seen.add(id(obj))
-        if isinstance(obj, _DeprecatedProxy):
-            # a proxy may wrap any application object, so the source's metadata is read without attribute hooks
-            obj = obj.wrapped
-            inner = _own_attribute(obj=obj, name="__deprecation_config__")
+        proxy = isinstance(obj, _DeprecatedProxy)
+        # a proxy may wrap any application object, so the source's metadata is read without attribute hooks
+        source = obj.wrapped if isinstance(obj, _DeprecatedProxy) else obj
+        namespace = _own_namespace(source)
+        if namespace is _UNREADABLE:
+            _report_omission(subject=subject, reason=_INNER_DEPRECATION)
+            break
+        if proxy:
+            obj = source
+            inner = None if namespace is None else namespace.get("__deprecation_config__")
         else:
-            obj = _own_attribute(obj=obj, name="__wrapped__")
+            obj = None if namespace is None else namespace.get("__wrapped__")
             inner = None if obj is None else get_deprecation_config(obj=obj)
-        if isinstance(inner, DeprecationConfig) and inner is not outer:
-            return True
-    return False
+        # a schedule of its own: neither the outer one nor one already listed, which a copying decorator repeats
+        if isinstance(inner, DeprecationConfig) and inner is not outer and all(inner is not s for s in schedules):
+            schedules.append(inner)
+    return tuple(schedules)
 
 
 def _pep702_message(obj: Any) -> Optional[str]:  # noqa: ANN401
@@ -708,19 +775,23 @@ def _proxy_members(
     ):
         return []
     target = info.deprecated_info.target
-    only = None
-    # while the replacement can be active, the source serves only the names the replacement lacks
-    if _is_replacement_target(target=target) and obj._cfg.skip_if is not True:
-        subject = f"{info.module}.{info.function}"
-        if callable(obj._cfg.skip_if):
-            _report_omission(subject=subject, reason="a dynamic skip_if may expose additional source members")
-        # A warn-only key falls back to the source only when the replacement lacks it. Never run lookup hooks.
-        missing = object()
-        only = {
-            key
-            for key, redirect in (info.deprecated_info.attrs_mapping or {}).items()  # empty without attrs_mapping
-            if redirect is None and inspect.getattr_static(target, key, missing) is missing
-        }
+    skip_if = obj._cfg.skip_if
+    missing = object()
+    # while the replacement can be active, the source serves only the names the replacement lacks; the static reader
+    # applies the same rule. A warn-only key falls back to the source only when the replacement lacks it, and no lookup
+    # hook ever runs.
+    only, reason = _served_source_names(
+        replaces=_is_replacement_target(target=target),
+        # a callable condition is evaluated at call time, so the scan cannot settle it
+        skip_if=True if skip_if is True else (None if callable(skip_if) else False),
+        # empty without attrs_mapping
+        fallback_keys={key for key, redirect in (info.deprecated_info.attrs_mapping or {}).items() if redirect is None},
+        lacks_key=lambda key: inspect.getattr_static(target, key, missing) is missing,
+    )
+    subject = f"{info.module}.{info.function}"
+    if reason:
+        _report_omission(subject=subject, reason=reason)
+    if only is not None:
         if not only:
             return []
         # give up when a custom __getattr__ or __getattribute__ may serve names that static lookup cannot see

@@ -7,7 +7,7 @@ import py_compile
 import types
 from collections.abc import Callable
 from enum import Enum
-from functools import cached_property, wraps
+from functools import cached_property, lru_cache, wraps
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,11 @@ from deprecate.audit._scan import _SKIPPED_MODULES, _collect_skipped_modules, _m
 from deprecate.proxy import _DeprecatedProxy, _ProxySpec, deprecated_class, deprecated_instance
 from tests.unittests.static._helpers import _EXPIRED, _PKG, _read_package
 from tests.unittests.static._helpers import probe_package as probe_package
+
+
+def _schedules(row: DeprecationWrapperInfo) -> list[tuple[str, str]]:
+    """Return the ``(deprecated_in, remove_in)`` pair of each inner schedule the scan kept on *row*, outermost first."""
+    return [(config.deprecated_in, config.remove_in) for config in row._inner_schedules]
 
 
 @pytest.mark.parametrize("static", [False, True])
@@ -763,10 +768,10 @@ class TestCollectSkippedModules:
         return _make
 
     def test_inner_schedule_without_copied_metadata(self) -> None:
-        """Report an inner schedule across a decorator that preserves only the wrapped link.
+        """Carry an inner schedule across a decorator that preserves only the wrapped link.
 
         A tracing decorator can omit the function dictionary when applying functools.wraps. The public wrapper
-        still has a later deadline, so an audit must flag the earlier schedule it cannot report separately.
+        still has a later deadline, so the row must keep the earlier schedule for the gates to check, with no gap.
         """
         inner = col.depr_target_mode_whole_executes_original_body
 
@@ -780,15 +785,17 @@ class TestCollectSkippedModules:
         with _collect_skipped_modules() as skipped:
             rows = find_deprecation_wrappers(module)
 
-        assert [(row.function, row.deprecated_info.remove_in) for row in rows] == [("traced", "4.0")]
-        assert skipped == {f"{module.__name__}.traced": "inner deprecation not audited"}
+        assert [(row.function, row.deprecated_info.remove_in, _schedules(row)) for row in rows] == [
+            ("traced", "4.0", [("1.2", "2.0")])
+        ]
+        assert skipped == {}
 
     def test_inner_schedule_of_stacked_class_proxy(self) -> None:
-        """Report the inner schedule of a class deprecated in place twice.
+        """Carry the inner schedule of a class deprecated in place twice.
 
         A maintainer deprecates a class for an early removal and later stacks a second in-place deprecation with a
-        later deadline. Calling the public class still reaches the inner layer, so an expiry gate that sees only the
-        outer deadline must flag the earlier schedule it cannot report separately.
+        later deadline. Calling the public class still reaches the inner layer, so the row must keep the earlier
+        schedule for the expiry gate, with no gap.
         """
 
         class Legacy:
@@ -800,8 +807,84 @@ class TestCollectSkippedModules:
         with _collect_skipped_modules() as skipped:
             rows = find_deprecation_wrappers(module)
 
-        assert [(row.function, row.deprecated_info.remove_in) for row in rows] == [("Legacy", "4.0")]
-        assert skipped == {"stacked_class_mod.Legacy": "inner deprecation not audited"}
+        assert [(row.function, row.deprecated_info.remove_in, _schedules(row)) for row in rows] == [
+            ("Legacy", "4.0", [("1.0", "2.0")])
+        ]
+        assert skipped == {}
+
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            pytest.param("depr_pow_self_twice", [("0.4", "0.7")], id="two-layer-function"),
+            pytest.param("depr_pow_skip_if_true_false", [("0.1", "0.2")], id="earlier-inner-deadline"),
+            pytest.param("depr_target_mode_whole_executes_original_body", [], id="single-layer"),
+        ],
+    )
+    def test_inner_schedules_of_collection_wrappers(self, name: str, expected: list[tuple[str, str]]) -> None:
+        """List each distinct inner schedule of a stacked collection wrapper, outermost first.
+
+        A library stacks a second ``@deprecated`` over a function that already had one, each with its own deadline.
+        The scan keeps both schedules on the one public row, so the gates can check the inner deadline too.
+        """
+        with _collect_skipped_modules() as skipped:
+            rows = {row.function: row for row in find_deprecation_wrappers(col, recursive=False)}
+
+        assert (_schedules(rows[name]), skipped) == (expected, {})
+
+    def test_inner_schedules_follow_every_layer(self) -> None:
+        """Collect all inner layers of a three-deep stack and skip a decorator that only copies the outer metadata.
+
+        A cache decorator over a stacked deprecation copies the outer configuration onto its own wrapper. That copy is
+        no schedule of its own, while each deeper ``@deprecated`` layer still warns callers and keeps its deadline.
+        """
+
+        @lru_cache
+        @deprecated(TargetMode.ARGS_REMAP, args_mapping={"first": "second"}, deprecated_in="3.0", remove_in="4.0")
+        @deprecated(TargetMode.ARGS_REMAP, args_mapping={"second": "third"}, deprecated_in="2.0", remove_in="3.0")
+        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="2.0")
+        def layered(first: Any = None, second: Any = None, third: Any = None) -> None:  # noqa: ANN401
+            """Stand in for a function deprecated three times."""
+
+        module = types.ModuleType("layered_mod")
+        vars(module)["layered"] = layered
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [(row.deprecated_info.remove_in, _schedules(row)) for row in rows] == [
+            ("4.0", [("2.0", "3.0"), ("1.0", "2.0")])
+        ]
+        assert skipped == {}
+
+    @pytest.mark.parametrize("cycle_length", [1, 2])
+    def test_inner_schedules_stop_at_wrapped_cycle(self, cycle_length: int) -> None:
+        """End the walk over ``__wrapped__`` links that loop back, reporting each schedule once.
+
+        A hand-written decorator can set ``__wrapped__`` to the function itself, or two wrappers can point at each
+        other. The scan must still finish and list only the schedules it actually met.
+        """
+
+        @deprecated(target=TargetMode.NOTIFY, deprecated_in="3.0", remove_in="4.0")
+        def looped() -> None:
+            """Stand in for a wrapper whose wrapped link loops back."""
+
+        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="2.0")
+        def partner() -> None:
+            """Stand in for the other end of a two-wrapper loop."""
+
+        # the undecorated functions the wrappers link to, rewired so the links loop
+        inner = vars(looped)["__wrapped__"]
+        if cycle_length == 1:
+            vars(inner)["__wrapped__"] = inner
+        else:
+            vars(inner)["__wrapped__"] = partner
+            vars(vars(partner)["__wrapped__"])["__wrapped__"] = inner
+        module = types.ModuleType("looped_mod")
+        vars(module)["looped"] = looped
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [_schedules(row) for row in rows] == [[] if cycle_length == 1 else [("1.0", "2.0")]]
+        assert skipped == {}
 
     def test_inner_schedule_check_never_runs_source_hook(self) -> None:
         """Look for an inner schedule behind an instance proxy without touching the wrapped object's lookup hook.
@@ -827,6 +910,34 @@ class TestCollectSkippedModules:
             rows = find_deprecation_wrappers(module)
 
         assert ([row.function for row in rows], skipped, reads) == (["settings"], {}, [])
+
+    def test_inner_schedule_check_never_runs_namespace_hook(self) -> None:
+        """Record an inspection gap instead of running a ``__dict__`` property of the deprecated object.
+
+        A legacy state object computes its ``__dict__`` through a property that fails until the application loads it.
+        Auditing the instance proxy that deprecates it must neither run that property nor abort the scan: the row
+        stays, and the inner schedule it could not read is reported as a gap.
+        """
+        reads: list[str] = []
+
+        class GuardedState:
+            """Stand in for an object whose namespace a failing property computes."""
+
+            @property  # type: ignore[misc]
+            def __dict__(self) -> dict[str, Any]:  # type: ignore[override]
+                """Record the read and fail, as the unloaded application object would."""
+                reads.append("__dict__")
+                raise RuntimeError("state is not loaded")
+
+        module = types.ModuleType("guarded_state_mod")
+        vars(module)["state"] = deprecated_instance(
+            obj=GuardedState(), name="state", deprecated_in="1.0", remove_in="2.0"
+        )
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], reads) == (["state"], [])
+        assert skipped == {"guarded_state_mod.state": "inner deprecation not audited"}
 
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.

@@ -11,11 +11,12 @@ from typing import Optional
 from deprecate._gaps import _INNER_DEPRECATION, _FoundGap, _GapKind
 from deprecate._static.consts import _CYCLE
 from deprecate._static.discovery import _plain_modules, _StaticSource, _walk_namespace, _walk_package
-from deprecate._static.model import _ModuleFacts, _PlainClass, _SourceWrapper, _StaticWrapperInfo
+from deprecate._static.model import _inner_layers, _ModuleFacts, _PlainClass, _SourceWrapper, _StaticWrapperInfo
 from deprecate._static.reader import _TreeReader
+from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._scan import _is_excluded
-from deprecate.proxy.resolve import _is_replacement_target
+from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
 
 
 def _row(
@@ -36,15 +37,14 @@ def _row(
         'pkg.mod'
 
     """
+    inner: tuple[DeprecationConfig, ...] = ()
     # Report hidden schedules only for public rows that survived selection and member filtering.
     if reader is not None:
         wrapped, _ = reader.resolve(value=wrapper.wrapped)
+        inner, hidden = _inner_layers(wrapper=wrapper, resolve=reader.resolve)
         reason = None
-        if wrapper.stacked or isinstance(wrapped, _SourceWrapper):
+        if hidden:
             reason = _INNER_DEPRECATION
-        # a class a decorator may replace matters only while the proxy may still serve some of its members
-        elif isinstance(wrapped, _PlainClass) and wrapped.may_be_replaced and _serves_source(wrapper=wrapper):
-            reason = f"a decorator may replace class `{wrapped.own_name}`; its members are not audited"
         elif wrapped is None and wrapper.unresolved_input:
             reason = f"factory input `{wrapper.unresolved_input}` is not resolved"
         if reason:
@@ -60,6 +60,7 @@ def _row(
         deprecated_info=config,
         api_type=wrapper.api_type,
         _policy_api_types=wrapper.policy_api_types,
+        _inner_schedules=inner,
         unresolved=dict(wrapper.unresolved),
         source_file=wrapper.source_file,
         source_line=wrapper.source_line,
@@ -110,7 +111,16 @@ def _module_rows(
             wrapper_rows = _wrapper_rows(module, name, value, reader, attribute=attribute, seen=seen)
             rows.extend(wrapper_rows)
             if include_members and wrapper_rows:
-                rows.extend(_proxy_members(reader=reader, module=module, name=name, wrapper=value, exclude=exclude))
+                rows.extend(
+                    _proxy_members(
+                        reader=reader,
+                        module=module,
+                        name=name,
+                        wrapper=value,
+                        exclude=exclude,
+                        module_classes=defined,
+                    )
+                )
         # audit the members of a class this module defines itself; classes imported from elsewhere are audited there
         elif isinstance(value, _PlainClass) and include_members and value.module == module:
             # a class a decorator may replace is reported once, under its owning name
@@ -131,17 +141,46 @@ def _module_rows(
 
 
 def _proxy_members(
-    reader: _TreeReader, module: str, name: str, wrapper: _SourceWrapper, exclude: Sequence[str]
+    reader: _TreeReader,
+    module: str,
+    name: str,
+    wrapper: _SourceWrapper,
+    exclude: Sequence[str],
+    module_classes: dict[_PlainClass, str],
 ) -> list[DeprecationWrapperInfo]:
-    """Scan retained classes under the public proxy binding, including re-exports."""
-    if not wrapper.proxy:
+    """Scan retained classes under the public proxy binding, including re-exports.
+
+    *module_classes* holds the classes the module scan already reads under their own binding, so a nested class of the
+    source that is also bound at module level is reported once, under that binding, as the import scan reports it.
+
+    """
+    # a function wrapper has no source members; one of unknown kind may still wrap a class
+    if wrapper.proxy is False:
         return []
     wrapped, _ = reader.resolve(value=wrapper.wrapped)
-    # only a retained class that no decorator may replace and no pattern excludes has members to scan
-    if not isinstance(wrapped, _PlainClass) or wrapped.may_be_replaced or _is_excluded(wrapped.module, exclude):
+    # only a retained class that no pattern excludes has members to scan; an excluded source module is left out of the
+    # audit on purpose, so it stays silent here too, as the import scan skips it
+    if not isinstance(wrapped, _PlainClass) or _is_excluded(wrapped.module, exclude):
         return []
     only, reason = _served_source(wrapper=wrapper)
-    if reason:
+    if wrapped.may_be_replaced:
+        # a decorator may have swapped the class, so its members cannot be audited; that matters only while the proxy
+        # may still serve some of them, and only here, where member scanning is on
+        if only is None or only or reason is not None:
+            reader.gaps.append(
+                _FoundGap(
+                    kind=_GapKind.STATIC_UNRESOLVED,
+                    detail=f"{module}.{name}: a decorator may replace class `{wrapped.own_name}`;"
+                    " its members are not audited",
+                    subject=(module, name),
+                )
+            )
+        return []
+    # a wrapper of unknown kind reports no member rows, as before
+    if not wrapper.proxy:
+        return []
+    # an unsettled served share matters only when the class has deprecated members or unread bases behind it
+    if reason and _has_auditable_members(reader=reader, value=wrapped):
         reader.gaps.append(
             _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {reason}", subject=(module, name))
         )
@@ -149,15 +188,32 @@ def _proxy_members(
         return []
     # scan every source member, or only those a warn-only fallback still exposes
     return _member_rows(
-        reader=reader, module=module, name=name, value=wrapped, exclude=exclude, module_classes={}, only=only
+        reader=reader,
+        module=module,
+        name=name,
+        value=wrapped,
+        exclude=exclude,
+        module_classes=module_classes,
+        only=only,
     )
+
+
+def _has_auditable_members(reader: _TreeReader, value: _PlainClass) -> bool:
+    """Tell whether a class has deprecated members, nested classes or bases the reader could not read.
+
+    A proxy whose served share is unsettled is a gap only when there is something to audit behind it.
+
+    """
+    unaudited: list[str] = []
+    return bool(reader.class_members(info=value, unaudited=unaudited)) or bool(unaudited)
 
 
 def _served_source(wrapper: _SourceWrapper) -> tuple[Optional[set[str]], Optional[str]]:
     """Return the source members a class proxy may serve (``None`` for all of them) and why that is not settled.
 
-    An always-true ``skip_if``, or a settled target that names no replacement, serves every source member. A settled
-    replacement serves only the warn-only fallback attributes its type lacks, so with none listed it serves no member.
+    The rule is the import scan's own (:func:`~deprecate.proxy.resolve._served_source_names`), fed from what the source
+    shows. A replacement named by a variable is not read statically, so its attributes are never checked: a warn-only
+    key beside such a target stays unsettled, a known limit that leaves a gap rather than a wrong row.
 
     Examples:
         >>> from deprecate._types import DeprecationConfig
@@ -168,40 +224,18 @@ def _served_source(wrapper: _SourceWrapper) -> tuple[Optional[set[str]], Optiona
         (None, None)
 
     """
-    unresolved = "target" in wrapper.unresolved
-    # an always-true skip_if or a settled non-replacement target leaves every source member reachable
-    if wrapper.skip_if is True or (
-        # the target is settled and names no replacement object
-        not unresolved and not _is_replacement_target(target=wrapper.config.target)
-    ):
-        return None, None
-    only: set[str] = set()
-    reason = None
-    if unresolved:
-        reason = "an unresolved target may expose source members"
-    # fallback attributes unknown, or listed without a target type to check them against
-    elif wrapper.fallback_attrs is None or (
-        # some fallback attributes are listed, but no target type to check them against
-        wrapper.fallback_attrs and wrapper.target_type is None
-    ):
-        reason = "cannot determine which warn-only attributes fall back to the source"
-    elif wrapper.target_type is not None:
+    target_type = wrapper.target_type
+    return _served_source_names(
+        # a target the source leaves unresolved is not settled either way
+        replaces=None if "target" in wrapper.unresolved else _is_replacement_target(target=wrapper.config.target),
+        skip_if=wrapper.skip_if,
+        fallback_keys=wrapper.fallback_attrs,
         # Literal replacements have no instance attributes. Check their type, never the placeholder object.
-        only = {
-            # keep fallback attributes that no class in the target type's MRO defines
-            key
-            for key in wrapper.fallback_attrs
-            if not any(key in vars(base) for base in wrapper.target_type.__mro__)
-        }
-    if wrapper.skip_if is None:
-        reason = "a dynamic skip_if may expose additional source members"
-    return only, reason
-
-
-def _serves_source(wrapper: _SourceWrapper) -> bool:
-    """Tell whether a class proxy may serve any source member: all of them, some fallbacks, or an unsettled share."""
-    only, reason = _served_source(wrapper=wrapper)
-    return only is None or bool(only) or reason is not None
+        lacks_key=None
+        if target_type is None
+        # a key the replacement lacks is one that no class in the target type's MRO defines
+        else (lambda key: not any(key in vars(base) for base in target_type.__mro__)),
+    )
 
 
 def _class_names(bindings: Mapping[str, object]) -> dict[_PlainClass, str]:
