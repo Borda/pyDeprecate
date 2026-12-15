@@ -74,7 +74,7 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **No bare `except:`** — always catch specific exceptions
 - **`suppress` over `except: pass`** — to ignore an expected exception use `with contextlib.suppress(SomeError):`, not a `try`/`except` whose body is only `pass`; put the reason in a comment above the `with`
 - **Fast imports** — no expensive module-level code
-- **Keywords when they cost no line** — pass a simple, obvious call positionally, but use keywords whenever they do not increase the line count under `ruff format`; apply it only to calls your change touches (details in [Coding Standards](.github/CONTRIBUTING.md#-coding-standards))
+- **Keywords when they cost no line** — pass a simple, obvious call positionally, but use keywords whenever they do not increase the line count under `ruff format` (never for a positional-only parameter); apply it only to calls your change touches (details in [Coding Standards](.github/CONTRIBUTING.md#-coding-standards))
 - **Comment complex statements** — every `if` condition, `return` statement or assignment that is complex (typically multi-line) gets a compact plain-English comment on the line above saying what it decides, returns or builds; short one-line statements need none. A parenthesised sub-expression inside such a statement (a grouped condition, a computed argument, a nested call) gets its own compact inline `# ...` comment as well
 - See [Coding Standards](.github/CONTRIBUTING.md#-coding-standards) for complete rules
 

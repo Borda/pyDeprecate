@@ -339,7 +339,7 @@ When a proposed feature conflicts with simplicity, complexity wins only when rob
   - Keep it to one short line; apart from the complex statements below, never restate what the code does.
   - **Complex statements always get a comment** — an `if` condition, `return` statement or assignment that typically spans several lines or combines several tests carries a compact plain-English comment on the line above it, saying what it decides, returns or builds (for example `# keep public wrappers whose removal version is already reached`). Write it for a reader who has not yet parsed the expression; a short one-line statement needs none.
   - **Parenthesised sub-expressions get their own inline comment** — when such a statement holds a sub-group in `(...)` (a grouped condition, a computed argument, a nested call), add a short `# ...` comment on that line or the line above it saying what that group means, in addition to the comment on the whole statement.
-- **Positional or keyword arguments** — pass a simple, obvious call positionally, and use keywords whenever they cost no extra line:
+- **Positional or keyword arguments** — pass a simple, obvious call positionally, and use keywords whenever they cost no extra line; a positional-only parameter always stays positional:
   - keywords that do not increase the line count under the configured formatter (`ruff format`, settings in `pyproject.toml`) → use keywords: `_row(module=owner, function=name, wrapper=wrapper)`
   - keywords that would add lines → keep a simple, obvious call positional, such as `_is_excluded(module, exclude)`; a call with a bare `None`, `True` or number, or with a computed value, is not obvious and uses keywords anyway
   - a call with one obvious argument stays positional: `len(rows)`
