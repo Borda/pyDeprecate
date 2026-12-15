@@ -939,13 +939,13 @@ Both deprecated names forward to the same non-deprecated implementation with no 
 
 ### My `singledispatch` or `__signature__`-patched source receives keyword arguments
 
-`TargetMode.NOTIFY` forwards caller arguments unchanged. `TargetMode.ARGS_REMAP` also does so when no deprecated argument name is used. Positional dispatch therefore keeps working in these cases.
+`TargetMode.NOTIFY` forwards caller arguments unchanged. `TargetMode.ARGS_REMAP` also does so when no deprecated argument name is used and `args_extra` is unset. Positional dispatch therefore keeps working in these cases.
 
 **Q:** My deprecated `functools.singledispatch` source fails with `TypeError: ... requires at least 1 positional argument` or receives unexpected keywords. A source with `__signature__` differing from its real call shape can also reject calls the plain function accepts.
 
 Two cases still differ from calling the source directly:
 
-- **Deprecated names with `TargetMode.ARGS_REMAP`, or any `args_extra`.** Remapping rewrites the whole call into kwargs, whether the old name was passed by keyword or filled positionally. Setting `args_extra` rewrites every call this way. Positional dispatchers then receive keywords. Keep the dispatcher outside the rename: decorate a plain `def` accepting both names, then call the dispatcher positionally.
+- **Deprecated names with `TargetMode.ARGS_REMAP`, or any `args_extra`.** Rewriting can turn positional values into keywords. For a nonempty `*args` tail, the wrapper rebuilds the leading positional values after remapping and preserves the tail in order. Keep the dispatcher outside the rename: decorate a plain `def` accepting both names, then call the dispatcher positionally.
 - **A patched `__signature__` omits accepted positional parameters.** The wrapper checks positional argument count against `inspect.signature(source)`. Calls filling more slots than that signature lists raise `TypeError: ... takes N positional argument(s) but got M positional argument(s)`. This can reject calls the real source accepts. List every positional slot in `__signature__`, or give it a `*args` parameter.
 
 ### Why does a classmethod receiver keyword raise even when mapped to an empty string?

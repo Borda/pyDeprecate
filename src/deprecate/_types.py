@@ -613,9 +613,7 @@ class _CallPlan:
             lookup) — this is the "migrated caller using the new arg name" fast path before any warning logic runs.
             Such a call needs no rename and no injected extras, so it is always :attr:`verbatim` too and the wrapper
             calls ``source(*args, **original_kwargs)``.
-        original_kwargs: A shallow copy of the wrapper's incoming ``kwargs`` (before positional args were converted to
-            keyword form).  Used by the var-positional branch when no argument-rename reason fired, so that the source
-            sees its original positional/keyword shape.
+        original_kwargs: The wrapper's incoming keyword arguments, preserved for calls that pass through unchanged.
         resolved_kwargs: Final kwargs after positional-to-keyword conversion, defaults injection, ``args_mapping``
             remap, and ``args_extra`` merge when the wrapper rewrites the call.  On a :attr:`verbatim` plan nothing is
             converted, so this holds the caller's keyword arguments unchanged.
@@ -626,9 +624,9 @@ class _CallPlan:
             injection, so the wrapper invokes ``source(*args, **original_kwargs)`` exactly as the caller made the
             call.  A ``functools.singledispatch`` source or one with a patched ``__signature__`` then keeps working.
             Decided by :func:`deprecate._dispatch._is_verbatim_call`; the warning and the budget are unaffected.
-        keyword_overflow: Caller keywords named like a POSITIONAL_ONLY source parameter of a source that declares
-            ``**kwargs`` (:attr:`_CallFacts.source_keyword_overflow`).  Held out of :attr:`resolved_kwargs` so the
-            positional split never moves them into that slot, and handed to the final call as keywords.  Empty on a
+        keyword_overflow: Caller keywords kept separate from positional-only source parameters during rewriting.
+            The final call receives them in caller order so Python can bind them to ``**kwargs`` or reject them
+            when a remap calls a source without ``**kwargs``. Empty on a
             :attr:`verbatim` plan, which passes every keyword through as made.
 
     """

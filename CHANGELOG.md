@@ -18,6 +18,7 @@
 **Call forwarding & decoration**
 
 - **Incompatible coroutine targets fail at decoration for unconditional forwarding.** This includes async callable objects and partials over detectable coroutine targets. A callable `skip_if` defers the error until forwarding is attempted. Generator-based coroutine sources can pass a coroutine through to their awaiting caller. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
+- **A `stream` that is neither `None` nor callable raises `TypeError` at decoration.** `@deprecated`, `deprecated_callable`, `deprecated_class` and `deprecated_instance` now reject values such as `stream=False` when the deprecation is declared. Before, a falsy value silenced warnings; the call path now checks `stream is not None`, so an empty callable collector still receives warnings. Use `stream=None` to silence. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 
 **Modules**
 
@@ -26,6 +27,8 @@
 
 ### Fixed
 
+- **Positional renames keep their value before a variadic tail, and genuine duplicate arguments raise.** The `TypeError` names the called function, as Python's own message does. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+- **An empty callable warning collector receives warnings.** ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **An `async def` function forwarding to an object with `async def __call__` returns the awaited value.** An ordinary synchronous target still passes its result through, including an awaitable value. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Enum members using standard by-value reduction pickle after in-place deprecation.** They load back as the same member, across pickle protocols, without a warning. Custom reducers in place at decoration continue to receive the requested protocol. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Two deprecated modules whose `attrs_mapping` sends a name to each other raise `AttributeError`.** A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until `RecursionError`. ([#282](https://github.com/Borda/pyDeprecate/pull/282))

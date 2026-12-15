@@ -271,6 +271,9 @@ def deprecated(
             and the decorated source is not a class. Fired at decoration time (not call time) to catch missing
             version metadata early. Suppressed by passing ``stream=None`` or ``message_template``.
 
+    Raises:
+        TypeError: If ``stream`` is neither ``None`` nor callable (e.g. ``False``); raised when the decorator is built.
+
     Example:
         >>> # Basic forwarding
         >>> def new_func(x: int) -> int:

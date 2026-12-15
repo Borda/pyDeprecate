@@ -3,6 +3,7 @@
 import copy
 import inspect
 import pickle
+import re
 import warnings
 from collections.abc import Callable
 from types import MethodType
@@ -10,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from deprecate import DeprecatedError
+from deprecate import DeprecatedError, get_deprecation_config
 from deprecate._types import TargetMode
 from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.proxy.core import _DeprecatedProxy, _proxy_call_global, _ProxySpec
@@ -78,7 +79,8 @@ class TestMappedCallReconstruction:
         """Reject a renamed argument colliding with a source keyword after a round trip.
 
         A legacy callable accepts a positional-only name inside arbitrary options. A mapped alias sends a second
-        argument to that name on the replacement; serialization must preserve the duplicate-keyword error.
+        argument to that name on the replacement; serialization must preserve the duplicate-keyword error, which names
+        the proxy the way its warnings do.
         """
         proxy = deprecated_instance(
             keyword_overflow_source,
@@ -88,9 +90,12 @@ class TestMappedCallReconstruction:
             remove_in="0.5",
             stream=None,
         )
+        config = get_deprecation_config(proxy)
+        assert config is not None
         restored = duplicate(proxy)
 
-        with pytest.raises(TypeError, match="multiple values for keyword argument 'x'"):
+        message = rf"^{re.escape(config.name)}\(\) got multiple values for keyword argument 'x'$"
+        with pytest.raises(TypeError, match=message):
             restored(a=1, x=99)
 
 

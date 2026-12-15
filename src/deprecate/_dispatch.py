@@ -190,7 +190,9 @@ def _is_verbatim_call(
     return mapping_names.isdisjoint(kwargs) and mapping_names.isdisjoint(source_positional_names[: len(args)])
 
 
-def _update_kwargs_with_args(fn_args: tuple[Any, ...], fn_kwargs: dict[str, Any], facts: _CallFacts) -> dict[str, Any]:
+def _update_kwargs_with_args(
+    fn_args: tuple[Any, ...], fn_kwargs: dict[str, Any], facts: _CallFacts, *, source_name: str
+) -> dict[str, Any]:
     """Convert positional arguments to keyword arguments using the decoration-time parameter names.
 
     This helper takes positional arguments and converts them to keyword arguments by matching them with the source's
@@ -205,25 +207,37 @@ def _update_kwargs_with_args(fn_args: tuple[Any, ...], fn_kwargs: dict[str, Any]
         fn_args: Tuple of positional arguments passed to the function.
         fn_kwargs: Dictionary of keyword arguments already passed.
         facts: The wrapper's signature facts (see :func:`_check_source_arity`).
+        source_name: Name of the called source, used as the ``name()`` prefix of the duplicate-argument error the way
+            Python names the function in its own message.
 
     Returns:
         Dictionary combining converted positional arguments and existing kwargs, where positional args are now mapped
         to their parameter names.  Conversion stops at the var-positional parameter (``*args``) because its values
         cannot be safely represented as keyword arguments.
 
+    Raises:
+        TypeError: When a positional argument fills a parameter the caller also passed by keyword.
+
     Example:
         >>> from pprint import pprint
         >>> def example_func(a, b, c=3): pass
         >>> facts = _build_call_facts(example_func, TargetMode.NOTIFY, None)
-        >>> pprint(_update_kwargs_with_args((1, 2), {'c': 5}, facts))
+        >>> pprint(_update_kwargs_with_args((1, 2), {'c': 5}, facts, source_name="example_func"))
         {'a': 1, 'b': 2, 'c': 5}
+        >>> _update_kwargs_with_args((1,), {'a': 5}, facts, source_name="example_func")
+        Traceback (most recent call last):
+        ...
+        TypeError: example_func() got multiple values for argument 'a'
 
     """
     if not fn_args:
         return fn_kwargs
     updated_kwargs = dict(fn_kwargs)
-    # Positional parameters precede ``*args`` in every signature, so ``zip`` stops where the old loop broke off.
-    updated_kwargs.update(zip(facts.source_positional_names, fn_args))
+    # Check before renaming. A genuine duplicate would otherwise be overwritten and look like a valid binding.
+    for name, value in zip(facts.source_positional_names, fn_args):
+        if name in fn_kwargs:
+            raise TypeError(f"{source_name}() got multiple values for argument '{name}'")
+        updated_kwargs[name] = value
     return updated_kwargs
 
 
@@ -393,19 +407,22 @@ def _take_keyword_overflow(
     overflow_names: frozenset[str],
     mapping: Optional[Mapping[str, Optional[str]]],
     kwargs: dict[str, Any],
+    bound: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Split off the caller's keywords that the source binds to its ``**kwargs`` instead of a positional-only slot.
+    """Keep caller keywords out of positional-only slots so Python can bind or reject them.
 
     Python never binds a keyword to a POSITIONAL_ONLY parameter: in ``def f(x=1, /, **kwargs)``, ``f(x=99)`` keeps the
     default ``x`` and puts ``x=99`` into ``kwargs``.  The wrapper converts positionals to keywords internally and later
     splits positional-only names back out, so a caller keyword under such a name would otherwise take the slot.  A
-    deprecated name (an ``args_mapping`` key) is never split off: the caller passed it to have it renamed.
+    deprecated keyword is renamed unless a positional value already supplies the deprecated slot, in which case
+    the same-named keyword belongs to the extra options.
 
     Args:
-        overflow_names: :attr:`~deprecate._types._CallFacts.source_keyword_overflow` — the source's positional-only
-            names when it declares ``**kwargs``, otherwise empty.
+        overflow_names: The source's positional-only names when it declares ``**kwargs`` or the remap calls
+            the source directly, otherwise empty.
         mapping: The wrapper's ``args_mapping``.
         kwargs: The caller's keyword arguments.
+        bound: Names already supplied positionally.
 
     Returns:
         Tuple of ``(kwargs, overflow)``: the keywords left for the rest of the plan, and the split-off keywords in
@@ -416,30 +433,48 @@ def _take_keyword_overflow(
         ({'old': 1}, {'x': 99})
 
     """
-    names = overflow_names.intersection(kwargs).difference(mapping or ())
+    names = overflow_names.intersection(kwargs)
+    if names and mapping:
+        # leave a deprecated keyword for the rename unless a positional value already fills its slot
+        names = frozenset(name for name in names if name not in mapping or name in bound)
     if not names:
         return kwargs, {}
     kept = {key: value for key, value in kwargs.items() if key not in names}
     return kept, {key: value for key, value in kwargs.items() if key in names}
 
 
-def _merge_keyword_overflow(kw_args: dict[str, Any], overflow: Mapping[str, Any]) -> dict[str, Any]:
+def _merge_keyword_overflow(
+    kw_args: dict[str, Any], overflow: Mapping[str, Any], *, source_name: str
+) -> dict[str, Any]:
     """Hand the split-off ``**kwargs`` keywords of :func:`_take_keyword_overflow` back to the final call as keywords.
+
+    Args:
+        kw_args: The final keywords of the call.
+        overflow: The split-off keywords to hand back.
+        source_name: Name of the called source (or proxy), used as the ``name()`` prefix of the duplicate-keyword
+            error the way Python names the function in its own message.
+
+    Returns:
+        ``kw_args`` itself when there is nothing to hand back, otherwise a new dict holding both.
 
     Raises:
         TypeError: When the final keywords already hold one of these names, as Python raises for a keyword passed
             twice.
 
     Example:
-        >>> _merge_keyword_overflow({"flag": 1}, {"x": 99})
+        >>> _merge_keyword_overflow({"flag": 1}, {"x": 99}, source_name="old_fn")
         {'flag': 1, 'x': 99}
+        >>> _merge_keyword_overflow({"x": 1}, {"x": 99}, source_name="old_fn")
+        Traceback (most recent call last):
+        ...
+        TypeError: old_fn() got multiple values for keyword argument 'x'
 
     """
     if not overflow:
         return kw_args
     clash = sorted(overflow.keys() & kw_args.keys())
     if clash:
-        raise TypeError(f"got multiple values for keyword argument '{clash[0]}'")
+        raise TypeError(f"{source_name}() got multiple values for keyword argument '{clash[0]}'")
     return {**kw_args, **overflow}
 
 
@@ -1015,6 +1050,9 @@ def _resolve_forward_kwargs(
     if mapping and ctx.remap_active:
         kwargs = _remap_kwargs(mapping, kwargs, name=source.__name__, stream=ctx.stream)
     if extra and ctx.remap_active:
+        # copy before injecting extras unless the rename or the defaults merge already built a new dict
+        if not mapping and not reason_callable:
+            kwargs = dict(kwargs)
         kwargs.update(extra)
     if receiver is not _NO_RECEIVER:
         kwargs = _forward_receiver_name(ctx, kwargs, receiver)
@@ -1063,14 +1101,18 @@ def _skips_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: Mappin
     if not (ctx.fast_notify or ctx.fast_remap):
         return False
     state, facts = ctx.state, ctx.facts
-    misconfig_due = ctx.cfg.misconfigured and ctx.stream and not state.warned_misconfigured
+    # the one-time misconfiguration warning is still pending and has a stream to go to
+    misconfig_due = ctx.cfg.misconfigured and ctx.stream is not None and not state.warned_misconfigured
     limit = facts.source_positional_limit
     # bail out to the full path when a misconfiguration warning is still due or more positionals
     # were passed than the source accepts
     if misconfig_due or (limit is not None and len(args) > limit):
         return False
     if ctx.fast_notify:
-        spent = not ctx.stream or (ctx.num_warns >= 0 and state.warned_calls >= ctx.num_warns)
+        # nothing left to warn: the stream is silenced or a limited warn budget is used up
+        spent = ctx.stream is None or (
+            ctx.num_warns >= 0 and state.warned_calls >= ctx.num_warns  # a limited budget that is already used up
+        )
         return spent and not _resolve_as_exception(ctx.cfg.as_exception)
     return _is_verbatim_call(ctx.target, ctx.cfg, args, kwargs, facts.source_positional_names)
 
@@ -1084,7 +1126,7 @@ def _warn_misconfigured_once(ctx: _WrapperContext) -> None:
     """
     state = ctx.state
     # Lock-free pre-check: a correctly configured or already-notified wrapper never touches the lock.
-    if not (ctx.cfg.misconfigured and ctx.stream) or state.warned_misconfigured:
+    if not ctx.cfg.misconfigured or ctx.stream is None or state.warned_misconfigured:
         return
     with state.lock:
         flipped = not state.warned_misconfigured
@@ -1158,7 +1200,7 @@ def _emit_call_warning(
     should_warn, arguments = fatal, reason_argument
     # warn only when strict mode is off, a stream is attached, and the budget is not spent yet:
     # unlimited, a reason argument present, or fewer warnings emitted than allowed
-    if not fatal and ctx.stream and (num_warns < 0 or reason_argument or state.warned_calls < num_warns):
+    if not fatal and ctx.stream is not None and (num_warns < 0 or reason_argument or state.warned_calls < num_warns):
         with state.lock:
             if reason_callable:
                 should_warn = _consume_warn_budget(state, num_warns, reason_callable=True)
@@ -1222,14 +1264,25 @@ def _build_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: dict[s
     _check_source_arity(ctx.source, args, facts)
     # No rename, no injected extras and no forwarding target: the source gets the caller's arguments unchanged.
     verbatim = _is_verbatim_call(ctx.target, ctx.cfg, args, kwargs, facts.source_positional_names)
-    # *args sources need the unremapped tuple; remapping happens on kwargs only.
-    original_kwargs = dict(kwargs)
+    # The wrapper already owns this dict. Rewrites build their own mappings before merging extras.
+    original_kwargs = kwargs
     keyword_overflow: dict[str, Any] = {}
     if not verbatim:
         # Held out before positionals become keywords, so a keyword named like a positional-only parameter can never
         # take that parameter's slot; it is handed back as a keyword when the call is made.
-        kwargs, keyword_overflow = _take_keyword_overflow(facts.source_keyword_overflow, ctx.cfg.args_mapping, kwargs)
-        kwargs = _update_kwargs_with_args(args, kwargs, facts)
+        # A remap back to the source must also leave invalid keywords for Python to reject when there is
+        # no **kwargs. Only renamed or injected values may fill an omitted positional-only slot.
+        overflow_names = (
+            facts.source_positional_only if ctx.target is TargetMode.ARGS_REMAP else facts.source_keyword_overflow
+        )
+        if overflow_names:
+            kwargs, keyword_overflow = _take_keyword_overflow(
+                overflow_names=overflow_names,
+                mapping=ctx.cfg.args_mapping,
+                kwargs=kwargs,
+                bound=facts.source_positional_names[: len(args)],  # parameters the caller already filled positionally
+            )
+        kwargs = _update_kwargs_with_args(fn_args=args, fn_kwargs=kwargs, facts=facts, source_name=ctx.source.__name__)
     if ctx.source_receiver is not None:
         # A classmethod descriptor target needs a class as the receiver; reject any other value before warning.
         _check_classmethod_receiver(ctx, kwargs)
@@ -1305,44 +1358,51 @@ def _reorder_kwargs_for_surplus(
     return pos_args, kw_args
 
 
+def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[str, Any]) -> dict[str, Any]:
+    """Reinsert positional-only keyword overflow at the caller's original positions after renaming."""
+    if not plan.keyword_overflow:
+        return kw_args
+    merged = _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=ctx.source.__name__)
+    mapping = ctx.cfg.args_mapping or {}
+    ordered = {}
+    for key in plan.original_kwargs:
+        # Split-off keywords bypass renaming even if the corresponding positional value was renamed.
+        name = key if key in plan.keyword_overflow else mapping.get(key) or key
+        if name in merged:
+            ordered[name] = merged[name]
+    # Preserve defaults, injected values and any names supplied positionally.
+    ordered.update(merged)
+    return ordered
+
+
 def _var_positional_source_call(
     ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]
 ) -> tuple[list[Any], dict[str, Any]]:
-    """Return the ``(pos_args, kw_args)`` a source declaring ``*args`` receives.
+    """Rebuild the named positional prefix from the resolved bindings, then append the untouched variadic tail.
 
-    Only the caller-supplied keywords are used, never ``resolved_kwargs``, which also holds the positional-to-keyword
-    conversions that would double-pass with ``*args``.  A rewritten call applies the ``args_mapping`` rename to them (a
-    no-op for a caller already on the new names; an explicit new-name value wins over a renamed old one) and merges
-    ``args_extra`` last, so the injected keywords reach the source whether or not the caller used a deprecated name.
-
-    The caller's positional tuple fills the leading named parameters, so a name the rewrite adds as a keyword while
-    the tuple already binds it would be passed twice.  It is reconciled against the bound prefix instead, with the same
-    precedence a source without ``*args`` gets:
-
-    - a keyword the *rename* produced for a positionally bound name is dropped, because the positional value wins; a
-      keyword the caller passed itself is kept, so a genuine duplicate still raises Python's own ``TypeError``;
-    - an ``args_extra`` value for a positionally bound name replaces that positional value, because ``args_extra``
-      wins over both.
+    A rename can vacate an earlier slot. Restore its default so later values stay in their own slots, including when a
+    rename or injected value reaches a positional-only destination beyond the caller's prefix.
 
     """
     if plan.short_circuit:
         return list(args), plan.original_kwargs
-    pos_args = list(args)
-    bound = ctx.facts.source_positional_names[: len(args)]
-    original = plan.original_kwargs
-    # Silent rename (``stream=None``): these keywords are a subset of the resolved keywords, whose rename in
-    # _resolve_forward_kwargs already emitted every collision UserWarning once for this call.
-    kw_args = _remap_kwargs(ctx.cfg.args_mapping or {}, original, name=ctx.source.__name__, stream=None)
-    for name in bound:
-        if name not in original:
-            kw_args.pop(name, None)
-    extra = ctx.cfg.args_extra
-    if extra:
-        kw_args.update(extra)
-        for index, name in enumerate(bound):
-            if name in extra:
-                pos_args[index] = kw_args.pop(name)
-    return pos_args, kw_args
+    facts = ctx.facts
+    names = facts.source_positional_names
+    kw_args = dict(plan.resolved_kwargs)
+    width = min(len(names), len(args))
+    for index in range(width, len(facts.source_positional_only)):
+        if names[index] in kw_args:
+            width = index + 1
+    pos_args = []
+    for name in names[:width]:
+        if name in kw_args:
+            pos_args.append(kw_args.pop(name))
+        elif name in facts.source_defaults:
+            pos_args.append(facts.source_defaults[name])
+        else:
+            raise TypeError(f"{ctx.source.__name__}() missing 1 required positional argument: '{name}'")
+    pos_args.extend(args[len(names) :])
+    return pos_args, _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=kw_args)
 
 
 def _resolve_source_call_shape(
@@ -1356,8 +1416,8 @@ def _resolve_source_call_shape(
 
     - A :attr:`~deprecate._types._CallPlan.verbatim` plan returns the caller's own positional tuple and keywords
       unchanged — no rename, no injected extras and no defaults merge apply, so no split is needed either.
-    - ``*args`` sources keep their original positional tuple, reconciled with the rewritten keywords by
-      :func:`_var_positional_source_call` so no parameter is bound twice.
+    - ``*args`` sources restore their named prefix from the rewritten arguments before the original variadic tail
+      via :func:`_var_positional_source_call`.
     - Sources declaring POSITIONAL_ONLY params get those split back out of the resolved
       kwargs — the wrapper converted them to keyword form internally, but the source body
       cannot accept them as keywords.
@@ -1368,14 +1428,13 @@ def _resolve_source_call_shape(
         return list(args), plan.original_kwargs
     facts = ctx.facts
     if facts.source_has_var_positional:
-        # Built from the caller's own keywords, so the ``**kwargs``-bound keywords are already among them.
         return _var_positional_source_call(ctx, plan, args)
     if facts.source_positional_only:
         pos_args, kw_args = _split_positional_only_kwargs(
             facts.source_positional_only_order, plan.resolved_kwargs, facts.source_positional_only
         )
-        return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow)
-    return [], _merge_keyword_overflow(plan.resolved_kwargs, plan.keyword_overflow)
+        return pos_args, _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=kw_args)
+    return [], _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=plan.resolved_kwargs)
 
 
 def _resolve_target_call_shape(
@@ -1398,13 +1457,13 @@ def _resolve_target_call_shape(
     surplus = args[facts.source_var_positional_prefix :] if facts.source_has_var_positional else ()
     if surplus:
         pos_args, kw_args = _reorder_kwargs_for_surplus(ctx, target_func, surplus, plan.resolved_kwargs)
-        return [*pos_args, *surplus], _merge_keyword_overflow(kw_args, plan.keyword_overflow)
+        return [*pos_args, *surplus], _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=kw_args)
     if facts.target_positional_only:
         pos_args, kw_args = _split_positional_only_kwargs(
             facts.target_positional_only_order, plan.resolved_kwargs, facts.target_positional_only
         )
-        return pos_args, _merge_keyword_overflow(kw_args, plan.keyword_overflow)
-    return [], _merge_keyword_overflow(plan.resolved_kwargs, plan.keyword_overflow)
+        return pos_args, _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=kw_args)
+    return [], _restore_plan_keywords(ctx=ctx, plan=plan, kw_args=plan.resolved_kwargs)
 
 
 async def _invoke_async(ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]) -> Any:  # noqa: ANN401
