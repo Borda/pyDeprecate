@@ -29,10 +29,12 @@ def main() -> None:
 
     tests = {dest: testfile(markdown_file=page.as_posix(), skips=["phmdoctest:skip"]) for dest, page in pages.items()}
     for dest, content in tests.items():
-        dest.write_text(content, encoding="utf-8")
+        # keep LF line endings on every platform so regenerated files do not differ by OS
+        with dest.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(content)
     for stale in output.glob("test_*.py"):
-        # delete only a generated docs test whose source page no longer exists
-        if stale not in tests and stale.read_text(encoding="utf-8").startswith('"""pytest file built from docs/'):
+        # every test_*.py here is a gitignored generated file, so drop each one that has no page anymore
+        if stale not in tests:
             stale.unlink()
 
 
