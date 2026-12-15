@@ -54,7 +54,7 @@ from deprecate.proxy.resolve import (
     _resolve_proxy_target,
     _validate_attrs_mapping,
 )
-from deprecate.utils import _remap_kwargs, _SigFacts, _signature_facts
+from deprecate.utils import _partial_chain, _remap_kwargs, _SigFacts, _signature_facts
 
 __all__: list[str] = []
 
@@ -137,32 +137,37 @@ class _AttributeOperation:
         if failure is None or failure[0] != id(error):
             return False
         _, obj, name = failure
-        # only a read-only layer reports itself, and it hides nothing when the field is absent behind it
-        if issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__":
-            return not self.has(obj, name)
-        return not (_holds_field(obj=obj, name=name) or (deleting and _owns_deletion(obj=obj)))
+        # a read-only layer reports itself before it tries a deletion, so look behind it for an owner
+        return not (self.has(obj, name, deleting=True) if deleting else _holds_field(obj=obj, name=name))
 
-    def has(self, obj: Any, name: str) -> bool:  # noqa: ANN401
-        """Return whether a write of *name* belongs to *obj*, without warning or spending any layer's budget.
+    def has(self, obj: Any, name: str, *, deleting: bool = False) -> bool:  # noqa: ANN401
+        """Return whether a write or deletion of *name* belongs to *obj*, without warning or spending any budget.
+
+        A value that Python code computes on lookup can be shadowed by a write, so it counts there. It cannot be
+        deleted, so a deletion neither counts nor computes it; a ``__delattr__`` written in Python counts instead.
 
         A fatal layer that deprecates *name* counts as having it: the write must reach that layer and be refused there,
         before anything behind it runs.
 
         """
         if not issubclass(type(obj), _DeprecatedProxy) or name == "__deprecated__":
-            # a descriptor is not read; a dynamic value is, because assignment can shadow it
-            return _holds_field(obj=obj, name=name) or hasattr(obj, name)
+            # a descriptor is recognized without reading it
+            if _holds_field(obj=obj, name=name) or (deleting and _owns_deletion(obj=obj)):
+                return True
+            return not (deleting and _computes_attributes(obj=obj)) and hasattr(obj, name)
         active, live = self.activation(obj)
         mapping = obj._cfg.attrs_mapping
         if not live or not mapping or name not in mapping:
-            return self.has(active, name)
+            return self.has(active, name, deleting=deleting)
         if _resolve_as_exception(obj._dep.as_exception):
             return True
         redirect = mapping[name]
         if redirect is not None:
-            return self.has(active, redirect)
+            return self.has(active, redirect, deleting=deleting)
         source = obj._cfg.obj
-        return self.has(active, name) or (active is not source and self.has(source, name))
+        return self.has(active, name, deleting=deleting) or (
+            active is not source and self.has(source, name, deleting=deleting)
+        )
 
     def read(self, obj: Any, name: str) -> Any:  # noqa: ANN401
         """Read through an inner proxy while giving its own attributes normal lookup priority."""
@@ -200,8 +205,15 @@ class _AttributeOperation:
     def callable_name(self, proxy: "_DeprecatedProxy") -> tuple[str, str]:
         """Name the object a callable proxy serves in this operation, without asking any ``skip_if`` again."""
         active = _innermost_active(proxy, route=self)
+        chain = _partial_chain(active)
+        base: Any = chain[-1].func if chain else active
+        if chain and issubclass(type(base), _DeprecatedProxy):
+            if id(base) in self._decisions:
+                return self.callable_name(base)
+            # this operation never asked the proxy inside the partial, so name what its configuration says
+            base = _get_static_attr_owner(_DeprecatedProxy, base)
         # an unresolved chain is named as the proxy type it is
-        return _callable_display_name(type(active) if issubclass(type(active), _DeprecatedProxy) else active)
+        return _callable_display_name(type(base) if issubclass(type(base), _DeprecatedProxy) else base)
 
     def destination(self, proxy: "_DeprecatedProxy", name: str) -> tuple[Any, str]:
         """Run the guards and warnings of every layer a write passes, and return the object and name it ends at."""
@@ -238,6 +250,25 @@ def _owns_deletion(obj: Any) -> bool:  # noqa: ANN401
     deleter = inspect.getattr_static(obj=type(obj), attr="__delattr__")
     # its nominal type, so a ``__class__`` getter of a callable deleter never runs
     return not issubclass(type(deleter), types.WrapperDescriptorType)
+
+
+def _computes_attributes(obj: Any) -> bool:  # noqa: ANN401
+    """Return whether looking up a missing attribute of *obj* runs a ``__getattr__`` or ``__getattribute__`` in Python.
+
+    Examples:
+        >>> import threading
+        >>> class Remote:
+        ...     def __getattr__(self, name):
+        ...         return name
+        >>> _computes_attributes(Remote()), _computes_attributes(threading.local())
+        (True, False)
+
+    """
+    getter = inspect.getattr_static(type(obj), "__getattribute__")
+    return (
+        not issubclass(type(getter), types.WrapperDescriptorType)
+        or inspect.getattr_static(type(obj), "__getattr__", None) is not None
+    )
 
 
 def _holds_field(obj: Any, name: str) -> bool:  # noqa: ANN401

@@ -2,6 +2,7 @@
 
 import threading
 import warnings
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 from unittest.mock import Mock, patch
@@ -974,6 +975,23 @@ class TestDeprecatedAttrs:
         assert "`builtins.float`" in messages[1]
         skip.assert_called_once_with()
 
+    def test_callable_warning_names_partial_without_asking_its_flag(self) -> None:
+        """Name a partial over a deprecated class without running that class's condition.
+
+        The replacement is a ``functools.partial`` around another deprecated class whose flag needs configuration that
+        is not loaded. Reading an attribute of the partial itself succeeds, so building the warning must not fail.
+        """
+        flag, messages = Mock(return_value=False), []  # type: ignore[var-annotated]
+        factory = partial(make_warn_after_success_proxy(complex, target=float, skip_if=flag, stream=None))
+        middle = make_warn_after_success_proxy(str, target=factory, stream=None)
+        proxy = make_warn_after_success_proxy(int, target=middle, stream=messages.append)
+        flag.reset_mock()
+        flag.side_effect = RuntimeError("configuration not loaded")
+        assert proxy.func is factory.func
+        assert len(messages) == 1
+        assert "`builtins.float`" in messages[0]
+        assert flag.call_count == 0
+
     def test_dynamic_write_keeps_inner_decision(self) -> None:
         """A dynamic setting stays on the replacement selected during the field check.
 
@@ -1690,6 +1708,53 @@ class TestStackedFieldOwnership:
             del proxy.old
         assert vars(source) == expected
         assert vars(replacement) == ({"old": 2} if stored else {})
+
+    @pytest.mark.parametrize("failing", [pytest.param(False, id="computed"), pytest.param(True, id="offline")])
+    def test_read_only_layer_ignores_computed_value_on_delete(self, failing: bool) -> None:
+        """Delete the retired copy without asking a read-only replacement to compute its value.
+
+        The replacement fetches settings from a service and stores none. Clearing the retired copy needs no request,
+        so it must work while the service is down.
+        """
+        requested: list[str] = []
+
+        class _Remote:
+            def __getattr__(self, name: str) -> int:
+                if name != "old":
+                    raise AttributeError(name)
+                requested.append(name)
+                if failing:
+                    raise RuntimeError("service offline")
+                return 7
+
+        source = SimpleNamespace(old=1)
+        inner = make_warn_after_success_proxy(_Remote(), read_only=True, stream=None)
+        proxy = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
+        requested.clear()
+        del proxy.old
+        assert vars(source) == {}
+        assert requested == []
+
+    def test_read_only_layer_keeps_what_hidden_storage_or_a_deleter_owns(self) -> None:
+        """Refuse a deletion through a read-only layer over thread-local settings or a guarded store.
+
+        Neither object shows the name to introspection: one hides its storage, the other decides deletions in its own
+        code. The retired copy must survive in both cases.
+        """
+
+        class _Guarded:
+            def __delattr__(self, name: str) -> None:
+                raise AttributeError("protected")
+
+        settings = threading.local()
+        settings.old = 2
+        for replacement in (settings, _Guarded()):
+            source = SimpleNamespace(old=1)
+            inner = make_warn_after_success_proxy(replacement, read_only=True, stream=None)
+            proxy = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
+            with pytest.raises(AttributeError, match="read-only"):
+                del proxy.old
+            assert vars(source) == {"old": 1}
 
     @pytest.mark.parametrize("read_only", [pytest.param(True, id="refused"), pytest.param(False, id="stored")])
     def test_write_leaves_inner_read_budget(self, read_only: bool) -> None:

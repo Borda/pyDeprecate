@@ -786,31 +786,56 @@ class TestDeniedFrameInspection:
 
     @pytest.mark.parametrize("dynamic", [pytest.param(False, id="constant"), pytest.param(True, id="callable")])
     @pytest.mark.parametrize("asynchronous", [pytest.param(False, id="with"), pytest.param(True, id="async-with")])
-    def test_lock_is_released(self, dynamic: bool, asynchronous: bool) -> None:
-        """Release the lock whether or not the block could be entered.
+    @pytest.mark.parametrize("denied_inside", [pytest.param(False, id="from-start"), pytest.param(True, id="inside")])
+    def test_lock_is_released(self, dynamic: bool, asynchronous: bool, denied_inside: bool) -> None:
+        """Run the block and release the lock when ``sys._getframe`` is refused.
 
-        A sandbox rejects ``sys._getframe``. A constant ``skip_if`` needs no frame at all, so the block runs. A
-        callable one needs it to pair entry and exit, so entry fails, after giving the lock back.
+        A sandbox installs an audit hook that rejects frame inspection, either before the block or while it runs. The
+        frame only helps to pair entry and exit, so the block works without it.
         """
         lock: Any = asyncio.Lock() if asynchronous else threading.Lock()
         skip_if = (lambda: False) if dynamic else False
         proxy = deprecated_instance(lock, skip_if=skip_if, stream=None, deprecated_in="1.0", remove_in="2.0")
         entered = []
+        denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=RuntimeError("frame access disabled"))
 
         async def _enter_async() -> None:
             async with proxy:
-                entered.append(True)
+                entered.append(lock.locked())
+                if denied_inside:
+                    denied.start()
 
         def _enter() -> None:
             with proxy:
-                entered.append(True)
+                entered.append(lock.locked())
+                if denied_inside:
+                    denied.start()
 
-        denied = RuntimeError("frame access disabled")
-        with patch.object(proxy_dunders, "_calling_frame", side_effect=denied):
-            outcome = pytest.raises(RuntimeError, match="frame access") if dynamic else contextlib.nullcontext()
-            with outcome:
-                asyncio.run(_enter_async()) if asynchronous else _enter()
-        assert entered == ([] if dynamic else [True])
+        if not denied_inside:
+            denied.start()
+        try:
+            asyncio.run(_enter_async()) if asynchronous else _enter()
+        finally:
+            denied.stop()
+        assert entered == [True]
+        assert not lock.locked()
+
+    def test_failed_warning_still_unwinds_inner_proxy(self) -> None:
+        """Release the inner lock and keep the delivery error when the outer warning fails in such a host."""
+        lock = threading.Lock()
+        inner = deprecated_instance(lock, skip_if=lambda: False, stream=None, deprecated_in="1.0", remove_in="2.0")
+        denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=RuntimeError("frame access disabled"))
+
+        def _broken_stream(message: str) -> None:
+            denied.start()
+            raise ValueError("stream failed")
+
+        outer = deprecated_instance(inner, stream=_broken_stream, deprecated_in="1.0", remove_in="2.0")
+        try:
+            with pytest.raises(ValueError, match="stream failed"), outer:
+                pass
+        finally:
+            denied.stop()
         assert not lock.locked()
 
 

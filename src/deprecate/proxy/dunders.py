@@ -125,6 +125,9 @@ def _calling_frame() -> Optional[types.FrameType]:
     ``__aenter__`` sees the coroutine that awaits it. A suspended generator keeps its frame, so the frame identifies the
     block whichever task or thread later resumes or closes it.
 
+    Returns ``None`` when the host refuses frame inspection, for example through an audit hook. The frame only helps to
+    pair entries, so a refusal must not interrupt a block that holds a resource.
+
     Example:
         >>> def enter_block():
         ...     return _calling_frame().f_code.co_name
@@ -132,7 +135,10 @@ def _calling_frame() -> Optional[types.FrameType]:
         'enter_block'
 
     """
-    frame: Optional[types.FrameType] = sys._getframe()
+    try:
+        frame: Optional[types.FrameType] = sys._getframe()
+    except Exception:
+        return None
     while frame is not None and frame.f_globals is globals():
         frame = frame.f_back
     return frame
@@ -202,7 +208,6 @@ def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     # even if the stream changed skip state, and never suppress the emission failure.
     try:
         self._deliver(live)
-        # recording inspects the calling frame, which an audit hook may refuse
         _record_entry(proxy=self, manager=active)
     except BaseException:
         _rollback_manager(manager=active).__exit__(*sys.exc_info())
@@ -221,7 +226,6 @@ async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     entered = await active.__aenter__()
     try:
         self._deliver(live)
-        # recording inspects the calling frame, which an audit hook may refuse
         _record_entry(proxy=self, manager=active)
     except BaseException:
         # Entry has acquired the resource, but Python will not call __aexit__ on its failure.
