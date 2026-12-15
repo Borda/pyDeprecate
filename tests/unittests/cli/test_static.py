@@ -2162,24 +2162,44 @@ def test_registered_member_export(probe_package: Callable[..., Path]) -> None:
     assert "decorator" in gap.detail
 
 
-def test_conditional_namespace_write_over_import(probe_package: Callable[..., Path]) -> None:
-    """Flag a conditional replacement of a public alias imported from a private implementation.
+@pytest.mark.parametrize(
+    ("alias", "write", "imported"),
+    [
+        pytest.param("old", "if False: globals()['old'] = None", ["old"], id="conditional-literal"),
+        pytest.param(
+            "old",
+            "with suppress(ValueError):\n    fail()\n    globals()['old'] = None",
+            ["old"],
+            id="suppressed-literal",
+        ),
+        pytest.param("old", "if False: globals()[key] = None", ["old"], id="conditional-computed"),
+        pytest.param("old", "globals()[key] = None", [], id="computed"),
+        pytest.param("_held", "globals()[key] = _held", ["old"], id="computed-publish"),
+    ],
+)
+def test_uncertain_namespace_write_over_import(
+    probe_package: Callable[..., Path], alias: str, write: str, imported: list[str]
+) -> None:
+    """Flag a namespace write that may or may not replace an alias imported from a private implementation.
 
-    The namespace write never runs at runtime. Dropping the import without a gap would hide
-    the only public name of the expired function.
+    A facade re-exports an expired function and later writes its globals: under a branch that never runs, after a call
+    whose error a context manager swallows, or under a key computed at runtime. Static reading cannot tell whether the
+    write replaced the alias or published the function under a new name, so the alias must become a gap rather than a
+    settled row or a silent drop.
     """
     pkg = probe_package(
         {
-            "__init__.py": "from .core import _old as old\nif False: globals()['old'] = None\n",
+            "__init__.py": f"from contextlib import suppress\nfrom .core import _old as {alias}\nkey = 'old'\n"
+            f"def fail(): raise ValueError\n{write}\n",
             "core.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
         }
     )
     static, gaps = _read_package(pkg)
-    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:old"]
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in imported]
     assert static == []
     (gap,) = gaps
     assert gap.kind == _GapKind.STATIC_UNRESOLVED
-    assert "`old` may be rebound" in gap.detail
+    assert f"`{alias}` may be rebound" in gap.detail
 
 
 def test_sibling_prefers_package_attribute(probe_package: Callable[..., Path]) -> None:
@@ -2289,6 +2309,91 @@ def test_opaque_package_attribute(probe_package: Callable[..., Path], factory: s
 
 
 @pytest.mark.parametrize(
+    "later",
+    [
+        pytest.param("globals()['sub'] = _New", id="namespace-write"),
+        pytest.param("for sub in (_New,): pass", id="loop-target"),
+    ],
+)
+def test_opaque_package_write_after_facade(probe_package: Callable[..., Path], later: str) -> None:
+    """Keep the gap when the only package binding of a sibling name has no position to compare.
+
+    The facade loads first and captures the sibling module, whose class has an expired method. The initializer then
+    publishes a clean class under the same name, so following that final binding would hide the expired method.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": f"from .api import Widget\nclass _New:\n    class _Widget: pass\n{later}\n",
+            "api.py": "from deprecate import deprecated_class\nfrom . import sub\n"
+            "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n",
+            "sub.py": _DEP + _WIDGET_CLASS,
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
+    assert _rows(static) == [f"{_PKG}:Widget"]
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
+    assert "sub._Widget" in gap.detail
+
+
+def test_star_bound_package_attribute(probe_package: Callable[..., Path]) -> None:
+    """Report a sibling import whose package attribute a star import may have installed.
+
+    The initializer star-imports an implementation that exports a holder named like a sibling module, then loads a
+    facade. The facade's relative import receives the holder, whose class has an expired method, not the clean sibling.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": "from .impl import *\nfrom .api import *\n",
+            "impl.py": _DEP + f"class _Holder:\n    class _Widget:\n        @{_EXPIRED}\n        def old(self): pass\n"
+            "sub = _Holder\n__all__ = ['sub']\n",
+            "api.py": "from deprecate import deprecated_class\nfrom . import sub\n"
+            "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n__all__ = ['Widget']\n",
+            "sub.py": "class _Widget: pass\n",
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
+    assert _rows(static) == [f"{_PKG}:Widget"]
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
+    assert "sub._Widget" in gap.detail
+
+
+@pytest.mark.parametrize(
+    ("served", "sibling", "imported"),
+    [
+        pytest.param("class _Widget: pass", _WIDGET_CLASS, ["Widget"], id="expired-sibling"),
+        pytest.param(_WIDGET_CLASS, "class _Widget: pass\n", ["Widget", "Widget.old"], id="expired-served"),
+    ],
+)
+def test_package_getattr_before_submodule(
+    probe_package: Callable[..., Path], served: str, sibling: str, imported: list[str]
+) -> None:
+    """Report a package name that module ``__getattr__`` may serve instead of a same-named submodule.
+
+    A lazy-loading package answers ``sub`` from its own ``__getattr__``, so ``from pkg import sub`` never loads the
+    submodule file. Only one of the two classes has an expired method, so auditing the file fails in either direction.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + "class _Impl:\n" + textwrap.indent(served, "    ") + "\n"
+            "def __getattr__(name):\n    if name == 'sub':\n        return _Impl\n    raise AttributeError(name)\n",
+            "api.py": f"from deprecate import deprecated_class\nfrom {_PKG} import sub\n"
+            "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n",
+            "sub.py": _DEP + sibling,
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}.api:{name}" for name in imported]
+    assert _rows(static) == [f"{_PKG}.api:Widget"]
+    (gap,) = gaps
+    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (f"{_PKG}.api", "Widget"))
+    assert "sub._Widget" in gap.detail
+
+
+@pytest.mark.parametrize(
     "definition",
     [
         pytest.param("@legacy\n" + _WIDGET_CLASS + "Widget = _Widget\n", id="decorator"),
@@ -2355,6 +2460,57 @@ def test_replaced_class_input(probe_package: Callable[..., Path], decorators: st
     (gap,) = gaps
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
     assert "_Widget" in gap.detail
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        pytest.param("@legacy\n@register\n" + _WIDGET_CLASS + "Widget = _Widget\n", id="decorator"),
+        pytest.param("@register\n" + _WIDGET_CLASS + "Widget = legacy(_Widget)\n", id="call"),
+    ],
+)
+def test_replaced_class_behind_settled_target(probe_package: Callable[..., Path], definition: str) -> None:
+    """Report no gap for a registered class whose proxy always serves its replacement.
+
+    The class proxy forwards every attribute to a new class and never skips, so the original methods cannot be reached
+    whatever the registration decorator returns. Flagging them would fail a strict run with nothing left to audit.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + "from deprecate import deprecated_class\nclass New: pass\n"
+            "def register(cls): return cls\n"
+            "legacy = deprecated_class(target=New, deprecated_in='1', remove_in='4', skip_if=False)\n" + definition
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget"]
+    assert not gaps
+
+
+@pytest.mark.parametrize(
+    "local",
+    [
+        pytest.param("_Base = tuple", id="builtin"),
+        pytest.param("_Base = _Clean", id="module-class"),
+    ],
+)
+def test_class_local_base_shadows_module(probe_package: Callable[..., Path], local: str) -> None:
+    """Never inherit members from a module class that a class-body binding shadows.
+
+    The enclosing class rebinds the base name before its nested class is defined, so Python resolves the base in the
+    class body. The module-level class of that name has an expired method that the nested class never inherits.
+    """
+    pkg = probe_package(
+        {
+            "__init__.py": _DEP + f"class _Base:\n    @{_EXPIRED}\n    def old(self): pass\nclass _Clean: pass\n"
+            f"class Outer:\n    {local}\n    class Item(_Base): pass\n"
+        }
+    )
+    static, gaps = _read_package(pkg)
+    assert static == find_deprecation_wrappers(_PKG) == []
+    (gap,) = gaps
+    assert gap.kind == _GapKind.STATIC_UNRESOLVED
+    assert "Outer.Item: members inherited from `_Base`" in gap.detail
 
 
 @pytest.mark.parametrize("origin", ["impl", "bridge"])

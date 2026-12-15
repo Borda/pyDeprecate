@@ -42,10 +42,10 @@ class _ClassDecorator(Protocol):
     """Decorator returned by :func:`deprecated_class` when no replacement class is given: the source keeps its type.
 
     At runtime every input comes back wrapped in a :class:`_DeprecatedProxy`. For a class input the static type stays
-    ``type[Cls]`` because the proxy is a truthful stand-in for it — ``isinstance`` (``__instancecheck__``), subclassing
-    (``__mro_entries__``), construction, and attribute access all forward to the class — and it matches what type
-    checkers (mypy, which ignores a class decorator's return type) infer for the ``@deprecated_class(...)`` decorator
-    form. An already-wrapped proxy (stacking) keeps its concrete proxy type.
+    ``type[Cls]`` because the proxy is a truthful stand-in for it — ``isinstance`` (``__instancecheck__``),
+    subclassing (``__mro_entries__``), construction, and attribute access all forward to the class — and it matches
+    what type checkers (mypy, which ignores a class decorator's return type) infer for the ``@deprecated_class(...)``
+    decorator form. An already-wrapped proxy (stacking) keeps its concrete proxy type.
 
     """
 
@@ -62,8 +62,8 @@ class _RedirectDecorator(Protocol[_NewT_co]):
     A redirecting proxy does not stand in for the class it wraps — ``isinstance``, construction, and attribute access
     all resolve against *target*, so ``deprecated_class(target=NewCls)(OldCls)`` is statically ``type[NewCls]``, never
     ``type[OldCls]`` (``OldCls`` instances are not instances of the alias).  The wrapped class is not part of the result
-    type, so it may be any class — including a bare ``type`` — and need not be related to *target*.  A source that is
-    already a proxy (stacking) keeps its concrete proxy type.
+    type, so it may be any class — including a bare ``type`` — and need not be related to *target*.  A source that
+    is already a proxy (stacking) keeps its concrete proxy type.
 
     """
 
@@ -197,7 +197,10 @@ def deprecated_class(
             ``None`` values keep the same attribute name but still resolve against the active class, so with
             ``target=SomeClass`` a warn-only mapping such as ``{"size": None}`` reads, writes, and deletes
             ``SomeClass.size``. If the target lacks the name, the operation falls back to the source. Errors
-            from an existing target descriptor propagate without retrying the operation on the source.
+            from an existing target descriptor propagate without retrying the operation on the source. A target
+            whose metaclass defines ``__delattr__`` in Python handles deletion itself, even when it lacks the name or
+            cannot read it; a ``__delattr__`` in the target class body applies to its instances and does not count.
+            When the target is another proxy, these checks follow it to the object it serves.
             Redirect chains such as ``{"a": "b", "b": "c"}`` are allowed at decoration time and reported by audit as
             :attr:`~deprecate.audit.ChainType.STACKED`. Cycles such as ``{"a": "b", "b": "a"}`` raise
             :class:`ValueError` at decoration time.
@@ -394,7 +397,8 @@ def deprecated_instance(
 
     Returns a :class:`~deprecate.proxy._DeprecatedProxy` that transparently forwards all read access to *obj* while
     emitting a :class:`FutureWarning`.  In *read-only* mode any write attempt through the proxy raises
-    :class:`AttributeError` (unless ``skip_if`` is active). Only mapped attribute writes and deletions warn.
+    :class:`AttributeError` (unless ``skip_if`` is active). Only mapped attribute writes and deletions warn, before
+    they run, so a setter, deleter or inner proxy that refuses one has already spent the warning.
     A proxy over a function stored as a class attribute binds like a method, so ``Model().scale(2)`` passes the
     instance and warns on the call.
 
@@ -422,7 +426,8 @@ def deprecated_instance(
             raises :class:`ValueError` at creation.  The mapping covers attributes, not the keys of a mapping
             object.  Without a *target* the mode auto-resolves to :attr:`~deprecate._types.TargetMode.ATTRS_REMAP`.
             A warn-only name falls back to the source only when absent from the target. An existing descriptor's
-            errors propagate. See :func:`deprecated_class` for redirect chains and cycles.
+            errors propagate. A target whose class defines ``__delattr__`` in Python handles deletion itself, even
+            when it lacks the name. See :func:`deprecated_class` for redirect chains and cycles.
         deprecated_in: Version string when *obj* was deprecated.
         remove_in: Version string when *obj* will be removed.
         num_warns: Maximum number of warnings to emit. ``1`` (default) warns once; ``-1`` warns on every access.

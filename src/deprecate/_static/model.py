@@ -170,7 +170,8 @@ class _PlainClass:
     bases: list[ast.expr]
     is_dataclass: bool = False
     own_name: str = ""
-    local_bases: dict[ast.expr, "_PlainClass"] = field(default_factory=dict)
+    #: Bases rooted at a name the enclosing class body binds: its plain class, else why that binding is not read.
+    local_bases: dict[ast.expr, Union["_PlainClass", str]] = field(default_factory=dict)
     #: An unknown class decorator can discard every member, even when another decorator is a dataclass.
     may_be_replaced: bool = False
 

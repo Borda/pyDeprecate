@@ -172,6 +172,8 @@ Arithmetic, unary, and conversion operators forward to the wrapped object. Data-
 
     `__await__` and `__anext__` warn when obtaining the underlying awaitable, before it runs. Later rejection or async exhaustion still consumes the warning budget. Calls also warn before execution, like `@deprecated`.
 
+    Writing or deleting a name listed in `attrs_mapping` warns *before* the mutation, once the proxy's own `read_only` and fatal checks pass. A setter, deleter or inner proxy that then refuses it has already spent the budget.
+
 **Fatal operations.** With `as_exception=True`, these operations raise `DeprecatedError` before touching the wrapped object:
 
 - Subscripts, iteration, `next()`, context entry, async iteration, and `await` raise first.
@@ -183,7 +185,7 @@ In-place operators (`+=`, `-=`, etc.) return the active object's result rather t
 
 **Right-hand operands.** Python cannot fall back to the proxy when the left-operand type raises `TypeError` directly, as with `"prefix" + proxy_str` for `str`. **Put the proxy on the left** or wrap the value in a container. See [Troubleshooting](../troubleshooting.md#do-arithmetic-and-operator-protocol-methods-emit-deprecation-notices-on-deprecated_instance-proxies) for details.
 
-A warning filter or custom stream can raise after synchronous or asynchronous context entry acquires a resource. The proxy invokes that context's exit method before propagating the error. Failed underlying entry does not invoke exit.
+A warning filter or custom stream can raise after synchronous or asynchronous context entry acquires a resource. The proxy invokes that context's exit method, then propagates the warning error. If the exit method raises, its own exception propagates instead. Failed underlying entry does not invoke exit.
 
 `isinstance(DEFAULTS, dict)` returns `True`: the proxy reports the wrapped object's type through `__class__`.
 

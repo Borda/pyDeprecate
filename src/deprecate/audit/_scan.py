@@ -63,7 +63,9 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
         # A custom directory can omit live bindings, including inherited methods.
         owners = type.__getattribute__(obj, "__mro__") if inspect.isclass(obj) else (obj,)
         for owner in owners:
-            namespace = type.__getattribute__(owner, "__dict__") if inspect.isclass(owner) else vars(owner)
+            # the built-in namespace lookup, never a module's or object's own ``__getattribute__`` hook
+            getter = type.__getattribute__ if inspect.isclass(owner) else object.__getattribute__
+            namespace = getter(owner, "__dict__")
             names.update(name for name in namespace if isinstance(name, str))
         members: list[tuple[str, Any]] = []
         for name in names:
@@ -149,15 +151,23 @@ def _own_attribute(obj: Any, name: str) -> Any:  # noqa: ANN401
 
 
 def _has_inner_schedule(obj: object, outer: DeprecationConfig) -> bool:
-    """Follow wrapped links even when a decorator omits metadata or copies the outer schedule."""
+    """Follow wrapped links even when a decorator omits metadata or copies the outer schedule.
+
+    A proxy links to its ``wrapped`` source, which is the inner proxy of a stacked class deprecation. That source's
+    metadata is read from its own namespace, so neither the proxy, its condition nor a lookup hook of the source runs.
+
+    """
     seen: set[int] = set()
-    while not isinstance(obj, _DeprecatedProxy) and id(obj) not in seen:
+    while obj is not None and id(obj) not in seen:
         seen.add(id(obj))
-        obj = _own_attribute(obj=obj, name="__wrapped__")
-        if obj is None:
-            break
-        inner = get_deprecation_config(obj=obj)
-        if inner is not None and inner is not outer:
+        if isinstance(obj, _DeprecatedProxy):
+            # a proxy may wrap any application object, so the source's metadata is read without attribute hooks
+            obj = obj.wrapped
+            inner = _own_attribute(obj=obj, name="__deprecation_config__")
+        else:
+            obj = _own_attribute(obj=obj, name="__wrapped__")
+            inner = None if obj is None else get_deprecation_config(obj=obj)
+        if isinstance(inner, DeprecationConfig) and inner is not outer:
             return True
     return False
 
@@ -666,9 +676,19 @@ def _canonical_wrapper_ids(members: Sequence[tuple[str, Any]]) -> frozenset[int]
 
 
 def _proxy_members(
-    obj: object, info: DeprecationWrapperInfo, include_pep702: bool, exclude: Sequence[str]
+    obj: object,
+    info: DeprecationWrapperInfo,
+    include_pep702: bool,
+    exclude: Sequence[str],
+    *,
+    module_classes: frozenset[int] = frozenset(),
 ) -> list[DeprecationWrapperInfo]:
-    """Inspect source members the proxy still serves without calling the proxy or its condition."""
+    """Inspect source members the proxy still serves without calling the proxy or its condition.
+
+    ``module_classes`` holds the classes whose members the module-level scan already reads directly, so a nested class
+    of the source that is also bound at module level is reported once, under that binding.
+
+    """
     if not isinstance(obj, _DeprecatedProxy):
         return []
     wrapped = obj.wrapped
@@ -702,7 +722,28 @@ def _proxy_members(
         ):
             _report_omission(subject=subject, reason="dynamic replacement attributes may shadow source members")
             return []
-    return _scan_class(wrapped, info.module, info.function, include_pep702=include_pep702, exclude=exclude, only=only)
+    return _scan_class(
+        cls=wrapped,
+        module_name=info.module,
+        cls_name=info.function,
+        include_pep702=include_pep702,
+        module_classes=module_classes,
+        exclude=exclude,
+        only=only,
+    )
+
+
+def _defines_class(obj: Any, mod_name: str) -> bool:  # noqa: ANN401
+    """Return whether *obj* is a class defined in module *mod_name*, one whose members the module scan reads directly.
+
+    Examples:
+        >>> _defines_class(inspect.Signature, "inspect"), _defines_class(inspect.Signature, "os")
+        (True, False)
+        >>> _defines_class(len, "builtins")
+        False
+
+    """
+    return inspect.isclass(obj) and getattr(obj, "__module__", None) == mod_name
 
 
 def _scan_module_member(
@@ -739,8 +780,16 @@ def _scan_module_member(
         result = _scan_callable(obj, mod_name, name, bindings=bindings)
         if result is None:
             return []
-        # add the proxied source class's member rows when member scanning is on
-        return [result, *_proxy_members(obj, result, include_pep702, exclude)] if include_members else [result]
+        # with member scanning on, add the proxied source class's member rows, leaving nested classes the module scan
+        # owns to that scan
+        source_rows = (
+            _proxy_members(
+                obj=obj, info=result, include_pep702=include_pep702, exclude=exclude, module_classes=module_classes
+            )
+            if include_members
+            else []
+        )
+        return [result, *source_rows]
     results: list[DeprecationWrapperInfo] = []
     pep702_message = _descriptor_pep702_message(obj) if include_pep702 else None
     # A PEP 702 symbol imported from another top-level package is that package's deprecation; drop it whatever the
@@ -752,7 +801,7 @@ def _scan_module_member(
     ):
         results.append(_pep702_row(obj, mod_name, name, pep702_message))
     # descend into a class only when asked to, and only into one defined here, not one imported from elsewhere
-    if include_members and inspect.isclass(obj) and getattr(obj, "__module__", None) == mod_name:
+    if include_members and _defines_class(obj=obj, mod_name=mod_name):
         # Direct pyDeprecate members retain their one-per-binding behavior.
         claimed = _claim_class_members(cls=obj, name=name, seen=seen, canonical=canonical_classes)
         results.extend(
@@ -811,8 +860,11 @@ def _scan_module(
         id(obj) for name, obj in members if not name.startswith("_") and inspect.isclass(obj) and name == obj.__name__
     )
     canonical_wrappers = _canonical_wrapper_ids(members)
-    # ids of the classes bound under a public module-level name
-    module_classes = frozenset(id(obj) for name, obj in members if not name.startswith("_") and inspect.isclass(obj))
+    # ids of the classes a public module-level binding scans directly; a foreign alias is skipped there, so it must not
+    # stop the descent from the class that holds it
+    module_classes = frozenset(
+        id(obj) for name, obj in members if not name.startswith("_") and _defines_class(obj=obj, mod_name=mod_name)
+    )
     bindings = dict(members)
     for name, obj in members:
         results.extend(
@@ -886,11 +938,59 @@ def _collect_skipped_modules() -> Iterator[dict[str, str]]:
         _SKIPPED_MODULES.reset(token)
 
 
+def _is_regular_child(directory: Path, name: str) -> bool:
+    """Return whether *directory* holds a regular package or module *name*, which import prefers over a namespace.
+
+    Every supported module suffix counts: source, bytecode and extension modules alike.
+
+    Examples:
+        >>> stdlib = Path(inspect.__file__).parent
+        >>> _is_regular_child(directory=stdlib, name="inspect"), _is_regular_child(directory=stdlib, name="json")
+        (True, True)
+        >>> _is_regular_child(directory=stdlib, name="no_such_module")
+        False
+
+    """
+    child = directory / name
+    # a package initializer inside the child, or a module file named like it, in any supported suffix
+    return any(
+        (child / f"__init__{suffix}").is_file() or (directory / f"{name}{suffix}").is_file()
+        for suffix in all_suffixes()
+    )
+
+
+def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
+    """Return whether directory *child* holds, at any depth, a module importable under *package* and not excluded.
+
+    Source, bytecode and extension modules all count; a bytecode cache directory never does.
+
+    Examples:
+        >>> _holds_module(child=Path(inspect.__file__).parent / "json", package="json", exclude=[])
+        True
+        >>> _holds_module(child=Path(inspect.__file__).parent / "json", package="json", exclude=["json.*"])
+        False
+
+    """
+    for path in child.rglob("*"):
+        # the module name with its full suffix removed, so ``api.cpython-313-darwin.so`` gives ``api``
+        stem = inspect.getmodulename(path.name)
+        if stem is None or not path.is_file():
+            continue
+        parts = (*path.relative_to(child).parent.parts, stem)
+        # an importable module: every part a valid name outside a bytecode cache, its dotted name not excluded
+        if (
+            "__pycache__" not in parts
+            and all(part.isidentifier() for part in parts)
+            and not _is_excluded(modname=".".join((package, *parts)), exclude=exclude)
+        ):
+            return True
+    return False
+
+
 def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[str]:
-    """Identify namespace children with Python source missed by regular package traversal."""
+    """Identify namespace children with importable modules missed by regular package traversal."""
     if not directory.is_dir():
         return
-    suffixes = all_suffixes()
     for child in sorted(directory.iterdir()):
         name = f"{package}.{child.name}"
         # skip invalid names, caches, excluded children, files, and regular packages or modules
@@ -900,18 +1000,11 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
             or _is_excluded(modname=name, exclude=exclude)
             or not child.is_dir()
             # the child is a regular package or is shadowed by a same-named module
-            or any(
-                (child / f"__init__{suffix}").is_file() or child.with_suffix(suffix).is_file() for suffix in suffixes
-            )
+            or _is_regular_child(directory=directory, name=child.name)
         ):
             continue
-        for path in child.rglob("*.py"):
-            parts = path.relative_to(child).with_suffix("").parts
-            # report the child once it holds an importable source file that is not excluded
-            # the joined parts give that file's dotted module name, which is checked against the exclude patterns
-            if all(part.isidentifier() for part in parts) and not _is_excluded(".".join((name, *parts)), exclude):
-                yield name
-                break
+        if _holds_module(child=child, package=name, exclude=exclude):
+            yield name
 
 
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
@@ -926,9 +1019,13 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     remaining submodules.
 
     """
-    for location in package.__path__:
-        for missing in _namespace_omissions(directory=Path(location), package=package.__name__, exclude=exclude):
-            _report_omission(subject=missing, reason=_NAMESPACE_CHILD)
+    locations = [Path(location) for location in package.__path__]
+    for location in locations:
+        for missing in _namespace_omissions(directory=location, package=package.__name__, exclude=exclude):
+            # import prefers a regular module or package found in any path entry over a namespace directory
+            child_name = missing.rpartition(".")[2]
+            if not any(_is_regular_child(directory=other, name=child_name) for other in locations):
+                _report_omission(subject=missing, reason=_NAMESPACE_CHILD)
     for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
         if _is_excluded(modname, exclude):
             continue

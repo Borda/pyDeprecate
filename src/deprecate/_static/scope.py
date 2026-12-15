@@ -307,6 +307,25 @@ def _globals_rebinds(tree: ast.AST) -> Optional[set[str]]:
     return found
 
 
+def _written_names(stmt: ast.stmt) -> tuple[list[str], bool]:
+    r"""Return the names *stmt* binds, literal namespace keys included, and whether it also writes a computed key.
+
+    A namespace write under a computed key (``globals()[key] = ...``, ``globals().update(...)``) may bind any module
+    name, so the caller treats every name that holds a wrapper as possibly rebound.
+
+    Examples:
+        >>> _written_names(ast.parse("if flag: globals()['old'] = None").body[0])
+        (['old'], False)
+        >>> _written_names(ast.parse("for key in keys: globals()[key] = None").body[0])
+        (['key'], True)
+
+    """
+    keys = _globals_rebinds(tree=stmt)
+    # the plain stores first, then each literal namespace key once, in a stable order
+    names = dict.fromkeys([*_scope_events(body=[stmt]), *sorted(keys or ())])
+    return list(names), keys is None
+
+
 def _is_namespace(node: ast.expr) -> bool:
     """Tell whether *node* spells a module namespace: ``globals()``, ``vars()`` or ``sys.modules[...]``.
 

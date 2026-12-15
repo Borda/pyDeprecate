@@ -57,7 +57,11 @@ Recurse through the replacement's own name instead. See [the cycle error](troubl
 
 ### Item writes never warn
 
-`proxy["key"] = value` and `del proxy["key"]` pass through silently, like attribute writes, and they honour `skip_if`. With `read_only=True` they raise `AttributeError` unless `skip_if` is active. See [deprecated_instance](usage/classes.md).
+`proxy["key"] = value` and `del proxy["key"]` pass through silently, like attribute writes outside `attrs_mapping`, and they honour `skip_if`. With `read_only=True` they raise `AttributeError` unless `skip_if` is active. See [deprecated_instance](usage/classes.md).
+
+### An outer proxy warns before an inner proxy refuses a mapped write
+
+A write or deletion of an `attrs_mapping` name warns before it runs, so when a read-only or fatal inner proxy refuses it, the outer layer has already spent that name's budget; set `num_warns=-1` on the outer layer to report every attempt.
 
 ### `read_only` covers only the standard mutators
 
@@ -227,7 +231,7 @@ On a stack of `@deprecated` function decorators, the audit checks the **outer sc
 
 ### Dynamic bindings can hide or misplace a finding
 
-Audits can miss or misreport a deadline when a name is rebound through `globals()` under control flow or with a computed key, when a class body shadows a base name, when sibling modules import each other through the package, or when two `@deprecated_class` layers are stacked. Run the import scan on trusted code and check such definitions by hand.
+Audits can miss or misreport a deadline when sibling modules import each other through the package, or when two `@deprecated_class` layers are stacked. Run the import scan on trusted code and check such definitions by hand.
 
 ### The Python static API shares the CLI `--static` blind spots
 

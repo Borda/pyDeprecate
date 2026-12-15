@@ -50,7 +50,6 @@ from deprecate.messaging import (
 from deprecate.proxy.resolve import (
     _detect_proxy_positional_only,
     _get_static_attr_owner,
-    _has_static_attribute,
     _is_replacement_target,
     _resolve_proxy_target,
     _validate_attrs_mapping,
@@ -96,8 +95,83 @@ def _is_dunder(name: str) -> bool:
 #: Default of :meth:`_DeprecatedProxy.__new__`'s *obj*: copy and pickle reconstruction allocate without a source.
 _NO_SOURCE: Any = object()
 
-#: Built-in classes whose ``__delattr__`` is ordinary attribute removal, not a replacement's own rule.
-_BASE_DELETERS = (object, type, types.ModuleType)
+
+def _serving_field(obj: Any, name: str) -> tuple[Any, str]:  # noqa: ANN401
+    """Return the object and field name that a lookup of *name* on *obj* finally reaches, without running a getter.
+
+    Stacked proxies are followed to the object they serve under their ``skip_if`` decision, and each live inner string
+    ``attrs_mapping`` redirect renames the field on the way. A skipped layer serves its source under the same name. A
+    proxy never forwards its own ``__deprecated__`` marker, so the walk stops at the proxy for that name.
+
+    Examples:
+        >>> from types import SimpleNamespace
+        >>> _serving_field(SimpleNamespace(size=1), "size")
+        (namespace(size=1), 'size')
+
+    """
+    seen: set[int] = set()
+    # walk stacked proxies down to the object serving the name; a cycle guard keeps a malformed chain finite
+    while issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__" and id(obj) not in seen:
+        seen.add(id(obj))
+        active, live = obj._activation()
+        # a live layer's rename for the name; a skipped layer, or one without a mapping, keeps the name
+        redirect = (obj._cfg.attrs_mapping or {}).get(name) if live else None
+        # an inner string redirect renames the field; a warn-only ``None`` keeps the name
+        name = name if redirect is None else redirect
+        obj = active
+    return obj, name
+
+
+def _owns_deletion(obj: Any) -> bool:  # noqa: ANN401
+    """Return whether *obj* is no proxy and deletes attributes through a ``__delattr__`` written in Python.
+
+    A built-in C-level ``__delattr__`` slot, as on ``object``, ``type``, ``threading.local`` or ``SimpleNamespace``
+    before Python 3.12, is ordinary attribute removal rather than a replacement's own deletion rule.
+
+    Examples:
+        >>> from types import SimpleNamespace
+        >>> class Guarded:
+        ...     def __delattr__(self, name):
+        ...         pass
+        >>> _owns_deletion(SimpleNamespace()), _owns_deletion(Guarded())
+        (False, True)
+
+    """
+    if issubclass(type(obj), _DeprecatedProxy):
+        return False
+    # the deleter Python actually calls: the first ``__delattr__`` along the type's MRO
+    deleter = inspect.getattr_static(obj=type(obj), attr="__delattr__")
+    return not isinstance(deleter, types.WrapperDescriptorType)
+
+
+def _holds_field(obj: Any, name: str) -> bool:  # noqa: ANN401
+    """Return whether *obj* itself holds *name* as a stored value or descriptor, without running a user getter.
+
+    An unassigned ``__slots__`` field holds no value yet and counts as missing. Pass the result of
+    :func:`_serving_field` to check the field that a lookup through stacked proxies reaches.
+
+    Examples:
+        >>> from types import SimpleNamespace
+        >>> class Slotted:
+        ...     __slots__ = ("size",)
+        >>> _holds_field(Slotted(), "size"), _holds_field(Slotted, "size")
+        (False, True)
+        >>> _holds_field(SimpleNamespace(size=1), "size")
+        True
+
+    """
+    try:
+        attr = inspect.getattr_static(obj=obj, attr=name)
+    except AttributeError:
+        return False
+    # a slot descriptor of the instance's own class reads the slot without running user code
+    if isinstance(attr, types.MemberDescriptorType) and issubclass(type(obj), attr.__objclass__):
+        try:
+            attr.__get__(obj, type(obj))
+        except AttributeError:
+            # an unassigned slot holds no value yet
+            return False
+    return True
 
 
 def _read_call_facts(obj: Any) -> _SigFacts:  # noqa: ANN401
@@ -193,7 +267,8 @@ class _DeprecatedProxy:
     underlying object — or to an optional *target* replacement — while emitting a configurable :class:`FutureWarning`.
 
     In *read-only* mode any attempt to mutate the proxied object via ``__setitem__``, ``__delitem__``, or
-    ``__setattr__`` raises :class:`AttributeError`, unless ``skip_if`` is active. Writes never warn.
+    ``__setattr__`` raises :class:`AttributeError`, unless ``skip_if`` is active. Only writes and deletions of names
+    listed in ``attrs_mapping`` warn, before they run.
 
     Use :func:`~deprecate.proxy.deprecated_instance` or :func:`~deprecate.proxy.deprecated_class` to create
     instances rather than instantiating this class directly.
@@ -827,7 +902,7 @@ class _DeprecatedProxy:
         except AttributeError:
             # A descriptor can raise AttributeError from its getter. Preserve that error and never retry
             # on the very same object, even if a dynamic attribute disappeared during the lookup.
-            if active is self._cfg.obj or _has_static_attribute(proxy_type=_DeprecatedProxy, obj=active, name=name):
+            if active is self._cfg.obj or _holds_field(*_serving_field(obj=active, name=name)):
                 raise
             return name, getattr(self._cfg.obj, name)
 
@@ -849,20 +924,12 @@ class _DeprecatedProxy:
         # Probe dynamic names only when static lookup finds no field or descriptor. A setter may be
         # usable even while its getter raises, and a missing deleter must leave the source untouched.
         source = self._cfg.obj
+        # the object and field a lookup through any inner proxies finally reaches
+        served, served_name = _serving_field(obj=active, name=name)
         # A replacement with its own deleter may remove names it never exposes for reading, so it decides.
-        deletes_itself = (
-            operation == "Deleting"
-            and not issubclass(type(active), _DeprecatedProxy)
-            # some non-builtin class in its MRO defines __delattr__
-            and any("__delattr__" in vars(cls) for cls in type(active).__mro__ if cls not in _BASE_DELETERS)
-        )
+        deletes_itself = operation == "Deleting" and _owns_deletion(obj=served)
         # keep the active object when it is the source, owns the deletion or already has the name
-        if (
-            active is source
-            or deletes_itself
-            or _has_static_attribute(proxy_type=_DeprecatedProxy, obj=active, name=name)
-            or hasattr(active, name)
-        ):
+        if active is source or deletes_itself or _holds_field(obj=served, name=served_name) or hasattr(active, name):
             return active, name
         return source, name
 

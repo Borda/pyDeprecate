@@ -42,7 +42,8 @@ def _row(
         reason = None
         if wrapper.stacked or isinstance(wrapped, _SourceWrapper):
             reason = _INNER_DEPRECATION
-        elif isinstance(wrapped, _PlainClass) and wrapped.may_be_replaced:
+        # a class a decorator may replace matters only while the proxy may still serve some of its members
+        elif isinstance(wrapped, _PlainClass) and wrapped.may_be_replaced and _serves_source(wrapper=wrapper):
             reason = f"a decorator may replace class `{wrapped.own_name}`; its members are not audited"
         elif wrapped is None and wrapper.unresolved_input:
             reason = f"factory input `{wrapper.unresolved_input}` is not resolved"
@@ -143,14 +144,41 @@ def _proxy_members(
         or _is_excluded(modname=wrapped.module, exclude=exclude)
     ):
         return []
+    only, reason = _served_source(wrapper=wrapper)
+    if reason:
+        reader.gaps.append(
+            _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {reason}", subject=(module, name))
+        )
+    if only is not None and not only:
+        return []
+    # scan every source member, or only those a warn-only fallback still exposes
+    return _member_rows(
+        reader=reader, module=module, name=name, value=wrapped, exclude=exclude, module_classes={}, only=only
+    )
+
+
+def _served_source(wrapper: _SourceWrapper) -> tuple[Optional[set[str]], Optional[str]]:
+    """Return the source members a class proxy may serve (``None`` for all of them) and why that is not settled.
+
+    An always-true ``skip_if``, or a settled target that names no replacement, serves every source member. A settled
+    replacement serves only the warn-only fallback attributes its type lacks, so with none listed it serves no member.
+
+    Examples:
+        >>> from deprecate._types import DeprecationConfig
+        >>> wrapper = _SourceWrapper("pkg", True, "class", DeprecationConfig(target=int))
+        >>> _served_source(wrapper)
+        (set(), None)
+        >>> _served_source(replace(wrapper, skip_if=True))
+        (None, None)
+
+    """
     unresolved = "target" in wrapper.unresolved
     # an always-true skip_if or a settled non-replacement target leaves every source member reachable
     if wrapper.skip_if is True or (
         # the target is settled and names no replacement object
         not unresolved and not _is_replacement_target(target=wrapper.config.target)
     ):
-        return _member_rows(reader=reader, module=module, name=name, value=wrapped, exclude=exclude, module_classes={})
-
+        return None, None
     only: set[str] = set()
     reason = None
     if unresolved:
@@ -171,16 +199,13 @@ def _proxy_members(
         }
     if wrapper.skip_if is None:
         reason = "a dynamic skip_if may expose additional source members"
-    if reason:
-        reader.gaps.append(
-            _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {reason}", subject=(module, name))
-        )
-    if not only:
-        return []
-    # scan only the source members a warn-only fallback still exposes
-    return _member_rows(
-        reader=reader, module=module, name=name, value=wrapped, exclude=exclude, module_classes={}, only=only
-    )
+    return only, reason
+
+
+def _serves_source(wrapper: _SourceWrapper) -> bool:
+    """Tell whether a class proxy may serve any source member: all of them, some fallbacks, or an unsettled share."""
+    only, reason = _served_source(wrapper=wrapper)
+    return only is None or bool(only) or reason is not None
 
 
 def _class_names(bindings: Mapping[str, object]) -> dict[_PlainClass, str]:

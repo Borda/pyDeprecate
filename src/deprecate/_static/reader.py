@@ -9,7 +9,7 @@ from typing import Optional, Union
 
 from deprecate._gaps import _FoundGap, _GapKind
 from deprecate._static.analyzer import _base_expression, _ModuleAnalyzer
-from deprecate._static.consts import _BASE_DEPTH, _CYCLE
+from deprecate._static.consts import _BASE_DEPTH, _CYCLE, _DEPRECATE_MODULES
 from deprecate._static.discovery import _StaticSource
 from deprecate._static.model import (
     _ImportRef,
@@ -304,24 +304,75 @@ class _TreeReader:
             return None
         scope = self._scope(parsed=parsed)
         events = scope.events.get(name, ())
-        # computed global writes or a repeated binding leave no single value to read
-        if scope.unsettled or len(events) > 1:
+        # computed global writes, a repeated binding, or a star import that may copy the name leave no single value
+        if (
+            scope.unsettled
+            or len(events) > 1
+            or (not events and self._star_may_bind(package=parsed, name=name, importer=importer))
+        ):
+            return None
+        if not events:
+            return self._submodule(package=parsed, name=name)
+        first = events[0].value
+        # an opaque store (loop target, namespace write, ``del``) has no position to compare with the import
+        if not isinstance(first, (ast.stmt, ast.expr)):
             return None
         # A facade imported here sees only attributes already installed by the initializer.
-        # bind the single binding as ``first`` and check it is a node with a source position
-        if events and isinstance(first := events[0].value, (ast.stmt, ast.expr)):
-            before = self._imports_before(package=parsed, module=importer, binding=first)
-            if before is None:
-                return None
-            if before:
-                return _ModuleRef(module=f"{package}.{name}")
-        facts = self._facts.get(package)
-        # a name the package binds itself, directly or through its analysis, reads as that binding
-        if events or (facts is not None and name in facts.bindings):  # or the package's analysis binds it
-            return _ImportRef(module=package, name=name)
-        if "__getattr__" in scope.events:
+        before = self._imports_before(package=parsed, module=importer, binding=first)
+        if before is None:
             return None
-        return _ModuleRef(module=f"{package}.{name}")
+        return _ModuleRef(module=f"{package}.{name}") if before else _ImportRef(module=package, name=name)
+
+    def _submodule(self, package: _ParsedModule, name: str) -> Optional[_ModuleRef]:
+        """Return the submodule a name the package does not bind falls back to, unless the package may supply it.
+
+        ``from package import name`` asks the package first, so module ``__getattr__``, a computed global write or a
+        star import of a module the reader does not follow may answer instead of the submodule file.
+
+        """
+        scope = self._scope(parsed=package)
+        if (
+            "__getattr__" in scope.events  # module ``__getattr__`` answers before the import system
+            or scope.unsettled  # a computed global write may install the name
+            or self._star_may_bind(package=package, name=name, importer=None)  # an unread star import may copy it
+        ):
+            return None
+        # the package directory holds a source file for that submodule
+        if _module_source_file(module=name, roots=[package.path.parent]) is None:
+            return None
+        return _ModuleRef(module=f"{package.name}.{name}")
+
+    def _star_may_bind(self, package: _ParsedModule, name: str, importer: Optional[str]) -> bool:
+        """Tell from syntax alone whether a module-level star import of *package* may bind *name*.
+
+        A star import from outside the scanned tree may bind any name. An in-tree one counts only for an *importer*
+        reading the attribute while the package may still be initializing; ``None`` means the caller reads the finished
+        analysis, where those names are already listed. The importer's own star export runs only after it, so it is
+        skipped.
+
+        """
+        module_level = _module_level_nodes(tree=package.tree)
+        for node in ast.walk(package.tree):
+            # a star import that runs at module level, pyDeprecate's own exports aside
+            if not (isinstance(node, ast.ImportFrom) and id(node) in module_level and node.names[0].name == "*"):
+                continue
+            origin = _absolute_import(module=package.name, is_package=True, node=node)
+            if origin in _DEPRECATE_MODULES:
+                continue
+            if not self.in_tree(module=origin):
+                return True
+            if importer is None or origin == importer:
+                continue
+            hop = self.parse(module=origin)
+            if hop is None:  # an unread in-tree source already has its own gap
+                continue
+            hop_scope = self._scope(parsed=hop)
+            # the star copies the name when it is listed and the origin binds it, or may bind it in ways not listed here
+            if self._star_lists(origin=origin, name=name) and (
+                name in hop_scope.events or hop_scope.unsettled or hop_scope.foreign_star
+            ):
+                return True
+        return False
 
     def _imports_before(
         self, package: _ParsedModule, module: str, binding: Union[ast.stmt, ast.expr]
@@ -366,13 +417,8 @@ class _TreeReader:
             if value.name not in facts.bindings:
                 package = self.parse(module=value.module)
                 # a name the package does not bind may still be one of its submodules
-                if (
-                    package
-                    and package.is_package
-                    # the package directory holds a source file for that submodule
-                    and _module_source_file(module=value.name, roots=[package.path.parent])
-                ):
-                    return _ModuleRef(module=f"{value.module}.{value.name}"), False
+                if package is not None and package.is_package:
+                    return self._submodule(package=package, name=value.name), False
                 return None, False
             value = facts.bindings[value.name]
         return value, False
@@ -400,8 +446,8 @@ class _TreeReader:
         """Return the C3 linearization of *info* over the bases the reader resolves, noting the others."""
         bases: list[_PlainClass] = []
         for base in info.bases:
-            # a sibling class of the enclosing class body wins over a lookup in the module
-            resolved = info.local_bases.get(base) or self._base(module=info.module, base=base)
+            # a name the enclosing class body binds wins over a lookup in the module, even when it is not read
+            resolved = info.local_bases[base] if base in info.local_bases else self._base(module=info.module, base=base)
             if isinstance(resolved, _PlainClass) and resolved.may_be_replaced:
                 resolved = "a decorator may replace the class"
             if isinstance(resolved, _PlainClass) and depth < _BASE_DEPTH:

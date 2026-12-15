@@ -49,6 +49,7 @@ from deprecate._static.scope import (
     _PyDeprecateNames,
     _scope_events,
     _single,
+    _written_names,
 )
 from deprecate._static.targets import (
     _callable_api_type,
@@ -80,6 +81,27 @@ def _base_expression(base: ast.expr) -> tuple[ast.expr, ast.expr]:
     while isinstance(root, ast.Attribute):
         root = root.value
     return base, root
+
+
+def _local_base(
+    base: ast.expr, members: Mapping[str, Union[_SourceWrapper, _PlainClass, None]]
+) -> Union[_PlainClass, str]:
+    """Return the plain class an enclosing class body binds to a bare base name, else why that binding is not read.
+
+    Examples:
+        >>> sibling = _PlainClass("pkg", {}, [])
+        >>> _local_base(base=ast.parse("Sibling[int]", mode="eval").body, members={"Sibling": sibling}) is sibling
+        True
+        >>> _local_base(base=ast.parse("Alias", mode="eval").body, members={"Alias": None})
+        'bound in the enclosing class body to no class the source settles'
+
+    """
+    name = _base_expression(base=base)[0]
+    # only a bare name reads a member directly; an attribute chain on a class-body name stays unread
+    sibling = members.get(name.id) if isinstance(name, ast.Name) else None
+    if isinstance(sibling, _PlainClass):
+        return sibling
+    return "bound in the enclosing class body to no class the source settles"
 
 
 def _may_interrupt_execution(stmt: ast.stmt) -> bool:
@@ -186,6 +208,9 @@ class _ModuleAnalyzer:
             self._set(name=stmt.name, value=wrapper or plain)
         elif isinstance(stmt, ast.ClassDef):
             self._set(name=stmt.name, value=self._class(node=stmt, outer=None, shadow={}))
+        # a namespace write under a computed key may rebind any name; a block reaches it through its own statements
+        elif not isinstance(stmt, (ast.With, ast.AsyncWith, ast.If)) and _globals_rebinds(tree=stmt) is None:
+            self._rebind_opaque(stmt)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             self._assign(stmt)
         # a bare call statement, such as ``deprecated_module(...)``, which acts on the module itself
@@ -222,8 +247,8 @@ class _ModuleAnalyzer:
         )
         for inner in body:
             if not isinstance(stmt, ast.If) and not non_suppressing:
-                # A context manager may suppress an exception before a binding executes.
-                for name in _scope_events([inner]):
+                # A context manager may suppress an exception before a binding, a literal namespace write included.
+                for name in _written_names(stmt=inner)[0]:
                     if may_interrupt or self._may_hold_wrapper(name=name):
                         self.lookup_gaps.append(self._rebound_gap(stmt, name))
                 if isinstance(inner, ast.Raise):
@@ -238,15 +263,17 @@ class _ModuleAnalyzer:
         """Bind every name *stmt* assigns to an opaque value, reporting a wrapper a conditional statement may replace.
 
         Whether an ``if``, ``try`` or loop body runs is not settled by the source, so a deprecated name it rebinds may
-        still hold its wrapper at runtime, or may not; the wrapper is left out of the checks and the line says so.
+        still hold its wrapper at runtime, or may not; the wrapper is left out of the checks and the line says so. A
+        namespace write under a computed key may rebind any name, so it unsettles every name that holds a wrapper.
 
         """
-        conditional = isinstance(stmt, _CONDITIONAL_STATEMENTS)
-        names = dict.fromkeys(_scope_events(body=[stmt]))
-        # A conditional namespace write can invalidate an earlier binding just like a STORE_NAME.
-        names.update(dict.fromkeys(sorted(_globals_rebinds(tree=stmt) or ())))
+        # names the statement stores, literal namespace keys included, and whether it also writes a computed key
+        names, computed = _written_names(stmt=stmt)
+        if computed:
+            names += [name for name in self.bindings if name not in names and self._may_hold_wrapper(name=name)]
+        unsettled = computed or isinstance(stmt, _CONDITIONAL_STATEMENTS)
         for name in names:
-            if conditional and self._may_hold_wrapper(name=name):
+            if unsettled and self._may_hold_wrapper(name=name):
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
             self._set(name, None)
 
@@ -581,12 +608,13 @@ class _ModuleAnalyzer:
                 return wrapper
         info = self._class_body(node=node, decorators=node.decorator_list)
         if outer is not None:
-            # Base expressions run in the enclosing class before the new name is assigned.
+            # Base expressions run in the enclosing class before the new name is assigned, so a name that body already
+            # binds shadows the module-level one even when it holds no class the source settles.
             info.local_bases = {
-                base: sibling
+                base: _local_base(base=base, members=outer.members)
                 for base in node.bases
-                if isinstance(name := _base_expression(base=base)[0], ast.Name)  # a bare base name, generics unwrapped
-                and isinstance(sibling := outer.members.get(name.id), _PlainClass)  # an enclosing-body plain class
+                # a base rooted at a name the enclosing body binds, generics unwrapped
+                if isinstance(root := _base_expression(base=base)[1], ast.Name) and root.id in outer.members
             }
         return info
 
