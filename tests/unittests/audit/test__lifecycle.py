@@ -405,9 +405,26 @@ class TestExpiryInnerSchedules:
         A library stacked a newer deprecation over a function it had already scheduled for removal. The older layer
         still warns every caller, so release 3.0 must fail on its passed deadline under the wrapper's own finding id.
         """
-        findings = _expiry_findings([info], "3.0")
+        skipped: list[DeprecationWrapperInfo] = []
+        findings = _expiry_findings([info], "3.0", on_unparsable=skipped.append)
 
         assert [(f.id, f.remove_in, f.message.partition(" version")[0]) for f in findings] == expected
+        assert skipped == []
+
+    @_requires_packaging
+    def test_expired_outer_preserves_inner_skip(self) -> None:
+        """Report the outer expiry and the unreadable inner deadline once each.
+
+        A team baselines an expired wrapper. Strict CI still needs to flag a typo in the older removal schedule.
+        """
+        info = _stacked(("1.0", "2.0"), ("0.5", "one"))
+        skipped: list[DeprecationWrapperInfo] = []
+        with pytest.warns(UserWarning, match="unparsable `remove_in` version `one`") as warned:
+            findings = _expiry_findings([info], "3.0", on_unparsable=skipped.append)
+
+        assert [(f.id, f.remove_in) for f in findings] == [("expired:pkg:old", "2.0")]
+        assert [row.deprecated_info.remove_in for row in skipped] == ["one"]
+        assert len(warned) == 1
 
     @_requires_packaging
     def test_unparsable_layer_does_not_hide_expired_one(self) -> None:

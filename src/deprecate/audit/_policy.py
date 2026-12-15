@@ -695,8 +695,8 @@ def _policy_violations_for_wrapper(
 
     Returns:
         One finding per violated rule; each message is prefixed with its :class:`~deprecate.audit.PolicyRule` slug.
-        The grace-window rule judges the wrapper's own schedule, then each inner one of a stacked wrapper, and reports
-        the first layer that breaks it; migration guidance is judged on the wrapper's own configuration only.
+        The grace-window rule reports only the first violation in outer-to-inner order and still warns about
+        every later skipped version or forward epoch change. Migration guidance uses only the outer configuration.
 
     """
     violations: list[_Finding] = []
@@ -707,11 +707,13 @@ def _policy_violations_for_wrapper(
     # version machinery at all, while the grace-window rule still surfaces the install hint.
     window = spec.grace_for(info)
     if window is not None:
+        # Later layers can still expose gaps in strict mode after the first finding.
+        reported = False
         for layer, subject in _schedule_layers(info):
             grace_finding = _layer_grace_finding(layer, subject, window, on_unparsable=on_unparsable)
-            if grace_finding is not None:
+            if grace_finding is not None and not reported:
                 violations.append(grace_finding)
-                break
+                reported = True
 
     if spec.message_required and not _has_migration_guidance(info):
         message = (
