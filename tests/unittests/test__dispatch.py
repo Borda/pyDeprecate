@@ -1335,6 +1335,29 @@ def test_keyword_overflow_preserves_option_order(tail: tuple[int, ...]) -> None:
     assert wrapped(*tail, first=1, a=42, old=3, last=2) == options(*tail, first=1, a=42, new=3, last=2)
 
 
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        pytest.param({"gone": None, "old": "gone"}, id="dropped-first"),
+        pytest.param({"old": "gone", "gone": None}, id="renamed-first"),
+    ],
+)
+def test_dropped_keyword_holds_no_place(mapping: dict[str, Optional[str]]) -> None:
+    """Keep a renamed option at its own position when it takes over the name of a dropped one.
+
+    A pipeline applies its options in keyword order. One option is retired and a second one is renamed to the free
+    name, so the renamed option must run where the caller wrote it, not where the retired one stood.
+    """
+
+    def options(a: int = 0, /, *items: int, **kwargs: int) -> tuple[int, tuple[tuple[str, int], ...]]:
+        return a, tuple(kwargs.items())
+
+    wrapped = deprecated(target=TargetMode.ARGS_REMAP, args_mapping=mapping, stream=None, **_DEPRS_CASE_STD_ARGS)(
+        options
+    )
+    assert wrapped(a=42, gone=10, middle=20, old=30) == options(a=42, middle=20, gone=30)
+
+
 def test_required_renamed_slot_cannot_consume_tail() -> None:
     """Refuse to slide variadic values into a vacated required slot.
 

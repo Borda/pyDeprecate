@@ -1367,8 +1367,9 @@ def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[
     ordered = {}
     for key in plan.original_kwargs:
         # Split-off keywords bypass renaming even if the corresponding positional value was renamed.
-        name = key if key in plan.keyword_overflow else mapping.get(key) or key
-        if name in merged:
+        name = key if key in plan.keyword_overflow else mapping.get(key, key)
+        # A dropped keyword maps to None and holds no place for another keyword renamed to its old name.
+        if name is not None and name in merged:
             ordered[name] = merged[name]
     # Preserve defaults, injected values and any names supplied positionally.
     ordered.update(merged)
