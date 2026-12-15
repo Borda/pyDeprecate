@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **A deprecated object whose class overrides `__dict__` no longer aborts the audit.** `find_deprecation_wrappers` reads wrapped namespaces only through built-in descriptors and reports an unreadable one as an `inner deprecation not audited` gap instead of running the hook. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **An `async def` function forwarding to an object with `async def __call__` returns the awaited value.** An ordinary synchronous target still passes its result through, including an awaitable value. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Enum members using standard by-value reduction pickle after in-place deprecation.** They load back as the same member, across pickle protocols, without a warning. Custom reducers in place at decoration continue to receive the requested protocol. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Two deprecated modules whose `attrs_mapping` sends a name to each other raise `AttributeError`.** A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until `RecursionError`. ([#282](https://github.com/Borda/pyDeprecate/pull/282))

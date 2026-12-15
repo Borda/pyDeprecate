@@ -362,6 +362,69 @@ class TestBatchExpiryUnparsableVersion:
         assert [finding.symbol for finding in expired] == ["pkg.due"]  # the skips are not findings
 
 
+def _stacked(outer: tuple[str, str], *inner: tuple[str, str]) -> DeprecationWrapperInfo:
+    """Return a stacked wrapper row with the ``(deprecated_in, remove_in)`` schedule of each layer, outermost first."""
+    return DeprecationWrapperInfo(
+        module="pkg",
+        function="old",
+        deprecated_info=DeprecationConfig(deprecated_in=outer[0], remove_in=outer[1]),
+        _inner_schedules=tuple(DeprecationConfig(deprecated_in=start, remove_in=end) for start, end in inner),
+    )
+
+
+class TestExpiryInnerSchedules:
+    """The expiry gate checks every schedule of a stacked wrapper and reports it once, under the wrapper's own id."""
+
+    @_requires_packaging
+    @pytest.mark.parametrize(
+        ("info", "expected"),
+        [
+            pytest.param(
+                _stacked(("3.0", "4.0"), ("1.0", "2.0")),
+                [("expired:pkg:old", "2.0", "Callable `pkg.old` (inner deprecation) was scheduled for removal in")],
+                id="inner-expired-outer-future",
+            ),
+            pytest.param(_stacked(("3.0", "4.0"), ("2.0", "3.5")), [], id="all-future"),
+            pytest.param(
+                _stacked(("1.0", "2.0"), ("0.5", "1.0")),
+                [("expired:pkg:old", "2.0", "Callable `pkg.old` was scheduled for removal in")],
+                id="outer-reported-first",
+            ),
+            pytest.param(
+                _stacked(("3.0", "4.0"), ("2.0", "3.5"), ("1.0", "2.0")),
+                [("expired:pkg:old", "2.0", "Callable `pkg.old` (inner deprecation) was scheduled for removal in")],
+                id="deepest-layer-expired",
+            ),
+        ],
+    )
+    def test_reports_earliest_layer_once(
+        self, info: DeprecationWrapperInfo, expected: list[tuple[str, str, str]]
+    ) -> None:
+        """Flag a stacked wrapper whose inner deadline passed even while the outer one is still ahead.
+
+        A library stacked a newer deprecation over a function it had already scheduled for removal. The older layer
+        still warns every caller, so release 3.0 must fail on its passed deadline under the wrapper's own finding id.
+        """
+        findings = _expiry_findings([info], "3.0")
+
+        assert [(f.id, f.remove_in, f.message.partition(" version")[0]) for f in findings] == expected
+
+    @_requires_packaging
+    def test_unparsable_layer_does_not_hide_expired_one(self) -> None:
+        """Keep checking the inner layers when the outer deadline is a typo, and record the skipped layer.
+
+        A maintainer mistyped the outer ``remove_in``; the inner layer's deadline already passed and must still fail the
+        gate, while the typo is reported as a skipped check, as for any single-layer wrapper.
+        """
+        info = _stacked(("3.0", "four"), ("1.0", "2.0"))
+        skipped: list[DeprecationWrapperInfo] = []
+        with pytest.warns(UserWarning, match="unparsable `remove_in` version `four`"):
+            findings = _expiry_findings([info], "3.0", on_unparsable=skipped.append)
+
+        assert [(f.id, f.remove_in) for f in findings] == [("expired:pkg:old", "2.0")]
+        assert [(row.function, row.deprecated_info.remove_in) for row in skipped] == [("old", "four")]
+
+
 # ---------------------------------------------------------------------------
 # _check_expiry_for_callables (audit helper)
 # ---------------------------------------------------------------------------

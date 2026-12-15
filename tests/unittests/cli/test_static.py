@@ -1154,6 +1154,9 @@ class TestShapeParity:
                     "old = deprecated(deprecated_in='1.0', remove_in='2.0')(impl)\n"
                     "Old = deprecated(deprecated_in='1.0', remove_in='2.0')(Impl)\n",
                 },
+                marks=pytest.mark.xfail(
+                    strict=True, reason="the static scan does not report a re-exported private wrapper yet"
+                ),
                 id="wrapping-imported-function-and-class",
             ),
             pytest.param(

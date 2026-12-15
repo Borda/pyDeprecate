@@ -24,7 +24,7 @@ from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule
 from deprecate.audit._scan import find_deprecation_wrappers
 from deprecate.audit._static import StaticScanResult, _static_result_rows
 from deprecate.audit._version import _resolve_package_version
-from deprecate.audit._wrappers import DeprecationWrapperInfo, _format_subject
+from deprecate.audit._wrappers import DeprecationWrapperInfo, _schedule_layers
 
 
 class DeprecationStatus(str, enum.Enum):
@@ -278,13 +278,16 @@ def _expiry_findings(
 ) -> list[_Finding]:
     """Return one ``expired`` finding per wrapper whose ``remove_in`` is at or before *current_version*.
 
-    A wrapper with an unparsable ``remove_in`` is skipped with a warning, so one typo never aborts the batch.
+    A stacked wrapper is judged on its own schedule first and then on each inner one (see
+    :func:`~deprecate.audit._wrappers._schedule_layers`); the first layer that is due gives its one finding. A wrapper
+    with an unparsable ``remove_in`` is skipped with a warning, so one typo never aborts the batch.
 
     Args:
         results: Pre-scanned wrapper info list.
         current_version: Current package version string for comparison (PEP 440).
         on_unparsable: Called with each wrapper skipped for an unparsable ``remove_in``, before its warning, so a
-            caller can record the skip on a channel the audited package cannot silence (the CLI records a gap).
+            caller can record the skip on a channel the audited package cannot silence (the CLI records a gap). For an
+            inner layer it receives the wrapper with that layer's versions.
 
     Raises:
         ImportError: If the ``packaging`` library is not installed.
@@ -294,29 +297,45 @@ def _expiry_findings(
     current_ver = _parse_version(current_version)
     expired: list[_Finding] = []
     for info in results:
-        remove_in = info.deprecated_info.remove_in
-        if not remove_in:
-            continue
-        try:
-            remove_ver = _parse_version(remove_in)
-        except ValueError:
-            # An unparsable ``remove_in`` (e.g. a typo) would make the wrapper permanently un-expirable and the
-            # batch gate would never flag it. Warn per skip so the misconfiguration is visible rather than silent,
-            # while the batch scan keeps going for the rest.
-            message = (
-                f"{_format_subject(info)} has an unparsable `remove_in` version `{remove_in}`; "
-                "its expiry cannot be checked until the version string is fixed."
-            )
-            callback = partial(on_unparsable, info) if on_unparsable is not None else None
-            _warn_version_skip(message, callback)
-            continue
-        if current_ver >= remove_ver:
-            message = (
-                f"{_format_subject(info)} was scheduled for removal in version {remove_in}"
-                f" but still exists in version {current_version}. Please delete this deprecated code."
-            )
-            expired.append(_make_finding(info, _Rule.EXPIRED, _Check.EXPIRY, message))
+        for layer, subject in _schedule_layers(info):
+            finding = _layer_expiry(layer, subject, current_ver, current_version, on_unparsable)
+            if finding is not None:
+                expired.append(finding)
+                break
     return expired
+
+
+def _layer_expiry(
+    layer: DeprecationWrapperInfo,
+    subject: str,
+    current_ver: "Version",
+    current_version: str,
+    on_unparsable: Optional[Callable[[DeprecationWrapperInfo], None]],
+) -> Optional[_Finding]:
+    """Return the ``expired`` finding of one schedule *layer* named *subject*, or ``None`` when it is not due."""
+    remove_in = layer.deprecated_info.remove_in
+    if not remove_in:
+        return None
+    try:
+        remove_ver = _parse_version(remove_in)
+    except ValueError:
+        # An unparsable ``remove_in`` (e.g. a typo) would make the wrapper permanently un-expirable and the
+        # batch gate would never flag it. Warn per skip so the misconfiguration is visible rather than silent,
+        # while the batch scan keeps going for the rest.
+        message = (
+            f"{subject} has an unparsable `remove_in` version `{remove_in}`; "
+            "its expiry cannot be checked until the version string is fixed."
+        )
+        callback = partial(on_unparsable, layer) if on_unparsable is not None else None
+        _warn_version_skip(message, callback)
+        return None
+    if current_ver < remove_ver:
+        return None
+    message = (
+        f"{subject} was scheduled for removal in version {remove_in}"
+        f" but still exists in version {current_version}. Please delete this deprecated code."
+    )
+    return _make_finding(layer, _Rule.EXPIRED, _Check.EXPIRY, message)
 
 
 def validate_deprecation_expiry(
