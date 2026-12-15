@@ -833,6 +833,9 @@ def _proxy_members(
     for layer in layers:
         # A name reaches the original class only if every layer passes it through. None leaves all names open.
         served, unsettled = _proxy_source_names(layer)
+        # A layer that replaces the class for good hides every member, whatever another layer's condition returns.
+        if served is not None and not served and unsettled is None:
+            return []
         if served is not None:
             only = served if only is None else only & served
         reason = reason or unsettled

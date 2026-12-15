@@ -981,6 +981,8 @@ class TestCollectSkippedModules:
             pytest.param(
                 "dynamic", ["Catalog"], "a dynamic skip_if may expose additional source members", id="dynamic-skip"
             ),
+            pytest.param("dynamic-inside", ["Catalog"], "", id="dynamic-skip-behind-replacement"),
+            pytest.param("dynamic-outside", ["Catalog"], "", id="dynamic-skip-before-replacement"),
         ],
     )
     def test_proxy_members_require_access_through_every_layer(
@@ -989,7 +991,8 @@ class TestCollectSkippedModules:
         """List only methods reachable through every proxy under the first public binding.
 
         A catalog migrates in stages. Each replacement can leave a different subset of retired methods available
-        through warn-only keys. A runtime condition must stay unevaluated and leave a visible audit gap.
+        through warn-only keys. A runtime condition must stay unevaluated and leave a visible audit gap, unless another
+        layer replaces the catalog for good and the condition can expose nothing.
         """
 
         class Legacy:
@@ -1004,15 +1007,16 @@ class TestCollectSkippedModules:
 
         condition = MagicMock(return_value=False)
         inner = deprecated_class(
-            target=Buyer if mode in {"inner", "disjoint", "dynamic"} else None,
+            target=Buyer if mode in {"inner", "disjoint"} or mode.startswith("dynamic") else None,
             attrs_mapping={"buy": None} if mode in {"inner", "disjoint"} else None,
-            skip_if=condition if mode == "dynamic" else False,
+            skip_if=condition if mode in {"dynamic", "dynamic-inside"} else False,
             deprecated_in="1.1",
             remove_in="2.1",
         )(Legacy)
         outer = deprecated_class(
-            target=Seller if mode in {"outer", "disjoint"} else None,
+            target=Seller if mode in {"outer", "disjoint", "dynamic-inside", "dynamic-outside"} else None,
             attrs_mapping={"sell": None} if mode in {"outer", "disjoint"} else None,
+            skip_if=condition if mode == "dynamic-outside" else False,
             deprecated_in="2.1",
             remove_in="3.1",
         )

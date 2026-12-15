@@ -159,7 +159,7 @@ def _parse_version(version_string: str) -> "Version":
 
     Raises:
         ImportError: If the packaging library is not installed.
-        ValueError: If the version string is not valid per PEP 440
+        ValueError: If the version is not a string, or is not valid per PEP 440
             (wraps ``packaging.version.InvalidVersion`` with additional context).
 
     Example:
@@ -188,6 +188,9 @@ def _parse_version(version_string: str) -> "Version":
             "Version comparison requires the 'packaging' library. Install with: pip install pyDeprecate[audit]"
         ) from err
 
+    # A decorator stores any value it is given, so a number can arrive here from the scanned package.
+    if not isinstance(version_string, str):
+        raise ValueError(f"Failed to parse version {version_string!r}. Expected a string in PEP 440 format.")
     try:
         return Version(_normalize_version_string(version_string))
     except InvalidVersion as err:
