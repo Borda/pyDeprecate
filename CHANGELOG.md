@@ -18,6 +18,7 @@
 **Call forwarding & decoration**
 
 - **Incompatible coroutine targets fail at decoration for unconditional forwarding.** This includes async callable objects and partials over detectable coroutine targets. A callable `skip_if` defers the error until forwarding is attempted. Generator-based coroutine sources can pass a coroutine through to their awaiting caller. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
+- **A `stream` that is neither `None` nor callable raises `TypeError` at decoration.** `@deprecated`, `deprecated_callable`, `deprecated_class` and `deprecated_instance` now reject values such as `stream=False` when the deprecation is declared. Before, a falsy value silenced warnings; the call path now checks `stream is not None`, so an empty callable collector still receives warnings. Use `stream=None` to silence. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 
 **Modules**
 
@@ -27,15 +28,17 @@
 **Audit API**
 
 - **Import and static audits find deprecated methods one class level deeper.** A public nested class such as `Catalog.Product` now contributes its own and inherited methods. Use `include_members=False` or `--no-include-members` for a module-only scan. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
-- **Audits report more kinds of gap, and they fail `--strict`.** Incomplete member inspection, names a module copied from its package before they were rebound, namespace children and unchecked inner deprecations are reported as gaps. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+- **Audits report more kinds of gap, and they fail `--strict`.** Incomplete member inspection, names a module copied from its package before they were rebound, namespace children and inner deprecations that cannot be read are reported as gaps. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+- **Stacked deprecations are audited layer by layer.** The expiry and `min-grace` checks judge each distinct inner schedule of a stacked wrapper and report a passed inner deadline under the wrapper's own finding id. The `inner deprecation not audited` gap now appears only when a `--static` scan cannot read an inner layer (non-literal versions or an unknown decorator between the layers), or when an import scan cannot read the wrapped object's namespace without running its own `__dict__` hook. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 
 ### Fixed
 
-- **Static audits follow the object wrapped after a star import.** For imports within the scanned package, the scanner uses the name bound at the call, including private names listed in a literal `__all__`. It reports a gap when the object cannot be resolved or an inner deprecation remains unchecked. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+- **Static audits follow the object wrapped after a star import.** For imports within the scanned package, the scanner uses the name bound at the call, including private names listed in a literal `__all__`. It reports a gap when the object cannot be resolved or an inner deprecation cannot be read. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **Audits no longer pass silently over code they missed.** Both modes report public re-exports of private wrappers and original methods still available through a proxy, including warn-only fallbacks. The static scan also keeps an inherited nested method when the module aliases its class. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
-- **Positional renames keep their value before a variadic tail, and genuine duplicate arguments raise.** ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+- **Positional renames keep their value before a variadic tail, and genuine duplicate arguments raise.** The `TypeError` names the called function, as Python's own message does. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **A `with` block on a proxy leaves the object it entered.** If a callable `skip_if` changed inside the block, exit reached the other object and a lock stayed locked. This covers `async with`, nested blocks, overlapping tasks and generators closed elsewhere. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **An empty callable warning collector receives warnings.** ([#292](https://github.com/Borda/pyDeprecate/pull/292))
+- **A deprecated object whose class overrides `__dict__` no longer aborts the audit.** `find_deprecation_wrappers` reads wrapped namespaces only through built-in descriptors and reports an unreadable one as an `inner deprecation not audited` gap instead of running the hook. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **Proxies keep the right object.** Warn-only attributes follow the active replacement through nested proxies and fall back to the source only when the attribute is missing. A refused deletion leaves the source intact. ([#292](https://github.com/Borda/pyDeprecate/pull/292))
 - **An `async def` function forwarding to an object with `async def __call__` returns the awaited value.** An ordinary synchronous target still passes its result through, including an awaitable value. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Enum members using standard by-value reduction pickle after in-place deprecation.** They load back as the same member, across pickle protocols, without a warning. Custom reducers in place at decoration continue to receive the requested protocol. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
