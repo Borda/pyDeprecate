@@ -305,7 +305,7 @@ Each gap is reported as one unwrapped stderr line starting with `pydeprecate gap
 
 | Kind                        | Meaning or reporting detail                                                                                                                                                                                                                      |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `module not audited`        | One line is printed per submodule that failed to import, whatever warnings filters the audited package installs. One additional `<package>.*` line appears when a recursive walk stopped early and left remaining submodules unaudited.          |
+| `module not audited`        | A submodule failed to import, or inspection left part of a module unchecked. An additional `<package>.*` line appears if a walk stopped early. Warnings filters do not hide these lines.                                                         |
 | `version not resolved`      | The version was not resolved.                                                                                                                                                                                                                    |
 | `version not PEP 440`       | The version is not PEP 440.                                                                                                                                                                                                                      |
 | `remove_in not PEP 440`     | A wrapper's own `remove_in` is not a valid PEP 440 version. Its removal deadline (`expiry`) or grace window (`policy`'s `min-grace`) was skipped. One line is printed per wrapper; `all` names each wrapper once.                                |
@@ -315,6 +315,8 @@ Each gap is reported as one unwrapped stderr line starting with `pydeprecate gap
 | `nested files not audited`  | Nested files were not audited.                                                                                                                                                                                                                   |
 | `other copy audited`        | The scanned package's import name was already taken by a copy from another directory, so that copy was audited. It may be the CLI's own `deprecate`, or an editable install of another checkout. Run the scan in the checkout's own environment. |
 | `not statically resolvable` | A `--static` run could not read a wrapper, or a setting one of its rules needs, from the source alone. See [Static mode](#static-mode).                                                                                                          |
+
+Import and static checks report gaps for Python children skipped at namespace boundaries and distinct unchecked inner function deprecations. **The outer schedule is still checked.** See [audit limitations](../limitations.md#audit-tooling) for workarounds.
 
 #### JSON report
 
@@ -637,10 +639,15 @@ Static mode recognizes these forms:
 | A decorator configured once and applied many times | `legacy = deprecated(...)`, then `@legacy`, is recognized, also when imported from another module of the package. |
 | Aliases                                            | `public = _old` is recognized.                                                                                    |
 | Inherited members                                  | Members inherited from a base class in the scanned package are recognized.                                        |
+| Public nested plain classes                        | Member scans cover one nested level, including inherited methods such as `Catalog.Product.lookup`.                |
 | `deprecated_module(...)`                           | It is recognized when called in the module it deprecates.                                                         |
 | A module-level `with` block                        | Code inside it is recognized.                                                                                     |
 
 Factory names are followed however they are imported. Examples include `import deprecate as d`, `from deprecate.proxy import deprecated_class`, `from deprecate import *`, or a project module that re-exports them. Rows are named and attributed as an import-mode scan does.
+
+For `lookup = deprecated(...)(search)`, static mode follows **the value of `search` when the wrapper is created**. A star import within the scanned package copies names listed in a literal `__all__`, including private names. Without `__all__`, it copies public names. A later assignment or import can replace `search` for subsequent calls without changing an earlier wrapper.
+
+If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. On a readable stack, expiry and `min-grace` each report the first violation under the public name. Computed dates or an unknown decorator between layers can leave a gap. Expiry still checks readable deadlines. The `target` setting has separate rules below.
 
 ### Unsettled settings
 
@@ -650,7 +657,7 @@ Factory names are followed however they are imported. Examples include `import d
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Computed values                 | A version computed at runtime, an f-string, or a name bound twice cannot be settled.                                                                                                                                                                                 |
 | Mutable dicts                   | A dict changed after construction cannot be settled. Neither can a dict read other than by a `**` splat or a factory keyword: an alias or helper call may change it.                                                                                                 |
-| Rebound names                   | Names the module rebinds through `globals()`, `vars()` or `setattr(sys.modules[...], ...)` cannot be settled.                                                                                                                                                        |
+| Rebound names                   | Static mode follows a factory input assigned to a literal name through `globals()`, `vars()` or `setattr(sys.modules[__name__], ...)` at module level. Settings rebound this way and writes with computed keys remain unresolved.                                    |
 | Expression splats               | Settings splatted from an expression cannot be settled.                                                                                                                                                                                                              |
 | Factory placement or binding    | A factory used inside a function, inside `if` or `try`, or under a name also bound to something else cannot be settled.                                                                                                                                              |
 | Outer decorators                | A decorator stacked over the factory that may replace the wrapper cannot be settled. The exceptions are `property`, `classmethod`, `staticmethod`, `functools.lru_cache`, `functools.cache`, `abc.abstractmethod`, `dataclasses.dataclass` and the `typing` markers. |
@@ -661,6 +668,7 @@ Factory names are followed however they are imported. Examples include `import d
 | Star-import exports             | A star import cannot be settled if its `__all__` is computed or the module also changes it in place or reads it (`__all__.append(...)`).                                                                                                                             |
 | Replaced class members          | A deprecated class member that an `if`, `try` or loop in the class body may replace cannot be settled.                                                                                                                                                               |
 | Import cycles                   | An import cycle cannot be settled.                                                                                                                                                                                                                                   |
+| Names borrowed from the package | A module may copy a wrapper from its own package before the package deletes or rebinds that name. It is a gap when no other row covers the wrapper.                                                                                                                  |
 
 A module whose source cannot be parsed, or is nested too deeply to analyze, is a `module not audited` gap. The rest of the package is still read.
 
