@@ -26,6 +26,7 @@ from deprecate.audit import (
 )
 from deprecate.audit._lifecycle import _expiry_findings
 from deprecate.audit._policy import _build_policy_spec, _policy_findings
+from deprecate.audit._scan import _collect_skipped_modules
 from tests.unittests.static._helpers import (
     _DEP,
     _EXPIRED,
@@ -3383,7 +3384,15 @@ def test_nested_member_expiry(
             ["Catalog.Product.old"],
             id="distant-base",
         ),
+        pytest.param(
+            "_Product = _Base.Product\nclass Catalog(_Base):\n    Product = _Product\n",
+            ["Catalog.Product.old"],
+            id="module-alias",
+        ),
         pytest.param("class Catalog:\n    Product = _Base.Product\n", [], id="unrelated-owner"),
+        pytest.param(
+            "_Product = _Base.Product\nclass Catalog:\n    Product = _Product\n", [], id="unrelated-module-alias"
+        ),
     ],
 )
 def test_republished_nested_class_matches_import_scan(
@@ -3479,6 +3488,36 @@ def test_unsettled_inner_proxy_reports_only_auditable_members(tmp_path: Path, bo
     assert [gap.detail for gap in gaps] == (
         [f"{_PKG}.Widget: a dynamic skip_if may expose additional source members"] if gapped else []
     )
+
+
+@pytest.mark.parametrize(
+    ("inner", "outer"),
+    [
+        pytest.param(", skip_if=lambda: False", "", id="condition-inside"),
+        pytest.param("", ", skip_if=lambda: False", id="condition-outside"),
+    ],
+)
+def test_settled_replacement_hides_dynamic_condition(
+    probe_package: Callable[..., Path], inner: str, outer: str
+) -> None:
+    """Report no gap when one layer replaces the class for good, as the import scan does.
+
+    A facade was replaced twice, once behind a runtime switch. The other replacement is unconditional, so no value of
+    the switch lets a caller reach the original methods and strict CI has nothing to complain about.
+    """
+    source = (
+        _DEP
+        + "from deprecate import deprecated_class\nclass New: pass\n"
+        + _WIDGET_CLASS
+        + f"_Widget = deprecated_class(target=New{inner}, deprecated_in='1', remove_in='3')(_Widget)\n"
+        + f"Widget = deprecated_class(target=New{outer}, deprecated_in='1', remove_in='4')(_Widget)\n"
+    )
+    static, gaps = _read_package(probe_package({"__init__.py": source}))
+    with _collect_skipped_modules() as skipped:
+        live = find_deprecation_wrappers(_PKG)
+    assert _rows(static) == _rows(live) == [f"{_PKG}:Widget"]
+    assert gaps == []
+    assert skipped == {}
 
 
 def test_proxy_import_cycle_reports_gap(tmp_path: Path) -> None:

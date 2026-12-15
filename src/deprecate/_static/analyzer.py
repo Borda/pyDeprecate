@@ -793,9 +793,7 @@ class _ModuleAnalyzer:
         member = self._factory_input(obj=source, members=info.members)
         # a class local, or the nested class of a base that this class republishes, keeps its own members
         if isinstance(member, _PlainClass) and (
-            source.id in info.members
-            if isinstance(source, ast.Name)
-            else self._is_base(info=info, owner=self._factory_input(obj=source.value, members=info.members))
+            (isinstance(source, ast.Name) and source.id in info.members) or self._is_inherited(info=info, nested=member)
         ):
             return member
         if isinstance(member, _ImportRef) and self.resolve is not None and self.resolve(member)[1]:
@@ -825,15 +823,15 @@ class _ModuleAnalyzer:
         )
 
     @staticmethod
-    def _is_base(info: _PlainClass, owner: _Value) -> bool:
-        """Tell whether *owner* is a direct or distant base captured when *info* was defined."""
+    def _is_inherited(info: _PlainClass, nested: _PlainClass) -> bool:
+        """Tell whether a direct or distant base captured when *info* was defined holds *nested* as a member."""
         pending, seen = [info], {info}
         while pending:
             for base in pending.pop().local_bases.values():
-                if base is owner:
-                    return True
-                # an unread base is kept as text and has no bases of its own to follow
+                # an unread base is kept as text and has no members or bases of its own to follow
                 if isinstance(base, _PlainClass) and base not in seen:
+                    if any(member is nested for member in base.members.values()):
+                        return True
                     seen.add(base)
                     pending.append(base)
         return False

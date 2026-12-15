@@ -144,6 +144,7 @@ def _proxy_source(
     seen: set[_SourceWrapper] = set()
     only: Optional[set[str]] = None
     reason = None
+    replaced = False
     while wrapper not in seen:
         seen.add(wrapper)
         wrapped, cycle = reader.resolve(value=wrapper.wrapped)
@@ -155,8 +156,10 @@ def _proxy_source(
         if served is not None:
             only = served if only is None else only & served
         reason = reason or unsettled
+        # A layer that replaces the class for good hides every member, whatever another layer's condition returns.
+        replaced = replaced or (served is not None and not served and unsettled is None)
         if isinstance(wrapped, _PlainClass):
-            return wrapped, only, reason
+            return wrapped, only, None if replaced else reason
         if not isinstance(wrapped, _SourceWrapper) or not wrapped.proxy:
             return None, None, None
         wrapper = wrapped
