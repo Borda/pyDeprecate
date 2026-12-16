@@ -526,17 +526,15 @@ class _ContextEntry:
 
     Attributes:
         manager: The object whose ``__enter__`` or ``__aenter__`` succeeded.
-        frame_id: Identity of the calling frame. The frame itself is not kept, so no caller variables stay alive.
-        code: Code object of that frame, which guards against a reused frame identity.
-        instruction: Index of the instruction that made the entry. A ``with`` statement enters and leaves at different
+        position: Identity of the calling frame, its code object and the index of the entering instruction, or ``None``
+            when the host refuses frame inspection. The frame itself is not kept, so no caller variables stay alive, and
+            the code guards against a reused identity. A ``with`` statement enters and leaves at different
             instructions, whereas a helper that merely calls what it is given does both at the same one.
 
     """
 
     manager: Any
-    frame_id: int
-    code: Optional[types.CodeType]
-    instruction: int
+    position: Optional[tuple[int, types.CodeType, int]]
 
 
 @dataclass

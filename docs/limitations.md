@@ -63,6 +63,10 @@ Recurse through the replacement's own name instead. See [the cycle error](troubl
 
 A write or deletion of an `attrs_mapping` name warns before it runs, so when a read-only or fatal inner proxy refuses it, the outer layer has already spent that name's budget; set `num_warns=-1` on the outer layer to report every attempt.
 
+### A read-only replacement refuses every deletion
+
+`del proxy.name` raises `AttributeError` when a `read_only=True` proxy serves the replacement, even if only the retired object still has the name. The proxy does not look behind a read-only layer. To remove the retired value, delete it on the original object.
+
 ### `read_only` covers only the standard mutators
 
 !!! warning "A custom mutator slips through"
@@ -205,7 +209,7 @@ A generator or async generator runs in its consumer's context. While it is suspe
 
 ### Overlapping manual entries need a constant `skip_if`
 
-A `with` or `async with` block always leaves the object it entered, even when a callable `skip_if` changes inside it. Only code that calls `__enter__` and `__exit__` itself, or through a helper such as `contextlib.ExitStack`, can be ambiguous: if the condition changes while **several such entries overlap**, the proxy cannot tell which one is ending. Use a `with` statement there, or keep the condition unchanged until the last entry ends.
+A `with` or `async with` block always leaves the object it entered, even when a callable `skip_if` changes inside it. Only code that calls `__enter__` and `__exit__` itself, or through a helper such as `contextlib.ExitStack`, can be ambiguous: if the condition changes while **several such entries overlap**, the proxy cannot tell which one is ending. Use a `with` statement there, or keep the condition unchanged until the last entry ends. The same applies to overlapping `with` blocks on a host that refuses frame inspection, for example through an audit hook.
 
 ## Static checkers
 

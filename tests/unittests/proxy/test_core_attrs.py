@@ -2,6 +2,7 @@
 
 import threading
 import warnings
+import weakref
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
@@ -975,7 +976,8 @@ class TestDeprecatedAttrs:
         assert "`builtins.float`" in messages[1]
         skip.assert_called_once_with()
 
-    def test_callable_warning_names_partial_without_asking_its_flag(self) -> None:
+    @pytest.mark.parametrize("depth", [pytest.param(1, id="one"), pytest.param(2, id="nested")])
+    def test_callable_warning_names_partial_without_asking_its_flag(self, depth: int) -> None:
         """Name a partial over a deprecated class without running that class's condition.
 
         The replacement is a ``functools.partial`` around another deprecated class whose flag needs configuration that
@@ -983,13 +985,15 @@ class TestDeprecatedAttrs:
         """
         flag, messages = Mock(return_value=False), []  # type: ignore[var-annotated]
         factory = partial(make_warn_after_success_proxy(complex, target=float, skip_if=flag, stream=None))
+        if depth == 2:
+            factory = partial(make_warn_after_success_proxy(str, target=factory, stream=None))
         middle = make_warn_after_success_proxy(str, target=factory, stream=None)
         proxy = make_warn_after_success_proxy(int, target=middle, stream=messages.append)
         flag.reset_mock()
         flag.side_effect = RuntimeError("configuration not loaded")
         assert proxy.func is factory.func
         assert len(messages) == 1
-        assert "`builtins.float`" in messages[0]
+        assert "`functools.partial`" in messages[0]
         assert flag.call_count == 0
 
     def test_dynamic_write_keeps_inner_decision(self) -> None:
@@ -1638,6 +1642,16 @@ class TestCustomDeleterOwnsDeletion:
         assert not hasattr(source, "old")
 
 
+class _Computing:
+    """Compute every public attribute through a service that is down."""
+
+    def __getattr__(self, name: str) -> object:
+        raise RuntimeError("service offline") if not name.startswith("__") else AttributeError(name)
+
+
+_COMPUTING = _Computing()
+
+
 class TestStackedFieldOwnership:
     """Reads, writes and deletions of a warn-only name agree on the object that holds it."""
 
@@ -1691,70 +1705,27 @@ class TestStackedFieldOwnership:
         assert vars(source) == {"old": 1}
         assert flag.call_count == 0
 
-    @pytest.mark.parametrize(("stored", "expected"), [(True, {"old": 1}), (False, {})])
-    def test_read_only_layer_refuses_only_what_it_holds(self, stored: bool, expected: dict[str, int]) -> None:
-        """Delete the retired value through a read-only replacement only when that replacement lacks the name.
+    @pytest.mark.parametrize(
+        "replacement",
+        [
+            pytest.param(lambda: SimpleNamespace(old=2), id="stored"),
+            pytest.param(lambda: SimpleNamespace(), id="missing"),
+            pytest.param(lambda: _Computing(), id="computed"),
+            pytest.param(lambda: weakref.proxy(_COMPUTING), id="weak-reference"),
+        ],
+    )
+    def test_read_only_layer_refuses_every_deletion(self, replacement: Callable[[], object]) -> None:
+        """Refuse to delete through a read-only replacement, whatever the object behind it holds.
 
-        A frozen settings object replaced a mutable one. It must keep its own values, but it has no say over a retired
-        option that only the old object still carries.
+        A frozen settings object replaced a mutable one. Whether it stores the name, computes it or lacks it cannot be
+        told for every kind of object, so a deletion never reaches the retired copy through it and never computes it.
         """
-        source, replacement = SimpleNamespace(old=1), SimpleNamespace(**({"old": 2} if stored else {}))
-        inner = make_warn_after_success_proxy(replacement, read_only=True, stream=None)
-        proxy = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
-        if stored:
-            with pytest.raises(AttributeError, match="read-only"):
-                del proxy.old
-        else:
-            del proxy.old
-        assert vars(source) == expected
-        assert vars(replacement) == ({"old": 2} if stored else {})
-
-    @pytest.mark.parametrize("failing", [pytest.param(False, id="computed"), pytest.param(True, id="offline")])
-    def test_read_only_layer_ignores_computed_value_on_delete(self, failing: bool) -> None:
-        """Delete the retired copy without asking a read-only replacement to compute its value.
-
-        The replacement fetches settings from a service and stores none. Clearing the retired copy needs no request,
-        so it must work while the service is down.
-        """
-        requested: list[str] = []
-
-        class _Remote:
-            def __getattr__(self, name: str) -> int:
-                if name != "old":
-                    raise AttributeError(name)
-                requested.append(name)
-                if failing:
-                    raise RuntimeError("service offline")
-                return 7
-
         source = SimpleNamespace(old=1)
-        inner = make_warn_after_success_proxy(_Remote(), read_only=True, stream=None)
+        inner = make_warn_after_success_proxy(replacement(), read_only=True, stream=None)
         proxy = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
-        requested.clear()
-        del proxy.old
-        assert vars(source) == {}
-        assert requested == []
-
-    def test_read_only_layer_keeps_what_hidden_storage_or_a_deleter_owns(self) -> None:
-        """Refuse a deletion through a read-only layer over thread-local settings or a guarded store.
-
-        Neither object shows the name to introspection: one hides its storage, the other decides deletions in its own
-        code. The retired copy must survive in both cases.
-        """
-
-        class _Guarded:
-            def __delattr__(self, name: str) -> None:
-                raise AttributeError("protected")
-
-        settings = threading.local()
-        settings.old = 2
-        for replacement in (settings, _Guarded()):
-            source = SimpleNamespace(old=1)
-            inner = make_warn_after_success_proxy(replacement, read_only=True, stream=None)
-            proxy = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"old": None}, stream=None)
-            with pytest.raises(AttributeError, match="read-only"):
-                del proxy.old
-            assert vars(source) == {"old": 1}
+        with pytest.raises(AttributeError, match="read-only"):
+            del proxy.old
+        assert vars(source) == {"old": 1}
 
     @pytest.mark.parametrize("read_only", [pytest.param(True, id="refused"), pytest.param(False, id="stored")])
     def test_write_leaves_inner_read_budget(self, read_only: bool) -> None:
@@ -1855,8 +1826,12 @@ class _ForeignType:
     def __class__(self) -> type:
         raise RuntimeError("class getter ran")
 
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
     def __call__(self, name: str) -> None:
         """Stand in for a callable ``__delattr__``."""
+        self.calls.append(name)
 
 
 class TestFieldProbeStaysStatic:
@@ -1897,15 +1872,17 @@ class TestFieldProbeStaysStatic:
         The replacement handles deletion through an object, not a function. Asking that object for its class fails,
         while calling it works, so the deletion must reach it and the source must keep its value.
         """
+        deleter = _ForeignType()
 
         class Store:
-            __delattr__ = _ForeignType()
+            __delattr__ = deleter
 
         source = SimpleNamespace(client=1)
         proxy = deprecated_instance(
             source, target=Store(), attrs_mapping={"client": None}, stream=None, **_DEPRS_CASE_STD_ARGS
         )
         del proxy.client
+        assert deleter.calls == ["client"]
         assert vars(source) == {"client": 1}
 
     def test_delete_follows_shared_proxy_under_both_names(self) -> None:

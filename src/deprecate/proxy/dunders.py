@@ -118,39 +118,36 @@ def _close_abandoned(acquired: Any, owner: Any, *exc_info: Any) -> None:  # noqa
     acquired.close()
 
 
-def _calling_frame() -> Optional[types.FrameType]:
-    """Return the innermost running frame outside this module: the one whose block enters or leaves the proxy.
+def _calling_position() -> Optional[tuple[int, types.CodeType, int]]:
+    """Return the frame id, code and instruction of the block that enters or leaves the proxy.
 
-    Looking past this module's own frames lets a stack of proxies see the same caller at every layer. An awaited
-    ``__aenter__`` sees the coroutine that awaits it. A suspended generator keeps its frame, so the frame identifies the
-    block whichever task or thread later resumes or closes it.
+    That is the innermost running frame outside this module, so a stack of proxies sees the same caller at every layer.
+    An awaited ``__aenter__`` sees the coroutine that awaits it. A suspended generator keeps its frame, so the id
+    identifies the block whichever task or thread later resumes or closes it.
 
-    Returns ``None`` when the host refuses frame inspection, for example through an audit hook. The frame only helps to
-    pair entries, so a refusal must not interrupt a block that holds a resource.
+    Returns ``None`` when the host refuses any part of the inspection, for example through an audit hook. The position
+    only helps to pair entries, so a refusal must not interrupt a block that holds a resource.
 
     Example:
         >>> def enter_block():
-        ...     return _calling_frame().f_code.co_name
+        ...     return _calling_position()[1].co_name
         >>> enter_block()
         'enter_block'
 
     """
     try:
         frame: Optional[types.FrameType] = sys._getframe()
+        while frame is not None and frame.f_globals is globals():
+            frame = frame.f_back
+        return None if frame is None else (id(frame), frame.f_code, frame.f_lasti)
     except Exception:
         return None
-    while frame is not None and frame.f_globals is globals():
-        frame = frame.f_back
-    return frame
 
 
 def _record_entry(proxy: _DeprecatedProxy, manager: Any) -> None:  # noqa: ANN401
     """Remember the *manager* a block entered, when a callable ``skip_if`` could pick another one at its exit."""
-    if not callable(proxy._cfg.skip_if):
-        return
-    frame = _calling_frame()
-    code, position = (frame.f_code, frame.f_lasti) if frame is not None else (None, -1)
-    proxy._cfg.entered.append(_ContextEntry(manager=manager, frame_id=id(frame), code=code, instruction=position))
+    if callable(proxy._cfg.skip_if):
+        proxy._cfg.entered.append(_ContextEntry(manager=manager, position=_calling_position()))
 
 
 def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  # noqa: ANN401
@@ -167,16 +164,17 @@ def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  
     entered = proxy._cfg.entered
     if not entered:
         return proxy._get_active()
-    frame = _calling_frame()
+    here = _calling_position()
     while entries := entered[::-1]:
         # Match the latest entry from this frame, distinguishing rollback from normal exit.
         entry = next(
             (
                 entry
                 for entry in entries
-                if frame is not None
-                and (entry.frame_id, entry.code) == (id(frame), frame.f_code)
-                and (entry.instruction == frame.f_lasti) == rollback
+                if here is not None
+                and entry.position is not None
+                and entry.position[:2] == here[:2]
+                and (entry.position[2] == here[2]) == rollback
             ),
             None,
         )
