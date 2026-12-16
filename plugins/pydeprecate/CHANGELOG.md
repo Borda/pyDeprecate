@@ -7,8 +7,14 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 ### Changed
 
 - `sunset`: new section on declaring a deprecation on the API callers use. Versions live only in `deprecated_in` and `remove_in`, templates use placeholders, and empty functions or placeholder objects are not wrapped to act as notices.
-- `sunset`: a warning that depends on an argument's value or type, object state or an omitted default is reported as `keep`, because no wrapper can express it.
-- `audit`: lists versions typed into `message_template` and wrappers that exist only to emit a notice; no audit rule reports either.
+- `sunset`: templates keep the deprecated name and the removal release, targets are names callers may import, stubs repeat the old signature with an empty body, a renamed argument stays in the signature, and `message_template` is spelled so the static scan can read it.
+- `sunset`: `pydeprecate check` runs after every conversion.
+- `sunset`: a scan also covers the project's own deprecation helpers and the contributor guides that prescribe them.
+- `sunset`: a warning that depends on an argument's value or type, the current instance's state or an omitted default is reported as `keep`, because no wrapper can express it; a condition on global state uses `skip_if`.
+- `sunset`: states the decorator order for properties, the warn-only form for a class, when to keep the old data of a replaced constant, which removal release to pick without a documented cadence, and that a converted deprecation keeps its announced versions.
+- `prune`: callers moved off a forwarding wrapper keep the defaults that wrapper passed.
+- `sunset`, `prune`: a request that already confirms the set no longer needs a second confirmation.
+- `audit`: lists mistakes no audit rule reports: versions typed into `message_template`, templates without the name or the removal release, notice-only wrappers, private targets shown to callers and catch-all stubs. It also counts hand-written deprecations that stay outside the audit.
 
 ## [0.8.0] - 2026-12-10
 

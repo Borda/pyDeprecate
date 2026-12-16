@@ -25,7 +25,7 @@ The selection logic is:
 2. If `TargetMode.ARGS_REMAP` and the caller passes a deprecated argument from `args_mapping` → `TEMPLATE_WARNING_ARGUMENTS`
 3. If `TargetMode.NOTIFY` → `TEMPLATE_WARNING_NO_TARGET`
 
-When you provide `message_template`, your custom template **replaces** whichever default would have been chosen.
+When you provide `message_template`, your custom template **replaces** whichever default would have been chosen. Nothing from the default is added, so include `%(source_name)s` and `%(remove_in)s`: a bare "Use `score_predictions` instead." does not say what is deprecated or until when.
 
 ### Placeholder variables
 

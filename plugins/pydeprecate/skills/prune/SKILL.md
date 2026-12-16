@@ -41,8 +41,8 @@ Retire only compatibility due in the requested release. An expired record identi
    - Cross-check source decorators/factories, private/conditional definitions, re-exports and stacked layers.
    - Record failed/skipped imports and unresolved static candidates.
    - Manual warnings and other deprecation libraries require separate analysis, never silent inclusion.
-5. Keep candidates whose `remove_in <= target_release` under PEP 440 ordering.
-   - Also keep a `remove_in` with the same base release as an explicitly requested RC target when the user is preparing that final release.
+5. List as due for removal every candidate whose `remove_in <= target_release` under PEP 440 ordering.
+   - Also list a `remove_in` with the same base release as an explicitly requested RC target when the user is preparing that final release.
    - The status table already applies this lifecycle rule via installed audit support (`pyDeprecate[audit]`).
    - For static or source-only inventory, apply the same rule with PEP 440-aware comparison.
    - Never compare versions lexically or as floats.
@@ -52,7 +52,7 @@ Retire only compatibility due in the requested release. An expired record identi
 
 Summarize each candidate before any edit: source location, symbol/layer, mode, deadline, replacement, affected callers/exports, intended edit. Apply an explicit removal request within its existing authorization; obey repository approval requirements.
 
-Present that inventory and stop before the first edit. Proceed only after the user confirms the candidate list.
+Present that inventory and stop before the first edit. Proceed only after the user confirms the candidate list. If the request already confirms the removal set, state the list and continue.
 
 Beyond that confirmation, ask only for unresolved decisions that change the public contract. Do not turn a preview into a cleanup.
 
@@ -80,6 +80,8 @@ Preserve the source cross-checks and candidate confirmation above.
 | Deprecated module | Preserve needed implementation in replacement; remove obsolete module/export/import path only within scope |
 
 Trace replacement chains before deleting a target still used by a retained wrapper. Preserve remaining mappings, `args_extra`, `skip_if` and proxy behavior unless their migration is explicitly due.
+
+Before switching a caller from a forwarding wrapper to its target, compare the defaults. The wrapper passes its own defaults and any `args_extra`, so write out every value the target would choose differently, such as `mode="slow"`.
 
 Do not replace an old wrapper with a permanent silent alias when the old entry point is meant to disappear. Updating local callers does not establish compatibility for unknown downstream users.
 

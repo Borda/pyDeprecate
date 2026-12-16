@@ -922,8 +922,12 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
 - Do not deprecate or keep compatibility for an API that never shipped and that no stored data or deployed service uses. See "When not to use pyDeprecate".
 - Do not use `template_mgs` (deprecated alias, `FutureWarning`, removed in v1.0). Use `message_template` — the custom-notice parameter on every factory.
 - Do not type versions into `message_template`. Write them once in `deprecated_in` / `remove_in` and use `%(deprecated_in)s` / `%(remove_in)s`. A typed version goes stale when the schedule moves, and no audit rule reports it.
+- Do not write a `message_template` without `%(source_name)s` and `%(remove_in)s`. It replaces the whole built-in text, so a bare "Use new_func instead." hides what is deprecated and until when, and still passes `message-required`.
+- Do not show callers a private `target`. The built-in warning names it, and `update_docstring=True` writes it into the docstring even next to a custom template.
+- Do not write the stub as `def old_func(*args, **kwargs)`. Repeat the old signature: a catch-all hides the old defaults, so the replacement's defaults apply silently.
 - Do not wrap an empty function or a placeholder object to call it from a body as a notice. Declare the deprecation on the API callers use; otherwise the audit tracks a name nobody calls.
-    - No wrapper expresses a condition on an argument's value or type, on object state or on an omitted default. Keep `warnings.warn` there.
+    - No wrapper expresses a condition on an argument's value or type, on the current instance's state or on an omitted default. Keep `warnings.warn` there.
+    - A condition that needs no argument, such as a module-level setting, fits `skip_if`. While it is true, forwarding and renaming stop too.
 - Do not use `target=None`. Pass an explicit `TargetMode.NOTIFY`.
 - Do not rely on an omitted `target`, and never write `target=TargetMode.AUTO` — `AUTO` is only the front-door default that resolves an omitted `target`. Always pass the explicit mode (`NOTIFY` / `ARGS_REMAP` / `ATTRS_REMAP` / callable).
 - Do not use `target=True`. Use `TargetMode.ARGS_REMAP`.

@@ -52,7 +52,7 @@ Confirm the installed subcommands and flags with `pydeprecate <command> --help`.
 
 | Rule | Meaning | Usual fix, after confirmation |
 | -- | -- | -- |
-| `invalid-args` | An `args_mapping` key is not a parameter of the source | Use the name callers use today, or drop the entry |
+| `invalid-args` | An `args_mapping` key is not a parameter of the source | Use the name callers use today; when the new signature dropped it, add it back as a keyword-only parameter. Drop the entry only if no release accepted that name |
 | `misconfigured-target` | The target mode and mappings disagree, such as `TargetMode.NOTIFY` with an `args_mapping` | Pick the mode the intent needs and remove the inert mapping |
 | `inner-order-property` | `@property` sits outside `@deprecated`, so only the getter warns | Put `@deprecated` outermost, as `@deprecated @property` |
 | `identity-mapping`, `no-effect` | A self-mapping or a wrapper flagged as having no effect | Verify caller behavior before removing an entry or option |
@@ -61,10 +61,16 @@ Confirm the installed subcommands and flags with `pydeprecate <command> --help`.
 | `expired` | A wrapper outlived its `remove_in` | Hand off to the prune skill; do not delete here |
 | `min-grace`, `message-required` | A grace window that is too short, or a warning that names no replacement | Reschedule with the policy window, or add a `message_template` |
 
-Two mistakes pass every rule, so read the wrappers for them and list them with the findings:
+Some mistakes pass every rule, so read the wrappers for them and list them with the findings:
 
-- A version typed into `message_template`. It contradicts `deprecated_in` or `remove_in` once the schedule moves. Usual fix: `%(deprecated_in)s` and `%(remove_in)s`.
+- A version typed into `message_template`. It contradicts `deprecated_in` or `remove_in` once the schedule moves. Usual fix: `%(deprecated_in)s` and `%(remove_in)s`. Check first that the wrapper sets both; an empty one renders as nothing, so ask the user for the schedule instead.
 - A wrapper around an empty function or a placeholder object that other code calls only to emit a notice. The audit tracks that name instead of the API callers use. Usual fix: declare the deprecation on the real API, or go back to a plain warning when no wrapper can express the condition.
+- A `message_template` without the deprecated name or the removal release. It replaces the built-in text, so callers never see them, and it still satisfies `message-required`. Usual fix: add `%(source_name)s` and `%(remove_in)s`.
+- A private `target` that callers get to read: in the built-in warning, or in the note `update_docstring=True` writes even next to a custom template. Usual fix: target the public name, or name it in the template and drop the docstring note.
+- A `*args, **kwargs` stub in front of a replacement with different defaults. The old defaults are lost without a warning. Usual fix: repeat the old signature, and leave the body empty unless `skip_if` needs it, since the wrapper forwards the call itself.
+- A `message_template` passed under a computed keyword name or built by a function call. The static policy scan records a gap for that wrapper and still exits `0`. Usual fix: a plain keyword with a literal or a constant.
+
+The audit sees wrappers only. Search the scope for hand-written deprecation warnings and the project's own deprecation helpers, report how many stay outside the audit and which of them are past their stated release, and hand conversion to the sunset skill.
 
 Read the matching installed source or release documentation before choosing a fix. A finding message identifies a candidate, not the edit.
 
