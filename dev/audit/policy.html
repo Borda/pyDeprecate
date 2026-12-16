@@ -60,6 +60,16 @@
     <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
+  
+
+
+  
+  
+
+<script id="__analytics">function __md_analytics(){function e(){dataLayer.push(arguments)}window.dataLayer=window.dataLayer||[],e("js",new Date),e("config","G-BBGEX0Y6TM"),document.addEventListener("DOMContentLoaded",(function(){document.forms.search&&document.forms.search.query.addEventListener("blur",(function(){this.value&&e("event","search",{search_term:this.value})}));document$.subscribe((function(){var t=document.forms.feedback;if(void 0!==t)for(var a of t.querySelectorAll("[type=submit]"))a.addEventListener("click",(function(a){a.preventDefault();var n=document.location.pathname,d=this.getAttribute("data-md-value");e("event","feedback",{page:n,data:d}),t.firstElementChild.disabled=!0;var r=t.querySelector(".md-feedback__note [data-md-value='"+d+"']");r&&(r.hidden=!1)})),t.hidden=!1})),location$.subscribe((function(t){e("config","G-BBGEX0Y6TM",{page_path:t.pathname})}))}));var t=document.createElement("script");t.async=!0,t.src="https://www.googletagmanager.com/gtag/js?id=G-BBGEX0Y6TM",document.getElementById("__analytics").insertAdjacentElement("afterEnd",t)}</script>
+  
+    <script>if("undefined"!=typeof __md_analytics){var consent=__md_get("__consent");consent&&consent.analytics&&__md_analytics()}</script>
+  
 
     
     
@@ -100,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-02"
+  "dateModified": "2026-12-16"
 }
 </script>
 
@@ -121,6 +131,22 @@
 
 
 
+
+
+<script>
+  // Skip the counter entirely when the URL could expose search terms or other query values.
+  if (!window.location.search) {
+    const counter = document.createElement("script");
+    counter.dataset.goatcounter = "https://pydeprecate.goatcounter.com/count";
+    // Same-site navigation can expose the previous page's query even when this URL is clean.
+    counter.dataset.goatcounterSettings = JSON.stringify({
+      referrer: document.referrer ? new URL(document.referrer).origin : "",
+    });
+    counter.async = true;
+    counter.src = "https://gc.zgo.at/count.js";
+    document.head.appendChild(counter);
+  }
+</script>
 
 
 <script>
@@ -2032,7 +2058,7 @@
 </tr>
 <tr>
 <td><code>message-required</code></td>
-<td>The wrapper provides migration guidance (a target, a mapping, or a custom message)</td>
+<td>The wrapper provides <a href="#migration-guidance">migration guidance</a></td>
 <td><code>message_required=True</code></td>
 <td><code>message_required=False</code></td>
 </tr>
@@ -2109,9 +2135,9 @@
 <p><code>min_grace="1.0"</code> enforces the strict policy of removals only at a major.</p>
 </div>
 <h4 id="per-kind-windows">Per-kind windows<a class="headerlink" href="#per-kind-windows" title="Permanent link">🔗</a></h4>
-<p><em>Since v0.17.</em> Removing a module or class breaks more callers than removing a function, so <code>min-grace</code> also takes a table keyed by <em>kind</em>. A kind you leave out keeps the built-in <code>"0.3"</code> window:</p>
+<p><strong>Unreleased.</strong> To allow longer migrations for modules or classes, set <code>min-grace</code> by <em>kind</em>. On releases without this feature, use one window for all kinds. A kind you leave out keeps the built-in <code>"0.3"</code> window:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="k">[tool.pydeprecate.policy]</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="n">min-grace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">module</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"1.0"</span><span class="p">,</span><span class="w"> </span><span class="n">class</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"0.5"</span><span class="p">,</span><span class="w"> </span><span class="n">instance</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="n">min-grace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">module</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"1.0"</span><span class="p">,</span><span class="w"> </span><span class="n">instance</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
 <table>
 <thead>
@@ -2139,6 +2165,7 @@
 </tr>
 </tbody>
 </table>
+<p>For a deprecation announced in 1.2, this policy allows removal in 2.0 for modules and 1.5 for functions and classes. <strong>Choose instance deadlines separately.</strong> Disabling the grace rule for instances leaves the migration message rule in effect.</p>
 <p>A kind value takes any spelling <code>min-grace</code> takes, such as <code>"1.0"</code> or <code>{"minor": 3}</code>, or <code>false</code> to switch the rule off for that kind. <strong>A table may only name kinds</strong>: a typo such as <code>klass</code>, or a kind mixed with a unit, fails with <code>ValueError</code> (exit <code>2</code> on the CLI) instead of being ignored. The Python function takes the same table as <code>min_grace={"module": "1.0", "instance": None}</code>. The <code>--min-grace</code> flag takes one window for every kind and beats the table.</p>
 <p>A static scan skips grace checks for a disabled kind, even when its versions are computed. If the source leaves a wrapper’s kind unresolved and the possible kinds have different windows, the CLI reports a static policy gap. With <code>--strict</code> that gap fails the run. The Python validator emits a <code>UserWarning</code> for the same skipped check.</p>
 <h4 id="migration-guidance">Migration guidance<a class="headerlink" href="#migration-guidance" title="Permanent link">🔗</a></h4>
@@ -2152,6 +2179,7 @@
 <div class="admonition note">
 <p class="admonition-title">Guidance edge cases</p>
 <p>An empty <code>args_mapping</code> or <code>attrs_mapping</code> (<code>{}</code>) carries no actual rename. The rule treats it like no mapping.</p>
+<p>An explicit <code>TargetMode.NOTIFY</code> wrapper needs a custom <code>message_template</code>; a mapping beside it does not count.</p>
 <p>A deprecated module passes with a custom <code>message_template</code>. The auto-rendered text stored by <code>deprecated_module()</code> does <strong>not</strong> count; otherwise, every module would pass trivially. A module using only <code>target</code> or <code>attrs_mapping</code> needs at least one non-empty value.</p>
 <p>A <code>deprecated_instance()</code> proxy over a dict or settings instance needs a custom <code>message_template</code> or an <code>attrs_mapping</code> for the default policy. The object is never called, so its <code>args_mapping</code> never applies. A <code>target=</code> replacement is served under the old name but is absent from the built-in warning.</p>
 </div>
@@ -2234,7 +2262,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 2, 2026 10:57:07 UTC">2026-12-02</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 16, 2026 15:49:31 UTC">2026-12-16</span>
   </span>
 
     
@@ -2252,6 +2280,8 @@
     
   </aside>
 
+
+  
 
 
 
@@ -2293,6 +2323,81 @@
       <div class="md-dialog__inner md-typeset"></div>
     </div>
     
+    
+      <div class="md-consent" data-md-component="consent" id="__consent" hidden>
+        <div class="md-consent__overlay"></div>
+        <aside class="md-consent__inner">
+          <form class="md-consent__form md-grid md-typeset" name="consent">
+            
+
+
+  
+
+
+<h4>Cookie consent</h4>
+<p>We load Google Analytics and its cookies only if you accept. We also count visits without cookies using GoatCounter, even before you choose or if you decline. We skip this count on pages with a query string.</p>
+<input class="md-toggle" type="checkbox" id="__settings" >
+<div class="md-consent__settings">
+  <ul class="task-list">
+    
+    
+    
+      
+        
+  
+  
+    
+    
+  
+  <li class="task-list-item">
+    <label class="task-list-control">
+      <input type="checkbox" name="github" checked>
+      <span class="task-list-indicator"></span>
+      GitHub
+    </label>
+  </li>
+
+      
+    
+    
+      
+        
+  
+  
+    
+    
+  
+  <li class="task-list-item">
+    <label class="task-list-control">
+      <input type="checkbox" name="analytics" checked>
+      <span class="task-list-indicator"></span>
+      Google Analytics
+    </label>
+  </li>
+
+      
+    
+  </ul>
+</div>
+<div class="md-consent__controls">
+  
+    
+      <button class="md-button md-button--primary">Accept</button>
+    
+    
+    
+  
+    
+    
+    
+      <label class="md-button" for="__settings">Manage settings</label>
+    
+  
+</div>
+          </form>
+        </aside>
+      </div>
+      <script>var consent=__md_get("__consent");if(consent)for(var input of document.forms.consent.elements)input.name&&(input.checked=consent[input.name]||!1);else"file:"!==location.protocol&&setTimeout((function(){document.querySelector("[data-md-component=consent]").hidden=!1}),250);var form=document.forms.consent;for(var action of["submit","reset"])form.addEventListener(action,(function(e){if(e.preventDefault(),"reset"===e.type)for(var n of document.forms.consent.elements)n.name&&(n.checked=!1);__md_set("__consent",Object.fromEntries(Array.from(new FormData(form).keys()).map((function(e){return[e,!0]})))),location.hash="",location.reload()}))</script>
     
     
       
