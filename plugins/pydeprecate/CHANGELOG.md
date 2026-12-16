@@ -12,6 +12,7 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 - `sunset`: a scan also covers the project's own deprecation helpers and the contributor guides that prescribe them.
 - `sunset`: a warning that depends on an argument's value or type, the current instance's state or an omitted default is reported as `keep`, because no wrapper can express it; a condition on global state uses `skip_if`.
 - `sunset`: states the decorator order for properties, the warn-only form for a class, when to keep the old data of a replaced constant, which removal release to pick without a documented cadence, and that a converted deprecation keeps its announced versions.
+- `sunset`: says which constructor default applies when a class is replaced, how to keep the old one, which form covers each use of a renamed attribute, when a generator or method can forward, how to fix an argument's value, and to name a wrapped object.
 - `prune`: callers moved off a forwarding wrapper keep the defaults that wrapper passed.
 - `sunset`, `prune`: a request that already confirms the set no longer needs a second confirmation.
 - `audit`: lists mistakes no audit rule reports: versions typed into `message_template`, templates without the name or the removal release, notice-only wrappers, private targets shown to callers and catch-all stubs. It also counts hand-written deprecations that stay outside the audit.

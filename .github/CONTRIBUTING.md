@@ -427,6 +427,8 @@ pyDeprecate/
 ├── .agents/plugins/marketplace.json       # Codex local marketplace catalog
 ├── .claude-plugin/marketplace.json        # Claude Code local marketplace catalog
 ├── plugins/
+│   ├── AGENTS.md                          # Contributor rules for skill changes: calibration and its gate
+│   ├── CLAUDE.md                          # Imports AGENTS.md for Claude Code
 │   └── pydeprecate/                       # Dual-host Codex/Claude Code plugin, early pre-1.0
 │       ├── .codex-plugin/plugin.json      # Codex plugin manifest
 │       ├── .claude-plugin/plugin.json     # Claude Code plugin manifest
@@ -914,6 +916,7 @@ class TestMyFeature:
 - **Three-way sync**: `src/deprecate/` (code) ↔ `README.md`/`docs/llms.txt`/`docs/{usage,audit,integrations,adoption,migration}/*.md` (docs) ↔ `plugins/pydeprecate/skills/*/SKILL.md` (plugin). A public API change updates all three; a `SKILL.md` referencing an identifier not in the installed API is a bug (guarded by `test_skill_docs_reference_real_api` in `tests/integration/test_agent_plugin.py`).
 - **Docs and `AGENTS.md` outrank plugin guidance** — `docs/llms.txt` and `AGENTS.md` are the authoritative contract; `plugins/pydeprecate/skills/*/SKILL.md` is a cached, separately-installed copy that can lag the actual installed package version. On any conflict, trust docs/`AGENTS.md` and fix the `SKILL.md`, never the reverse.
 - **No extra blank-line spacing in `plugins/**/*.md`** — single blank line between blocks, no blank line between list items in a tight list (see existing `SKILL.md` files for the pattern).
+- **Calibrate skill changes** — a change to the guidance in a `SKILL.md` is measured with a low-tier model against a hidden answer, old text against new. [`plugins/AGENTS.md`](../plugins/AGENTS.md) describes the cases, the shielding, the grading and the gate, which is advisory for now.
 - **Version policy**: plugin `version` (in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`) bumps on its own cadence — skill content changed. It is independent of the package's `__version__`.
   - Each manifest also declares `compatible_package_version` (PEP 440 specifier, e.g. `">=0.10"`). This floating support window has a floor of the current minor version minus three, bumped at every minor release. The window never reaches back across a major release: while the current minor is below three (`1.0` to `1.2`), the floor is clamped to `>=X.0` of the current major.
   - Identifiers the `SKILL.md` files reference that are newer than the floor carry an inline since-note with the older spelling or fallback. Check `CHANGELOG.md`, not guesswork.

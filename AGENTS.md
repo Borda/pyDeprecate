@@ -106,6 +106,7 @@ Write a clear explanation linking to both sources, then let maintainers decide o
   - Version strings, extras such as `[audit]`, and every behavioural prose claim (warning category, counter semantics, forwarding side effects) are not machine-checked and are reviewed by hand on any API change.
 - **Docs and this file outrank plugin guidance** — `docs/llms.txt` and `AGENTS.md` are the authoritative contract; `plugins/pydeprecate/skills/*/SKILL.md` is a cached, separately-installed copy that can lag the actual installed package version. On any conflict, trust docs/`AGENTS.md` and fix the SKILL.md, never the reverse.
 - **No extra blank-line spacing in `plugins/**/*.md`** — single blank line between blocks, no blank line between list items in a tight list (see existing SKILL.md files for the pattern).
+- **Calibrate skill changes** — measure a change to the guidance in a `SKILL.md` with a low-tier model against a hidden answer, old text against new; follow [plugins/AGENTS.md](plugins/AGENTS.md), which also defines the gate (advisory for now).
 - **Version policy**:
   - Plugin `version` (in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`) bumps on its own cadence — skill content changed — independent of the package's `__version__`.
   - Each manifest also declares `compatible_package_version` (PEP 440 specifier, e.g. `">=0.10"`): a floating support window whose floor is the current minor version minus three (`0.14` → `>=0.11`), bumped at every minor release.

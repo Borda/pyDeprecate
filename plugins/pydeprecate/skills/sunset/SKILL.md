@@ -124,9 +124,10 @@ Before v0.13 report that the policy was applied by hand and could not be machine
 | -- | -- | -- |
 | Function/method rename or move | `@deprecated(target=replacement, ...)` | Forwarded calls bypass the old body |
 | Warn without forwarding | `@deprecated(target=TargetMode.NOTIFY, ...)` | Keep working implementation |
-| Function replaced by a method, or by anything with another call shape | `@deprecated(target=TargetMode.NOTIFY, message_template=..., ...)` | Keep working implementation; the template shows the new call |
+| Function replaced by a method, or by anything whose call no mapping can translate | `@deprecated(target=TargetMode.NOTIFY, message_template=..., ...)` | Keep working implementation; the template shows the new call |
 | Rename/drop arguments on a surviving API | `TargetMode.ARGS_REMAP`, `args_mapping={"old": "new"}` or `{"old": None}` | Keep new implementation |
-| Class rename | `deprecated_class(target=Replacement, ...)` | Preserve constructor compatibility |
+| Argument whose value is fixed from now on | `args_extra={"param": value}` beside the mapping or the target | The fixed value wins over the caller's |
+| Class rename | `deprecated_class(target=Replacement, ...)` | Compare the constructor defaults first, see below |
 | Class without a single replacement | `deprecated_class(target=TargetMode.NOTIFY, message_template=..., ...)` | Keep the class working; the template names the choices |
 | Object alias | `deprecated_instance(...)`; `deprecated_instance(old_obj, target=new_obj, ...)` to serve the replacement under the old name (since v0.16; on older releases wrap the replacement itself: `deprecated_instance(new_obj, name="OLD_NAME", ...)`) | Inspect proxy behavior needed by callers; type checks and writes follow the replacement |
 | Attribute-only migration | `deprecated_class(target=TargetMode.ATTRS_REMAP, attrs_mapping=..., ...)` | Preserve unaffected class behavior |
@@ -139,10 +140,20 @@ With a callable `target`:
 
 - Leave the stub's body empty: a docstring, `...` or `return void(...)`. The wrapper forwards the call and skips the body, so calling the replacement there is dead code. Keep the old body only when the wrapper has a `skip_if`, which runs it.
 - Repeat the old signature on the stub instead of `*args, **kwargs`. The wrapper forwards the old defaults it can see; with a catch-all the replacement's own defaults apply, so a caller who omitted an argument can silently get a different result.
+- `deprecated_class` with a class `target` does not forward the old constructor's defaults: an omitted argument gets the replacement's default. When a default differs, inherit from the replacement and put `@deprecated(target=Replacement, ...)` on the old class's own constructor method, with its old signature, instead; objects are then still instances of the old class.
+- Forward whenever the call can be translated, so the audit knows the replacement: `args_mapping` covers a renamed or dropped argument and `args_extra` one with a fixed value. In a class body, name the new method directly, as in `target=new_method`, also for a classmethod or staticmethod. A constructor takes the replacement class itself as `target`. A synchronous generator may forward to a function that returns a list or another iterable; its callers still get a generator. Use `TargetMode.NOTIFY` with a body that calls the replacement only when none of these can translate the call.
 
 With `TargetMode.ARGS_REMAP`, the old argument name stays in the signature until removal. Give the old position to the new name and add the old one as a keyword-only parameter with a default, such as `def func(new_arg=1, *, old_arg=None)`. That default is enough: the wrapper moves the caller's value to the new name before the body runs. If the signature drops the old name, `pydeprecate check` reports an invalid mapping.
 
 When a call passes both names, the new one wins and a user warning says so. A hand-written helper may have let the old one win: report that difference, it does not block the conversion.
+
+A renamed attribute has up to three uses, and each needs its own form:
+
+- On the class or on a wrapped object: `attrs_mapping={"old": "new"}`. The new name must exist there, and created instances are not covered.
+- On created instances: a property with the old name on the class itself, under `@deprecated(target=TargetMode.NOTIFY, message_template=..., ...)`.
+- In the constructor: `args_mapping={"old": "new"}`. Prefer it over `attrs_mapping` for a dataclass field: there `attrs_mapping` also covers the constructor, but then every construction warns, even with the new name.
+
+Pass `name=` to `deprecated_instance`. Without it the warning names the type, such as a plain dictionary's, and not the object callers import.
 
 For properties, descriptors, async/generators, modules or stacked wrappers, read the relevant installed implementation/release documentation before editing.
 
