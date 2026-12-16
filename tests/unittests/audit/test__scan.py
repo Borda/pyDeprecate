@@ -1031,6 +1031,110 @@ class TestCollectSkippedModules:
         assert [row.function for row in rows] == expected
         assert skipped == ({f"{__name__}.Catalog": reason} if reason else {})
 
+    def test_nested_proxy_members_stop_after_one_level(self) -> None:
+        """Read a deprecated nested class without asking its metaclass for members.
+
+        A catalog still exposes a retired product lookup. A deeper class belongs outside the one-level scan,
+        and discovering the lookup must leave the application's directory hook untouched.
+        """
+        reads: list[str] = []
+
+        class Meta(type):
+            def __dir__(cls) -> list[str]:
+                reads.append("dir")
+                return []
+
+        class Catalog:
+            @deprecated_class(deprecated_in="1.2", remove_in="3.2")
+            class Product(metaclass=Meta):
+                lookup = staticmethod(col.decorated_sum)
+
+                class Details:
+                    hidden = col.decorated_sum
+
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = Catalog
+        reads.clear()
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [(row.function, row.deprecated_info.remove_in) for row in rows] == [
+            ("Catalog.Product", "3.2"),
+            ("Catalog.Product.lookup", "0.5"),
+        ]
+        assert (reads, skipped) == ([], {})
+
+    @pytest.mark.parametrize(
+        ("binding", "expected"),
+        [
+            pytest.param("proxy", ["Product", "Product.lookup"], id="public-proxy"),
+            pytest.param("source", ["Catalog.Product", "Product.lookup"], id="public-source"),
+        ],
+    )
+    def test_nested_proxy_module_binding_owns_members(self, binding: str, expected: list[str]) -> None:
+        """Report a nested proxy's members once under their public module binding.
+
+        A library exports the product class independently of its catalog. The export can be the deprecated
+        proxy itself or the original class kept for direct use.
+        """
+
+        class Catalog:
+            @deprecated_class(deprecated_in="1.2", remove_in="3.2")
+            class Product:
+                lookup = col.decorated_sum
+
+        module = types.ModuleType(__name__)
+        product = vars(Catalog)["Product"]
+        vars(module).update(Catalog=Catalog, Product=product if binding == "proxy" else product.wrapped)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], skipped) == (expected, {})
+
+    @pytest.mark.parametrize(
+        ("mode", "expected", "reason"),
+        [
+            pytest.param("redirect", ["Catalog", "Catalog.run"], "", id="renamed-fallback"),
+            pytest.param("skip", ["Catalog"], "", id="disabled-redirect"),
+            pytest.param(
+                "dynamic", ["Catalog"], "a dynamic skip_if may expose additional source members", id="dynamic-rename"
+            ),
+        ],
+    )
+    def test_proxy_fallback_follows_inner_rename(self, mode: str, expected: list[str], reason: str) -> None:
+        """Report a redirected method under the name served by the replacement.
+
+        Only the warn-only key survives a catalog replacement. The inner proxy redirects that key to the
+        retired method unless a condition disables the redirect. Scanning must never call the condition.
+        """
+
+        class Legacy:
+            run = None
+            old_run = staticmethod(col.decorated_sum)
+
+        class Replacement:
+            pass
+
+        condition = MagicMock(return_value=False)
+        inner = deprecated_class(
+            attrs_mapping={"run": "old_run"},
+            skip_if=condition if mode == "dynamic" else mode == "skip",
+            deprecated_in="1.3",
+            remove_in="2.3",
+        )(Legacy)
+        outer = deprecated_class(target=Replacement, attrs_mapping={"run": None}, deprecated_in="2.3", remove_in="3.3")(
+            inner
+        )
+        module = types.ModuleType(__name__)
+        vars(module).update(Catalog=outer, Other=outer)
+        condition.reset_mock()
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        condition.assert_not_called()
+        assert [row.function for row in rows] == expected
+        assert skipped == ({f"{__name__}.Catalog": reason} if reason else {})
+
     def test_proxy_cycle_reports_unreachable_source(self) -> None:
         """Stop at a repeated proxy and record the missing source.
 
