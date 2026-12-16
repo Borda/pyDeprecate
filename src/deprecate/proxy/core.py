@@ -54,7 +54,7 @@ from deprecate.proxy.resolve import (
     _resolve_proxy_target,
     _validate_attrs_mapping,
 )
-from deprecate.utils import _partial_chain, _remap_kwargs, _SigFacts, _signature_facts
+from deprecate.utils import _remap_kwargs, _SigFacts, _signature_facts
 
 __all__: list[str] = []
 
@@ -197,11 +197,10 @@ class _AttributeOperation:
     def callable_name(self, proxy: "_DeprecatedProxy") -> tuple[str, str]:
         """Name the object a callable proxy serves in this operation, without asking any ``skip_if`` again."""
         active = _innermost_active(proxy, route=self)
-        chain = _partial_chain(active)
-        base: Any = chain[-1].func if chain else active
-        # Looking into a proxy inside a partial could run its condition. Name such a partial, like an unresolved chain,
-        # by its type.
-        return _callable_display_name(type(active) if issubclass(type(base), _DeprecatedProxy) else active)
+        # Looking into a partial could run foreign code, such as the condition of a proxy inside it. Name a partial,
+        # like an unresolved chain, by its type.
+        by_type = issubclass(type(active), (functools.partial, _DeprecatedProxy))
+        return _callable_display_name(type(active) if by_type else active)
 
     def destination(self, proxy: "_DeprecatedProxy", name: str) -> tuple[Any, str]:
         """Run the guards and warnings of every layer a write passes, and return the object and name it ends at."""

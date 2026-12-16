@@ -67,6 +67,10 @@ A write or deletion of an `attrs_mapping` name warns before it runs, so when a r
 
 `del proxy.name` raises `AttributeError` when a `read_only=True` proxy serves the replacement, even if only the retired object still has the name. The proxy does not look behind a read-only layer. To remove the retired value, delete it on the original object.
 
+### A `weakref.proxy` hides a proxy layer
+
+When the replacement is a `weakref.proxy` around another deprecated proxy, the outer layer sees an ordinary object. For an `attrs_mapping` name set to `None`, a deletion that a read-only inner proxy refuses then removes the retired object's copy, and a write asks the inner `skip_if` twice, so a flag that changes in between decides which object is written. Pass the inner proxy itself as the replacement.
+
 ### `read_only` covers only the standard mutators
 
 !!! warning "A custom mutator slips through"

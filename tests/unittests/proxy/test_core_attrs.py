@@ -976,16 +976,19 @@ class TestDeprecatedAttrs:
         assert "`builtins.float`" in messages[1]
         skip.assert_called_once_with()
 
-    @pytest.mark.parametrize("depth", [pytest.param(1, id="one"), pytest.param(2, id="nested")])
-    def test_callable_warning_names_partial_without_asking_its_flag(self, depth: int) -> None:
+    @pytest.mark.parametrize("wrapping", ["direct", "nested", "weak"])
+    def test_callable_warning_names_partial_without_asking_its_flag(self, wrapping: str) -> None:
         """Name a partial over a deprecated class without running that class's condition.
 
         The replacement is a ``functools.partial`` around another deprecated class whose flag needs configuration that
-        is not loaded. Reading an attribute of the partial itself succeeds, so building the warning must not fail.
+        is not loaded. Reading an attribute of the partial itself succeeds, so building the warning must not fail. The
+        partial may hold the deprecated class itself, another deprecated partial or a weak reference to the class.
         """
         flag, messages = Mock(return_value=False), []  # type: ignore[var-annotated]
-        factory = partial(make_warn_after_success_proxy(complex, target=float, skip_if=flag, stream=None))
-        if depth == 2:
+        inner = make_warn_after_success_proxy(complex, target=float, skip_if=flag, stream=None)
+        held: Any = weakref.proxy(inner) if wrapping == "weak" else inner
+        factory = partial(held)
+        if wrapping == "nested":
             factory = partial(make_warn_after_success_proxy(str, target=factory, stream=None))
         middle = make_warn_after_success_proxy(str, target=factory, stream=None)
         proxy = make_warn_after_success_proxy(int, target=middle, stream=messages.append)
