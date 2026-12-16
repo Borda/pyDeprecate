@@ -62,13 +62,13 @@ class TestDocsTestGenerator:
         """
         (project / "docs" / "kept.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
         output = project / "tests" / "docs"
-        for name in ("test_gone.py", "conftest.py", "test_try_it.cjs"):
+        for name in ("test_gone.py", "conftest.py", "test_widget.cjs"):
             (output / name).write_text("# marker\n", encoding="utf-8")
         _GENERATOR.main()
         assert not (output / "test_gone.py").exists()
         assert (output / "test_kept.py").is_file()
         assert (output / "conftest.py").read_text(encoding="utf-8") == "# marker\n"
-        assert (output / "test_try_it.cjs").is_file()
+        assert (output / "test_widget.cjs").is_file()
 
     def test_replaces_link_without_changing_original(self, project: Path) -> None:
         """Keep unrelated content intact when a generated filename links to another file.

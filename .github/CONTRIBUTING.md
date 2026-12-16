@@ -481,8 +481,7 @@ pyDeprecate/
 │   │   ├── static_forms.py              # Every source shape the CLI's --static reader handles, or reports
 │   │   ├── docstrings.py                # Examples for update_docstring=True behaviour
 │   │   └── modules/                     # Modules for deprecated_module() integration tests
-│   ├── docs/                            # Gitignored generated Python examples and tracked browser-runner test
-│   │   └── test_try_it.cjs              # Run with `node --test tests/docs/test_try_it.cjs`
+│   ├── docs/                            # Gitignored generated Python examples and their freshness guard
 │   ├── integration/                     # End-to-end tests via the public API
 │   │   ├── test_action.py               # GitHub Action: runner subprocess runs and action.yml parity
 │   │   ├── test_agent_plugin.py         # Claude plugin validation; SKILL.md API references and code fences
@@ -516,7 +515,7 @@ pyDeprecate/
 │       └── proxy/                       # Mirrors proxy submodules; core tests split by runtime, attributes, calls, and warnings
 ├── .github/
 │   ├── scripts/                # Helpers including generate_docs_tests.py, plugin compat-floor, GitHub Action and call benchmark
-│   │   └── _tests/             # Tests of the repository scripts; run with `pytest .github/scripts/_tests`
+│   │   └── _tests/             # Tests of the scripts and the docs site; run with `pytest .github/scripts/_tests`
 │   ├── skills/code-review/     # Shared specialist review process for GitHub-hosted and local agents
 │   ├── workflows/              # CI/CD pipelines
 │   └── *.md                    # Documentation and guidelines
@@ -545,7 +544,7 @@ def my_function(arg: SomeType) -> None:
 
 ### Test Organization
 
-`tests/` holds only tests of the package, its integrations and its core offering. Tests of a CI or repository script under `.github/scripts/` live in `.github/scripts/_tests/`. The default `pytest` run skips them; run them with `pytest .github/scripts/_tests`, as the `scripts` job of `ci_makefile.yml` does.
+`tests/` holds only tests of the package, its integrations and its core offering. Tests of a CI or repository script under `.github/scripts/`, and of the docs site (`docs/mkdocs_hooks.py` and `docs/javascripts/`), live in `.github/scripts/_tests/`. The default `pytest` run skips them; run them with `pytest .github/scripts/_tests` and `node --test .github/scripts/_tests/test_try_it.cjs`, as the `scripts` job of `ci_makefile.yml` does.
 
 Tests live in `tests/` and follow a **three-layer separation**:
 

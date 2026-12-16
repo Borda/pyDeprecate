@@ -6,7 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(path.join(__dirname, "../../docs/javascripts/try-it.js"), "utf8");
+const source = fs.readFileSync(path.join(__dirname, "../../../docs/javascripts/try-it.js"), "utf8");
 
 function element() {
   return {
@@ -186,7 +186,7 @@ test("partial output survives a run that raises, and the run's own error is kept
 });
 
 test("the page counter skips query URLs and sends only the referring origin", () => {
-  const template = fs.readFileSync(path.join(__dirname, "../../docs/overrides/main.html"), "utf8");
+  const template = fs.readFileSync(path.join(__dirname, "../../../docs/overrides/main.html"), "utf8");
   const scripts = [...template.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter((match) =>
     match[0].includes("gc.zgo.at/count.js"),
   );
