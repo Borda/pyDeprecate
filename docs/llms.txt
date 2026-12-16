@@ -926,6 +926,7 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
 - Do not write a `message_template` without `%(source_name)s` and `%(remove_in)s`. It replaces the whole built-in text, so a bare "Use new_func instead." hides what is deprecated and until when, and still passes `message-required`.
 - Do not show callers a private `target`. The built-in warning names it, and `update_docstring=True` writes it into the docstring even next to a custom template.
 - Do not write the stub as `def old_func(*args, **kwargs)`. Repeat the old signature: a catch-all hides the old defaults, so the replacement's defaults apply silently.
+- Do not expect the old default of an argument renamed by `args_mapping` to be forwarded to a callable `target`: when the caller omits it and the target has its own default, the target's default applies. If the two differ, use `TargetMode.NOTIFY` with a body that calls the target with the old default.
 - Do not wrap an empty function or a placeholder object to call it from a body as a notice. Declare the deprecation on the API callers use; otherwise the audit tracks a name nobody calls.
     - No wrapper expresses a condition on an argument's value or type, on the current instance's state or on an omitted default. Keep `warnings.warn` there.
     - A condition that needs no argument, such as a module-level setting, fits `skip_if`. While it is true, forwarding and renaming stop too.

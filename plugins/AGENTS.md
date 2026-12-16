@@ -43,6 +43,19 @@ A skill is code that a model runs. Reading it shows what it says, not what an ag
   - **Grader or environment error:** fix it, prove the grader again and regrade all arms.
   - **Package defect:** report it. Do not teach the skill to hide it.
 
+## With every pyDeprecate release
+
+A release can add capabilities, change behaviour or make a workaround needless, so every plugin here and every skill in it is updated and calibrated again before the release ships. This also applies when no skill text has changed since the last one.
+
+1. List what is new or different from the package `CHANGELOG.md` since the release of the last calibration.
+2. Update every skill to it, after `docs/llms.txt`: use the new capability where it is the better answer, with its since-note, and drop workarounds and limits that no longer hold.
+3. Add a known case for each new capability, and write a new held-out batch.
+4. Calibrate every skill on the package that is about to ship. The base is the plugin of the previous release, and the gate below applies.
+5. Check each changed rule on the oldest release that `compatible_package_version` still covers.
+6. Bump the plugin `version` when a skill changed and `compatible_package_version` as the root `AGENTS.md` says, and put the result table in the release pull request.
+
+So far only `sunset` has cases. `audit`, `prune` and `compat-check` need their own before they can be calibrated; until then say in the release pull request that they were not.
+
 ## Gate
 
 The gate is **advisory** until the runner and its cases are in this repository. Until then the author of a skill change reports the result, and a reviewer decides.
