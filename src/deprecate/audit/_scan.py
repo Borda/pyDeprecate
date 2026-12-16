@@ -68,6 +68,7 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
         if (
             inspect.getattr_static(type(obj), "__dict__", None) is vars(namespace_owner)["__dict__"]
             and inspect.getattr_static(type(obj), "__getattribute__") is vars(namespace_owner)["__getattribute__"]
+            and (namespace_owner is not type or inspect.getattr_static(type(obj), "__dir__") is type.__dir__)
         ):
             try:
                 names.update(dir(obj))
@@ -526,7 +527,9 @@ def _nested_class_names(
         namespaces.append(namespace)
 
     names: dict[int, str] = {}
-    for attr, obj in members:
+    for attr, binding in members:
+        # Check lexical ownership on the original class, but claim the binding callers actually see.
+        obj = _innermost_source(binding) if issubclass(type(binding), _DeprecatedProxy) else binding
         if attr.startswith("_") or not issubclass(type(obj), type):
             continue
         # A metaclass attribute alone is not a binding on the scanned class.
@@ -546,8 +549,8 @@ def _nested_class_names(
         ):
             continue
         # prefer the binding named like the class, otherwise keep the first binding seen
-        if attr == name or id(obj) not in names:
-            names[id(obj)] = attr
+        if attr == name or id(binding) not in names:
+            names[id(binding)] = attr
     return names
 
 
@@ -559,13 +562,13 @@ def _scan_class(
     *,
     module_classes: Optional[frozenset[int]] = frozenset(),
     exclude: Sequence[str] = (),
-    only: Optional[set[str]] = None,
+    only: Optional[dict[str, str]] = None,
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
     With ``include_pep702`` a PEP 702 marker counts only on a member the class defines itself (see
     :func:`_pep702_member_names`); pyDeprecate rows keep covering inherited members either way, so the opt-in scan is
-    always a superset of the default one.
+    always a superset of the default one. For a replacing proxy, ``only`` maps source members to caller-visible names.
 
     """
     results: list[DeprecationWrapperInfo] = []
@@ -598,22 +601,27 @@ def _scan_class(
             and not (_member_has_deprecation_meta(obj) or pep702_message is not None)
         ):
             continue
-        qualified = f"{cls_name}.{attr_name}"
+        nested = nested_names.get(id(obj)) == attr_name
+        # A public module binding already reports the nested proxy itself as well as its members.
+        nested_proxy = nested and issubclass(type(obj), _DeprecatedProxy)
+        if nested_proxy and module_classes is not None and id(obj) in module_classes:
+            continue
+        public_name = attr_name if only is None else only[attr_name]
+        qualified = f"{cls_name}.{public_name}"
         result = _scan_class_member(obj, module_name, qualified, attr_name, bindings=bindings)
         if result is None and pep702_message is not None:
             result = _pep702_row(obj, module_name, qualified, pep702_message, member_name=attr_name)
         if result is not None:
             results.append(result)
         # descend once into a nested class that has no module-level binding, under its chosen attribute name
-        if module_classes is not None and id(obj) not in module_classes and nested_names.get(id(obj)) == attr_name:
-            nested_rows = _scan_class(
-                cls=obj,
-                module_name=module_name,
-                cls_name=qualified,
-                include_pep702=attr_name in pep702_names,
-                module_classes=None,
-            )
-            results.extend(nested_rows)
+        if not nested or module_classes is None or id(_innermost_source(obj)) in module_classes:
+            continue
+        nested_rows = (
+            _proxy_members(obj, result, attr_name in pep702_names, exclude, module_classes=None)
+            if nested_proxy and result is not None
+            else _scan_class(obj, module_name, qualified, attr_name in pep702_names, module_classes=None)
+        )
+        results.extend(nested_rows)
     return results
 
 
@@ -802,18 +810,51 @@ def _proxy_source_names(proxy: _DeprecatedProxy) -> tuple[Optional[set[str]], Op
     return only, reason
 
 
+def _proxy_member_names(layers: Sequence[_DeprecatedProxy]) -> tuple[Optional[dict[str, str]], Optional[str]]:
+    """Track the caller's spelling as each layer restricts or redirects the remaining source names."""
+    only: Optional[dict[str, str]] = None
+    reason = None
+    for layer in layers:
+        served, unsettled = _proxy_source_names(layer)
+        # A permanent replacement hides every member, regardless of conditions on other layers.
+        if served == set() and unsettled is None:
+            return {}, None
+        reason = reason or unsettled
+        if served is not None:
+            only = (
+                {name: name for name in sorted(served)}
+                if only is None
+                else {name: public for name, public in only.items() if name in served}
+            )
+            continue
+        cfg = layer._cfg
+        if only is None or not cfg.attrs_mapping or cfg.skip_if is True:
+            continue
+        # A live redirect changes the lookup name once, before the next layer sees it.
+        translated: dict[str, str] = {}
+        for name, public in only.items():
+            redirect = cfg.attrs_mapping.get(name)
+            if redirect is not None and callable(cfg.skip_if):
+                reason = reason or "a dynamic skip_if may expose additional source members"
+                continue
+            translated.setdefault(redirect if redirect is not None else name, public)
+        only = translated
+    return only, reason
+
+
 def _proxy_members(
     obj: object,
     info: DeprecationWrapperInfo,
     include_pep702: bool,
     exclude: Sequence[str],
     *,
-    module_classes: frozenset[int] = frozenset(),
+    module_classes: Optional[frozenset[int]] = frozenset(),
 ) -> list[DeprecationWrapperInfo]:
     """Inspect source members the proxy still serves without calling the proxy or its condition.
 
     ``module_classes`` holds the classes whose members the module-level scan already reads directly, so a nested class
-    of the source that is also bound at module level is reported once, under that binding.
+    of the source that is also bound at module level is reported once, under that binding. A nested proxy passes
+    ``None`` to keep the scan one level deep.
 
     """
     if not issubclass(type(obj), _DeprecatedProxy):
@@ -828,17 +869,7 @@ def _proxy_members(
     if not _same_top_package(module, info.module) or _is_excluded(modname=module, exclude=exclude):
         return []
 
-    only: Optional[set[str]] = None
-    reason = None
-    for layer in layers:
-        # A name reaches the original class only if every layer passes it through. None leaves all names open.
-        served, unsettled = _proxy_source_names(layer)
-        # A layer that replaces the class for good hides every member, whatever another layer's condition returns.
-        if served is not None and not served and unsettled is None:
-            return []
-        if served is not None:
-            only = served if only is None else only & served
-        reason = reason or unsettled
+    only, reason = _proxy_member_names(layers)
     # A dynamic condition matters only when the source has schedules the audit could miss.
     if reason and _scan_class(
         cls=wrapped,
@@ -989,10 +1020,11 @@ def _scan_module(
         id(obj) for name, obj in members if not name.startswith("_") and inspect.isclass(obj) and name == obj.__name__
     )
     canonical_wrappers = _canonical_wrapper_ids(members)
-    # ids of the classes a public module-level binding scans directly; a foreign alias is skipped there, so it must not
-    # stop the descent from the class that holds it
+    # Public proxies also own their members. A foreign plain class is skipped here, so its owner still descends.
     module_classes = frozenset(
-        id(obj) for name, obj in members if not name.startswith("_") and _defines_class(obj=obj, mod_name=mod_name)
+        id(obj)
+        for name, obj in members
+        if not name.startswith("_") and (issubclass(type(obj), _DeprecatedProxy) or _defines_class(obj, mod_name))
     )
     bindings = dict(members)
     for name, obj in members:
