@@ -77,6 +77,19 @@ plugins:
             show_symbol_type_toc: true
 
 extra:
+  # GA4 measurement ID; public by design, it ships in every page.
+  analytics:
+    provider: google
+    property: G-BBGEX0Y6TM
+  # Material's cookie consent banner; Google Analytics loads only after the visitor accepts. GoatCounter skips URLs with a query string.
+  consent:
+    title: Cookie consent
+    description: >-
+      We load Google Analytics and its cookies only if you accept.
+      We also count visits without cookies using GoatCounter, even before you choose or if you decline.
+      We skip this count on pages with a query string.
+    cookies:
+      analytics: Google Analytics
   version:
     provider: mike
     default: stable

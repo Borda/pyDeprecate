@@ -376,13 +376,16 @@ from deprecate import validate_deprecation_expiry
 
 
 # pass an importable module name (dotted path), not a directory path like "src"
-validate_deprecation_expiry("my_package", current_version="2.0")
+expired = validate_deprecation_expiry("my_package", current_version="2.0")
+if expired:
+    raise SystemExit("\n".join(expired))
 ```
 
-CLI equivalent (the CLI accepts directory paths and resolves them to packages):
+The CLI accepts directory paths. Use `--strict` for coverage gaps as well as findings:
 
 ```bash
-pydeprecate all src/   # runs check + expiry + policy + chains, then appends a deprecation table
+pydeprecate expiry src/ --version 2.0 --strict   # since v0.16, --strict also fails on recorded gaps
+pydeprecate all src/   # check + expiry + advisory policy + chains, then a deprecation table
 pydeprecate status src/   # standalone deprecation table only (no checks)
 ```
 
@@ -395,6 +398,8 @@ from deprecate import validate_deprecation_policy
 # rules: min_grace="0.3" (remove_in one clean bump beyond deprecated_in, at least three minors),
 #        message_required=True — pass None / False to disable either
 violations = validate_deprecation_policy("my_package")
+if violations:
+    raise SystemExit("\n".join(violations))
 ```
 
 CLI equivalent — `pydeprecate all --gate=policy src/` (since v0.16) gates on it from the one `all` scan. Plain `pydeprecate all` runs this check in advisory mode only, so before v0.16 it must be its own step:
@@ -411,7 +416,7 @@ exclude = ["my_package.tests"]   # module-name globs; all subcommands; the scan 
 
 [tool.pydeprecate.policy]
 min-grace = "0.3"   # quoted dotted delta; false disables
-# min-grace = { module = "1.0", class = "0.5" }   # since v0.17: window per kind; unlisted kinds keep "0.3"
+# min-grace = { module = "1.0", instance = false }   # unreleased alternative to the single window
 message-required = true
 ```
 
@@ -564,14 +569,14 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - There are two rules. Disable `min_grace` by passing `None`, and `message_required` by passing `False`. Every returned message is prefixed with the rule's slug: `[min-grace]`, `[message-required]`.
     - `min_grace` is a version-shaped delta **string** with two or three components and at most one non-zero — `"1.0"` one major, `"0.3"` three minors, `"0.0.2"` two patches. Always pass a string (a `float` drops a trailing zero: `0.10` is `0.1`).
     - A bare `"1"` is rejected as ambiguous and a mixed spelling such as `"1.2"` raises `ValueError`.
-    - Since v0.17 `min_grace` also takes a table keyed by kind — `function`, `class`, `instance`, `module` — such as `{"module": "1.0", "instance": None}`. A kind left out keeps `"0.3"`, `None` switches that kind off, and any other key raises `ValueError`.
+    - The development version (unreleased) also accepts `min_grace` as a table keyed by kind — `function`, `class`, `instance`, `module` — such as `{"module": "1.0", "instance": None}`. A kind left out keeps `"0.3"`, `None` switches that kind off, and any other key raises `ValueError`.
     - Internally every spelling is parsed into `deprecate.audit.GraceWindow(count, unit)`. A `GraceWindow` instance (`from deprecate import GraceWindow, VersionBump`) or a one-key unit table (`{"major": 1}`) is also accepted, and `deprecate.audit.GraceWindowSpec` (`Union[str, float, Mapping[str, int], GraceWindow]`) names the accepted union.
     - An all-zero spelling (`"0.0"`, `{"minor": 0}`) is a valid zero-count window. The distance check is effectively off, but a clean bump of that unit or coarser is still required. Thus, `1.2` → `1.2.1` still violates a zero-minor window.
     - `remove_in` must be one **clean bump** of a single component beyond `deprecated_in`, at least `min_grace` far, with everything below reset. Use `1.2` → `1.5` or `2.0`, never `2.3` or `1.3.1`. A coarser bump clears a finer window, so `old_func` deprecated in `1.2` and removed in `2.0` satisfies `"0.3"`, while a finer bump never does.
     - `min_grace="1.0"` is the strict "removals only at a major" policy. A `0.x` project needs no special setting (a bump to `1.0` clears any window).
     - It never reads a current package version.
-    - `message_required` is satisfied by a `target`, a non-empty `args_mapping`/`attrs_mapping`, or a custom `message_template` — an empty mapping (`{}`) renames nothing and does not count. A deprecated *module* satisfies it with a **custom** `message_template`. The auto-rendered text `deprecated_module` stores by default does not count; alternatively, the module needs a non-empty `target`/`attrs_mapping`.
-    - A `deprecated_instance` proxy with no `target` and no mapping likewise needs a custom `message_template`.
+    - `message_required` accepts a callable replacement, an active non-empty `args_mapping`/`attrs_mapping`, or a custom `message_template`. A warn-only callable needs the custom message. A deprecated *module* satisfies it with a **custom** `message_template`. The auto-rendered text `deprecated_module` stores by default does not count; alternatively, the module needs a non-empty `target`/`attrs_mapping`.
+    - A `deprecated_instance` serving plain data, even with a replacement object as `target`, needs an active non-empty `attrs_mapping` or custom `message_template`. An inert `args_mapping` does not count. With an explicit `target=TargetMode.ATTRS_REMAP` the importing policy check still accepts it. `--static` reports it when the source shows that the object is not callable, such as a dict literal, and otherwise records a gap, on which `--strict` fails.
     - A disabled kind produces no static grace-version gap. When an unsettled kind could choose different windows, static policy reports a gap and `--strict` fails.
     - Wrappers missing `deprecated_in`/`remove_in` are **skipped, not flagged**, by the grace-window rule. An unparsable version string emits one `UserWarning` per skip and the scan continues.
     - `min_grace` requires `packaging` (`pip install 'pyDeprecate[audit]'`). A malformed `min_grace` raises `ValueError`.
@@ -615,6 +620,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - Available flags include `--no-recursive`, `--exit-zero`, plus one per rule (`--min-grace=0.3`, `--message-required=False`; `--min-grace=None` disables the window).
     - Each rule resolves as flag → `[tool.pydeprecate.policy]` in the nearest `pyproject.toml` → built-in default. Lookup covers the scanned path's directory + 2 parents, never a bare module name. Keys are the rule slugs.
     - The value of `min-grace` is a unit table `{ minor = 3 }`, a quoted dotted delta, or `false` to disable. The value of `message-required` is a boolean. The `Policy:` header names each value's source.
+    - Per-kind TOML (unreleased) accepts `function`, `class`, `instance`, `module`. With `min-grace = { module = "1.0", instance = false }` and `deprecated_in="1.2"`, suggest `2.0` for a module and `1.5` for a function or class (unlisted default `"0.3"`). Ask for the instance deadline. `false` disables only its grace check. Older versions and `--min-grace` use one window for all kinds.
     - A malformed file value exits `2` naming the file, unknown keys warn on stderr, and `validate_deprecation_policy()` itself never reads `pyproject.toml`.
 - **`exclude` — every scanning function and every CLI subcommand**: `find_deprecation_wrappers`, `validate_deprecation_expiry`, `validate_deprecation_policy`, `validate_deprecation_chains`, `validate_mapping_compatibility`, `generate_deprecation_table` take keyword-only `exclude: Sequence[str] | None`. These are `fnmatch` globs over the *full dotted* module name (`"my_package.tests"`, `"*._legacy*"`; never a bare `tests`). The scan itself never imports a matching package nor descends into it.
     - A package's own imports still can; its wrappers are filtered either way. No wrapper reported under a matching module is returned.
@@ -807,7 +813,8 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - There are three modes. Mode 1 (no `target`) invokes its configured warning path on every public attribute access, including real attributes already in `__dict__`. Standard warning filters can suppress repeated display.
     - Mode 2 (`target=new_module`) additionally forwards missing-attr access to the replacement module, optionally with `attrs_mapping` for per-name redirects.
     - `target` also names the replacement in the default message ("in favor of `new_module`"), even when every name is already imported into the old module.
-    - **Derived `__all__` (unreleased)**: preserve the shim's own list, including one supplied by a module lookup hook. Otherwise combine target exports and the shim's public names, including deprecated aliases. Target exports come first as the target lists them (its public names when it has no `__all__`), module-valued names included. Among the shim's own names, exclude names bound to modules, `typing`/`__future__` names and pyDeprecate functions such as `deprecated_module`. Both sides drop explicit removals; a listed target dunder stays only when the shim defines it. Other imported classes, `TargetMode` included, stay exported; define `__all__` to drop them or to keep a module-valued shim name. Declared replacement package children load on demand. A dynamic list can be absent from `vars(old_module)` until read.
+    - **In-place removals**: without a replacement module, explicitly list surviving exports in `__all__`. Otherwise a star import can read a still-bound removed name and raise `AttributeError`.
+    - **Derived `__all__` for redirects (unreleased)**: preserve the shim's own list, including one supplied by a module lookup hook. Otherwise combine target exports and the shim's public names, including deprecated aliases. Target exports come first as the target lists them (its public names when it has no `__all__`), module-valued names included. Among the shim's own names, exclude names bound to modules, `typing`/`__future__` names and pyDeprecate functions such as `deprecated_module`. Both sides drop explicit removals; a listed target dunder stays only when the shim defines it. Other imported classes, `TargetMode` included, stay exported; define `__all__` to drop them or to keep a module-valued shim name. Declared replacement package children load on demand. A dynamic list can be absent from `vars(old_module)` until read.
     - A listed `_name` warns and can be forwarded (unreleased). An unlisted private name uses the shim's local bindings or its original module lookup hook. It raises `AttributeError` when neither supplies it. Dunders stay local and silent.
     - **Typed shim**: `import new_module as _new`, then `from new_module import *  # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)`. Static type checkers see the re-exported names. Use `from new_module import fn as fn` for a public name outside the replacement's export list.
     - The star import copies values once; when the new module rebinds module globals, put the star import under `if TYPE_CHECKING:` so runtime lookups forward.
