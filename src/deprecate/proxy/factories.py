@@ -42,10 +42,10 @@ class _ClassDecorator(Protocol):
     """Decorator returned by :func:`deprecated_class` when no replacement class is given: the source keeps its type.
 
     At runtime every input comes back wrapped in a :class:`_DeprecatedProxy`. For a class input the static type stays
-    ``type[Cls]`` because the proxy is a truthful stand-in for it — ``isinstance`` (``__instancecheck__``), subclassing
-    (``__mro_entries__``), construction, and attribute access all forward to the class — and it matches what type
-    checkers (mypy, which ignores a class decorator's return type) infer for the ``@deprecated_class(...)`` decorator
-    form. An already-wrapped proxy (stacking) keeps its concrete proxy type.
+    ``type[Cls]`` because the proxy is a truthful stand-in for it — ``isinstance`` (``__instancecheck__``),
+    subclassing (``__mro_entries__``), construction, and attribute access all forward to the class — and it matches
+    what type checkers (mypy, which ignores a class decorator's return type) infer for the ``@deprecated_class(...)``
+    decorator form. An already-wrapped proxy (stacking) keeps its concrete proxy type.
 
     """
 
@@ -62,8 +62,8 @@ class _RedirectDecorator(Protocol[_NewT_co]):
     A redirecting proxy does not stand in for the class it wraps — ``isinstance``, construction, and attribute access
     all resolve against *target*, so ``deprecated_class(target=NewCls)(OldCls)`` is statically ``type[NewCls]``, never
     ``type[OldCls]`` (``OldCls`` instances are not instances of the alias).  The wrapped class is not part of the result
-    type, so it may be any class — including a bare ``type`` — and need not be related to *target*.  A source that is
-    already a proxy (stacking) keeps its concrete proxy type.
+    type, so it may be any class — including a bare ``type`` — and need not be related to *target*.  A source that
+    is already a proxy (stacking) keeps its concrete proxy type.
 
     """
 
@@ -448,7 +448,8 @@ def deprecated_instance(
             returning ``bool``, evaluated at access time.  When it evaluates ``True``, the proxy transparently
             serves *obj* with no warning and no ``read_only`` enforcement.  The condition may be consulted more
             than once per proxy operation; a callable that returns a non-``bool`` raises :class:`TypeError` at
-            access time. A ``with`` block leaves the object it entered even if the condition changes inside it.
+            access time. A ``with`` block leaves the object it entered even if the condition changes inside it; blocks
+            that overlap on a host that refuses frame inspection need a constant condition.
             For picklable proxies, use a module-level callable or a plain ``bool`` (same constraint
             as *stream*).
         read_only: If ``True``, block attribute and item writes, in-place operators, and calls to methods named

@@ -825,6 +825,26 @@ class TestDeniedFrameInspection:
             denied.stop()
         assert locked == [True, False]
 
+    def test_only_open_block_is_left_without_inspection(self) -> None:
+        """Release the lock of a single open block even when the host stops inspection with a fatal error.
+
+        The audit hook of a sandbox raises an error outside ``Exception``. With one block open there is nothing to tell
+        apart, so leaving it must not depend on the frame.
+        """
+
+        class _Refused(BaseException):
+            """An error that a handler for ``Exception`` does not catch."""
+
+        lock = threading.Lock()
+        proxy = deprecated_instance(lock, skip_if=lambda: False, stream=None, deprecated_in="1.0", remove_in="2.0")
+        denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=_Refused("frame access disabled"))
+        try:
+            with proxy:
+                denied.start()
+        finally:
+            denied.stop()
+        assert not lock.locked()
+
     def test_failed_warning_still_unwinds_inner_proxy(self) -> None:
         """Release the inner lock and keep the delivery error when the outer warning fails in such a host."""
         lock = threading.Lock()

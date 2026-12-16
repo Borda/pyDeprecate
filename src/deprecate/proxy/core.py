@@ -149,6 +149,9 @@ class _AttributeOperation:
         if not issubclass(type(obj), _DeprecatedProxy) or name == "__deprecated__":
             # a descriptor is not read; a computed value is, because a write can shadow it
             return _holds_field(obj=obj, name=name) or hasattr(obj, name)
+        # A proxy answers its own attributes first on a read, so a write of such a name belongs to it as well.
+        if _holds_field(obj=obj, name=name):
+            return True
         active, live = self.activation(obj)
         mapping = obj._cfg.attrs_mapping
         if not live or not mapping or name not in mapping:

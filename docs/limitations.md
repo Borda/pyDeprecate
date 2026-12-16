@@ -65,7 +65,7 @@ A write or deletion of an `attrs_mapping` name warns before it runs, so when a r
 
 ### A read-only replacement refuses every deletion
 
-`del proxy.name` raises `AttributeError` when a `read_only=True` proxy serves the replacement, even if only the retired object still has the name. The proxy does not look behind a read-only layer. To remove the retired value, delete it on the original object.
+`del proxy.name` raises `AttributeError` when a `read_only=True` proxy serves the replacement, even if only the retired object still has the name. While `skip_if` switches that proxy off, its guard is off too and the deletion goes through. The proxy does not look behind a read-only layer. To remove the retired value, delete it on the original object.
 
 ### A `weakref.proxy` hides a proxy layer
 

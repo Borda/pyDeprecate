@@ -1708,6 +1708,19 @@ class TestStackedFieldOwnership:
         assert vars(source) == {"old": 1}
         assert flag.call_count == 0
 
+    def test_write_reaches_name_the_inner_proxy_owns(self) -> None:
+        """Refuse a write of a name that the read-only inner proxy answers itself.
+
+        Every proxy has a ``wrapped`` attribute of its own. A settings object that also stores a value of that name must
+        not be changed when the read-only replacement, which serves the name on a read, refuses the write.
+        """
+        source = SimpleNamespace(wrapped=1)
+        inner = make_warn_after_success_proxy(SimpleNamespace(), read_only=True, stream=None)
+        proxy = make_warn_after_success_proxy(source, target=inner, attrs_mapping={"wrapped": None}, stream=None)
+        with pytest.raises(AttributeError, match="read-only"):
+            proxy.wrapped = 9
+        assert vars(source) == {"wrapped": 1}
+
     @pytest.mark.parametrize(
         "replacement",
         [
