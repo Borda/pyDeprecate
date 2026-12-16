@@ -13,7 +13,7 @@ import pickle
 import threading
 import typing
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from typing import Any
@@ -779,6 +779,40 @@ class TestContextExitPairing:
         with proxy:
             assert duplicate(proxy)._cfg.entered == []
         assert resource.exits == [(None, None, None)]
+
+    def test_block_opened_during_exit_keeps_its_lock(self) -> None:
+        """Release only the lock of the block that ends when another thread opens a block at that moment.
+
+        The migration flag flips while a thread leaves its block, and a second thread enters the same proxy just before
+        the first one picks the manager to leave. The second thread still works under its lock.
+        """
+        retired, replacement = threading.Lock(), threading.Lock()
+        flag = [False]
+        proxy = deprecated_instance(
+            retired, target=replacement, skip_if=lambda: flag[0], stream=None, deprecated_in="1.0", remove_in="2.0"
+        )
+
+        def _hold() -> Generator[None, None, None]:
+            with proxy:
+                yield
+
+        second = _hold()
+
+        class _Entries(list[Any]):
+            """Open the second block right before the list of open blocks is read."""
+
+            def __getitem__(self, index: Any) -> Any:  # noqa: ANN401
+                if not flag[0]:
+                    flag[0] = True
+                    next(second)
+                return super().__getitem__(index)
+
+        proxy._cfg.entered = _Entries()
+        with proxy:
+            assert (retired.locked(), replacement.locked()) == (False, True)
+        assert (retired.locked(), replacement.locked()) == (True, False)
+        second.close()
+        assert (retired.locked(), replacement.locked()) == (False, False)
 
 
 class TestDeniedFrameInspection:

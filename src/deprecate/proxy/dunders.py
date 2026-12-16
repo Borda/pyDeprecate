@@ -164,9 +164,12 @@ def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  
     entered = proxy._cfg.entered
     if not entered:
         return proxy._get_active()
-    # A sole entry needs no pairing, so leaving it never depends on frame inspection.
-    here = _calling_position() if len(entered) > 1 else None
+    here = None
     while entries := entered[::-1]:
+        # A sole entry needs no pairing, so leaving it never depends on frame inspection. Decide on the snapshot:
+        # another thread may enter at any point, and its entry must be told apart from this one.
+        if len(entries) > 1:
+            here = _calling_position()
         # Match the latest entry from this frame, distinguishing rollback from normal exit.
         entry = next(
             (
