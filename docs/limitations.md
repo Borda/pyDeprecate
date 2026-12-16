@@ -209,6 +209,22 @@ Stack a literal `warnings.deprecated` (or `typing_extensions.deprecated`) on top
 
 ## Audit tooling
 
+### Recursive scans stop at namespace boundaries
+
+A package can contain an importable Python subdirectory without an `__init__.py`. Import and static scans report a gap for skipped Python code there. Audit that directory separately, or add an initializer if it should be a regular package.
+
+<a id="check-nested-classes-and-inner-schedules-manually"></a>
+
+### Check deeper classes and inner schedules manually
+
+Import and static scans cover methods of module-level classes, including classes deprecated in place. They also cover **one level of public nested classes**, including inherited methods. If the nested class carries its own deprecation, only the import scan reads its methods; the static scan records a gap. For example, the scan checks `Catalog.Product.lookup`. Check methods one level deeper, such as `Catalog.Product.Price.convert`, separately.
+
+On a stack of `@deprecated` function decorators, expiry and `min-grace` each report the **first violation** among distinct schedules under the public wrapper’s finding id. Copying the same metadata adds no schedule. Static scans can leave gaps for computed dates or an unknown decorator between layers while still checking readable removal dates. Run without `--static` to resolve runtime values. An import scan also reports a gap if reading a wrapped namespace would invoke a custom `__dict__` hook. Gaps fail `--strict`.
+
+### Dynamic bindings can hide or misplace a finding
+
+Audits can miss or misreport a deadline when sibling modules import each other through the package. For two stacked `@deprecated_class` decorators, the static scan reports a gap and the import scan checks both deadlines. If a module may have copied a wrapper from its package before the package deletes or rebinds that name, the static scan reports a gap. Run the import scan on trusted code and check such definitions by hand.
+
 ### The Python static API shares the CLI `--static` blind spots
 
 `find_deprecation_wrappers_static()` (since v0.16) returns a `StaticScanResult`. Read `.gaps` for recognized unresolved settings and unaudited source, even when `.wrappers` is empty.

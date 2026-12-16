@@ -8,12 +8,13 @@ import os
 import sys
 import sysconfig
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Callable, NamedTuple, Optional, Union
 
 from deprecate import TargetMode
 from deprecate._static.consts import (
+    _CONDITIONAL_STATEMENTS,
     _DATACLASS,
     _DEPRECATE_MODULES,
     _DICT_MUTATORS,
@@ -202,6 +203,9 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
             elif node.value is not None:
                 events[target.id].append(_NameBinding("assign", node.value))
         return rest
+    if isinstance(node, ast.comprehension):
+        # A comprehension's loop variable is local, even when it reuses a deleted module name.
+        return [node.iter, *node.ifs]
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         _import_events(node, events)
     # a name stored or deleted anywhere else (loop target, ``with ... as``, walrus, ``del``) binds it opaquely
@@ -263,11 +267,22 @@ def _escaped_names(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> 
     }
 
 
+def _deferred_annotations(tree: ast.Module) -> bool:
+    """Check whether the interpreter or the module postpones annotation evaluation."""
+    # Python 3.14 defers annotations by default. Earlier versions need the future import.
+    return sys.version_info >= (3, 14) or any(
+        isinstance(stmt, ast.ImportFrom)
+        and stmt.module == "__future__"
+        and any(alias.name == "annotations" for alias in stmt.names)
+        for stmt in tree.body
+    )
+
+
 def _globals_rebinds(tree: ast.Module) -> Optional[set[str]]:
     r"""Return the names the module rebinds through ``globals()``, ``vars()`` or ``setattr(sys.modules[...], ...)``.
 
     ``None`` when such a write names no literal key (``globals().update(...)``, ``globals()[key] = ...``), so it may
-    rebind any name.
+    rebind any name. Function bodies count here too because a helper may be called later.
 
     Examples:
         >>> tree = ast.parse("import sys\nglobals()['A'] = 1\nsetattr(sys.modules[__name__], 'B', 2)")
@@ -277,25 +292,90 @@ def _globals_rebinds(tree: ast.Module) -> Optional[set[str]]:
         True
 
     """
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        key: Optional[ast.expr] = None
-        # ``globals()["NAME"] = ...``: a subscript write into a module namespace; its slice is the key
-        if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)) and _is_namespace(node.value):
-            key = node.slice
-        # ``sys.modules[__name__].NAME = ...``: an attribute write into a module namespace
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            if _is_namespace(node.value):
-                found.add(node.attr)  # ``sys.modules[__name__].NAME = ...``
+    return _namespace_writes(_executed_nodes(tree, deferred=_deferred_annotations(tree), include_bodies=True))
+
+
+def _executed_nodes(
+    tree: ast.AST, *, deferred: bool, include_bodies: bool = False
+) -> Iterator[tuple[ast.AST, bool, bool]]:
+    r"""Yield nodes with flags for module scope and conditional execution.
+
+    Only the whole-module binding inventory includes function bodies. The statement walk visits
+    decorators, defaults and eager annotations in the enclosing scope and class bodies in their own.
+
+    Examples:
+        >>> tree = ast.parse("@deco\ndef f(a=default):\n    return body")
+        >>> sorted(n.id for n, _, _ in _executed_nodes(tree, deferred=False) if isinstance(n, ast.Name))
+        ['deco', 'default']
+
+    """
+    stack = [(tree, True, False)]
+    while stack:
+        node, module_scope, conditional = stack.pop()
+        yield node, module_scope, conditional
+        if isinstance(node, ast.GeneratorExp) and not include_bodies:
+            # Only the outer iterable runs when the generator is constructed.
+            stack.append((node.generators[0].iter, module_scope, conditional))
             continue
+        # A filter can drop every item. Only an explicit element guarantees a literal is nonempty.
+        skippable = isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)) and any(
+            clause.ifs
+            or not isinstance(clause.iter, (ast.Tuple, ast.List, ast.Set))
+            or not any(not isinstance(item, ast.Starred) for item in clause.iter.elts)
+            for clause in node.generators
+        )
+        for field_name, value in ast.iter_fields(node):
+            if deferred and field_name in ("annotation", "returns"):
+                continue
+            child_module_scope = module_scope
+            # Defaults and decorators still use the enclosing namespace, even on a nested definition.
+            if field_name == "body" and isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+            ):
+                if not include_bodies and not isinstance(node, ast.ClassDef):
+                    continue
+                child_module_scope = False
+            # An empty iterable skips the result expression, loop target and filters. The first iterable
+            # inherits the enclosing condition, while each later clause depends on a previous iteration.
+            guarded = (
+                conditional
+                or isinstance(node, _CONDITIONAL_STATEMENTS)
+                or (isinstance(node, ast.IfExp) and field_name != "test")
+                or (skippable and field_name != "generators")
+                or (isinstance(node, ast.comprehension) and field_name != "iter")
+            )
+            children = value if isinstance(value, list) else (value,)
+            for index, child in enumerate(children):
+                if isinstance(child, ast.AST):
+                    # Boolean operations can short-circuit after their first operand.
+                    may_skip = guarded or (index > 0 and (skippable or isinstance(node, ast.BoolOp)))
+                    stack.append((child, child_module_scope, may_skip))
+
+
+def _namespace_writes(
+    nodes: Iterable[tuple[ast.AST, bool, bool]], *, uncertain: Optional[set[str]] = None
+) -> Optional[set[str]]:
+    """Return literal keys written into the module namespace, or ``None`` for a computed key."""
+    found: set[str] = set()
+    for node, module_scope, conditional in nodes:
+        # A walrus binds in the enclosing scope, unlike a comprehension's local loop target.
+        if module_scope and conditional and uncertain is not None and isinstance(node, ast.NamedExpr):
+            uncertain.add(node.target.id)
+        # Treat both sys.modules[__name__].NAME and globals()["NAME"] as writes to the same namespace.
+        if (
+            isinstance(node, (ast.Subscript, ast.Attribute))
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and _is_namespace(node.value, module_scope=module_scope)
+        ):
+            key = node.slice if isinstance(node, ast.Subscript) else ast.Constant(value=node.attr)
         # ``globals().update(...)`` and kin change a namespace with no literal key, so any name may be rebound
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _DICT_MUTATORS:
-            if _is_namespace(node.func.value):
+            if _is_namespace(node.func.value, module_scope=module_scope):
                 return None
             continue
         # ``setattr(<namespace>, key, value)`` and ``delattr(<namespace>, key)``: the second argument is the key
         elif isinstance(node, ast.Call) and _dotted(node.func) in ("setattr", "delattr") and len(node.args) >= 2:
-            if not _is_namespace(node.args[0]):
+            if not _is_namespace(node.args[0], module_scope=module_scope):
                 continue
             key = node.args[1]
         else:
@@ -304,10 +384,39 @@ def _globals_rebinds(tree: ast.Module) -> Optional[set[str]]:
         if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
             return None
         found.add(key.value)
+        if conditional and uncertain is not None:
+            uncertain.add(key.value)
     return found
 
 
-def _is_namespace(node: ast.expr) -> bool:
+def _written_names(
+    stmt: ast.stmt, *, deferred: bool = False, uncertain: Optional[set[str]] = None
+) -> tuple[list[str], bool]:
+    r"""Return the names *stmt* binds, literal namespace keys included, and whether it also writes a computed key.
+
+    When supplied, *uncertain* collects conditional namespace writes and assignment expressions.
+    A namespace write under a computed key (``globals()[key] = ...``, ``globals().update(...)``) may bind any module
+    name, so the caller treats every name that holds a wrapper as possibly rebound. Only code that runs with *stmt*
+    counts: the body of a function or lambda it defines runs when the function is called, so it writes nothing yet,
+    while a decorator, a default, an eager annotation or a class body runs with the definition.
+
+    Examples:
+        >>> _written_names(ast.parse("if flag: globals()['old'] = None").body[0])
+        (['old'], False)
+        >>> _written_names(ast.parse("if flag:\n    def hook(): globals()['old'] = None").body[0])
+        (['hook'], False)
+        >>> _written_names(ast.parse("for key in keys: globals()[key] = None").body[0])
+        (['key'], True)
+
+    """
+    # only code that runs with the statement counts: an uncalled function body writes nothing yet
+    keys = _namespace_writes(_executed_nodes(tree=stmt, deferred=deferred), uncertain=uncertain)
+    # the plain stores first, then each literal namespace key once, in a stable order
+    names = dict.fromkeys([*_scope_events(body=[stmt]), *sorted(keys or ())])
+    return list(names), keys is None
+
+
+def _is_namespace(node: ast.expr, *, module_scope: bool = True) -> bool:
     """Tell whether *node* spells a module namespace: ``globals()``, ``vars()`` or ``sys.modules[...]``.
 
     Examples:
@@ -320,7 +429,9 @@ def _is_namespace(node: ast.expr) -> bool:
 
     """
     if isinstance(node, ast.Call):
-        return _dotted(node.func) in ("globals", "vars") and not node.args and not node.keywords
+        # Bare vars() returns the current frame's locals, including the class dictionary in a class body.
+        name = _dotted(node.func)
+        return not node.args and not node.keywords and (name == "globals" or (module_scope and name == "vars"))
     return isinstance(node, ast.Subscript) and _dotted(node.value) == "sys.modules"
 
 

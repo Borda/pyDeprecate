@@ -198,6 +198,30 @@ class TestDiscovery:
         assert sorted(_rows(found)) == [f"{_NAMESPACE}.alpha:old", f"{_NAMESPACE}.beta:old"]
         assert not any(item.kind is _GapKind.MODULE_NOT_AUDITED for item in gaps)
 
+    @pytest.mark.parametrize("module_first", [True, False], ids=["module-listed-first", "directory-listed-first"])
+    def test_namespace_directory_shadowed_by_module_of_other_portion(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module_first: bool
+    ) -> None:
+        """A directory of one namespace portion is no omission when another portion holds a module of that name.
+
+        One import-path entry has a ``child`` directory without an initializer, and another has ``child.py``. Import
+        prefers the regular module over the namespace directory, as the import scan decides, so the module is read
+        and the directory must not be reported as left out.
+
+        """
+        directory = tmp_path / "directory" / _NAMESPACE / "child"
+        directory.mkdir(parents=True)
+        (directory / "inner.py").write_text("X = 1\n")
+        _write_namespace_portion(tmp_path / "module", "child")
+        entries = [tmp_path / "directory", tmp_path / "module"]
+        for entry in entries if module_first else reversed(entries):  # the last one prepended is searched first
+            monkeypatch.syspath_prepend(str(entry))
+        source = _locate_static(_NAMESPACE, None)
+        assert isinstance(source, _StaticSource)
+        found, gaps = _read_static(source, recursive=True, include_members=True, exclude=[])
+        assert _rows(found) == [f"{_NAMESPACE}.child:old"]
+        assert not any(item.kind is _GapKind.MODULE_NOT_AUDITED for item in gaps)
+
     @pytest.mark.parametrize(
         ("path", "message"),
         [

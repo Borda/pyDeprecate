@@ -515,6 +515,8 @@ print(any_pow(2, 3))
 
 ### Lifecycle migration (ARGS_REMAP + NOTIFY)
 
+**Each rule reports its first violation.** Expiry and `min-grace` work from the outer schedule inward, using the public wrapper’s name. A readable stack creates no gap by itself. Static expiry can check a literal inner deadline even if another date is computed. See [audit limitations](../limitations.md#audit-tooling) for gaps.
+
 The most common real-world lifecycle has two stages:
 
 1. An argument is renamed in an early release (`ARGS_REMAP`).
