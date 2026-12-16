@@ -56,8 +56,8 @@ class TestDocsTestGenerator:
         """Remove the test of a page that was deleted while leaving the tracked helper files in place.
 
         A page is renamed, so its old generated test no longer has a source. The old test must go, because it would fail
-        or test a page that no longer exists. The ``conftest.py`` and the browser-runner test next to it are tracked
-        files and must survive.
+        or test a page that no longer exists. The tracked ``conftest.py`` next to it, and any file that is not a
+        generated Python test, must survive.
 
         """
         (project / "docs" / "kept.md").write_text(_EXAMPLE_PAGE, encoding="utf-8")
