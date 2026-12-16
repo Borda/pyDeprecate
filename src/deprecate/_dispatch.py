@@ -1389,8 +1389,13 @@ def _reorder_kwargs_for_surplus(
 
 
 def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[str, Any]) -> dict[str, Any]:
-    """Reinsert positional-only keyword overflow at the caller's original positions after renaming."""
-    if not plan.keyword_overflow:
+    """Return the final keywords in the caller's order after renaming, including the split-off ones.
+
+    A variadic source also needs this without split-off keywords: its positional values were resolved ahead of the
+    keywords, which must not move a keyword the caller passed.
+
+    """
+    if not plan.keyword_overflow and not ctx.facts.source_has_var_positional:
         return kw_args
     merged = _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=ctx.source.__name__)
     mapping = ctx.cfg.args_mapping or {}

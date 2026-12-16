@@ -1475,6 +1475,32 @@ def test_later_alias_wins_over_position(
     assert _remap({"old": "new", "alias": "new"})(options)(*args, **kwargs) == expected
 
 
+@pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({"first": 1, "new": 5, "last": 3}, ["first", "new", "last"], id="new-name-wins"),
+        pytest.param({"first": 1, "alias": 5, "last": 3}, ["first", "new", "last"], id="second-old-name"),
+        pytest.param({"first": 1, "last": 3}, ["first", "last", "new"], id="position-only"),
+    ],
+)
+def test_positional_alias_keeps_keyword_order(variadic: bool, kwargs: dict[str, int], expected: list[str]) -> None:
+    """Hand keywords on in the caller's order when an old option is also passed by position.
+
+    A pipeline applies its options in the order they were written. The old option arrives by position, so it has no
+    place among the keywords and must not move any of them, whether or not the function also takes ``*args``.
+    """
+
+    def plain(old: int = 0, **options: int) -> list[str]:
+        return list(options)
+
+    def var_positional(old: int = 0, *items: int, **options: int) -> list[str]:
+        return list(options)
+
+    source = var_positional if variadic else plain
+    assert _remap({"old": "new", "alias": "new"})(source)(7, **kwargs) == expected
+
+
 def test_required_renamed_slot_cannot_consume_tail() -> None:
     """Refuse to slide variadic values into a vacated required slot.
 
