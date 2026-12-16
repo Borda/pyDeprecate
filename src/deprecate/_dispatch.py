@@ -1049,7 +1049,14 @@ def _resolve_forward_kwargs(
         receiver_name = cast(str, ctx.source_receiver)
         receiver = kwargs.pop(receiver_name, ctx.facts.source_defaults.get(receiver_name, _NO_RECEIVER))
     if mapping and ctx.remap_active:
-        kwargs = _remap_kwargs(mapping, kwargs, name=source.__name__, stream=ctx.stream)
+        callee = target if callable(target) else source
+        kwargs = _remap_kwargs(
+            mapping,
+            kwargs,
+            name=source.__name__,
+            stream=ctx.stream,
+            read_callee=lambda: _signature_facts(callee, empty_on_error=True),
+        )
     if extra and ctx.remap_active:
         # copy before injecting extras unless the rename or the defaults merge already built a new dict
         if not mapping and not reason_callable:
@@ -1391,11 +1398,14 @@ def _reorder_kwargs_for_surplus(
 def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[str, Any]) -> dict[str, Any]:
     """Return the final keywords in the caller's order after renaming, including the split-off ones.
 
-    A variadic source also needs this without split-off keywords: its positional values were resolved ahead of the
-    keywords, which must not move a keyword the caller passed.
+    A variadic source that remaps its own arguments also needs this without split-off keywords: its positional values
+    were resolved ahead of the keywords, which must not move a keyword the caller passed. In a call forwarded to another
+    function, the defaults filled in for the caller come first: a target that renames its own options settles for the
+    later of two old names, so a default placed last would replace the caller's value.
 
     """
-    if not plan.keyword_overflow and not ctx.facts.source_has_var_positional:
+    remaps_variadic_source = ctx.target is TargetMode.ARGS_REMAP and ctx.facts.source_has_var_positional
+    if not plan.keyword_overflow and not remaps_variadic_source:
         return kw_args
     merged = _merge_keyword_overflow(kw_args, plan.keyword_overflow, source_name=ctx.source.__name__)
     mapping = ctx.cfg.args_mapping or {}
@@ -1409,7 +1419,10 @@ def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[
         # renamed one whose value went to a positional slot: the split-off keyword of that name has its own place.
         if name is not None and name in merged and (key == name or name not in plan.keyword_overflow):
             ordered[name] = merged[name]
-    # Preserve defaults, injected values and any names supplied positionally.
+    if plan.target_func is not None:
+        filled = {mapping.get(name) or name for name in ctx.facts.source_defaults}
+        ordered = {**{name: value for name, value in kw_args.items() if name in filled - ordered.keys()}, **ordered}
+    # Preserve injected values and any names supplied positionally.
     ordered.update(merged)
     return ordered
 
@@ -1451,7 +1464,13 @@ def _stacked_var_positional_call(
     bound = ctx.facts.source_positional_names[: len(args)]
     original = plan.original_kwargs
     # Silent: _resolve_forward_kwargs already reported every collision of this call.
-    kw_args = _remap_kwargs(ctx.cfg.args_mapping or {}, original, name=ctx.source.__name__, stream=None)
+    kw_args = _remap_kwargs(
+        ctx.cfg.args_mapping or {},
+        original,
+        name=ctx.source.__name__,
+        stream=None,
+        read_callee=lambda: _signature_facts(ctx.source, empty_on_error=True),
+    )
     for name in bound:
         if name not in original:
             kw_args.pop(name, None)

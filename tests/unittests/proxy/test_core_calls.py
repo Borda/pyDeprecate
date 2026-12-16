@@ -325,6 +325,49 @@ class TestArgsMapping:
             ProxyArgsRemapForArgWarnMessage(old_key=5, new_key=6)  # type: ignore[call-arg]
 
 
+class TestChainedRename:
+    """One proxy lists two renames of the same option, ``old`` to ``mid`` and ``mid`` to ``new``."""
+
+    @staticmethod
+    def _wrap(target: Any, as_class: bool) -> Any:  # noqa: ANN401
+        options: dict[str, Any] = {
+            "target": target,
+            "args_mapping": {"old": "mid", "mid": "new"},
+            "stream": None,
+            **_DEPRS_CASE_STD_ARGS,
+        }
+        if as_class:
+            return deprecated_class(**options)(type("Legacy", (), {}))
+        return deprecated_instance(target, **options)
+
+    @pytest.mark.parametrize("as_class", [pytest.param(True, id="class"), pytest.param(False, id="instance")])
+    def test_declared_middle_name_keeps_value(self, as_class: bool) -> None:
+        """Fill both names when the replacement still requires the middle one.
+
+        The replacement takes ``mid`` next to ``new`` and has a default for neither. A caller passes both old names, so
+        a removed ``mid`` would make the call fail.
+        """
+
+        class Window:
+            def __init__(self, mid: int, new: int) -> None:
+                self.size = (mid, new)
+
+        assert self._wrap(Window, as_class)(old=5, mid=7).size == (7, 7)
+
+    @pytest.mark.parametrize("as_class", [pytest.param(True, id="class"), pytest.param(False, id="instance")])
+    def test_undeclared_middle_name_is_left_out(self, as_class: bool) -> None:
+        """Pass only the newest name to a replacement that no longer knows the middle one.
+
+        A caller passes both old names. A leftover ``mid`` would be rejected as an unexpected keyword.
+        """
+
+        class Window:
+            def __init__(self, new: int) -> None:
+                self.size = new
+
+        assert self._wrap(Window, as_class)(old=5, mid=7).size == 7
+
+
 class TestArgsRemapUntouchedCall:
     """An ``args_mapping`` proxy forwards a call that uses no deprecated keyword exactly as the caller made it."""
 

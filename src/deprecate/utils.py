@@ -206,20 +206,23 @@ def _remap_kwargs(
     *,
     name: str,
     stream: Optional[Callable[..., Any]],
+    read_callee: Optional[Callable[[], _SigFacts]] = None,
 ) -> dict[str, Any]:
     """Rename deprecated keyword arguments to their new names and drop the ones mapped to ``None``.
 
     Shared by the ``@deprecated`` dispatcher and the ``deprecated_class`` / ``deprecated_instance`` proxy.  A
     collision occurs when a caller supplies both a deprecated name and the new name it maps to: the new-name value
     always wins, whatever the keyword order, and one ``UserWarning`` per pair says the old name was ignored.  A key
-    whose mapped value is another falsy value (``""``) keeps its old name.  In a chain of renames the
-    middle name keeps no copy of a value that moved on to the newest name.
+    whose mapped value is another falsy value (``""``) keeps its old name.  In a chain of renames a value that moved
+    on to the newest name also stays under the middle name, unless the called function no longer declares that name.
 
     Args:
         mapping: The ``args_mapping`` — old argument name to new name, or ``None`` to drop the argument.
         kwargs: The keyword arguments to remap; not modified.
         name: Callable name used in the collision warning.
         stream: Warning stream; ``None`` suppresses the collision warning, not the remap.
+        read_callee: Reads the signature facts of the function that receives the result. Called only for a collision
+            in a chain of renames. Empty facts mean an unreadable signature.
 
     Returns:
         A new dict with the remapped keyword arguments.
@@ -245,10 +248,14 @@ def _remap_kwargs(
     remapped = {(mapping.get(key) or key): value for key, value in kwargs.items() if key not in dropped}
     # The rename above is last-write-wins on the key order; restore every explicitly passed new-name value.
     remapped.update({new: kwargs[new] for _, new in collisions})
-    for _, new in collisions:
-        # The new name was renamed again, so its value has moved on and the name itself holds nothing.
-        if mapping.get(new) and not _renames_back(mapping, new):
-            remapped.pop(new, None)
+    moved_on = [new for _, new in collisions if mapping.get(new) and not _renames_back(mapping, new)]
+    if moved_on and read_callee is not None:
+        # The new name was renamed again, so its value has moved on. The copy stays where the function declares the
+        # name: the parameter may be required, and an empty one would shift the positional values after it.
+        declared = read_callee().names
+        for new in moved_on:
+            if declared and new not in declared:
+                remapped.pop(new, None)
     return remapped
 
 

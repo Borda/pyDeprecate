@@ -106,7 +106,28 @@ class TestRemapKwargs:
         the first is ignored and the second belongs to the newest name only, or the function would receive it twice.
         Names that map back to themselves keep the caller's values.
         """
-        assert _remap_kwargs(mapping, kwargs, name="old_func", stream=None) == expected
+        remapped = _remap_kwargs(
+            mapping, kwargs, name="old_func", stream=None, read_callee=lambda: _SigFacts(names=frozenset({"new"}))
+        )
+        assert remapped == expected
+
+    @pytest.mark.parametrize(
+        "names", [pytest.param({"mid", "new"}, id="declared"), pytest.param(set(), id="unreadable-signature")]
+    )
+    def test_declared_middle_name_keeps_value(self, names: set[str]) -> None:
+        """The middle name of a chain stays filled when the called function may need it.
+
+        The function still declares the middle name, or its signature cannot be read. Removing the value could leave a
+        required parameter empty, so both names carry it.
+        """
+        remapped = _remap_kwargs(
+            {"old": "mid", "mid": "new"},
+            {"old": 5, "mid": 7},
+            name="old_func",
+            stream=None,
+            read_callee=lambda: _SigFacts(names=frozenset(names)),
+        )
+        assert remapped == {"mid": 7, "new": 7}
 
     def test_silent_without_stream(self) -> None:
         """``stream=None`` resolves a collision the same way but emits no warning.

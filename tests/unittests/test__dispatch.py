@@ -1498,6 +1498,113 @@ def test_chained_rename_fills_only_the_newest_name(
     assert _remap({"old": "mid", "mid": "new"})(options)(*args, **kwargs) == expected
 
 
+@pytest.mark.parametrize(
+    ("args", "kwargs", "expected"),
+    [
+        pytest.param((5, 7), {}, (7, 7, ()), id="positions"),
+        pytest.param((5, 7, 9), {}, (7, 7, (9,)), id="tail"),
+        pytest.param((5, 7, 9, 10), {}, (7, 7, (9, 10)), id="longer-tail"),
+        pytest.param((), {"old": 5, "mid": 7}, (7, 7, ()), id="keywords"),
+    ],
+)
+@pytest.mark.parametrize("positional_only", [pytest.param(False, id="plain"), pytest.param(True, id="positional-only")])
+def test_chained_rename_fills_declared_middle_name(
+    positional_only: bool, args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+) -> None:
+    """Keep the middle name of two renames filled when the replacement still declares it.
+
+    The replacement takes ``mid`` for older callers next to ``new``, and needs a value for both. Leaving ``mid`` out
+    would make the call fail, or move the values after it into the wrong parameters.
+    """
+
+    def plain(mid: int, new: int, *items: int) -> tuple[int, int, tuple[int, ...]]:
+        return mid, new, items
+
+    def strict(mid: int, new: int, /, *items: int) -> tuple[int, int, tuple[int, ...]]:
+        return mid, new, items
+
+    def resize(old: int, mid: int, *items: int) -> None: ...
+
+    target = strict if positional_only else plain
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # the positional-only notice of the decoration is tested elsewhere
+        wrapped = deprecated(target, args_mapping={"old": "mid", "mid": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS)(
+            resize
+        )
+    assert wrapped(*args, **kwargs) == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs", "expected"),
+    [
+        pytest.param((), {"alias": 5}, {"new": 5}, id="omitted-default"),
+        pytest.param((3,), {"alias": 5}, {"new": 5}, id="position-then-alias"),
+        pytest.param((), {"z": 1, "alias": 5}, {"new": 5, "z": 1}, id="other-option"),
+    ],
+)
+@pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
+def test_forwarded_default_never_beats_caller_alias(
+    variadic: bool, args: tuple[int, ...], kwargs: dict[str, int], expected: dict[str, int]
+) -> None:
+    """Forward to a replacement that renames its own options without losing the value the caller passed.
+
+    The replacement merged two old options into one and settles for the later keyword. The wrapper fills in the default
+    of the option that the caller left out, which must stay ahead of everything the caller wrote.
+    """
+
+    @_remap({"old": "new", "alias": "new"})
+    def configure(**options: int) -> dict[str, int]:
+        return options
+
+    def plain(old: int = 0, **options: int) -> None: ...
+
+    def var_positional(old: int = 0, *items: int, **options: int) -> None: ...
+
+    source = var_positional if variadic else plain
+    assert deprecated(configure, stream=None, **_DEPRS_CASE_STD_ARGS)(source)(*args, **kwargs) == expected
+
+
+@pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
+def test_forwarded_default_stays_ahead_of_split_off_keyword(variadic: bool) -> None:
+    """Keep the caller's value when a keyword shares its name with a positional-only parameter.
+
+    The extra ``size`` keyword travels apart from the parameter of that name, so the keywords are put back in order
+    before the call. The default of the omitted option must still not replace the value passed under its other name.
+    """
+
+    @_remap({"old": "new", "alias": "new"})
+    def configure(size: int = 0, /, **options: int) -> tuple[int, dict[str, int]]:
+        return size, options
+
+    def plain(size: int = 0, /, old: int = 0, **options: int) -> None: ...
+
+    def var_positional(size: int = 0, /, old: int = 0, *items: int, **options: int) -> None: ...
+
+    source = var_positional if variadic else plain
+    wrapped = deprecated(configure, stream=None, **_DEPRS_CASE_STD_ARGS)(source)
+    assert wrapped(3, alias=5, size=9) == (3, {"new": 5, "size": 9})
+
+
+@pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
+def test_ignored_old_name_holds_no_place(variadic: bool) -> None:
+    """Keep the order of the options a forwarded call applies when an ignored old name comes first.
+
+    A caller passes an option under both names. The old one is reported and dropped, so it must not pull the new one
+    ahead of an option written before it.
+    """
+
+    def apply(**options: int) -> list[str]:
+        return list(options)
+
+    def plain(first: int = 0, **options: int) -> None: ...
+
+    def var_positional(*items: int, first: int = 0, **options: int) -> None: ...
+
+    source = var_positional if variadic else plain
+    wrapped = deprecated(apply, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS)(source)
+    assert wrapped(old=5, first=1, new=7) == ["first", "new"]
+
+
 @pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
 @pytest.mark.parametrize(
     ("kwargs", "expected"),
