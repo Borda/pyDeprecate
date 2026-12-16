@@ -516,6 +516,7 @@ pyDeprecate/
 │       └── proxy/                       # Mirrors proxy submodules; core tests split by runtime, attributes, calls, and warnings
 ├── .github/
 │   ├── scripts/                # Helpers including generate_docs_tests.py, plugin compat-floor, GitHub Action and call benchmark
+│   │   └── _tests/             # Tests of the repository scripts; run with `pytest .github/scripts/_tests`
 │   ├── skills/code-review/     # Shared specialist review process for GitHub-hosted and local agents
 │   ├── workflows/              # CI/CD pipelines
 │   └── *.md                    # Documentation and guidelines
@@ -543,6 +544,8 @@ def my_function(arg: SomeType) -> None:
 ```
 
 ### Test Organization
+
+`tests/` holds only tests of the package, its integrations and its core offering. Tests of a CI or repository script under `.github/scripts/` live in `.github/scripts/_tests/`. The default `pytest` run skips them; run them with `pytest .github/scripts/_tests`, as the `scripts` job of `ci_makefile.yml` does.
 
 Tests live in `tests/` and follow a **three-layer separation**:
 

@@ -1,6 +1,6 @@
 name: CI Makefile
 
-# Validates Makefile doc targets. Matrix entry with test_dir runs pytest on generated tests.
+# Validates Makefile doc targets and the scripts behind them. Matrix entry with test_dir runs pytest on generated tests.
 
 on:
   push:
@@ -66,3 +66,35 @@ jobs:
       - name: Test the browser runner's controls
         if: matrix.test_dir
         run: node --test tests/docs/test_try_it.cjs
+
+  scripts:
+    # repository scripts, kept apart from the package suite in tests/; line endings and file-name case differ per system
+    name: scripts on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: 🔀 Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_DEFAULT }}
+
+      - name: 🚀 Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          activate-environment: true
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+
+      - name: 📦 Install requirements
+        run: uv pip install ".[audit]" --group tests
+
+      - name: 🧪 Test the repository scripts
+        run: python -m pytest .github/scripts/_tests
