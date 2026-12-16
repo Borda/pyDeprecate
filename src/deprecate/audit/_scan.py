@@ -1248,7 +1248,7 @@ def find_deprecation_wrappers(
             - Imported module object (e.g., ``import my_package; find_deprecation_wrappers(my_package)``)
             - String module path (e.g., ``find_deprecation_wrappers("my_package.submodule")``)
         recursive: If True (default), recursively scan submodules. If False, only scan the top-level module.
-        include_members: If True, scan members of module-level classes and one level of public nested plain classes.
+        include_members: If True, scan members of module-level classes and one level of public nested classes.
         exclude: Glob patterns (:func:`fnmatch.fnmatchcase`) over full dotted module names, e.g.
             ``["my_package.tests", "*._legacy*"]``. The walk itself never imports a matching submodule nor
             descends into a matching package (another module importing it still loads it), and no wrapper whose

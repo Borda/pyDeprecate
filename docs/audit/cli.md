@@ -639,7 +639,7 @@ Static mode recognizes these forms:
 | A decorator configured once and applied many times | `legacy = deprecated(...)`, then `@legacy`, is recognized, also when imported from another module of the package. |
 | Aliases                                            | `public = _old` is recognized.                                                                                    |
 | Inherited members                                  | Members inherited from a base class in the scanned package are recognized.                                        |
-| Public nested plain classes                        | Member scans cover one nested level, including inherited methods such as `Catalog.Product.lookup`.                |
+| Public nested classes                              | Member scans cover one nested level, including inherited methods such as `Catalog.Product.lookup`.                |
 | `deprecated_module(...)`                           | It is recognized when called in the module it deprecates.                                                         |
 | A module-level `with` block                        | Code inside it is recognized.                                                                                     |
 
@@ -667,6 +667,9 @@ If the scan cannot resolve the wrapped object, it reports one gap for the select
 | Unread bases                    | Members inherited from a base class the scan does not read cannot be settled.                                                                                                                                                                                        |
 | Star-import exports             | A star import cannot be settled if its `__all__` is computed or the module also changes it in place or reads it (`__all__.append(...)`).                                                                                                                             |
 | Replaced class members          | A deprecated class member that an `if`, `try` or loop in the class body may replace cannot be settled.                                                                                                                                                               |
+| Deprecated nested classes       | Methods of a nested class that carries its own deprecation cannot be settled. An import run reads them.                                                                                                                                                              |
+| Methods of an instance          | A class attribute that copies a bound method, such as `old = sibling.client.old`, cannot be settled when a class in that module deprecates a method of that name.                                                                                                    |
+| Bindings that may not run       | A star import of a name its module binds only under a condition cannot be settled when it may replace a wrapper. Neither can `:=` in a comprehension that may run zero times.                                                                                        |
 | Import cycles                   | An import cycle cannot be settled.                                                                                                                                                                                                                                   |
 | Names borrowed from the package | A module may copy a wrapper from its own package before the package deletes or rebinds that name. It is a gap when no other row covers the wrapper.                                                                                                                  |
 

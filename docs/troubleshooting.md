@@ -2375,7 +2375,7 @@ Two caveats remain:
 
 ### My expiry gate reports more expired wrappers after upgrading
 
-Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. The development version also checks **one level of public nested plain classes**, including inherited methods. An expired method such as `Catalog.Product.lookup` can therefore start failing the gate even if your code is unchanged.
+Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. The development version also checks **one level of public nested classes**, including inherited methods. An expired method such as `Catalog.Product.lookup` can therefore start failing the gate even if your code is unchanged.
 
 **Q:** After upgrading pyDeprecate, `validate_deprecation_expiry` (and `pydeprecate expiry`) suddenly reports more expired wrappers than before — nothing in my code changed. Why?
 

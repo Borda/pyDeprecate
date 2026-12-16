@@ -297,10 +297,10 @@ Use exclusions to omit test fixtures or a frozen legacy tree from every audit. T
 
 These six functions also accept `include_members`, which defaults to `True`.
 
-| Setting                 | Scope                                                                                                                            |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `include_members=True`  | Methods, constructors, properties, descriptors and proxies on module-level classes and one level of public nested plain classes. |
-| `include_members=False` | Only module-level wrappers are checked.                                                                                          |
+| Setting                 | Scope                                                                                                                      |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `include_members=True`  | Methods, constructors, properties, descriptors and proxies on module-level classes and one level of public nested classes. |
+| `include_members=False` | Only module-level wrappers are checked.                                                                                    |
 
 Every CLI subcommand accepts the matching `--no-include-members` flag. With member checks on, a class deprecated in place and its methods have **separate deadlines**. When a proxy forwards to a replacement, both scans check original methods the proxy still serves. A warn-only mapping falls back to the source if the replacement lacks the attribute, and `skip_if=True` exposes the original class. If the scan cannot determine which methods remain available, it reports a gap.
 
