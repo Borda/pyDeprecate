@@ -27,7 +27,7 @@
 
 ### Fixed
 
-- **Positional renames keep their value before a variadic tail, and genuine duplicate arguments raise.** The `TypeError` names the called function, as Python's own message does. ([#294](https://github.com/Borda/pyDeprecate/pull/294))
+- **Positional renames keep their value before a variadic tail, and genuine duplicate arguments raise.** The `TypeError` names the called function, as Python's own message does. A remap stacked over another remap still passes positional arguments on unchanged. ([#294](https://github.com/Borda/pyDeprecate/pull/294))
 - **An empty callable warning collector receives warnings.** ([#294](https://github.com/Borda/pyDeprecate/pull/294))
 - **An `async def` function forwarding to an object with `async def __call__` returns the awaited value.** An ordinary synchronous target still passes its result through, including an awaitable value. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **Enum members using standard by-value reduction pickle after in-place deprecation.** They load back as the same member, across pickle protocols, without a warning. Custom reducers in place at decoration continue to receive the requested protocol. ([#283](https://github.com/Borda/pyDeprecate/pull/283))

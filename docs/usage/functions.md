@@ -599,6 +599,8 @@ print(any_pow(2))
 
 Each adjacent pair is `ARGS_REMAP + ARGS_REMAP` (supported) and `ARGS_REMAP + NOTIFY` (supported), so no decoration-time warning fires. The three layers execute in turn at call time.
 
+**Pass a renamed argument by name in a stack with `*args`.** An outer rename moves only *keywords*: a value passed by position reaches the inner function in its old slot, because an inner deprecation cannot tell a restored default from a value the caller passed. A function with a single rename moves positional values too.
+
 **Unsupported pair breaks the whole chain.** A single unsupported adjacent pair anywhere in the stack emits `UserWarning` at decoration time for that pair. Chains with `NOTIFY + ARGS_REMAP` adjacent remain unsupported — the wrong-order warning still fires.
 
 Use [`validate_deprecation_chains()`](../audit/index.md#detecting-deprecation-chains) in CI to catch accidental deprecated-to-deprecated chains automatically.

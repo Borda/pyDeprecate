@@ -1390,60 +1390,89 @@ def test_kept_keyword_stays_where_the_caller_wrote_it(
     assert wrapped(*args, **kwargs) == expected
 
 
-@pytest.mark.parametrize("notify", [pytest.param(False, id="adjacent"), pytest.param(True, id="layer-between")])
-def test_restored_default_never_looks_like_a_deprecated_argument(notify: bool) -> None:
-    """Refuse a call whose vacated slot an inner deprecation would take for a deprecated argument.
+def _remap(mapping: dict[str, Optional[str]], *, skip_if: bool = False) -> Callable[..., Any]:
+    """Build a silent same-function remap, the one decorator the stacked cases below repeat."""
+    return deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping=mapping, stream=None, skip_if=skip_if, **_DEPRS_CASE_STD_ARGS
+    )
 
-    Two releases each renamed an option of one function. A caller passes only the option renamed last, as a keyword,
-    which leaves the first slot to its default. The inner wrapper cannot tell that default from a value the caller
-    passed, so the call must fail instead of overwriting ``size``. Passing the first slot too keeps working.
+
+class TestStackedRemapKeepsPositions:
+    """A remap over another remap hands positional arguments on unchanged, so no restored default looks supplied."""
+
+    @staticmethod
+    def _options(x: int = 0, *items: int, old: int = 0, new: int = 0) -> tuple[int, tuple[int, ...], int, int]:
+        return x, items, old, new
+
+    @pytest.mark.parametrize("opaque", [pytest.param(False, id="adjacent"), pytest.param(True, id="foreign-decorator")])
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [pytest.param((5,), (5, (), 0, 0), id="alone"), pytest.param((5, 8), (5, (8,), 0, 0), id="tail")],
+    )
+    def test_positional_value_stays(self, opaque: bool, args: tuple[int, ...], expected: tuple[object, ...]) -> None:
+        """Call a function whose options were renamed in two releases, passing the first one by position.
+
+        The inner release renamed ``old`` to ``x`` and the outer one ``x`` to ``new``. A caller still passes ``x`` by
+        position and ``old`` by name. A decorator of the application may sit between the two releases.
+        """
+        source: Any = _remap({"old": "x"})(self._options)
+        if opaque:
+            inner = source
+
+            @wraps(inner, updated=())
+            def source(*values: Any, **named: Any) -> Any:  # noqa: ANN401
+                return inner(*values, **named)
+
+        assert _remap({"x": "new"})(source)(*args, old=7) == expected
+
+    def test_skipped_inner_remap_changes_nothing(self) -> None:
+        """Drop an argument over an inner deprecation that is switched off.
+
+        The inner rename is disabled by its flag, so its mapping must not decide how the outer call is bound.
+        """
+        source = _remap({"old": "x"}, skip_if=True)(self._options)
+        assert _remap({"x": None})(source)(0, 9, old=7) == (0, (9,), 7, 0)
+
+    def test_three_releases_never_lose_a_value(self) -> None:
+        """Refuse a keyword rename onto a positional-only slot instead of dropping another value.
+
+        Three releases renamed one option after the other. Filling the slot would need the default of the slot before
+        it, which the inner releases would read as a supplied value, so Python's own error must surface.
+        """
+
+        def resize(
+            size: int = 100, width: int = 2, /, *items: int, legacy: int = 0, old: int = 0, mid: int = 0
+        ) -> tuple[int, int]:
+            return size, width
+
+        wrapped = _remap({"legacy": "width"})(_remap({"old": "mid"})(_remap({"mid": "size"})(resize)))
+        with pytest.raises(TypeError, match="positional-only"):
+            wrapped(legacy=9, old=7)
+        assert wrapped(3, 4, old=7) == (3, 4)
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs", "expected"),
+    [
+        pytest.param((5,), {"alias": 7}, (7, ()), id="position-and-keyword"),
+        pytest.param((5, 8), {"alias": 7}, (7, (8,)), id="with-tail"),
+        pytest.param((), {"old": 5, "alias": 7}, (7, ()), id="keywords"),
+        pytest.param((5,), {"alias": 7, "new": 9}, (9, ()), id="new-name-wins"),
+    ],
+)
+def test_later_alias_wins_over_position(
+    args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+) -> None:
+    """Pick the same value whether the first of two old names is passed by position or by name.
+
+    Two old options were merged into one. A caller passes both, which is a mistake the wrapper has always settled for
+    the later keyword. Spelling the first one by position must not change which value is used.
     """
 
-    def options(height: int = 1, width: int = 2, /, *items: int, legacy: int = 0, size: int = 100) -> tuple[int, ...]:
-        return height, width, size
+    def options(old: int = 0, *items: int, alias: int = 0, new: int = 0) -> tuple[int, tuple[int, ...]]:
+        return new, items
 
-    inner = deprecated(
-        target=TargetMode.ARGS_REMAP, args_mapping={"height": "size"}, stream=None, **_DEPRS_CASE_STD_ARGS
-    )(options)
-    if notify:
-        inner = deprecated(target=TargetMode.NOTIFY, stream=None, **_DEPRS_CASE_STD_ARGS)(inner)
-    outer = deprecated(
-        target=TargetMode.ARGS_REMAP, args_mapping={"legacy": "width"}, stream=None, **_DEPRS_CASE_STD_ARGS
-    )(inner)
-    with pytest.raises(TypeError, match="cannot restore the default of `height`"):
-        outer(legacy=9)
-    assert outer(5, legacy=9) == (1, 9, 5)
-
-
-@pytest.mark.parametrize("opaque", [pytest.param(False, id="adjacent"), pytest.param(True, id="foreign-decorator")])
-def test_restored_default_never_displaces_an_inner_rename(opaque: bool) -> None:
-    """Refuse a call whose restored default would compete with a value an inner deprecation renames.
-
-    The inner release renamed ``old`` to ``size``, the outer one ``legacy`` to ``width``. Restoring the default of
-    ``size`` would look like a caller who passed both names, and the value under ``old`` would be dropped. A decorator
-    of the application may sit between the two without copying their metadata. Without ``old`` the default is harmless.
-    """
-
-    def options(size: int = 100, width: int = 2, /, *items: int, legacy: int = 0, old: int = 0) -> tuple[int, int]:
-        return size, width
-
-    source: Any = deprecated(
-        target=TargetMode.ARGS_REMAP, args_mapping={"old": "size"}, stream=None, **_DEPRS_CASE_STD_ARGS
-    )(options)
-    if opaque:
-        inner = source
-
-        @wraps(inner, updated=())
-        def source(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            return inner(*args, **kwargs)
-
-    outer = deprecated(
-        target=TargetMode.ARGS_REMAP, args_mapping={"legacy": "width"}, stream=None, **_DEPRS_CASE_STD_ARGS
-    )(source)
-    with pytest.raises(TypeError, match="cannot restore the default of `size`"):
-        outer(legacy=9, old=7)
-    assert outer(legacy=9) == (100, 9)
-    assert outer(old=7) == (7, 2)
+    assert _remap({"old": "new", "alias": "new"})(options)(*args, **kwargs) == expected
 
 
 def test_required_renamed_slot_cannot_consume_tail() -> None:

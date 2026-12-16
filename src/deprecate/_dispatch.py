@@ -12,7 +12,7 @@ import contextlib
 import copy
 import inspect
 import warnings
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from inspect import Parameter
@@ -1284,6 +1284,10 @@ def _build_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: dict[s
                 bound=facts.source_positional_names[: len(args)],  # parameters the caller already filled positionally
             )
         kwargs = _update_kwargs_with_args(fn_args=args, fn_kwargs=kwargs, facts=facts, source_name=ctx.source.__name__)
+        if ctx.target is TargetMode.ARGS_REMAP and facts.source_has_var_positional:
+            # Of two old names for one new name the later one wins, and a positional value comes before any keyword.
+            bound = facts.source_positional_names[: len(args)]
+            kwargs = {**{name: kwargs[name] for name in bound}, **kwargs}
     if ctx.source_receiver is not None:
         # A classmethod descriptor target needs a class as the receiver; reject any other value before warning.
         _check_classmethod_receiver(ctx, kwargs)
@@ -1405,31 +1409,53 @@ def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[
     return ordered
 
 
-def _default_affects_inner_rename(source: Callable[..., Any], name: str, supplied: Collection[str]) -> bool:
-    """Return whether passing the default of *name* to *source* would change what a deprecation below it does.
+def _wraps_argument_mapping(source: Callable[..., Any]) -> bool:
+    """Return whether *source* or a function it wraps carries a deprecation with an ``args_mapping``.
 
-    An inner wrapper cannot tell a restored default from an argument the caller passed. It acts on one in two cases:
-    it maps *name* itself, or it renames a *supplied* argument to *name* and would then see both. The whole chain of
-    wrapped functions is read, so a decorator between the deprecations does not hide the inner one.
+    The whole chain of wrapped functions is read, so a decorator between two deprecations does not hide the inner one.
 
     Examples:
         >>> from deprecate import TargetMode, deprecated
         >>> @deprecated(TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, deprecated_in="1", remove_in="2")
-        ... def func(new=0, old=0, other=0): ...
-        >>> [_default_affects_inner_rename(func, name, ()) for name in ("old", "new", "other")]
-        [True, False, False]
-        >>> _default_affects_inner_rename(func, "new", ("old",))
-        True
+        ... def func(new=0, old=0): ...
+        >>> _wraps_argument_mapping(func), _wraps_argument_mapping(func.__wrapped__)
+        (True, False)
 
     """
     layer: Any = source
     while layer is not None:
         config = get_deprecation_config(layer)
-        mapping = (config.args_mapping if config is not None else None) or {}
-        if name in mapping or any(new == name and old in supplied for old, new in mapping.items()):
+        if config is not None and config.args_mapping:
             return True
         layer = getattr(layer, "__wrapped__", None)
     return False
+
+
+def _stacked_var_positional_call(
+    ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]
+) -> tuple[list[Any], dict[str, Any]]:
+    """Return the caller's own positional tuple with renamed keywords, for a source that maps arguments itself.
+
+    An inner deprecation cannot tell a restored default from an argument the caller passed, so no slot is refilled and a
+    positional value keeps its slot even when its name is renamed. A keyword the rename produced for a positionally
+    bound name is dropped, because the positional value wins. An ``args_extra`` value replaces it, because
+    ``args_extra`` wins over both.
+
+    """
+    pos_args = list(args)
+    bound = ctx.facts.source_positional_names[: len(args)]
+    original = plan.original_kwargs
+    # Silent: _resolve_forward_kwargs already reported every collision of this call.
+    kw_args = _remap_kwargs(ctx.cfg.args_mapping or {}, original, name=ctx.source.__name__, stream=None)
+    for name in bound:
+        if name not in original:
+            kw_args.pop(name, None)
+    extra = ctx.cfg.args_extra or {}
+    kw_args.update(extra)
+    for index, name in enumerate(bound):
+        if name in extra:
+            pos_args[index] = kw_args.pop(name)
+    return pos_args, kw_args
 
 
 def _var_positional_source_call(
@@ -1438,17 +1464,17 @@ def _var_positional_source_call(
     """Rebuild the named positional prefix from the resolved bindings, then append the untouched variadic tail.
 
     A rename can vacate an earlier slot. Restore its default so later values stay in their own slots, including when a
-    rename or injected value reaches a positional-only destination beyond the caller's prefix.
-
-    A default is not restored where a stacked inner deprecation would take it for an argument the caller passed and act
-    on it.
+    rename or injected value reaches a positional-only destination beyond the caller's prefix. A source that maps
+    arguments itself gets the caller's positions unchanged instead (see :func:`_stacked_var_positional_call`).
 
     Raises:
-        TypeError: When a vacated slot is required, or its default would trigger an inner deprecation.
+        TypeError: When a vacated slot is required.
 
     """
     if plan.short_circuit:
         return list(args), plan.original_kwargs
+    if _wraps_argument_mapping(ctx.source):
+        return _stacked_var_positional_call(ctx=ctx, plan=plan, args=args)
     facts = ctx.facts
     names = facts.source_positional_names
     kw_args = dict(plan.resolved_kwargs)
@@ -1460,11 +1486,6 @@ def _var_positional_source_call(
     for name in names[:width]:
         if name in kw_args:
             pos_args.append(kw_args.pop(name))
-        elif name in facts.source_defaults and _default_affects_inner_rename(ctx.source, name, plan.resolved_kwargs):
-            raise TypeError(
-                f"{ctx.source.__name__}() cannot restore the default of `{name}`, which a stacked deprecation also"
-                " maps; pass it by position"
-            )
         elif name in facts.source_defaults:
             pos_args.append(facts.source_defaults[name])
         else:
