@@ -793,23 +793,29 @@ class TestDeniedFrameInspection:
         A sandbox installs an audit hook that rejects frame inspection, either before the block or while it runs. The
         frame only helps to pair entry and exit, so the block works without it.
         """
-        lock: Any = asyncio.Lock() if asynchronous else threading.Lock()
         skip_if = (lambda: False) if dynamic else False
-        proxy = deprecated_instance(lock, skip_if=skip_if, stream=None, deprecated_in="1.0", remove_in="2.0")
-        entered = []
+        locked: list[bool] = []
         denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=RuntimeError("frame access disabled"))
 
+        def _guard(lock: Any) -> Any:  # noqa: ANN401
+            return deprecated_instance(lock, skip_if=skip_if, stream=None, deprecated_in="1.0", remove_in="2.0")
+
         async def _enter_async() -> None:
-            async with proxy:
-                entered.append(lock.locked())
+            # Python 3.9 creates an asyncio lock only inside a running loop.
+            lock = asyncio.Lock()
+            async with _guard(lock):
+                locked.append(lock.locked())
                 if denied_inside:
                     denied.start()
+            locked.append(lock.locked())
 
         def _enter() -> None:
-            with proxy:
-                entered.append(lock.locked())
+            lock = threading.Lock()
+            with _guard(lock):
+                locked.append(lock.locked())
                 if denied_inside:
                     denied.start()
+            locked.append(lock.locked())
 
         if not denied_inside:
             denied.start()
@@ -817,8 +823,7 @@ class TestDeniedFrameInspection:
             asyncio.run(_enter_async()) if asynchronous else _enter()
         finally:
             denied.stop()
-        assert entered == [True]
-        assert not lock.locked()
+        assert locked == [True, False]
 
     def test_failed_warning_still_unwinds_inner_proxy(self) -> None:
         """Release the inner lock and keep the delivery error when the outer warning fails in such a host."""
