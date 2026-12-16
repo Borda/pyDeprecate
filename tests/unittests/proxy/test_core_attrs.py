@@ -1712,8 +1712,8 @@ class TestStackedFieldOwnership:
         "replacement",
         [
             pytest.param(lambda: SimpleNamespace(old=2), id="stored"),
-            pytest.param(lambda: SimpleNamespace(), id="missing"),
-            pytest.param(lambda: _Computing(), id="computed"),
+            pytest.param(SimpleNamespace, id="missing"),
+            pytest.param(_Computing, id="computed"),
             pytest.param(lambda: weakref.proxy(_COMPUTING), id="weak-reference"),
         ],
     )
