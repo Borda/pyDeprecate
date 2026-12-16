@@ -86,9 +86,7 @@ def _base_expression(base: ast.expr) -> tuple[ast.expr, ast.expr]:
     return base, root
 
 
-def _local_base(
-    base: ast.expr, members: Mapping[str, Union[_SourceWrapper, _PlainClass, None]]
-) -> Union[_PlainClass, str]:
+def _local_base(base: ast.expr, members: Mapping[str, _Value]) -> Union[_PlainClass, str]:
     """Return the plain class an enclosing class body binds to a bare base name, else why that binding is not read.
 
     Examples:
@@ -132,6 +130,7 @@ class _ModuleAnalyzer:
         parsed: _ParsedModule,
         aliases: _PyDeprecateNames,
         in_tree: Callable[[str], bool],
+        known_modules: Mapping[str, Optional[_ModuleFacts]],
         sibling_binding: Callable[[str, str, str], _Value],
         resolve: Optional[Callable[[_Value], tuple[_Value, bool]]],
         imported_configured: Callable[[str, str], _Lookup],
@@ -143,6 +142,7 @@ class _ModuleAnalyzer:
         self.deferred = _deferred_annotations(parsed.tree)
         self.aliases = aliases
         self.in_tree = in_tree
+        self.known_modules = known_modules
         self.sibling_binding = sibling_binding
         self.resolve = resolve
         self.imported_configured = imported_configured
@@ -161,6 +161,7 @@ class _ModuleAnalyzer:
         self.targets = _TargetClassifier(parsed, aliases, module_scope, in_tree, imported_target)
         self.consumed: set[int] = set()
         self.bindings: dict[str, _Value] = {}
+        self.possibly_absent: set[str] = set()
         #: Keep ordinary bindings distinct from absent or unsettled names when another module resolves them.
         self.plain = _PlainValue(module=parsed.name)
         #: Explicit imports load their child modules even while the parent package is being analyzed.
@@ -191,14 +192,20 @@ class _ModuleAnalyzer:
             module_wrapper=self.module_wrapper,
             gaps=unrecognized,
             star_sources=self.star_sources,
+            possibly_absent=self.possibly_absent,
             configured=dict(self.configured),
             positions=self.positions,
             history=self.history,
             uncertain_imports=self.uncertain_imports,
         )
 
-    def _set(self, name: str, value: _Value) -> None:
+    def _set(self, name: str, value: _Value, *, conditional: bool = False) -> None:
         """Bind a module-level name to *value* at the current position, dropping any configured factory it held."""
+        # A guarded first assignment need not create a star export. A later definite assignment settles it.
+        if not conditional:
+            self.possibly_absent.discard(name)
+        elif name not in self.bindings:
+            self.possibly_absent.add(name)
         self.bindings[name] = value
         self.positions[name] = self.position
         self.configured.pop(name, None)
@@ -290,9 +297,10 @@ class _ModuleAnalyzer:
             names += [name for name in self.bindings if name not in names and self._may_hold_wrapper(name=name)]
         unsettled = computed or isinstance(stmt, _CONDITIONAL_STATEMENTS)
         for name in names:
-            if (unsettled or name in uncertain) and self._may_hold_wrapper(name=name):
+            conditional = unsettled or name in uncertain
+            if conditional and self._may_hold_wrapper(name=name):
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
-            self._set(name, None)
+            self._set(name, None, conditional=conditional)
 
     def _may_hold_wrapper(self, name: str) -> bool:
         """Check the previous binding, including imported aliases, before a conditional write hides it."""
@@ -305,8 +313,13 @@ class _ModuleAnalyzer:
 
     def _rebound_gap(self, stmt: ast.stmt, name: str) -> str:
         """Return the gap line for a deprecated *name* the conditional statement *stmt* may rebind."""
+        cause = f"`{type(stmt).__name__.lower()}` statement"
+        if isinstance(stmt, ast.ImportFrom):
+            cause = f"`{ast.unparse(stmt)}` statement"
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.ListComp, ast.SetComp, ast.DictComp)):
+            cause = "comprehension"
         return (
-            f"{self.where}:{stmt.lineno}: `{name}` may be rebound by this `{type(stmt).__name__.lower()}` statement, so"
+            f"{self.where}:{stmt.lineno}: `{name}` may be rebound by this {cause}, so"
             " whether it still holds its deprecation wrapper is not settled; it is not audited"
         )
 
@@ -417,7 +430,7 @@ class _ModuleAnalyzer:
         """Resolve a class attribute through the same inheritance order used for member discovery."""
         member = owner.members.get(node.attr)
         if owner.may_be_replaced:
-            if member is not None or owner.bases:
+            if isinstance(member, (_PlainClass, _SourceWrapper)) or owner.bases:
                 self._unfollowed(node=node, reason="may be replaced by a class decorator and is not audited")
             return None
         # A conditional local binding may still expose an inherited method through a public alias.
@@ -508,7 +521,7 @@ class _ModuleAnalyzer:
         for alias in stmt.names:
             if alias.name == "*":
                 if in_tree:
-                    self._import_star(origin=origin)
+                    self._import_star(origin=origin, stmt=stmt)
                 continue
             local = alias.asname or alias.name
             # ``from . import name`` where ``name`` is a module file beside this one in the scanned tree
@@ -532,7 +545,7 @@ class _ModuleAnalyzer:
             else:
                 self._set(name=local, value=_ImportRef(module=origin, name=alias.name) if in_tree else self.plain)
 
-    def _import_star(self, origin: str) -> None:
+    def _import_star(self, origin: str, stmt: ast.ImportFrom) -> None:
         """Expand a star before the next statement, keeping only its position in isolated tables."""
         if self.star_names is None:
             self.star_sources.append((origin, self.position))
@@ -543,7 +556,11 @@ class _ModuleAnalyzer:
                 f"{self.parsed.name}: `from {origin} import *`: `{origin}` {names}; its names are not audited"
             )
             return
+        # A conditional export can leave a wrapper in the importing module untouched.
+        facts = self.known_modules.get(origin)
         for name in names:
+            if facts and name in facts.possibly_absent and self._may_hold_wrapper(name):
+                self.lookup_gaps.append(self._rebound_gap(stmt, name))
             self._set(name=name, value=_ImportRef(module=origin, name=name))
 
     def _module_call(self, call: ast.Call) -> None:
@@ -783,7 +800,7 @@ class _ModuleAnalyzer:
 
     def _class_alias(
         self, info: _PlainClass, source: Union[ast.Name, ast.Attribute], target: str
-    ) -> Union[_SourceWrapper, _PlainClass, None]:
+    ) -> Union[_SourceWrapper, _PlainClass, _ModuleRef, None]:
         """Resolve a class or module binding and classify it under the exposed member name."""
         # A class local hides the module import even when the class binds it to an opaque value.
         if isinstance(source, ast.Attribute):
@@ -791,6 +808,8 @@ class _ModuleAnalyzer:
             if isinstance(root, ast.Name) and root.id in info.members and info.members[root.id] is None:
                 return None
         member = self._factory_input(obj=source, members=info.members)
+        if isinstance(member, _ModuleRef):
+            return member
         # a class local, or the nested class of a base that this class republishes, keeps its own members
         if isinstance(member, _PlainClass) and (
             (isinstance(source, ast.Name) and source.id in info.members) or self._is_inherited(info=info, nested=member)
@@ -802,9 +821,7 @@ class _ModuleAnalyzer:
                 f"{self.where}:{source.lineno}: `{ast.unparse(source)}` is imported from `{member.module}`"
                 f" through an import cycle that is not followed, so member `{target}` is not audited"
             )
-        elif isinstance(source, ast.Attribute) and (
-            isinstance(member, _ImportRef) or (member is None and self.in_tree(self._qualified(source.value) or ""))
-        ):
+        elif isinstance(source, ast.Attribute) and self._unresolved_member(source, member):
             # An opaque sibling attribute can be the only public route to a private wrapper.
             self._unfollowed(node=source, reason=f"is not resolved, so member `{target}` is not audited")
         if not isinstance(member, _SourceWrapper):
@@ -820,6 +837,19 @@ class _ModuleAnalyzer:
             member,
             api_type=_member_api_type(target, descriptor)(bool(member.config.args_mapping)),
             policy_api_types=member.policy_api_types or (member.api_type,),
+        )
+
+    def _unresolved_member(self, source: ast.Attribute, member: _Value) -> bool:
+        """Check whether an unread sibling attribute could expose a wrapper as a method."""
+        if member is None:
+            return self.in_tree(self._qualified(source.value) or "")
+        if not isinstance(member, _PlainValue) or not isinstance(source.value, ast.Attribute):
+            return isinstance(member, _ImportRef)
+        # An instance looks like any other plain value. A matching wrapped method is evidence, not a type inference.
+        facts = self.known_modules.get(member.module)
+        return facts is not None and any(
+            isinstance(value, _PlainClass) and isinstance(value.members.get(source.attr), _SourceWrapper)
+            for value in facts.bindings.values()
         )
 
     @staticmethod

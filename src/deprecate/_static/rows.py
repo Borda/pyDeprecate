@@ -300,7 +300,7 @@ def _member_rows(
     """Collect inherited and declared members, retaining diagnostics for unread bases."""
     if value.may_be_replaced:
         # report the gap only when the class has bases, deprecated members or nested classes to audit
-        if value.bases or any(value.members.values()):
+        if value.bases or _has_auditable_members(reader, value):
             reader.gaps.append(
                 _FoundGap(
                     kind=_GapKind.STATIC_UNRESOLVED,

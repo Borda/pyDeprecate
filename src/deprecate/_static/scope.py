@@ -317,7 +317,13 @@ def _executed_nodes(
             # Only the outer iterable runs when the generator is constructed.
             stack.append((node.generators[0].iter, module_scope, conditional))
             continue
-        comprehension = isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp))
+        # A filter can drop every item. Only an explicit element guarantees a literal is nonempty.
+        skippable = isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)) and any(
+            clause.ifs
+            or not isinstance(clause.iter, (ast.Tuple, ast.List, ast.Set))
+            or not any(not isinstance(item, ast.Starred) for item in clause.iter.elts)
+            for clause in node.generators
+        )
         for field_name, value in ast.iter_fields(node):
             if deferred and field_name in ("annotation", "returns"):
                 continue
@@ -335,14 +341,14 @@ def _executed_nodes(
                 conditional
                 or isinstance(node, _CONDITIONAL_STATEMENTS)
                 or (isinstance(node, ast.IfExp) and field_name != "test")
-                or (comprehension and field_name != "generators")
+                or (skippable and field_name != "generators")
                 or (isinstance(node, ast.comprehension) and field_name != "iter")
             )
             children = value if isinstance(value, list) else (value,)
             for index, child in enumerate(children):
                 if isinstance(child, ast.AST):
                     # Boolean operations can short-circuit after their first operand.
-                    may_skip = guarded or (index > 0 and (comprehension or isinstance(node, ast.BoolOp)))
+                    may_skip = guarded or (index > 0 and (skippable or isinstance(node, ast.BoolOp)))
                     stack.append((child, child_module_scope, may_skip))
 
 
@@ -352,6 +358,9 @@ def _namespace_writes(
     """Return literal keys written into the module namespace, or ``None`` for a computed key."""
     found: set[str] = set()
     for node, module_scope, conditional in nodes:
+        # A walrus binds in the enclosing scope, unlike a comprehension's local loop target.
+        if module_scope and conditional and uncertain is not None and isinstance(node, ast.NamedExpr):
+            uncertain.add(node.target.id)
         # Treat both sys.modules[__name__].NAME and globals()["NAME"] as writes to the same namespace.
         if (
             isinstance(node, (ast.Subscript, ast.Attribute))
@@ -385,7 +394,7 @@ def _written_names(
 ) -> tuple[list[str], bool]:
     r"""Return the names *stmt* binds, literal namespace keys included, and whether it also writes a computed key.
 
-    When supplied, *uncertain* collects keys written under a condition nested in a definition.
+    When supplied, *uncertain* collects conditional namespace writes and assignment expressions.
     A namespace write under a computed key (``globals()[key] = ...``, ``globals().update(...)``) may bind any module
     name, so the caller treats every name that holds a wrapper as possibly rebound. Only code that runs with *stmt*
     counts: the body of a function or lambda it defines runs when the function is called, so it writes nothing yet,

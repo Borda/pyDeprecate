@@ -755,6 +755,85 @@ class TestBindingIdentity:
     """Rows follow the import scan's one-row-per-public-binding rule within the scanned tree."""
 
     @pytest.mark.parametrize(
+        ("source", "sibling", "symbol", "detail"),
+        [
+            pytest.param(
+                "from . import sibling\nclass Api:\n    old = sibling.instance.old\n",
+                f"{_DEP}class _Service:\n    @{_EXPIRED}\n    def old(self): pass\ninstance = _Service()\n",
+                "Api.old",
+                "`sibling.instance.old` is not resolved, so member `old` is not audited",
+                id="bound-method",
+            ),
+            pytest.param(
+                f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .sibling import *\n",
+                "if False:\n    old = None\n",
+                "old",
+                "`old` may be rebound by this `from .sibling import *` statement",
+                id="conditional-star-export",
+            ),
+            pytest.param(
+                f"{_DEP}@{_EXPIRED}\ndef old(): pass\n[(old := item) for item in ()]\n",
+                "",
+                "old",
+                "`old` may be rebound by this comprehension",
+                id="empty-comprehension",
+            ),
+        ],
+    )
+    def test_gap_explains_missing_expiry(
+        self, probe_package: Callable[..., Path], source: str, sibling: str, symbol: str, detail: str
+    ) -> None:
+        """Explain each expired public binding the source cannot settle.
+
+        A facade can publish a bound method or keep its original wrapper when a star import or a comprehension
+        leaves the name untouched. A strict audit needs a gap whenever the expired binding goes unreported.
+        """
+        pkg = probe_package({"__init__.py": source, "sibling.py": sibling})
+        assert _expiry_ids(find_deprecation_wrappers(_PKG)) == [f"expired:{_PKG}:{symbol}"]
+        rows, gaps = _read_package(pkg)
+        assert rows == []
+        (gap,) = gaps
+        assert gap.kind is _GapKind.STATIC_UNRESOLVED
+        assert detail in gap.detail
+
+    @pytest.mark.parametrize(
+        ("source", "sibling"),
+        [
+            pytest.param(
+                "from . import sibling\nclass Api:\n    old = sibling.instance.old\n",
+                "class _Service:\n    def old(self): pass\ninstance = _Service()\n",
+                id="plain-bound-method",
+            ),
+            pytest.param(
+                "from . import sibling\nclass Api:\n    tools = sibling\n    old = tools._old\n",
+                "def _old(): pass\n",
+                id="plain-class-alias",
+            ),
+            pytest.param("old = None\nfrom .sibling import *\n", "if False:\n    old = 1\n", id="plain-star-import"),
+            pytest.param("old = None\n[(old := item) for item in ()]\n", "", id="plain-comprehension"),
+            pytest.param(
+                f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .sibling import *\n",
+                "if False:\n    old = 1\nold = None\n",
+                id="definite-star-export",
+            ),
+            pytest.param(
+                f"{_DEP}@{_EXPIRED}\ndef old(): pass\n[(old := item) for item in (None,)]\n",
+                "",
+                id="nonempty-comprehension",
+            ),
+        ],
+    )
+    def test_plain_bindings_stay_silent(self, probe_package: Callable[..., Path], source: str, sibling: str) -> None:
+        """Keep ordinary aliases and definite replacements out of strict audit diagnostics.
+
+        A facade shares undecorated helpers or replaces its last deprecated export with a plain value.
+        Neither case leaves a wrapper to audit.
+        """
+        pkg = probe_package({"__init__.py": source, "sibling.py": sibling})
+        assert find_deprecation_wrappers(_PKG) == []
+        assert _read_package(pkg) == ([], [])
+
+    @pytest.mark.parametrize(
         ("source", "expected"),
         [
             pytest.param(

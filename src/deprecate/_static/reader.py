@@ -163,6 +163,7 @@ class _TreeReader:
                 parsed=parsed,
                 aliases=aliases,
                 in_tree=self.in_tree,
+                known_modules={} if isolated else self._facts,
                 sibling_binding=self._sibling_binding,
                 resolve=None if isolated else self.resolve,  # isolated: follow no reference into another module
                 imported_configured=configured,
@@ -495,6 +496,9 @@ class _TreeReader:
                 if attr in cls.conditional_members:
                     conditional.add(attr)
                     continue
+                # A module alias shadows an inherited method without being an auditable member itself.
+                if isinstance(wrapper, _ModuleRef):
+                    wrapper = None
                 # Only an actual inherited schedule or nested class makes the uncertain override relevant.
                 if attr in conditional and wrapper is not None:
                     unaudited.append(f"`{cls.own_name}` (conditional override of `{attr}`)")

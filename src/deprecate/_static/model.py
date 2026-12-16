@@ -197,10 +197,10 @@ def _first_line(node: _Definition) -> int:
 
 @dataclass(eq=False)
 class _PlainClass:
-    """A plain class: its own member bindings (``None`` for a member that is not deprecated) and its bases."""
+    """A plain class with its bases, nested classes, wrappers, module aliases and other members (``None``)."""
 
     module: str
-    members: dict[str, Union[_SourceWrapper, "_PlainClass", None]]
+    members: dict[str, Union[_SourceWrapper, "_PlainClass", "_ModuleRef", None]]
     bases: list[ast.expr]
     is_dataclass: bool = False
     own_name: str = ""
@@ -254,6 +254,8 @@ class _ModuleFacts:
     gaps: list[str]
     #: Each in-tree ``from X import *`` as ``(X, statement position)``, in statement order.
     star_sources: list[tuple[str, int]]
+    #: A conditional first binding may leave the name absent from an implicit star export.
+    possibly_absent: set[str]
     #: Names bound to a configured factory, for importers that apply it as a decorator.
     configured: dict[str, tuple["_Factory", "_FactorySettings"]] = field(default_factory=dict)
     #: The statement position of each name's last module-level binding, so a star import binds in statement order.

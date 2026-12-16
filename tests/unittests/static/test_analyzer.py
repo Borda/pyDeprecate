@@ -99,8 +99,9 @@ class TestImportedClassAlias:
     @pytest.mark.parametrize(
         ("statement", "source"),
         [
-            pytest.param("from .sibling import _old", "_old", id="bare"),
-            pytest.param("from . import sibling", "sibling._old", id="qualified"),
+            pytest.param("from .sibling import _old\nclass Service:", "_old", id="bare"),
+            pytest.param("from . import sibling\nclass Service:", "sibling._old", id="qualified"),
+            pytest.param("from . import sibling\nclass Service:\n    tools = sibling", "tools._old", id="class-alias"),
         ],
     )
     def test_alias_of_imported_wrapper_keeps_row(
@@ -113,7 +114,7 @@ class TestImportedClassAlias:
         """
         pkg = probe_package(
             {
-                "__init__.py": f"{statement}\nclass Service:\n    old = {source}\n",
+                "__init__.py": f"{statement}\n    old = {source}\n",
                 "sibling.py": f"{_DEP}@{_EXPIRED}\ndef _old(): pass\n",
             }
         )
