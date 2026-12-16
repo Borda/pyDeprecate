@@ -921,6 +921,9 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
 - Do not import `pydeprecate`. Import `deprecate`.
 - Do not deprecate or keep compatibility for an API that never shipped and that no stored data or deployed service uses. See "When not to use pyDeprecate".
 - Do not use `template_mgs` (deprecated alias, `FutureWarning`, removed in v1.0). Use `message_template` — the custom-notice parameter on every factory.
+- Do not type versions into `message_template`. Write them once in `deprecated_in` / `remove_in` and use `%(deprecated_in)s` / `%(remove_in)s`. A typed version goes stale when the schedule moves, and no audit rule reports it.
+- Do not wrap an empty function or a placeholder object to call it from a body as a notice. Declare the deprecation on the API callers use; otherwise the audit tracks a name nobody calls.
+    - No wrapper expresses a condition on an argument's value or type, on object state or on an omitted default. Keep `warnings.warn` there.
 - Do not use `target=None`. Pass an explicit `TargetMode.NOTIFY`.
 - Do not rely on an omitted `target`, and never write `target=TargetMode.AUTO` — `AUTO` is only the front-door default that resolves an omitted `target`. Always pass the explicit mode (`NOTIFY` / `ARGS_REMAP` / `ATTRS_REMAP` / callable).
 - Do not use `target=True`. Use `TargetMode.ARGS_REMAP`.

@@ -2,6 +2,14 @@
 
 All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
+## [0.8.1] - 2026-12-16
+
+### Changed
+
+- `sunset`: new section on declaring a deprecation on the API callers use. Versions live only in `deprecated_in` and `remove_in`, templates use placeholders, and empty functions or placeholder objects are not wrapped to act as notices.
+- `sunset`: a warning that depends on an argument's value or type, object state or an omitted default is reported as `keep`, because no wrapper can express it.
+- `audit`: lists versions typed into `message_template` and wrappers that exist only to emit a notice; no audit rule reports either.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added

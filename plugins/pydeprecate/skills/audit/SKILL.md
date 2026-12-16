@@ -61,6 +61,11 @@ Confirm the installed subcommands and flags with `pydeprecate <command> --help`.
 | `expired` | A wrapper outlived its `remove_in` | Hand off to the prune skill; do not delete here |
 | `min-grace`, `message-required` | A grace window that is too short, or a warning that names no replacement | Reschedule with the policy window, or add a `message_template` |
 
+Two mistakes pass every rule, so read the wrappers for them and list them with the findings:
+
+- A version typed into `message_template`. It contradicts `deprecated_in` or `remove_in` once the schedule moves. Usual fix: `%(deprecated_in)s` and `%(remove_in)s`.
+- A wrapper around an empty function or a placeholder object that other code calls only to emit a notice. The audit tracks that name instead of the API callers use. Usual fix: declare the deprecation on the real API, or go back to a plain warning when no wrapper can express the condition.
+
 Read the matching installed source or release documentation before choosing a fix. A finding message identifies a candidate, not the edit.
 
 ## Fix on confirmation

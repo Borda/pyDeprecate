@@ -57,6 +57,8 @@ Proxy warnings pick their template by warning kind, as `@deprecated` does:
 - a call with an old keyword in `TargetMode.ARGS_REMAP` or an automatically expanded dataclass field mapping to the wrapped class uses the keyword's own `TEMPLATE_WARNING_ARGUMENTS` budget. The new argument name fills `target_name`.
 - an `attrs_mapping` access sets `source_name` to the old attribute and `target_name` to the new attribute name, and `target_path` to `Owner.attr`.
 
+**Write each version once.** Set it in `deprecated_in` and `remove_in`, and let the template read `%(deprecated_in)s` and `%(remove_in)s`. A version typed into the text keeps announcing the old release after you move the schedule, and no audit check compares the two.
+
 ### Custom template example
 
 ```python

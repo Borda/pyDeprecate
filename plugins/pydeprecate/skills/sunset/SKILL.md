@@ -35,6 +35,10 @@ Return a compact table with these fields:
 
 Recommend `convert` only where the behavior is supported and useful. Keep simple standard-library warning-only patterns when pyDeprecate adds no benefit.
 
+Judge a candidate by what is deprecated, not by where its warning call sits. `convert` needs a wrapper that fits on the function, class, object or module callers use.
+
+A warning that depends on an argument's value or type, on object state or on an omitted default has no declarative form: `args_mapping` reacts to argument names, and a callable `skip_if` receives no arguments. Mark it `keep`, name the missing rule as the reason, and leave the plain warning in place.
+
 A candidate whose old form is not found in any release is `needs decision`: say so, and ask whether anything outside the releases uses it before either converting or deleting it.
 
 Ordinary operational warnings, unavailable source, unknown deadlines, unverified APIs or behavior that cannot be preserved stay `keep`/`needs decision`, with reasons. Never infer release dates from a version-looking string unrelated to the deprecation.
@@ -189,6 +193,43 @@ When the user also wants an editor strikethrough or a mypy/pyright gate, stack a
 Over `deprecated_class` both mypy and pyright flag the alias, and before v0.14 the marker leaked onto the replacement class.
 
 To list symbols deprecated with that decorator alone, use `find_deprecation_wrappers(..., include_pep702=True)` (since v0.14; no equivalent before v0.14). Those rows carry no versions and are the ones with `row.pep702_message is not None`. Keep them out of expiry and policy decisions.
+
+## Declare the deprecation, do not imitate a warning
+
+pyDeprecate is declarative. The wrapper sits on the API callers use and owns the schedule, the trigger and the text. The function body holds no deprecation logic.
+
+- Wrap the thing that is deprecated. Never wrap an empty function or a placeholder object just to call it from a body as a notice: the audit then tracks a name no caller uses and advises deleting it, while the real API stays unmarked.
+- Write each version once, in `deprecated_in` and `remove_in`. In `message_template` use `%(deprecated_in)s` and `%(remove_in)s`, never a typed number. A typed version goes stale when the schedule moves, and neither `pydeprecate check` nor `pydeprecate policy` reports it.
+- Start without `message_template`. The built-in text already names the source, both versions and a callable replacement or the renamed arguments. Add a template only for guidance it cannot give, such as a data replacement or a warn-only reason.
+- When converting a hand-written warning, do not copy its text or force its frequency. Keep the guidance, replace names and versions with placeholders, and keep the default `num_warns` unless the project asks for more. Report the changed category, text and frequency as compatibility differences.
+- Read the wrappers the project already has first, and reuse their `stream`, template style and shared arguments.
+
+```python
+from deprecate import TargetMode, deprecated
+
+
+# WRONG — the versions are typed again and go stale when `remove_in` moves
+@deprecated(
+    target=TargetMode.NOTIFY,
+    deprecated_in="1.4",
+    remove_in="2.0",
+    message_template="old_func is deprecated since v1.4 and will be removed in v2.0. Use the new command line.",
+)
+def old_func() -> None: ...
+
+
+# CORRECT — one source for names and versions, the template adds only the guidance
+@deprecated(
+    target=TargetMode.NOTIFY,
+    deprecated_in="1.4",
+    remove_in="2.0",
+    message_template=(
+        "%(source_name)s is deprecated since v%(deprecated_in)s and will be removed in v%(remove_in)s."
+        " Use the new command line."
+    ),
+)
+def old_func() -> None: ...
+```
 
 ## Verify and hand off
 
