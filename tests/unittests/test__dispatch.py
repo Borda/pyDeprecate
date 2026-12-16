@@ -1475,6 +1475,29 @@ def test_later_alias_wins_over_position(
     assert _remap({"old": "new", "alias": "new"})(options)(*args, **kwargs) == expected
 
 
+@pytest.mark.parametrize(
+    ("args", "kwargs", "expected"),
+    [
+        pytest.param((5, 9), {"mid": 7}, ((9,), {"new": 7}), id="position-and-tail"),
+        pytest.param((5,), {"mid": 7, "new": 8}, ((), {"new": 8}), id="new-name-wins"),
+        pytest.param((), {"old": 5, "mid": 7}, ((), {"new": 7}), id="keywords"),
+    ],
+)
+def test_chained_rename_fills_only_the_newest_name(
+    args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+) -> None:
+    """Pass a value on to the newest name only when one wrapper lists two renames of the same option.
+
+    The wrapper maps ``old`` to ``mid`` and ``mid`` to ``new``. A caller passes both old names while the function
+    forwards its options to an API that knows only ``new``, so a leftover ``mid`` would make the call fail.
+    """
+
+    def options(old: int = 0, *items: int, **options: int) -> tuple[tuple[int, ...], dict[str, int]]:
+        return items, options
+
+    assert _remap({"old": "mid", "mid": "new"})(options)(*args, **kwargs) == expected
+
+
 @pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
 @pytest.mark.parametrize(
     ("kwargs", "expected"),

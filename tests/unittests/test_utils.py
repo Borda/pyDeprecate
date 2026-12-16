@@ -87,6 +87,27 @@ class TestRemapKwargs:
         assert caught[0].category is UserWarning
         assert caught[0].filename == __file__
 
+    @pytest.mark.parametrize(
+        ("mapping", "kwargs", "expected"),
+        [
+            pytest.param({"old": "mid", "mid": "new"}, {"old": 5, "mid": 7}, {"new": 7}, id="chain"),
+            pytest.param({"old": "mid", "mid": "new"}, {"old": 5, "mid": 7, "new": 8}, {"new": 8}, id="chain-and-new"),
+            pytest.param({"old": "mid", "mid": "new"}, {"old": 5}, {"mid": 5}, id="first-name-only"),
+            pytest.param({"a": "b", "b": "a"}, {"a": 1, "b": 2}, {"a": 1, "b": 2}, id="swap"),
+            pytest.param({"same": "same"}, {"same": 1}, {"same": 1}, id="identity"),
+        ],
+    )
+    def test_renamed_new_name_holds_no_value(
+        self, mapping: dict[str, str], kwargs: dict[str, int], expected: dict[str, int]
+    ) -> None:
+        """A new name that was renamed again passes its value on instead of keeping a copy.
+
+        An option was renamed in two releases and one wrapper still lists both steps. A caller passes both old names:
+        the first is ignored and the second belongs to the newest name only, or the function would receive it twice.
+        Names that map back to themselves keep the caller's values.
+        """
+        assert _remap_kwargs(mapping, kwargs, name="old_func", stream=None) == expected
+
     def test_silent_without_stream(self) -> None:
         """``stream=None`` resolves a collision the same way but emits no warning.
 

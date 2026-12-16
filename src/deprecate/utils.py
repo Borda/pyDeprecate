@@ -184,6 +184,22 @@ def _is_dataclass_target(cls: Any) -> bool:  # noqa: ANN401
     return isinstance(cls, type) and dataclasses.is_dataclass(cls)
 
 
+def _renames_back(mapping: Mapping[str, Optional[str]], name: str) -> bool:
+    """Return whether following the renames from *name* leads back to it, as in a swap of two names.
+
+    Example:
+        >>> _renames_back({"a": "b", "b": "a"}, "a"), _renames_back({"old": "mid", "mid": "new"}, "old")
+        (True, False)
+
+    """
+    step = mapping.get(name)
+    for _ in mapping:
+        if not step or step == name:
+            break
+        step = mapping.get(step)
+    return step == name
+
+
 def _remap_kwargs(
     mapping: Mapping[str, Optional[str]],
     kwargs: Mapping[str, Any],
@@ -196,7 +212,8 @@ def _remap_kwargs(
     Shared by the ``@deprecated`` dispatcher and the ``deprecated_class`` / ``deprecated_instance`` proxy.  A
     collision occurs when a caller supplies both a deprecated name and the new name it maps to: the new-name value
     always wins, whatever the keyword order, and one ``UserWarning`` per pair says the old name was ignored.  A key
-    whose mapped value is another falsy value (``""``) keeps its old name.
+    whose mapped value is another falsy value (``""``) keeps its old name.  In a chain of renames the
+    middle name keeps no copy of a value that moved on to the newest name.
 
     Args:
         mapping: The ``args_mapping`` — old argument name to new name, or ``None`` to drop the argument.
@@ -228,6 +245,10 @@ def _remap_kwargs(
     remapped = {(mapping.get(key) or key): value for key, value in kwargs.items() if key not in dropped}
     # The rename above is last-write-wins on the key order; restore every explicitly passed new-name value.
     remapped.update({new: kwargs[new] for _, new in collisions})
+    for _, new in collisions:
+        # The new name was renamed again, so its value has moved on and the name itself holds nothing.
+        if mapping.get(new) and not _renames_back(mapping, new):
+            remapped.pop(new, None)
     return remapped
 
 
