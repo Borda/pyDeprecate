@@ -1283,7 +1283,8 @@ class TestCollectSkippedModules:
             rows = find_deprecation_wrappers(module)
 
         assert [(row.module, row.function) for row in rows] == [(f"{_PKG}.regular", "old")]
-        assert skipped.pop(f"{_PKG}.plugins") == "namespace child has Python files but no __init__.py"
+        plugins_reason = skipped.pop(f"{_PKG}.plugins")
+        assert plugins_reason == "namespace child has Python files but no __init__.py"
         ((subject, reason),) = skipped.items()
         detail = f"{subject}: {reason}"
         assert str(refused.parent if refused.suffix else refused) in detail
