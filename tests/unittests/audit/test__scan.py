@@ -1597,6 +1597,40 @@ class TestCollectSkippedModules:
 
         assert ("Catalog.run" in [row.function for row in rows], skipped) == (True, {})
 
+    @pytest.mark.parametrize("holder", ["class", "module"])
+    def test_weak_proxy_is_not_read_before_earlier_names(self, holder: str) -> None:
+        """Audit a catalog whose weakly held plugin loads only after its configuration.
+
+        Both objects load themselves on their first attribute lookup, and the plugin needs the driver that the
+        configuration registers. The scan reads names in order, so it must not read the plugin ahead of its turn to
+        learn whether the weak proxy is still alive.
+        """
+        registry: dict[str, str] = {}
+
+        class Config:
+            def __getattribute__(self, name: str) -> Any:  # noqa: ANN401
+                registry["driver"] = "sqlite"
+                return object.__getattribute__(self, name)
+
+        class Plugin:
+            def __getattribute__(self, name: str) -> Any:  # noqa: ANN401
+                if "driver" not in registry:
+                    raise ImportError("driver")
+                return object.__getattribute__(self, name)
+
+        class Catalog:
+            run = col.decorated_sum
+
+        plugin = Plugin()
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = Catalog
+        for name, value in (("config", Config()), ("plugin", weakref.proxy(plugin))):
+            setattr({"class": Catalog, "module": module}[holder], name, value)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], skipped) == (["Catalog.run"], {})
+
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.
 
