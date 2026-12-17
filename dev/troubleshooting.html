@@ -214,7 +214,7 @@
         {
           "@type": "Question",
           "name": "My singledispatch or __signature__-patched source receives keyword arguments",
-          "acceptedAnswer": { "@type": "Answer", "text": "TargetMode.NOTIFY forwards caller arguments unchanged. TargetMode.ARGS_REMAP also does so when no deprecated argument name is used. Positional dispatch therefore keeps working in these cases." }
+          "acceptedAnswer": { "@type": "Answer", "text": "TargetMode.NOTIFY forwards caller arguments unchanged. TargetMode.ARGS_REMAP also does so when no deprecated argument name is used and args_extra is unset. Positional dispatch therefore keeps working in these cases." }
         },
 
         {
@@ -4909,11 +4909,11 @@
 </code></pre></div>
 <p>Both deprecated names forward to the same non-deprecated implementation with no cycle.</p>
 <h3 id="my-singledispatch-or-__signature__-patched-source-receives-keyword-arguments">My <code>singledispatch</code> or <code>__signature__</code>-patched source receives keyword arguments<a class="headerlink" href="#my-singledispatch-or-__signature__-patched-source-receives-keyword-arguments" title="Permanent link">🔗</a></h3>
-<p><code>TargetMode.NOTIFY</code> forwards caller arguments unchanged. <code>TargetMode.ARGS_REMAP</code> also does so when no deprecated argument name is used. Positional dispatch therefore keeps working in these cases.</p>
+<p><code>TargetMode.NOTIFY</code> forwards caller arguments unchanged. <code>TargetMode.ARGS_REMAP</code> also does so when no deprecated argument name is used and <code>args_extra</code> is unset. Positional dispatch therefore keeps working in these cases.</p>
 <p><strong>Q:</strong> My deprecated <code>functools.singledispatch</code> source fails with <code>TypeError: ... requires at least 1 positional argument</code> or receives unexpected keywords. A source with <code>__signature__</code> differing from its real call shape can also reject calls the plain function accepts.</p>
 <p>Two cases still differ from calling the source directly:</p>
 <ul>
-<li><strong>Deprecated names with <code>TargetMode.ARGS_REMAP</code>, or any <code>args_extra</code>.</strong> Remapping rewrites the whole call into kwargs, whether the old name was passed by keyword or filled positionally. Setting <code>args_extra</code> rewrites every call this way. Positional dispatchers then receive keywords. Keep the dispatcher outside the rename: decorate a plain <code>def</code> accepting both names, then call the dispatcher positionally.</li>
+<li><strong>Deprecated names with <code>TargetMode.ARGS_REMAP</code>, or any <code>args_extra</code>.</strong> Rewriting can turn positional values into keywords. For a nonempty <code>*args</code> tail, the wrapper rebuilds the leading positional values after remapping and preserves the tail in order. Keep the dispatcher outside the rename: decorate a plain <code>def</code> accepting both names, then call the dispatcher positionally.</li>
 <li><strong>A patched <code>__signature__</code> omits accepted positional parameters.</strong> The wrapper checks positional argument count against <code>inspect.signature(source)</code>. Calls filling more slots than that signature lists raise <code>TypeError: ... takes N positional argument(s) but got M positional argument(s)</code>. This can reject calls the real source accepts. List every positional slot in <code>__signature__</code>, or give it a <code>*args</code> parameter.</li>
 </ul>
 <h3 id="why-does-a-classmethod-receiver-keyword-raise-even-when-mapped-to-an-empty-string">Why does a classmethod receiver keyword raise even when mapped to an empty string?<a class="headerlink" href="#why-does-a-classmethod-receiver-keyword-raise-even-when-mapped-to-an-empty-string" title="Permanent link">🔗</a></h3>
@@ -6577,7 +6577,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 4, 2026 08:24:28 UTC">2026-12-04</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 12:08:47 UTC">2026-12-17</span>
   </span>
 
     

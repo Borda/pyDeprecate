@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-01"
+  "dateModified": "2026-12-17"
 }
 </script>
 
@@ -2427,6 +2427,7 @@
 <h2 id="rename-arguments-within-one-function">Rename arguments within one function<a class="headerlink" href="#rename-arguments-within-one-function" title="Permanent link">🔗</a></h2>
 <p><img alt="Rename an argument: rename the parameter, decorate with ARGS_REMAP, then a call with the old name warns and the value is remapped" src="../assets/images/pydeprecate-case-argument.svg" /></p>
 <p>Use <code>TargetMode.ARGS_REMAP</code> to rename or drop an argument within the same function. The decorator remaps the old argument name <em>before</em> the body runs, so your implementation only needs the new name. This is the right pattern when refactoring a signature without moving the function.</p>
+<p>An optional deprecated positional parameter before <code>*args</code> can move to a keyword-only parameter. Its original slot takes its default and the extra positional values stay in order. <strong>The new name wins</strong> if the caller supplies both names, normally with a <code>UserWarning</code>. Passing the same positional-or-keyword parameter twice raises <code>TypeError</code> before the source or replacement runs.</p>
 <p>Pass <code>target=TargetMode.ARGS_REMAP</code> explicitly alongside <code>args_mapping</code> for the recommended, self-documenting form.</p>
 <p>On <code>@deprecated</code>, omitting <code>target</code> also works: a bare <code>args_mapping</code> auto-resolves via the <code>TargetMode.AUTO</code> default. The strict <code>deprecated_callable()</code> form always requires the explicit <code>target</code>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">TargetMode</span><span class="p">,</span> <span class="n">deprecated</span>
@@ -2837,6 +2838,7 @@
 </details>
 
 <p>Each adjacent pair is <code>ARGS_REMAP + ARGS_REMAP</code> (supported) and <code>ARGS_REMAP + NOTIFY</code> (supported), so no decoration-time warning fires. The three layers execute in turn at call time.</p>
+<p><strong>Pass a renamed argument by name in a stack with <code>*args</code>.</strong> An outer rename moves only <em>keywords</em>: a value passed by position reaches the inner function in its old slot, because an inner deprecation cannot tell a restored default from a value the caller passed. A function with a single rename moves positional values too.</p>
 <p><strong>Unsupported pair breaks the whole chain.</strong> A single unsupported adjacent pair anywhere in the stack emits <code>UserWarning</code> at decoration time for that pair. Chains with <code>NOTIFY + ARGS_REMAP</code> adjacent remain unsupported — the wrong-order warning still fires.</p>
 <p>Use <a href="../audit/index.html#detecting-deprecation-chains"><code>validate_deprecation_chains()</code></a> in CI to catch accidental deprecated-to-deprecated chains automatically.</p>
 <h2 id="conditional-skip">Conditional skip<a class="headerlink" href="#conditional-skip" title="Permanent link">🔗</a></h2>
@@ -3208,7 +3210,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 1, 2026 08:43:44 UTC">2026-12-01</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 12:08:47 UTC">2026-12-17</span>
   </span>
 
     
