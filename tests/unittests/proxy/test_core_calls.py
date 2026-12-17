@@ -3,14 +3,16 @@
 import copy
 import inspect
 import pickle
+import re
 import warnings
 from collections.abc import Callable
 from types import MethodType
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
-from deprecate import DeprecatedError
+from deprecate import DeprecatedError, get_deprecation_config
 from deprecate._types import TargetMode
 from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.proxy.core import _DeprecatedProxy, _proxy_call_global, _ProxySpec
@@ -78,7 +80,8 @@ class TestMappedCallReconstruction:
         """Reject a renamed argument colliding with a source keyword after a round trip.
 
         A legacy callable accepts a positional-only name inside arbitrary options. A mapped alias sends a second
-        argument to that name on the replacement; serialization must preserve the duplicate-keyword error.
+        argument to that name on the replacement; serialization must preserve the duplicate-keyword error, which names
+        the proxy the way its warnings do.
         """
         proxy = deprecated_instance(
             keyword_overflow_source,
@@ -88,9 +91,12 @@ class TestMappedCallReconstruction:
             remove_in="0.5",
             stream=None,
         )
+        config = get_deprecation_config(proxy)
+        assert config is not None
         restored = duplicate(proxy)
 
-        with pytest.raises(TypeError, match="multiple values for keyword argument 'x'"):
+        message = rf"^{re.escape(config.name)}\(\) got multiple values for keyword argument 'x'$"
+        with pytest.raises(TypeError, match=message):
             restored(a=1, x=99)
 
 
@@ -318,6 +324,75 @@ class TestArgsMapping:
         """
         with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old_key`.*is ignored"):
             ProxyArgsRemapForArgWarnMessage(old_key=5, new_key=6)  # type: ignore[call-arg]
+
+
+class TestChainedRename:
+    """One proxy lists two renames of the same option, ``old`` to ``mid`` and ``mid`` to ``new``."""
+
+    @staticmethod
+    def _wrap(target: Any, as_class: bool) -> Any:  # noqa: ANN401
+        options: dict[str, Any] = {
+            "target": target,
+            "args_mapping": {"old": "mid", "mid": "new"},
+            "stream": None,
+            **_DEPRS_CASE_STD_ARGS,
+        }
+        if as_class:
+            return deprecated_class(**options)(type("Legacy", (), {}))
+        return deprecated_instance(target, **options)
+
+    @pytest.mark.parametrize("as_class", [pytest.param(True, id="class"), pytest.param(False, id="instance")])
+    def test_declared_middle_name_keeps_value(self, as_class: bool) -> None:
+        """Fill both names when the replacement still requires the middle one.
+
+        The replacement takes ``mid`` next to ``new`` and has a default for neither. A caller passes both old names, so
+        a removed ``mid`` would make the call fail.
+        """
+
+        class Window:
+            def __init__(self, mid: int, new: int) -> None:
+                self.size = (mid, new)
+
+        assert self._wrap(Window, as_class)(old=5, mid=7).size == (7, 7)
+
+    @pytest.mark.parametrize("as_class", [pytest.param(True, id="class"), pytest.param(False, id="instance")])
+    def test_middle_name_reaches_stacked_target(self, as_class: bool) -> None:
+        """Fill the middle name when the replacement is itself deprecated and forwards to a class that requires it.
+
+        The first replacement collects any option, so its own signature does not show that the class behind it still
+        needs ``mid``. A caller passes both old names and the call must arrive complete.
+        """
+
+        class Stage:
+            def __init__(self, **options: int) -> None:
+                self.size = options
+
+        class Window:
+            def __init__(self, mid: int, new: int) -> None:
+                self.size = (mid, new)
+
+        stage = deprecated_class(target=Window, stream=None, **_DEPRS_CASE_STD_ARGS)(Stage)
+        assert self._wrap(stage, as_class)(old=5, mid=7).size == (7, 7)
+
+    def test_replacement_condition_is_asked_once(self) -> None:
+        """Ask the ``skip_if`` of a deprecated replacement only for the call itself.
+
+        The condition of the replacement counts its questions and skips the first one. Looking at the replacement before
+        the call must not use up that answer, or the call would build the wrong class.
+        """
+
+        class Stage:
+            def __init__(self, **options: int) -> None: ...
+
+        class Window(Stage): ...
+
+        skip = Mock(return_value=False)
+        stage = deprecated_class(target=Window, skip_if=skip, stream=None, **_DEPRS_CASE_STD_ARGS)(Stage)
+        legacy = self._wrap(stage, as_class=True)
+        skip.reset_mock()
+        skip.side_effect = [True, *[False] * 10]
+        assert type(legacy(old=5, mid=7)) is Stage
+        assert skip.call_count == 1
 
 
 class TestArgsRemapUntouchedCall:
