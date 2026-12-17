@@ -69,7 +69,7 @@ A write or deletion of an `attrs_mapping` name warns before it runs, so when a r
 
 ### A `weakref.proxy` hides a proxy layer
 
-When the replacement is a `weakref.proxy` around another deprecated proxy, the outer layer sees an ordinary object. For an `attrs_mapping` name set to `None`, any `AttributeError` from a read or a deletion then counts as a missing name. A property that raises it when read sends reads and writes to the retired object, and a deletion that the replacement refuses, for example because it is read-only, removes the retired object's copy. Once a write has found the name, it asks the inner `skip_if` a second time, so a flag that changes in between decides which object is written. Pass the inner proxy itself as the replacement.
+When the replacement is a `weakref.proxy` around another deprecated proxy, the outer layer sees an ordinary object. For an `attrs_mapping` name set to `None`, an `AttributeError` that a read or a deletion raises then counts as a missing name. After such a read, reads and writes use the retired object; such a deletion removes the retired object's copy, whatever the reason for the refusal. Once a write has found the name, it asks the inner `skip_if` a second time, so a flag that changes in between decides which object is written. The outer layer does not keep the inner proxy alive either: if it disappears before a `with` block ends, the resource that the block entered is not released. Pass the inner proxy itself as the replacement.
 
 ### `read_only` covers only the standard mutators
 
