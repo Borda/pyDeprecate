@@ -1564,6 +1564,39 @@ class TestCollectSkippedModules:
 
         assert ([row.function for row in rows], skipped) == (["Catalog.old"], {})
 
+    @pytest.mark.parametrize("holder", ["module", "unserved-member"])
+    def test_lazy_object_behind_unread_weak_proxy_stays_asleep(self, holder: str) -> None:
+        """Audit a catalog that keeps a weak proxy of an optional backend it never loaded.
+
+        The backend loads itself on its first attribute lookup, which fails on this machine. The scan reads neither a
+        private module name nor a member the replacement took over, so it must not wake the backend there. The retired
+        method beside it is still reported, without a gap.
+        """
+
+        class Backend:
+            def __getattribute__(self, name: str) -> Any:  # noqa: ANN401
+                raise ImportError(name)
+
+        class Replacement:
+            pass
+
+        class Catalog:
+            run = col.decorated_sum
+
+        backend = Backend()
+        module = types.ModuleType(__name__)
+        if holder == "module":
+            vars(module).update(_backend=weakref.proxy(backend), Catalog=Catalog)
+        else:
+            type.__setattr__(Catalog, "backend", weakref.proxy(backend))
+            vars(module)["Catalog"] = deprecated_class(
+                target=Replacement, attrs_mapping={"run": None}, deprecated_in="1", remove_in="2.3"
+            )(Catalog)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ("Catalog.run" in [row.function for row in rows], skipped) == (True, {})
+
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.
 

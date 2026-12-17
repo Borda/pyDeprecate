@@ -50,6 +50,8 @@ from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
 def _is_dead_weak_proxy(value: Any) -> bool:  # noqa: ANN401
     """Return whether *value* is a ``weakref.proxy`` of a collected object, on which even ``isinstance`` raises.
 
+    The check reads a live object behind the proxy, which can load it, so ask only about a member the scan reads anyway.
+
     Examples:
         >>> class Session:
         ...     pass
@@ -142,7 +144,7 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
         for name in sorted(names):
             # Static lookup can miss stored members when __dict__ is shadowed.
             value = inspect.getattr_static(obj, name, bindings.get(name, missing))
-            if value is not missing and not _is_dead_weak_proxy(value):
+            if value is not missing:
                 members.append((name, value))
         return members
     finally:
@@ -690,9 +692,12 @@ def _scan_class(
     """
     results: list[DeprecationWrapperInfo] = []
     try:
-        members = _getmembers_static_compat(cls)
-        if only is not None:
-            members = [(name, value) for name, value in members if name in only]
+        # the members still served, without a weak proxy whose object is gone
+        members = [
+            (name, value)
+            for name, value in _getmembers_static_compat(cls)
+            if (only is None or name in only) and not _is_dead_weak_proxy(value)
+        ]
         # map nested classes to one binding only for a claimed module-level class; a nested scan goes no deeper
         nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
@@ -1121,7 +1126,12 @@ def _scan_module(
         results.append(_scan_module_meta(mod))
 
     try:
-        members = _getmembers_static_compat(mod)
+        # a weak proxy whose object is gone holds no member; no later step reads a value under a private name
+        members = [
+            (name, value)
+            for name, value in _getmembers_static_compat(mod)
+            if name.startswith("_") or not _is_dead_weak_proxy(value)
+        ]
     except (AttributeError, TypeError, ImportError, RuntimeError, OSError) as exc:
         _report_omission(subject=mod.__name__, reason=f"cannot inspect module members: {exc!r}")
         return results
