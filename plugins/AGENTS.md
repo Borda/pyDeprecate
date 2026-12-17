@@ -67,7 +67,7 @@ A release can add capabilities, change behaviour or make a workaround needless, 
 3. Bump `compatible_package_version` and the sentence in the skills that mirrors it, as the root `AGENTS.md` says, and the plugin `version` when a skill changed. Nothing in the plugin may change after the calibration.
 4. Check each changed rule on the oldest release that the new value covers.
 5. Add a known case for each new capability, and write a new held-out batch.
-6. Calibrate every skill on the package that is about to ship. The base is the plugin of the previous release, and the gate below applies. An edit after that starts again at step 3, so that the version is decided again.
+6. Calibrate every skill on the package that is about to ship. The base is the plugin of the previous release, and the gate below applies. An edit to the plugin after that starts again at step 3, so that the version is decided again, and a change to the package's behaviour starts again at step 1.
 7. Put the result table in the release pull request.
 
 So far `sunset` has cases, and `audit` has a first repair batch and a first read-only batch. `prune` and `compat-check` have none, so they are exempt until they do; say in the release pull request that they were not calibrated.
