@@ -18,6 +18,8 @@ Search source and tests for:
 - Deprecation decorators, including imported aliases.
 - `warnings.warn` and `DeprecationWarning`/`FutureWarning`.
 - Deprecated docstrings, compatibility aliases, forwarding wrappers and argument-renaming shims.
+- The project's own deprecation helpers, such as a renaming decorator or a moved-module warning, and every call of them. A helper with no caller is a deletion candidate, not a conversion.
+- Contributor guides and review rules that prescribe those helpers or show typed versions. They keep producing new hand-written deprecations, so list the lines and propose the matching change with the conversion.
 
 These are candidates, not proof that every warning or wrapper is a deprecation. Exclude generated/vendored code unless requested. Record coverage limits for dynamic patterns.
 
@@ -35,6 +37,12 @@ Return a compact table with these fields:
 
 Recommend `convert` only where the behavior is supported and useful. Keep simple standard-library warning-only patterns when pyDeprecate adds no benefit.
 
+Judge a candidate by what is deprecated, not by where its warning call sits. `convert` needs a wrapper that fits on the function, class, object or module callers use.
+
+A warning that depends on an argument's value or type, on the state of the current instance or on an omitted default has no declarative form: `args_mapping` reacts to argument names, and a callable `skip_if` receives no arguments. Mark it `keep`, name the missing rule as the reason, and leave the plain warning in place. Emit it with `warnings.warn`, not with a function imported from pyDeprecate's submodules.
+
+A condition that needs no argument, such as a module-level setting, does fit: `skip_if` reads it on every call. While it holds, the wrapper also stops forwarding and renaming, so check that the old body still works.
+
 A candidate whose old form is not found in any release is `needs decision`: say so, and ask whether anything outside the releases uses it before either converting or deleting it.
 
 Ordinary operational warnings, unavailable source, unknown deadlines, unverified APIs or behavior that cannot be preserved stay `keep`/`needs decision`, with reasons. Never infer release dates from a version-looking string unrelated to the deprecation.
@@ -43,7 +51,7 @@ Conclude with prioritized opportunities and required dependency/version decision
 
 An explicit conversion request authorizes the selected implementation work, not unrelated candidates. Resolve material compatibility changes before applying it.
 
-Present the proposed conversion set and stop before the first edit. Proceed only after the user confirms that set. Continue with the contract and verification below for approved conversions.
+Present the proposed conversion set and stop before the first edit. Proceed only after the user confirms that set. If the request already confirms the set and the versions, state both and continue. Continue with the contract and verification below for approved conversions.
 
 ## Establish the contract
 
@@ -87,11 +95,11 @@ Apply the policy when filling the contract:
 
 - `deprecated_in` is the release the user names, or the project's next release derived from its current version.
   - `deprecate.__version__` is pyDeprecate's own, not the consumer's: read the consumer's version module or distribution metadata.
-  - Never use a version that already shipped.
+  - Never use a version that already shipped for a new deprecation. A hand-written one you convert keeps the versions its warning announced.
 - `remove_in` is `deprecated_in` advanced by the `min-grace` window as one clean bump of a single component with everything below reset.
   - `1.2` + `"0.3"` gives `1.5`, `1.2` + `"1.0"` gives `2.0`, and `1.2.4` + `"0.0.2"` gives `1.2.6`.
   - A coarser bump also satisfies a finer window (`1.2` → `2.0` clears `"0.3"`).
-  - Prefer the coarser level when the project's documented cadence removes only there.
+  - Prefer the coarser level when the project's documented cadence removes only there. With no documented cadence, use the smallest window the policy allows.
   - Never propose a mixed bump such as `1.2` → `2.3` or `1.2` → `1.3.1`.
   - With `min-grace = false` the window imposes nothing. Still ask for `remove_in` instead of inventing one.
 - With `message-required = true`, every new wrapper must carry a callable or module `target`, a non-empty `args_mapping`/`attrs_mapping`, or a custom `message_template`.
@@ -116,8 +124,11 @@ Before v0.13 report that the policy was applied by hand and could not be machine
 | -- | -- | -- |
 | Function/method rename or move | `@deprecated(target=replacement, ...)` | Forwarded calls bypass the old body |
 | Warn without forwarding | `@deprecated(target=TargetMode.NOTIFY, ...)` | Keep working implementation |
+| Function replaced by a method, or by anything whose call no mapping can translate | `@deprecated(target=TargetMode.NOTIFY, message_template=..., ...)` | Keep working implementation; the template shows the new call |
 | Rename/drop arguments on a surviving API | `TargetMode.ARGS_REMAP`, `args_mapping={"old": "new"}` or `{"old": None}` | Keep new implementation |
-| Class rename | `deprecated_class(target=Replacement, ...)` | Preserve constructor compatibility |
+| Argument whose value is fixed from now on | `args_extra={"param": value}` beside the mapping or the target | The fixed value wins over the caller's |
+| Class rename | `deprecated_class(target=Replacement, ...)` | Compare the constructor defaults first, see below |
+| Class without a single replacement | `deprecated_class(target=TargetMode.NOTIFY, message_template=..., ...)` | Keep the class working; the template names the choices |
 | Object alias | `deprecated_instance(...)`; `deprecated_instance(old_obj, target=new_obj, ...)` to serve the replacement under the old name (since v0.16; on older releases wrap the replacement itself: `deprecated_instance(new_obj, name="OLD_NAME", ...)`) | Inspect proxy behavior needed by callers; type checks and writes follow the replacement |
 | Attribute-only migration | `deprecated_class(target=TargetMode.ATTRS_REMAP, attrs_mapping=..., ...)` | Preserve unaffected class behavior |
 | Module moved | `import new_module as _new`, then `from new_module import * # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)` | The star import re-exports typed bindings but copies each value once; when the replacement rebinds module globals at runtime, put it under `if TYPE_CHECKING:` so runtime reads forward to the replacement, at the cost of forwarded names missing from the module's directory listing. On releases without derived module exports, define the old module's `__all__` explicitly; with the type-checking-only star import there, list only public names the replacement already binds at runtime, since those releases skip underscore names and do not load an unimported submodule. Patch the binding the caller reads on the shim, the replacement, or the consumer. |
@@ -125,13 +136,35 @@ Before v0.13 report that the policy was applied by hand and could not be machine
 
 Use explicit modes, never legacy `target=True` / `target=None` sentinels. Attribute mappings belong on `deprecated_class`, not `deprecated`. Keep old calling conventions, including positional arguments, defaults and keyword conflicts; a rename must not silently change binding.
 
+With a callable `target`:
+
+- Leave the stub's body empty: a docstring, `...` or `return void(...)`. The wrapper forwards the call and skips the body, so calling the replacement there is dead code. Keep the old body only when the wrapper has a `skip_if`, which runs it.
+- Repeat the old signature on the stub instead of `*args, **kwargs`. The wrapper forwards the old defaults it can see; with a catch-all the replacement's own defaults apply, so a caller who omitted an argument can silently get a different result.
+- A renamed argument is the exception: when the caller omits it and the replacement has its own default, that default applies, not the stub's. If the two differ, use `TargetMode.NOTIFY` with a body that passes the old default to the replacement, and check the call without the argument.
+- `deprecated_class` with a class `target` does not forward the old constructor's defaults: an omitted argument gets the replacement's default. When a default differs, inherit from the replacement and put `@deprecated(target=Replacement, ...)` on the old class's own constructor method, with its old signature, instead; objects are then still instances of the old class.
+- Forward whenever the call can be translated, so the audit knows the replacement: `args_mapping` covers a renamed or dropped argument and `args_extra` one with a fixed value. In a class body, name the new method directly, as in `target=new_method`, also for a classmethod or staticmethod. A constructor takes the replacement class itself as `target`. A synchronous generator may forward to a function that returns a list or another iterable; its callers still get a generator. Use `TargetMode.NOTIFY` with a body that calls the replacement only when none of these can translate the call.
+
+With `TargetMode.ARGS_REMAP`, the old argument name stays in the signature until removal. Give the old position to the new name and add the old one as a keyword-only parameter with a default, such as `def func(new_arg=1, *, old_arg=None)`. That default is enough: the wrapper moves the caller's value to the new name before the body runs. If the signature drops the old name, `pydeprecate check` reports an invalid mapping.
+
+When a call passes both names, the new one wins and a user warning says so. A hand-written helper may have let the old one win: report that difference, it does not block the conversion.
+
+A renamed attribute has up to three uses, and each needs its own form:
+
+- On the class or on a wrapped object: `attrs_mapping={"old": "new"}`. The new name must exist there, and created instances are not covered.
+- On created instances: a property with the old name on the class itself, under `@deprecated(target=TargetMode.NOTIFY, message_template=..., ...)`.
+- In the constructor: `args_mapping={"old": "new"}`. Prefer it over `attrs_mapping` for a dataclass field: there `attrs_mapping` also covers the constructor, but then every construction warns, even with the new name.
+
+Pass `name=` to `deprecated_instance`. Without it the warning names the type, such as a plain dictionary's, and not the object callers import.
+
 For properties, descriptors, async/generators, modules or stacked wrappers, read the relevant installed implementation/release documentation before editing.
 
 A deprecated generator or async generator stub must itself contain a yield statement. A synchronous generator can use `yield from ()`; an async generator must use a plain yield statement, for example in an unreachable branch. A stub that only does `return void(...)` is a plain function. It gets a plain wrapper, warns at call time and is not a generator function.
 
 For a generator or async generator wrapper (since v0.15), the warning, the `num_warns` budget and the `as_exceptions()` / `as_exception=True` error fire at the first iteration step. This means next or `async for`, not the call. Earlier releases warn at call time and a wrapped async generator fails isgeneratorfunction-style checks.
 
-A generator never iterated never warns; tests must wrap the iteration in `pytest.warns()`. Property forwarding is not supported by the decorator: delegate inside the accessor for warn-only property migrations.
+A generator never iterated never warns; tests must wrap the iteration in `pytest.warns()`. Property forwarding is not supported by the decorator: put `@deprecated(target=TargetMode.NOTIFY, ...)` above `@property` and delegate inside the accessor. With the reverse order `pydeprecate check` fails, because only the getter warns.
+
+Compare the contents before serving a replacement object under an old name. If old callers would read different data, or their writes would change the replacement, omit `target`: wrap the old object and name the replacement in `message_template`.
 
 Preserve unrelated decorators and future deprecation layers. Check `skip_if`: it can execute the original body instead of forwarding.
 
@@ -190,6 +223,46 @@ Over `deprecated_class` both mypy and pyright flag the alias, and before v0.14 t
 
 To list symbols deprecated with that decorator alone, use `find_deprecation_wrappers(..., include_pep702=True)` (since v0.14; no equivalent before v0.14). Those rows carry no versions and are the ones with `row.pep702_message is not None`. Keep them out of expiry and policy decisions.
 
+## Declare the deprecation, do not imitate a warning
+
+pyDeprecate is declarative. The wrapper sits on the API callers use and owns the schedule, the trigger and the text. The function body holds no deprecation logic.
+
+- Wrap the thing that is deprecated. Never wrap an empty function or a placeholder object just to call it from a body as a notice: the audit then tracks a name no caller uses and advises deleting it, while the real API stays unmarked.
+- Write each version once, in `deprecated_in` and `remove_in`. In `message_template` use `%(deprecated_in)s` and `%(remove_in)s`, never a typed number. A typed version goes stale when the schedule moves, and neither `pydeprecate check` nor `pydeprecate policy` reports it.
+- Start without `message_template`. The built-in text already names the source, both versions and a callable replacement or the renamed arguments. Add a template only for guidance it cannot give, such as a data replacement or a warn-only reason.
+- A template replaces the whole built-in text. Include `%(source_name)s` and `%(remove_in)s` in it: a bare "Use new_func instead." tells the caller neither what is deprecated nor until when, and it still satisfies `message-required`.
+- Point `target` at a name callers may import. The built-in warning names the target, and so does the note `update_docstring=True` writes, even next to a custom template. With a private target, name the public replacement in the template and leave `update_docstring` off.
+- Pass `message_template` as a plain keyword with a literal or a module-level constant. A keyword name held in a variable, or a text built by a function call, cannot be read by the static policy scan: it records a gap for that wrapper and still exits `0`.
+- When converting a hand-written warning, do not copy its text or force its frequency. Keep the guidance, replace names and versions with placeholders, and keep the default `num_warns` unless the project asks for more. Report the changed category, text and frequency as compatibility differences.
+- Read the wrappers the project already has first, and reuse their `stream`, template style and shared arguments.
+
+```python
+from deprecate import TargetMode, deprecated
+
+
+# WRONG — the versions are typed again and go stale when `remove_in` moves
+@deprecated(
+    target=TargetMode.NOTIFY,
+    deprecated_in="1.4",
+    remove_in="2.0",
+    message_template="old_func is deprecated since v1.4 and will be removed in v2.0. Use the new command line.",
+)
+def old_func() -> None: ...
+
+
+# CORRECT — placeholders keep the name and the schedule, the last sentence adds the guidance
+@deprecated(
+    target=TargetMode.NOTIFY,
+    deprecated_in="1.4",
+    remove_in="2.0",
+    message_template=(
+        "%(source_name)s is deprecated since v%(deprecated_in)s and will be removed in v%(remove_in)s."
+        " Use the new command line."
+    ),
+)
+def old_func() -> None: ...
+```
+
 ## Verify and hand off
 
 - Add tests in the consumer's style.
@@ -197,7 +270,8 @@ To list symbols deprecated with that decorator alone, use `find_deprecation_wrap
   - The replacement works without that warning.
   - Invalid/conflicting inputs retain intended behavior.
   - Exercise affected descriptor/async forms.
-- Warning counters are stateful (default one warning); use the installed version's supported test utilities or isolated test setup, not test ordering.
+- Warning counters are stateful (default one warning) and have no public reset. Assert a wrapper's warning in one test only, or run the call in a fresh process; never rely on test order.
+- Run `pydeprecate check <path>` after every conversion and expect no finding; the policy check does not look at mappings or modes.
 - Run relevant tests, lint/types and available wrapper/mapping audits, plus the policy check from the section above. CLI policy and status commands need `pyDeprecate[audit]`; Python expiry and policy helpers need `[audit]`. Verify commands against the loaded version; the `pydeprecate policy` subcommand exists since v0.13 only. Follow the project's dependency workflow if extras are missing.
 - When the package's import fails or must not run, audit from source.
   - `deprecate.audit.find_deprecation_wrappers_static` returns a frozen `StaticScanResult` (both since v0.16, like `pydeprecate policy --static`).
