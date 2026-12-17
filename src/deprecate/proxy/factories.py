@@ -17,7 +17,7 @@ from typing import (
 from deprecate._frames import _caller_stacklevel
 from deprecate._types import DeprecationProxy, TargetMode, get_deprecation_config
 from deprecate.docstring.inject import _update_docstring_with_deprecation
-from deprecate.messaging import _resolve_message_template_alias, deprecation_warning
+from deprecate.messaging import _resolve_message_template_alias, _validate_stream, deprecation_warning
 from deprecate.proxy.core import _DeprecatedProxy, _proxy_type_for, _ProxySpec, _register_class_instance_reducer
 from deprecate.proxy.resolve import _get_static_attr_owner
 
@@ -196,7 +196,12 @@ def deprecated_class(
             on the target class when ``target`` is provided, or on the wrapped source class otherwise.
             ``None`` values keep the same attribute name but still resolve against the active class, so with
             ``target=SomeClass`` a warn-only mapping such as ``{"size": None}`` reads, writes, and deletes
-            ``SomeClass.size``.
+            ``SomeClass.size``. If the target lacks the name, the operation falls back to the source. Errors
+            from an existing target descriptor propagate without retrying the operation on the source. A target
+            whose metaclass defines ``__delattr__`` in Python handles deletion itself, even when it lacks the name or
+            cannot read it; a ``__delattr__`` in the target class body applies to its instances and does not count.
+            A value that the target only computes in ``__getattr__`` counts for reads and writes, not for deletes.
+            When the target is another proxy, these checks follow it to the object it serves.
             Redirect chains such as ``{"a": "b", "b": "c"}`` are allowed at decoration time and reported by audit as
             :attr:`~deprecate.audit.ChainType.STACKED`. Cycles such as ``{"a": "b", "b": "a"}`` raise
             :class:`ValueError` at decoration time.
@@ -261,6 +266,9 @@ def deprecated_class(
         compatible with *target*.  A ``**options`` dict of type ``dict[str, Any]`` hides whether *target* is passed,
         so the type checker cannot pick a result and infers ``Any`` — spell the keywords out to keep the precise type.
 
+    Raises:
+        TypeError: If ``stream`` is neither ``None`` nor callable (e.g. ``False``); raised when the decorator is built.
+
     Note:
         **Subclassing (PEP 560)**: the proxy implements ``__mro_entries__`` so
         ``class Child(deprecated_alias):`` resolves to ``class Child(target_or_source_class):``
@@ -317,6 +325,7 @@ def deprecated_class(
 
     """
     message_template = _resolve_message_template_alias(message_template, template_mgs)
+    _validate_stream(stream)
     _reject_auto_target(target, "deprecated_class", "class")
 
     def decorator(cls: _ClassOrProxy) -> "_DeprecatedProxy":
@@ -393,8 +402,10 @@ def deprecated_instance(
 
     Returns a :class:`~deprecate.proxy._DeprecatedProxy` that transparently forwards all read access to *obj* while
     emitting a :class:`FutureWarning`.  In *read-only* mode any write attempt through the proxy raises
-    :class:`AttributeError` (unless ``skip_if`` is active); writes never warn.  A proxy over a function stored as a
-    class attribute binds like a method, so ``Model().scale(2)`` passes the instance and warns on the call.
+    :class:`AttributeError` (unless ``skip_if`` is active). Only mapped attribute writes and deletions warn, before
+    they run, so a setter, deleter or inner proxy that refuses one has already spent the warning.
+    A proxy over a function stored as a class attribute binds like a method, so ``Model().scale(2)`` passes the
+    instance and warns on the call.
 
     Args:
         obj: The object to deprecate (dict, list, custom object, …).
@@ -419,7 +430,10 @@ def deprecated_instance(
             silently.  Redirect values must exist on *target* when it is given, otherwise on *obj*; a missing name
             raises :class:`ValueError` at creation.  The mapping covers attributes, not the keys of a mapping
             object.  Without a *target* the mode auto-resolves to :attr:`~deprecate._types.TargetMode.ATTRS_REMAP`.
-            See :func:`deprecated_class` for redirect chains and cycles.
+            A warn-only name falls back to the source only when absent from the target. An existing descriptor's
+            errors propagate. A target whose class defines ``__delattr__`` in Python handles deletion itself, even
+            when it lacks the name. A value computed in ``__getattr__`` counts for reads and writes, not for
+            deletes. See :func:`deprecated_class` for redirect chains and cycles.
         deprecated_in: Version string when *obj* was deprecated.
         remove_in: Version string when *obj* will be removed.
         num_warns: Maximum number of warnings to emit. ``1`` (default) warns once; ``-1`` warns on every access.
@@ -438,7 +452,9 @@ def deprecated_instance(
             returning ``bool``, evaluated at access time.  When it evaluates ``True``, the proxy transparently
             serves *obj* with no warning and no ``read_only`` enforcement.  The condition may be consulted more
             than once per proxy operation; a callable that returns a non-``bool`` raises :class:`TypeError` at
-            access time.  For picklable proxies, use a module-level callable or a plain ``bool`` (same constraint
+            access time. A ``with`` block leaves the object it entered even if the condition changes inside it; blocks
+            that overlap on a host that refuses frame inspection need a constant condition.
+            For picklable proxies, use a module-level callable or a plain ``bool`` (same constraint
             as *stream*).
         read_only: If ``True``, block attribute and item writes, in-place operators, and calls to methods named
             ``append``, ``clear``, ``discard``, ``extend``, ``insert``, ``pop``, ``remove``, ``setdefault``, ``update``,
@@ -463,8 +479,8 @@ def deprecated_instance(
         any C-level type). Reading either emits no warning.
 
     Raises:
-        TypeError: If *target* is ``TargetMode.AUTO``, a ``bool`` or a module, or if both ``template_mgs`` and
-            ``message_template`` are supplied.
+        TypeError: If *target* is ``TargetMode.AUTO``, a ``bool`` or a module, if both ``template_mgs`` and
+            ``message_template`` are supplied, or if ``stream`` is neither ``None`` nor callable (e.g. ``False``).
         ValueError: If ``message_template`` names an unknown placeholder or uses a malformed conversion specifier, or
             if ``attrs_mapping`` contains a redirect cycle, a redirect value missing from the active object, or a
             warn-only (``None``) key found on neither *target* nor *obj*.
@@ -492,6 +508,7 @@ def deprecated_instance(
 
     """
     message_template = _resolve_message_template_alias(message_template, template_mgs)
+    _validate_stream(stream)
     _reject_instance_target(target)
     resolved_name = name or type(obj).__name__
     # nudge the author when the notice would be shown (a stream is set) yet nothing names the deprecation version

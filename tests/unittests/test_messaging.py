@@ -32,7 +32,10 @@ from deprecate.messaging import (
     _resolve_message_template_alias,
     _stream_accepts_stacklevel,
     _validate_message_template,
+    _validate_stream,
 )
+from deprecate.proxy import deprecated_class, deprecated_instance
+from deprecate.routine import deprecated_callable
 from deprecate.utils import _partial_chain
 from tests._helpers import captured_warnings
 from tests.collections.api_current.core import (
@@ -45,6 +48,7 @@ from tests.collections.api_current.core import (
     nested_partial_target,
     partial_target,
 )
+from tests.collections.api_deprecated.core import _DEPRS_CASE_STD_ARGS
 from tests.collections.api_deprecated.regressions import make_sum_deprecation_with_stream
 from tests.collections.streams import (
     EqualMessageOnlyStream,
@@ -853,6 +857,74 @@ class TestTemplateBareConversion:
             @deprecated(deprecated_in="1.0", remove_in="2.0", message_template="gone %d")
             def old() -> int:
                 return 1
+
+
+#: ``stream`` values that are neither ``None`` nor callable; before the ``is not None`` checks some of them silenced
+#: warnings by being falsy.
+_NON_CALLABLE_STREAMS = [
+    pytest.param(False, id="false"),
+    pytest.param(0, id="zero"),
+    pytest.param("", id="empty-string"),
+    pytest.param([], id="plain-list"),
+]
+
+
+def _falsy_collector() -> MagicMock:
+    """Return a callable stream whose truth value is false, like an empty list-based warning collector."""
+    collector = MagicMock()
+    collector.__bool__.return_value = False
+    return collector
+
+
+class TestValidateStream:
+    """A ``stream`` must be ``None`` or callable, checked when the deprecation is declared."""
+
+    @pytest.mark.parametrize(
+        "stream",
+        [
+            pytest.param(None, id="none"),
+            pytest.param(print, id="print"),
+            pytest.param(_falsy_collector(), id="falsy-callable"),
+        ],
+    )
+    def test_accepts_none_or_callable(self, stream: object) -> None:
+        """``None`` and every callable pass the check, even a callable whose truth value is false."""
+        _validate_stream(stream)  # no exception raised = accepted
+
+    @pytest.mark.parametrize("stream", _NON_CALLABLE_STREAMS)
+    def test_rejects_non_callable(self, stream: object) -> None:
+        """A value that cannot receive a message raises ``TypeError`` naming the value and the silencing option.
+
+        A user who once silenced warnings with ``stream=False`` would otherwise see the wrapper call ``False(...)``
+        on the first warning, far from the decoration that holds the mistake.
+        """
+        with pytest.raises(TypeError, match=r"^`stream` must be a callable or None, got .* Pass `stream=None`"):
+            _validate_stream(stream)
+
+    @pytest.mark.parametrize("stream", _NON_CALLABLE_STREAMS)
+    @pytest.mark.parametrize(
+        "declare",
+        [
+            pytest.param(lambda stream: deprecated(stream=stream, **_DEPRS_CASE_STD_ARGS), id="deprecated"),
+            pytest.param(
+                lambda stream: deprecated_callable(stream=stream, **_DEPRS_CASE_STD_ARGS), id="deprecated_callable"
+            ),
+            pytest.param(lambda stream: deprecated_class(stream=stream, **_DEPRS_CASE_STD_ARGS), id="deprecated_class"),
+            pytest.param(
+                lambda stream: deprecated_instance({"level": 1}, stream=stream, **_DEPRS_CASE_STD_ARGS),
+                id="deprecated_instance",
+            ),
+        ],
+    )
+    def test_factories_reject_before_decorating(self, declare: Callable[[object], object], stream: object) -> None:
+        """Every function and proxy factory raises when it is called, before any source is decorated or warned about.
+
+        A library declares a deprecation with an invalid ``stream`` at import time. The error must surface there,
+        not on the first call or attribute access of the deprecated API, and no other warning may fire first.
+        """
+        with captured_warnings() as caught, pytest.raises(TypeError, match="`stream` must be a callable or None"):
+            declare(stream)
+        assert caught == []
 
 
 class TestFailingStreamMetadata:

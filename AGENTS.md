@@ -72,7 +72,10 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **Zero runtime dependencies** — never add to `install_requires`
 - **Type hints required** — all function signatures must have type hints
 - **No bare `except:`** — always catch specific exceptions
+- **`suppress` over `except: pass`** — to ignore an expected exception use `with contextlib.suppress(SomeError):`, not a `try`/`except` whose body is only `pass`; put the reason in a comment above the `with`
 - **Fast imports** — no expensive module-level code
+- **Keywords when they cost no line** — pass a simple, obvious call positionally, but use keywords whenever they do not increase the line count under `ruff format` (never for a positional-only parameter); apply it only to calls your change touches (details in [Coding Standards](.github/CONTRIBUTING.md#-coding-standards))
+- **Comment complex statements** — every `if` condition, `return` statement or assignment that is complex (typically multi-line) gets a compact plain-English comment on the line above saying what it decides, returns or builds; short one-line statements need none. A parenthesised sub-expression inside such a statement (a grouped condition, a computed argument, a nested call) gets its own compact inline `# ...` comment as well
 - See [Coding Standards](.github/CONTRIBUTING.md#-coding-standards) for complete rules
 
 ### Test Organization
@@ -81,6 +84,7 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **Do not** define targets or `@deprecated` wrappers directly in test files, except in the two cases listed under [Three-layer rule](.github/CONTRIBUTING.md#test-organization):
   - a test under `tests/unittests/` may define a tiny class or function inline when it exists only to drive the code under test;
   - in any layer the definition stays in the test when the fresh definition itself is the behaviour under test (a decoration-time warning or error, a `pytest.warns` or `pytest.raises` around the definition, or a warning location that is the definition line)
+- **`tests/` is for the package only** — it holds tests of pyDeprecate, its integrations and its core offering. Tests of a CI or repository script under `.github/scripts/`, or of the docs site (`docs/mkdocs_hooks.py`, `docs/javascripts/`), go to `.github/scripts/_tests/`, which the `scripts` job of `ci_makefile.yml` runs; the default `pytest` run skips them
 - **No local imports inside test functions** — all `import` / `from … import` statements at module level; never inside a test method or helper function
 - **Private test helpers** — every helper function in a `test_*.py` module carries a leading underscore (`_build_target`, not `build_target`), module-level or nested inside a test (`_worker`, `_counting_stream`); only `test_*` functions and pytest fixtures stay public. A nested function that is the subject under test (a source, target or decorated callable whose name reaches the asserted output) keeps its name. A method on a fake class keeps the name of the interface it stands in for (`read_text`, `reconfigure`)
 - **Public collection objects** — in `tests/collections/`, every target, deprecated source and wrapper carries a public name (`batches_source`, not `_batches_source`), including a placeholder source that exists only to be wrapped; the leading underscore is kept for real helpers (builders, shared private state) and for a source whose public name is already taken by its own wrapper (`SelfMappedEnum = deprecated_class(...)(_SelfMappedEnum)`)

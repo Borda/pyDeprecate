@@ -440,7 +440,7 @@ The *Default* column is the built-in value. A `[tool.pydeprecate.policy]` table 
 | Flag                        | Default | Rule slug          | Effect                                                                                                                                        |
 | --------------------------- | ------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--min-grace=<delta>`       | `0.3`   | `min-grace`        | Minimum distance between `deprecated_in` and `remove_in` as a version-shaped delta: `1.0` one major, `0.3` three minors, `0.0.2` two patches. |
-| `--message-required=<bool>` | `True`  | `message-required` | Require every wrapper to name a replacement (a `target`, a mapping, or a `message_template`).                                                 |
+| `--message-required=<bool>` | `True`  | `message-required` | Require migration guidance. For plain data, use an active `attrs_mapping` or custom message.                                                  |
 
 The delta has two or three components with at most one non-zero. A bare `1` is rejected as ambiguous (one *what*?), as is a mixed spelling such as `1.2`.
 
@@ -469,7 +469,7 @@ gate = ["policy"]                              # `all` only (since v0.16): also 
 
 [tool.pydeprecate.policy]                      # the `policy` subcommand's rules, keyed by rule slug
 min-grace = "0.3"  # quoted dotted delta; false switches the rule off (TOML has no null)
-# min-grace = { module = "1.0", class = "0.5" }  # since v0.17: a window per kind, see the policy guide
+# min-grace = { module = "1.0", class = "0.5" }  # unreleased per-kind windows, see the policy guide
 message-required = true
 ```
 
@@ -489,7 +489,7 @@ There is **one table per project**: a nested file declaring it replaces the pare
 | Setting     | Accepted values and effect                                                                                                                                                                                                                  |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `exclude`   | Patterns are `fnmatch` globs over the full dotted module name (`my_package.tests`, not `tests`). A pattern matching a package excludes its whole subtree. A string or comma-separated string is accepted in place of the list.              |
-| `min-grace` | A quoted delta (`"1.0"`, `"0.3"`, or `"0.0.2"`), a one-key unit table (`{ minor = 3 }`), or a per-kind table since v0.17 (`{ module = "1.0", instance = false }`). The `--min-grace` flag overrides the file with one window for all kinds. |
+| `min-grace` | A quoted delta (`"1.0"`, `"0.3"`, or `"0.0.2"`), a one-key unit table (`{ minor = 3 }`), or an unreleased per-kind table (`{ module = "1.0", instance = false }`). The `--min-grace` flag overrides the file with one window for all kinds. |
 
 A wrapper is reported *if and only if* the module it is reported under does not match `exclude`. Even when something else in the package imports an excluded module, its wrappers stay out.
 
