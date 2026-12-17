@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Optional, Union, cast
 
 from deprecate._frames import _caller_stacklevel
-from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD
+from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _STACKED_RENAME
 from deprecate._properties import _DeprecatedProperty
 from deprecate._types import (
     _DEPRECATION_CONFIG_ATTR,
@@ -517,14 +517,8 @@ def _nested_class_names(
     members: Sequence[tuple[str, Any]],
     module_name: str,
     exclude: Sequence[str],
-    *,
-    only: Optional[Mapping[str, str]] = None,
 ) -> dict[int, str]:
-    """Choose one public binding for each class defined directly inside an owner in the MRO.
-
-    ``only`` maps a member to the name callers use for it, which decides whether the binding is public.
-
-    """
+    """Choose one public binding for each class defined directly inside an owner in the MRO."""
     mro = type.__dict__["__mro__"].__get__(cls)
     namespaces: list[Mapping[str, Any]] = []
     for base in mro:
@@ -539,8 +533,7 @@ def _nested_class_names(
     for attr, binding in members:
         # Check lexical ownership on the original class, but claim the binding callers actually see.
         obj = _innermost_source(binding) if issubclass(type(binding), _DeprecatedProxy) else binding
-        public_name = attr if only is None else only[attr]
-        if public_name.startswith("_") or not issubclass(type(obj), type):
+        if attr.startswith("_") or not issubclass(type(obj), type):
             continue
         # A metaclass attribute alone is not a binding on the scanned class.
         if not any(attr in namespace for namespace in namespaces):
@@ -572,13 +565,13 @@ def _scan_class(
     *,
     module_classes: Optional[frozenset[int]] = frozenset(),
     exclude: Sequence[str] = (),
-    only: Optional[dict[str, str]] = None,
+    only: Optional[set[str]] = None,
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
     With ``include_pep702`` a PEP 702 marker counts only on a member the class defines itself (see
     :func:`_pep702_member_names`); pyDeprecate rows keep covering inherited members either way, so the opt-in scan is
-    always a superset of the default one. For a replacing proxy, ``only`` maps source members to caller-visible names.
+    always a superset of the default one. ``only`` limits the scan to the members a replacing proxy still serves.
 
     """
     results: list[DeprecationWrapperInfo] = []
@@ -587,9 +580,7 @@ def _scan_class(
         if only is not None:
             members = [(name, value) for name, value in members if name in only]
         # map nested classes to one binding only for a claimed module-level class; a nested scan goes no deeper
-        nested_names = (
-            {} if module_classes is None else _nested_class_names(cls, members, module_name, exclude, only=only)
-        )
+        nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
         # dozens of members every class inherits from ``object`` and its bases.
         pep702_names = _pep702_member_names(cls) if include_pep702 else frozenset()
@@ -603,14 +594,13 @@ def _scan_class(
         name: value.__func__ if isinstance(value, (classmethod, staticmethod)) else value for name, value in members
     }
     for attr_name, obj in members:
-        public_name = attr_name if only is None else only[attr_name]
         # Looked up once per owned member; the private-member gate and the row below share it.
         pep702_message = _descriptor_pep702_message(obj) if attr_name in pep702_names else None
         if pep702_message is not None and _member_defined_in_other_package(obj, module_name):
             pep702_message = None
         if (
             # skip private helpers and dunders; keep ``__init__``, and any private member that is itself deprecated
-            public_name.startswith("_")
+            attr_name.startswith("_")
             and attr_name != "__init__"
             and not (_member_has_deprecation_meta(obj) or pep702_message is not None)
         ):
@@ -620,7 +610,7 @@ def _scan_class(
         nested_proxy = nested and issubclass(type(obj), _DeprecatedProxy)
         if nested_proxy and module_classes is not None and id(obj) in module_classes:
             continue
-        qualified = f"{cls_name}.{public_name}"
+        qualified = f"{cls_name}.{attr_name}"
         result = _scan_class_member(obj, module_name, qualified, attr_name, bindings=bindings)
         if result is None and pep702_message is not None:
             result = _pep702_row(obj, module_name, qualified, pep702_message, member_name=attr_name)
@@ -823,44 +813,28 @@ def _proxy_source_names(proxy: _DeprecatedProxy) -> tuple[Optional[set[str]], Op
     return only, reason
 
 
-def _proxy_member_names(layers: Sequence[_DeprecatedProxy]) -> tuple[Optional[dict[str, str]], Optional[str]]:
-    """Map each source member the layers still serve to the name a caller uses for it, outermost layer first.
+def _proxy_member_names(layers: Sequence[_DeprecatedProxy]) -> tuple[Optional[set[str]], Optional[str]]:
+    """Return the source members every layer still serves (``None`` for all) and why that is not settled.
 
-    Returns ``None`` for all members when no layer replaces the source, because its instances keep every method.
+    A rename in one layer of a stack that also replaces the source can send any name anywhere, so it is not followed: no
+    member counts as served, and the reason turns the hidden ones into a gap.
 
     """
-    names: Optional[dict[str, str]] = None  # caller's name -> name the next layer looks up; None leaves all open
-    # Names an outer rename sends elsewhere. A rename target exists on the replacement, so it never falls back.
-    renamed: set[str] = set()
+    only: Optional[set[str]] = None
     reason = None
+    renames = False
     for layer in layers:
         served, unsettled = _proxy_source_names(layer)
         # A permanent replacement hides every member, regardless of conditions on other layers.
         if served == set() and unsettled is None:
-            return {}, None
+            return set(), None
         reason = reason or unsettled
         if served is not None:
-            if names is None:
-                names = {name: name for name in sorted(served - renamed)}
-            names = {public: name for public, name in names.items() if name in served}
-            continue
-        cfg = layer._cfg
-        redirects = {name: redirect for name, redirect in (cfg.attrs_mapping or {}).items() if redirect is not None}
-        if not redirects or cfg.skip_if is True:
-            continue
-        if callable(cfg.skip_if):
-            # The condition decides where these names lead. While all names are open, each may still reach the source.
-            if names is not None and not redirects.keys().isdisjoint(names.values()):
-                reason = reason or "a dynamic skip_if may expose additional source members"
-                names = {public: name for public, name in names.items() if name not in redirects}
-            continue
-        # A live redirect changes the lookup name once, before the next layer sees it.
-        if names is None:
-            renamed.update(redirects)
-        else:
-            names = {public: redirects.get(name, name) for public, name in names.items()}
-    # two callers' names can lead to one member; the first one is reported
-    only = None if names is None else {name: public for public, name in reversed(list(names.items()))}
+            only = served if only is None else only & served
+        elif layer._cfg.skip_if is not True:
+            renames = renames or any(redirect is not None for redirect in (layer._cfg.attrs_mapping or {}).values())
+    if only is not None and renames:
+        return set(), reason or _STACKED_RENAME
     return only, reason
 
 
@@ -891,7 +865,11 @@ def _proxy_members(
     if not _same_top_package(module, info.module) or _is_excluded(modname=module, exclude=exclude):
         return []
 
-    only, reason = _proxy_member_names(layers)
+    try:
+        only, reason = _proxy_member_names(layers)
+    except Exception as exc:
+        # A metaclass hook of the replacement can raise any error, as one of the scanned class can.
+        only, reason = set(), f"cannot inspect replacement members: {exc!r}"
     scan = partial(
         _scan_class,
         cls=wrapped,
@@ -902,8 +880,8 @@ def _proxy_members(
         exclude=exclude,
     )
     rows = [] if only is not None and not only else scan(only=only)
-    # An unsettled condition matters only when the source has schedules beyond the reported ones.
-    if reason and only is not None and len(scan()) > len(rows):
+    # An unsettled reason matters only when the source has deprecations beyond the reported ones, which are a subset.
+    if reason and len(scan()) > len(rows):
         _report_omission(subject=f"{info.module}.{info.function}", reason=reason)
     return rows
 

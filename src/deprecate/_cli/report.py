@@ -15,7 +15,14 @@ from deprecate import __about__
 from deprecate._cli._pkg import _safe_module_name
 from deprecate._cli.findings import _LEVEL_RANK, _GateReason, _Level, _level
 from deprecate._cli.suppress import _Suppressor
-from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _FoundGap, _GapKind, _nested_files_gap
+from deprecate._gaps import (
+    _INNER_DEPRECATION,
+    _NAMESPACE_CHILD,
+    _STACKED_RENAME,
+    _FoundGap,
+    _GapKind,
+    _nested_files_gap,
+)
 from deprecate.audit import DeprecationWrapperInfo, TableStyle
 from deprecate.audit._findings import _Finding, _Rule
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
@@ -66,6 +73,8 @@ class _Gap(NamedTuple):
             return "inspect each inner decorator's removal deadline separately"
         if reason == _NAMESPACE_CHILD:
             return "scan the child directory separately or add an __init__.py for a regular package"
+        if reason == _STACKED_RENAME:
+            return "declare the replacement and the renames in one `deprecated_class`"
         return _GAP_HINTS[self.kind]
 
 

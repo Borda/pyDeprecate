@@ -239,6 +239,16 @@ The full audit imports the package, so its <u>module-level code runs</u> and its
 
 See [Audit Tools](audit/index.md) and [the CLI reference](audit/cli.md).
 
+### A rename stacked on a replaced class is a gap
+
+The full audit also lists the deprecated methods that callers still reach on the original class behind a `deprecated_class` proxy. When proxies are stacked, and one layer replaces the class while *another* redirects attribute names with `attrs_mapping`, the audit does not work out which name reaches which method. If the original class has deprecated methods, the audit reports this gap instead, and `--strict` fails:
+
+```text
+pydeprecate gap: module not audited: mypackage.Catalog: a stacked proxy renames attributes of a replaced source
+```
+
+Declare the replacement and the renames in **one** `deprecated_class`, which the audit reads in full. The deadlines of the proxies themselves are always checked.
+
 ### CLI `--static` covers `expiry` and `policy` only, and only what the source spells
 
 `pydeprecate expiry --static` and `policy --static` read the source with `ast`. `check`, `chains`, `all` and `status` need the imported wrappers, so they have no static mode.

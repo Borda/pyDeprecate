@@ -23,7 +23,7 @@
 **Audit API**
 
 - **Import audits find deprecated methods one class level deeper.** A public nested class such as `Catalog.Product` now contributes its own and inherited methods. Use `include_members=False` or `--no-include-members` for a module-only scan. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
-- **Import audits report more kinds of gap, and they fail `--strict`.** Incomplete member inspection, unreadable package paths, namespace children and inner deprecations that cannot be read are reported as gaps. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
+- **Import audits report more kinds of gap, and they fail `--strict`.** Incomplete member inspection, unreadable package paths, namespace children, inner deprecations that cannot be read and stacked class proxies that combine a replacement with renames in another layer are reported as gaps. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
 - **Stacked deprecations are audited layer by layer.** The expiry and `min-grace` checks each report the first violation among distinct schedules under the public wrapper’s finding id, and still report a later layer whose version cannot be read. ([#296](https://github.com/Borda/pyDeprecate/pull/296))
 
 **Modules**

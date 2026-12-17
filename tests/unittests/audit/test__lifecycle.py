@@ -373,6 +373,18 @@ def _stacked(outer: tuple[str, str], *inner: tuple[str, str]) -> DeprecationWrap
     )
 
 
+class _StrictVersion:
+    """Version object of a third-party library that refuses to be compared with any other type."""
+
+    def __eq__(self, other: object) -> bool:
+        raise ValueError("not a version")
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return "StrictVersion"
+
+
 class TestExpiryInnerSchedules:
     """The expiry gate checks every schedule of a stacked wrapper and reports it once, under the wrapper's own id."""
 
@@ -420,6 +432,7 @@ class TestExpiryInnerSchedules:
             pytest.param(1, id="number"),
             pytest.param(0, id="zero"),
             pytest.param(False, id="false"),
+            pytest.param(_StrictVersion(), id="foreign-version-object"),
         ],
     )
     def test_expired_outer_preserves_inner_skip(self, deadline: Any) -> None:  # noqa: ANN401
@@ -434,7 +447,8 @@ class TestExpiryInnerSchedules:
             findings = _expiry_findings([info], "3.0", on_unparsable=skipped.append)
 
         assert [(f.id, f.remove_in) for f in findings] == [("expired:pkg:old", "2.0")]
-        assert [row.deprecated_info.remove_in for row in skipped] == [deadline]
+        (layer,) = skipped
+        assert layer.deprecated_info.remove_in is deadline
         assert len(warned) == 1
 
     @_requires_packaging

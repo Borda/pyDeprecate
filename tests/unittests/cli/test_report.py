@@ -19,7 +19,7 @@ from deprecate._cli.report import (
     _ScanRecord,
     _write_report,
 )
-from deprecate._gaps import _FoundGap, _GapKind
+from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _STACKED_RENAME, _FoundGap, _GapKind
 from deprecate._types import DeprecationConfig, TargetMode
 from deprecate.audit import ChainType, DeprecationWrapperInfo
 from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule, _wrapper_findings
@@ -33,6 +33,24 @@ from tests.unittests.cli._helpers import _EXPIRED_FINDING, _EXPIRED_MSG, _scanne
 def _findings_of(wrappers: list[DeprecationWrapperInfo]) -> list[_Finding]:
     """Derive the configuration findings of *wrappers*, as ``check`` does before printing them."""
     return [finding for info in wrappers for finding in _wrapper_findings(info)]
+
+
+@pytest.mark.parametrize(
+    ("reason", "remedy"),
+    [
+        pytest.param(_INNER_DEPRECATION, "inner decorator's removal deadline", id="inner-deprecation"),
+        pytest.param(_NAMESPACE_CHILD, "add an __init__.py", id="namespace-child"),
+        pytest.param(_STACKED_RENAME, "in one `deprecated_class`", id="stacked-rename"),
+        pytest.param("ImportError('yaml')", "runtime dependencies", id="failed-import"),
+    ],
+)
+def test_gap_hint_names_the_remedy_for_its_reason(reason: str, remedy: str) -> None:
+    """Tell the reader how to close a gap instead of always suggesting to install dependencies.
+
+    Several causes share the ``module not audited`` kind. Installing packages fixes only a failed import, so a gap
+    about the structure of the scanned code must name the change that settles it.
+    """
+    assert remedy in _Gap(_GapKind.MODULE_NOT_AUDITED, f"pkg.Catalog: {reason}").hint
 
 
 def test_found_gaps_preserve_order_and_scan_context(capsys: pytest.CaptureFixture[str]) -> None:

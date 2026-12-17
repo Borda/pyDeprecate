@@ -402,7 +402,7 @@ def _parse_policy_version(
 
     """
     # only None and an empty string mean "unset"; a falsy number is a mistake to report
-    if raw is None or raw == "":
+    if raw is None or (isinstance(raw, str) and not raw):
         return None
     try:
         return _parse_version(raw)
