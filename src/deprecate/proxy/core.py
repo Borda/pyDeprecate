@@ -96,6 +96,192 @@ def _is_dunder(name: str) -> bool:
 _NO_SOURCE: Any = object()
 
 
+class _AttributeOperation:
+    """Share routing decisions only between the probes and forwarding steps of one attribute operation."""
+
+    def __init__(self) -> None:
+        """Start with no decisions, including for a re-entrant operation on the same proxy."""
+        self._decisions: dict[int, Union[tuple[Any, bool], AttributeError]] = {}
+        #: The latest lookup or deletion that failed: the error's id, then the object and name it was raised for. The
+        #: error itself is not kept, because its traceback refers back to this operation.
+        self._failure: Optional[tuple[int, Any, str]] = None
+
+    def activation(self, proxy: "_DeprecatedProxy") -> tuple[Any, bool]:
+        """Choose each layer's active object once, without hashing or comparing the proxy."""
+        key = id(proxy)
+        if key not in self._decisions:
+            try:
+                self._decisions[key] = proxy._activation()
+            except AttributeError as error:
+                # The missing-field check must propagate a failed flag lookup without retrying it.
+                self._decisions[key] = error
+                raise
+        decision = self._decisions[key]
+        if isinstance(decision, AttributeError):
+            raise decision
+        return decision
+
+    def _fail(self, error: AttributeError, obj: Any, name: str) -> AttributeError:  # noqa: ANN401
+        """Remember which object raised *error*, so an outer warn-only layer can tell absence from refusal."""
+        self._failure = (id(error), obj, name)
+        return error
+
+    def is_missing(self, error: AttributeError, *, deleting: bool = False) -> bool:
+        """Return whether *error* means that the object at the end of the route has no such field.
+
+        Any other ``AttributeError`` is a refusal or a failure to keep: a property without a deleter, a getter or a
+        ``skip_if`` that raises, a custom ``__delattr__``, or a read-only layer.
+
+        """
+        failure, self._failure = self._failure, None
+        if failure is None or failure[0] != id(error):
+            return False
+        _, obj, name = failure
+        return not (_holds_field(obj=obj, name=name) or (deleting and _owns_deletion(obj=obj)))
+
+    def has(self, obj: Any, name: str) -> bool:  # noqa: ANN401
+        """Return whether a write of *name* belongs to *obj*, without warning or spending any layer's budget.
+
+        A fatal layer that deprecates *name* counts as having it: the write must reach that layer and be refused there,
+        before anything behind it runs.
+
+        """
+        if not issubclass(type(obj), _DeprecatedProxy) or name == "__deprecated__":
+            # a descriptor is not read; a computed value is, because a write can shadow it
+            return _holds_field(obj=obj, name=name) or hasattr(obj, name)
+        # A proxy answers its own attributes first on a read, so a write of such a name belongs to it as well.
+        if _holds_field(obj=obj, name=name):
+            return True
+        active, live = self.activation(obj)
+        mapping = obj._cfg.attrs_mapping
+        if not live or not mapping or name not in mapping:
+            return self.has(active, name)
+        if _resolve_as_exception(obj._dep.as_exception):
+            return True
+        redirect = mapping[name]
+        if redirect is not None:
+            return self.has(active, redirect)
+        source = obj._cfg.obj
+        return self.has(active, name) or (active is not source and self.has(source, name))
+
+    def read(self, obj: Any, name: str) -> Any:  # noqa: ANN401
+        """Read through an inner proxy while giving its own attributes normal lookup priority."""
+        if not issubclass(type(obj), _DeprecatedProxy):
+            try:
+                return getattr(obj, name)
+            except AttributeError as error:
+                self._fail(error, obj, name)
+                raise
+        # A redirect to __class__ follows the active chain too.
+        if name == "__class__":
+            return obj._reported_class(self)
+        # A regular getattr would start a fresh operation when the proxy needs to forward the name.
+        try:
+            return object.__getattribute__(obj, name)
+        except AttributeError as error:
+            # the proxy's own marker was deleted, and it never forwards that name
+            if name == "__deprecated__":
+                self._fail(error, obj, name)
+                raise
+        return obj._read_attribute(name, self)
+
+    def delete(self, obj: Any, name: str) -> None:  # noqa: ANN401
+        """Delete through every layer's policy, trying each object instead of predicting what it holds."""
+        # A redirect can name a proxy's own marker. Let its metadata handler perform that deletion.
+        if issubclass(type(obj), _DeprecatedProxy) and name != "__deprecated__":
+            obj._delete_attribute(name, self)
+            return
+        try:
+            delattr(obj, name)
+        except AttributeError as error:
+            self._fail(error, obj, name)
+            raise
+
+    def callable_name(self, proxy: "_DeprecatedProxy") -> tuple[str, str]:
+        """Name the object a callable proxy serves in this operation, without asking any ``skip_if`` again."""
+        active = _innermost_active(proxy, route=self)
+        # Looking into a partial could run foreign code, such as the condition of a proxy inside it. Name a partial,
+        # like an unresolved chain, by its type.
+        by_type = issubclass(type(active), (functools.partial, _DeprecatedProxy))
+        return _callable_display_name(type(active) if by_type else active)
+
+    def destination(self, proxy: "_DeprecatedProxy", name: str) -> tuple[Any, str]:
+        """Run the guards and warnings of every layer a write passes, and return the object and name it ends at."""
+        owner: Any = proxy
+        # One proxy can be reached under two names, so only the same proxy under the same name closes a cycle.
+        seen: set[tuple[int, str]] = set()
+        # A redirect can name a proxy's own marker. Let its metadata handler perform that mutation.
+        while issubclass(type(owner), _DeprecatedProxy) and name != "__deprecated__":
+            if (id(owner), name) in seen:
+                raise RecursionError("cyclic proxy attribute destination")
+            seen.add((id(owner), name))
+            owner, name = owner._write_destination(name, self)
+        return owner, name
+
+
+def _owns_deletion(obj: Any) -> bool:  # noqa: ANN401
+    """Return whether *obj* is no proxy and deletes attributes through a ``__delattr__`` written in Python.
+
+    A built-in C-level ``__delattr__`` slot, as on ``object``, ``type``, ``threading.local`` or ``SimpleNamespace``
+    before Python 3.12, is ordinary attribute removal rather than a replacement's own deletion rule.
+
+    Examples:
+        >>> from types import SimpleNamespace
+        >>> class Guarded:
+        ...     def __delattr__(self, name):
+        ...         pass
+        >>> _owns_deletion(SimpleNamespace()), _owns_deletion(Guarded())
+        (False, True)
+
+    """
+    if issubclass(type(obj), _DeprecatedProxy):
+        return False
+    # the deleter Python actually calls: the first ``__delattr__`` along the type's MRO
+    deleter = inspect.getattr_static(obj=type(obj), attr="__delattr__")
+    # its nominal type, so a ``__class__`` getter of a callable deleter never runs
+    return not issubclass(type(deleter), types.WrapperDescriptorType)
+
+
+def _holds_field(obj: Any, name: str) -> bool:  # noqa: ANN401
+    """Return whether *obj* itself holds *name* as a stored value or descriptor, without running a user getter.
+
+    An unassigned ``__slots__`` field holds no value yet and counts as missing.
+
+    Examples:
+        >>> from types import SimpleNamespace
+        >>> class Slotted:
+        ...     __slots__ = ("size",)
+        >>> _holds_field(Slotted(), "size"), _holds_field(Slotted, "size")
+        (False, True)
+        >>> _holds_field(SimpleNamespace(size=1), "size")
+        True
+
+    """
+    try:
+        attr = inspect.getattr_static(obj=obj, attr=name)
+    except AttributeError:
+        # A shadowed __dict__ hides stored values from getattr_static. Read only the original storage
+        # descriptor, never a subclass property or dynamic attribute hook.
+        for base in type.__dict__["__mro__"].__get__(type(obj)):
+            storage = type.__dict__["__dict__"].__get__(base).get("__dict__")
+            if issubclass(type(storage), (types.GetSetDescriptorType, types.MemberDescriptorType)):
+                return name in storage.__get__(obj, type(obj))
+        return False
+    # A slot descriptor of the instance's own class reads the slot without running user code. One stored in the instance
+    # under another name is an ordinary value.
+    if (
+        issubclass(type(attr), types.MemberDescriptorType)
+        and issubclass(type(obj), attr.__objclass__)
+        and inspect.getattr_static(type(obj), name, None) is attr
+    ):
+        try:
+            attr.__get__(obj, type(obj))
+        except AttributeError:
+            # an unassigned slot holds no value yet
+            return False
+    return True
+
+
 def _read_call_facts(obj: Any) -> _SigFacts:  # noqa: ANN401
     """Return the signature facts of the object a proxy calls, or empty facts when its signature cannot be read.
 
@@ -189,7 +375,8 @@ class _DeprecatedProxy:
     underlying object — or to an optional *target* replacement — while emitting a configurable :class:`FutureWarning`.
 
     In *read-only* mode any attempt to mutate the proxied object via ``__setitem__``, ``__delitem__``, or
-    ``__setattr__`` raises :class:`AttributeError`, unless ``skip_if`` is active. Writes never warn.
+    ``__setattr__`` raises :class:`AttributeError`, unless ``skip_if`` is active. Only writes and deletions of names
+    listed in ``attrs_mapping`` warn, before they run.
 
     Use :func:`~deprecate.proxy.deprecated_instance` or :func:`~deprecate.proxy.deprecated_class` to create
     instances rather than instantiating this class directly.
@@ -549,7 +736,7 @@ class _DeprecatedProxy:
         here (through :meth:`_activation`) and nowhere else in the operation, and the returned pair carries the
         decision to the operation itself and to :meth:`_deliver`. A ``skip_if`` callable that changes its answer
         between calls therefore cannot serve one object and warn about another, and it is not paid for twice. Calls
-        (``__call__``) and writes (``__setattr__``, ``__setitem__`` and their deletes) still check ``skip_if`` on their
+        (``__call__``) and item writes (``__setitem__`` and ``__delitem__``) still check ``skip_if`` on their
         own before reaching the forwarding helpers, so they may consult it more than once.
 
         This is the single place that refuses a fatal deprecation ahead of the operation. Proxy operations with an
@@ -584,7 +771,7 @@ class _DeprecatedProxy:
             self._refuse_fatal(arg_name)
         return active, live
 
-    def _refuse_fatal(self, arg_name: Optional[str] = None) -> None:
+    def _refuse_fatal(self, arg_name: Optional[str] = None, *, route: Optional[_AttributeOperation] = None) -> None:
         """Raise ``DeprecatedError`` when this live deprecation is fatal; otherwise do nothing.
 
         Raises:
@@ -594,11 +781,13 @@ class _DeprecatedProxy:
         """
         dep = self._dep
         if _resolve_as_exception(dep.as_exception):
-            msg = _build_proxy_warn_msg(self, arg_name, dep, self._cfg)
+            msg = _build_proxy_warn_msg(self, arg_name, dep, self._cfg, route=route)
             if msg is not None:
                 raise DeprecatedError(msg)
 
-    def _deliver(self, live: bool, *, arg_name: Optional[str] = None) -> None:
+    def _deliver(
+        self, live: bool, *, arg_name: Optional[str] = None, route: Optional[_AttributeOperation] = None
+    ) -> None:
         """Emit the deprecation warning for an operation whose gate returned *live*, if the warn budget allows.
 
         Re-evaluates neither ``skip_if`` nor the fatal switch: *live* is the decision the operation was gated on.
@@ -606,6 +795,7 @@ class _DeprecatedProxy:
         Args:
             live: The second element of the pair returned by :meth:`_gate` or :meth:`_activation`.
             arg_name: Per-argument tracking key, as for :meth:`_warn`.
+            route: Decisions from a plain attribute read, reused when naming a callable target.
 
         """
         # Every delivery is a data-producing use of the deprecated object — structural probes (``__eq__``, ordering,
@@ -625,7 +815,7 @@ class _DeprecatedProxy:
             return
         # Build the message before taking the lock: attrs_mapping miss returns None (no warning, no budget spent),
         # and message building is pure CPU work with no IO.
-        msg = _build_proxy_warn_msg(self, arg_name, self._dep, cfg)
+        msg = _build_proxy_warn_msg(self, arg_name, self._dep, cfg, route=route)
         if msg is None:
             return
         # One budget for every deprecation path: the proxy-wide counter is the callable-level ``warned_calls``; a
@@ -661,11 +851,9 @@ class _DeprecatedProxy:
     ) -> None:
         """Deliver the warning for an operation that already acquired something, releasing it if delivery raises.
 
-        Python never runs the release half of a protocol (``__exit__``, closing an unused coroutine) when the acquiring
-        call itself raises, so the proxy does it: on a delivery error, ``release(*release_args, *sys.exc_info())`` runs
-        and the delivery error is then re-raised unchanged, whatever *release* returns. Context entry passes
-        :func:`_exit_acquired`; ``__anext__`` and ``__await__`` pass :func:`_close_abandoned`. ``__aenter__`` repeats
-        the same steps inline, because its release (``__aexit__``) has to be awaited.
+        Async iteration and awaiting pass :func:`~deprecate.proxy.dunders._close_abandoned` to close an unused
+        coroutine before re-raising the delivery error. Context entry handles cleanup in the forwarding methods
+        so nested proxies can identify the caller that made the entry.
 
         Args:
             live: The decision the operation was gated on, as for :meth:`_deliver`.
@@ -759,6 +947,10 @@ class _DeprecatedProxy:
         wrapped so that calling them raises :class:`AttributeError` instead of mutating the underlying object.
 
         """
+        return self._read_attribute(name, _AttributeOperation())
+
+    def _read_attribute(self, name: str, route: _AttributeOperation) -> Any:  # noqa: ANN401
+        """Forward a missing name using the same decisions as any enclosing field check."""
         # ``__deprecated__`` is proxy metadata (see ``__setattr__``); reaching here means it was deleted from the
         # proxy, so report it missing instead of falling through to the wrapped object's own marker.
         if name == "__deprecated__":
@@ -771,11 +963,11 @@ class _DeprecatedProxy:
         except AttributeError:
             raise AttributeError(name) from None
         # One ``skip_if`` decision serves the lookup and its warning.
-        active, live = self._activation()
+        active, live = route.activation(self)
         # skip_if active — deprecation machinery inactive: serve the wrapped source directly, with no
         # warning, no attrs_mapping redirect, and no read-only mutator guard.
         if not live:
-            return getattr(active, name)
+            return route.read(active, name)
         attrs_mapping = cfg.attrs_mapping
         if attrs_mapping is not None:
             if name in attrs_mapping:
@@ -783,21 +975,21 @@ class _DeprecatedProxy:
                 # resolve first, as below: a failed lookup raises without warning or burning this name's budget.
                 arg_name = f"__attr__:{name}"
                 self._refuse_fatal(arg_name)
-                attr_name, attr = self._resolve_mapped_attr(attrs_mapping, name, active)
+                attr_name, attr = self._resolve_mapped_attr(attrs_mapping, name, active, route)
                 self._deliver(live, arg_name=arg_name)
                 return self._guard_read_only_mutator(attr, attr_name)
             # Not a deprecated attr — silent passthrough, no warning.
-            attr = getattr(active, name)
+            attr = route.read(active, name)
             return self._guard_read_only_mutator(attr, name)
         # Resolve first so a missing attribute raises without warning or burning the warn budget.
-        attr = getattr(active, name)
+        attr = route.read(active, name)
         # ARGS_REMAP deprecates constructor argument names only; attribute access is unrelated
         # to the deprecated call signature and must not emit a spurious global warning.
         # Dunder reads are silent machinery — see the docstring above.
         if self._dep.target is not TargetMode.ARGS_REMAP and not _is_dunder(name):
             # A plain read resolves first, so a fatal deprecation is refused only once the lookup has succeeded.
-            self._refuse_fatal()
-            self._deliver(live)
+            self._refuse_fatal(route=route)
+            self._deliver(live, route=route)
         return self._guard_read_only_mutator(attr, name)
 
     def _resolve_mapped_attr(
@@ -805,6 +997,7 @@ class _DeprecatedProxy:
         attrs_mapping: dict[str, Optional[str]],
         name: str,
         active: Any,  # noqa: ANN401
+        route: _AttributeOperation,
     ) -> tuple[str, Any]:
         """Look up the attribute a deprecated ``attrs_mapping`` alias reads, returning its resolved name and value.
 
@@ -817,13 +1010,54 @@ class _DeprecatedProxy:
         """
         redirect = attrs_mapping[name]
         if redirect is not None:
-            return redirect, getattr(active, redirect)
+            return redirect, route.read(active, redirect)
         try:
-            return name, getattr(active, name)
-        except AttributeError:
-            # Attribute absent from target — fall back to source. Covers the "being-removed" pattern where
-            # the deprecated attribute still lives on the old class but was dropped from the new target.
-            return name, getattr(self._cfg.obj, name)
+            return name, route.read(active, name)
+        except AttributeError as error:
+            # A descriptor can raise AttributeError from its getter. Preserve that error and never retry
+            # on the very same object, even if a dynamic attribute disappeared during the lookup.
+            if active is self._cfg.obj or not route.is_missing(error):
+                raise
+            return name, route.read(self._cfg.obj, name)
+
+    def _admit_mutation(self, name: str, operation: str, route: _AttributeOperation) -> tuple[Any, str, bool]:
+        """Apply this layer's read-only, fatal and warning policy to one write or deletion.
+
+        Returns:
+            The active object, the name there, and whether the wrapped source is the fallback when *name* is missing.
+
+        """
+        active, live = route.activation(self)
+        if not live:
+            return active, name, False
+        self._check_read_only(operation=f"{operation} attribute '{name}'")
+        mapping = self._cfg.attrs_mapping
+        if mapping is None or name not in mapping:
+            return active, name, False
+        arg_name = f"__attr__:{name}"
+        self._refuse_fatal(arg_name=arg_name)
+        self._deliver(live=live, arg_name=arg_name)
+        redirect = mapping[name]
+        if redirect is not None:
+            return active, redirect, False
+        return active, name, active is not self._cfg.obj
+
+    def _write_destination(self, name: str, route: _AttributeOperation) -> tuple[Any, str]:
+        """Choose the next owner of a write: an object accepts a new field, so a fallback needs a check first."""
+        active, name, falls_back = self._admit_mutation(name, "Setting", route)
+        if falls_back and not route.has(active, name):
+            return self._cfg.obj, name
+        return active, name
+
+    def _delete_attribute(self, name: str, route: _AttributeOperation) -> None:
+        """Delete *name* where this layer serves it, then from the wrapped source only if it was missing there."""
+        active, name, falls_back = self._admit_mutation(name, "Deleting", route)
+        try:
+            route.delete(active, name)
+        except AttributeError as error:
+            if not falls_back or not route.is_missing(error, deleting=True):
+                raise
+            route.delete(self._cfg.obj, name)
 
     def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401
         """Forward attribute mutation to the active object, raising in read-only mode.
@@ -842,26 +1076,8 @@ class _DeprecatedProxy:
         if name == "__deprecated__":
             object.__setattr__(self, name, value)
             return
-        # skip_if active — write straight to the wrapped source; no warning, redirect, or read-only guard.
-        if self._shall_skip():
-            setattr(self._cfg.obj, name, value)
-            return
-        self._check_read_only(f"Setting attribute '{name}'")
-        attrs_mapping = self._cfg.attrs_mapping
-        if attrs_mapping is not None and name in attrs_mapping:
-            self._warn(arg_name=f"__attr__:{name}")
-            redirect = attrs_mapping[name]
-            active = self._get_active()
-            attr_name = redirect if redirect is not None else name
-            if redirect is None:
-                # "Being-removed" pattern: attribute may live only on the source class.
-                # Mirror the __getattr__ fallback: prefer active, fall back to source.
-                owner = active if hasattr(active, attr_name) else self._cfg.obj
-                setattr(owner, attr_name, value)
-                return
-            setattr(active, attr_name, value)
-            return
-        setattr(self._get_active(), name, value)
+        owner, attr_name = _AttributeOperation().destination(self, name)
+        setattr(owner, attr_name, value)
 
     def __delattr__(self, name: str) -> None:
         """Forward attribute deletion to the active object, raising in read-only mode.
@@ -877,28 +1093,7 @@ class _DeprecatedProxy:
         if name == "__deprecated__":
             object.__delattr__(self, name)
             return
-        # skip_if active — delete straight on the wrapped source; no warning, redirect, or read-only guard.
-        if self._shall_skip():
-            delattr(self._cfg.obj, name)
-            return
-        self._check_read_only(f"Deleting attribute '{name}'")
-        attrs_mapping = self._cfg.attrs_mapping
-        if attrs_mapping is not None and name in attrs_mapping:
-            self._warn(arg_name=f"__attr__:{name}")
-            redirect = attrs_mapping[name]
-            active = self._get_active()
-            attr_name = redirect if redirect is not None else name
-            if redirect is None:
-                # "Being-removed" pattern: attribute may live only on the source class.
-                # Mirror the __getattr__ fallback so delete behaviour is symmetric.
-                try:
-                    delattr(active, attr_name)
-                except AttributeError:
-                    delattr(self._cfg.obj, attr_name)
-                return
-            delattr(active, attr_name)
-            return
-        delattr(self._get_active(), name)
+        _AttributeOperation().delete(self, name)
 
     # ------------------------------------------------------------------
     # Subscript access
@@ -1194,8 +1389,15 @@ class _DeprecatedProxy:
         transparency is provided by ``__instancecheck__``/``__subclasscheck__`` instead.
 
         """
+        return self._reported_class()
+
+    def _reported_class(self, route: Optional[_AttributeOperation] = None) -> type:
+        """Resolve the proxy's class using any decisions already made by an enclosing attribute lookup."""
         # An audit reads the configuration statically, so it never runs a user's ``skip_if`` condition.
-        active = _get_static_attr_owner(_DeprecatedProxy, self) if _STATIC_TYPE_VIEW.get() else _innermost_active(self)
+        if _STATIC_TYPE_VIEW.get():
+            active = _get_static_attr_owner(_DeprecatedProxy, self)
+        else:
+            active = _innermost_active(self, route=route)
         if issubclass(type(active), _DeprecatedProxy) or isinstance(active, type):
             return type(self)
         return type(active)
@@ -1482,7 +1684,7 @@ def _static_type_view(func: _AuditFn) -> _AuditFn:
     return cast(_AuditFn, wrapper)
 
 
-def _innermost_active(obj: Any) -> Any:  # noqa: ANN401
+def _innermost_active(obj: Any, *, route: Optional[_AttributeOperation] = None) -> Any:  # noqa: ANN401
     """Resolve a live proxy chain silently, honoring each layer's ``skip_if`` decision.
 
     A cycle or a proxy awaiting copy/unpickle initialization is returned unresolved; type-check callers can reject
@@ -1502,7 +1704,8 @@ def _innermost_active(obj: Any) -> Any:  # noqa: ANN401
         state = object.__getattribute__(obj, "__dict__")
         if "_DeprecatedProxy__config" not in state or "__deprecation_config__" not in state:
             break
-        obj = obj._get_active()
+        # A mapped class lookup and a later warning can visit the same layer.
+        obj = obj._get_active() if route is None else route.activation(obj)[0]
     return obj
 
 
@@ -1846,6 +2049,8 @@ def _build_proxy_warn_msg(
     arg_name: Optional[str],
     dep: DeprecationConfig,
     cfg: _ProxyConfig,
+    *,
+    route: Optional[_AttributeOperation] = None,
 ) -> Optional[str]:
     """Build the warning message string for a proxy warning emission.
 
@@ -1904,7 +2109,10 @@ def _build_proxy_warn_msg(
         )
     if callable(target):
         # ``functools.partial`` and callable-instance targets carry no ``__name__``; the helper names them.
-        target_name, target_path = _callable_display_name(target)
+        if route is not None and issubclass(type(target), _DeprecatedProxy):
+            target_name, target_path = route.callable_name(target)
+        else:
+            target_name, target_path = _callable_display_name(target)
         return _format_deprecation_message(
             custom_template or TEMPLATE_WARNING_CALLABLE,
             dep.name,

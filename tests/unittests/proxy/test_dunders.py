@@ -3,6 +3,7 @@
 import array
 import asyncio
 import collections.abc
+import contextlib
 import copy
 import gc
 import itertools
@@ -12,15 +13,19 @@ import pickle
 import threading
 import typing
 import warnings
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from deprecate import DeprecationProxy
 from deprecate.proxy import _DeprecatedProxy, deprecated_instance
 from deprecate.proxy import core as proxy_core
+from deprecate.proxy import dunders as proxy_dunders
 from tests._helpers import captured_warnings
 from tests.collections.api_current.core import ColorEnum, FlakyProtocolBox, GenericBox, TagList, plain_function_target
 from tests.collections.api_current.forwarding import (
@@ -42,6 +47,7 @@ from tests.collections.api_deprecated.core import (
     LegacyColorTable,
 )
 from tests.collections.api_deprecated.regressions import (
+    make_flag_switched_proxy,
     make_read_only_inplace_proxy,
     make_silent_proxy_stack,
     make_skip_gated_target_proxy,
@@ -478,6 +484,425 @@ class TestEntryWarningCleanup:
         assert len(caught) == 1
         assert resource.exits == [(None, None, None)]
         assert resource.entries == 1
+
+
+async def _check_overlapping_locks(
+    worker: Callable[[int, asyncio.Event, asyncio.Event], typing.Coroutine[Any, Any, None]],
+    source: asyncio.Lock,
+    target: asyncio.Lock,
+) -> None:
+    """Start two acquisitions in sequence and finish them in the same order, surfacing worker failures."""
+
+    async def _run(index: int, entered: asyncio.Event) -> None:
+        try:
+            await worker(index, entered, finish[index])
+        finally:
+            # Wake the parent even when acquisition failed before signalling readiness.
+            entered.set()
+
+    finish = [asyncio.Event(), asyncio.Event()]
+    workers: list[asyncio.Task[None]] = []
+    try:
+        for index in range(2):
+            entered = asyncio.Event()
+            task = asyncio.create_task(_run(index=index, entered=entered))
+            workers.append(task)
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            if task.done():
+                await task
+        assert (source.locked(), target.locked()) == (True, True)
+        finish[0].set()
+        await asyncio.wait_for(workers[0], timeout=5)
+        assert (source.locked(), target.locked()) == (True, False)
+    finally:
+        finish[0].set()
+        finish[1].set()
+        await asyncio.wait_for(asyncio.gather(*workers, return_exceptions=True), timeout=5)
+        for task in workers:
+            task.result()
+    assert (source.locked(), target.locked()) == (False, False)
+
+
+class TestContextExitPairing:
+    """A block leaves the manager it entered, even when a callable ``skip_if`` changes its answer in between."""
+
+    @pytest.mark.parametrize("skip", [False, True])
+    def test_lock_released_after_switch(self, skip: bool) -> None:
+        """Release the lock the block acquired although the body switched the flag and then failed.
+
+        A critical section toggles a migration flag and raises. The lock it holds must be free again for the next
+        caller, and the other lock, which was never acquired, must not be touched.
+        """
+        source, target = threading.Lock(), threading.Lock()
+        flag = {"skip": skip}
+        proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
+
+        def _critical_section() -> None:
+            with proxy:
+                assert (source.locked(), target.locked()) == (skip, not skip)
+                flag["skip"] = not skip
+                raise ValueError("body")
+
+        with pytest.raises(ValueError, match="^body$"):
+            _critical_section()
+        assert (source.locked(), target.locked()) == (False, False)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("skip", [False, True])
+    async def test_async_lock_released_after_switch(self, skip: bool) -> None:
+        """Release the awaited lock although the flag changed while the coroutine held it.
+
+        A coroutine updates the migration setting inside its own ``async with`` block. Other tasks must be able to
+        acquire that same lock once the block ends.
+        """
+        source, target = asyncio.Lock(), asyncio.Lock()
+        flag = {"skip": skip}
+        proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
+        async with proxy:
+            assert (source.locked(), target.locked()) == (skip, not skip)
+            flag["skip"] = not skip
+        assert (source.locked(), target.locked()) == (False, False)
+
+    @pytest.mark.parametrize("error", [None, pytest.param(ValueError("body"), id="suppressed")])
+    def test_nested_blocks_keep_their_own_handler(self, error: typing.Optional[ValueError]) -> None:
+        """Each nested block ends in the manager it entered, which alone decides about the body error.
+
+        The outer block enters the replacement and the inner one the original, which swallows errors. The flag changes
+        again before both end, so the outer manager must see a normal exit whether or not the body failed.
+        """
+        source, target = RecordingEntryContext(suppress=True), RecordingEntryContext()
+        flag = {"skip": False}
+        proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
+
+        def _run_body() -> None:
+            if error is not None:
+                raise error
+
+        with proxy:
+            flag["skip"] = True
+            with proxy:
+                flag["skip"] = False
+                _run_body()
+        ((exc_type, exc, _),) = source.exits
+        assert (exc_type, exc) == ((None, None) if error is None else (ValueError, error))
+        assert target.exits == [(None, None, None)]
+
+    @pytest.mark.asyncio
+    async def test_overlapping_tasks_release_their_own_lock(self) -> None:
+        """Two tasks hold different locks through one proxy and finish in the order they started.
+
+        The flag flips between the two entries, so the first task ends while the proxy serves the second one's lock.
+        """
+        source, target = asyncio.Lock(), asyncio.Lock()
+        flag = {"skip": False}
+        proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
+
+        async def _worker(index: int, entered: asyncio.Event, finish: asyncio.Event) -> None:
+            flag["skip"] = bool(index)
+            async with proxy:
+                entered.set()
+                await finish.wait()
+
+        await _check_overlapping_locks(worker=_worker, source=source, target=target)
+
+    @pytest.mark.parametrize("threaded", [pytest.param(False, id="same-thread"), pytest.param(True, id="other-thread")])
+    def test_interleaved_generators_release_their_own_lock(self, threaded: bool) -> None:
+        """Suspended generators release their own lock whoever closes them and in whatever order.
+
+        A scheduler suspends two requests inside the block with different flag values and closes the older one first,
+        possibly from a worker thread that entered nothing itself.
+        """
+        source, target = threading.Lock(), threading.Lock()
+        flag = {"skip": False}
+        proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
+
+        def _request() -> typing.Generator[None, None, None]:
+            with proxy:
+                yield
+
+        first, second = _request(), _request()
+        next(first)
+        flag["skip"] = True
+        next(second)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(first.close).result() if threaded else first.close()
+            assert (source.locked(), target.locked()) == (True, False)
+            pool.submit(second.close).result() if threaded else second.close()
+        assert (source.locked(), target.locked()) == (False, False)
+
+    @pytest.mark.asyncio
+    async def test_async_generator_closed_by_another_task(self) -> None:
+        """A stream abandoned inside the block releases its lock when a different task finalizes it.
+
+        The event loop closes an unfinished async generator from its own task, after the flag has changed.
+        """
+        source, target = asyncio.Lock(), asyncio.Lock()
+        flag = {"skip": False}
+        proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
+
+        async def _stream() -> typing.AsyncGenerator[None, None]:
+            async with proxy:
+                yield
+
+        stream = _stream()
+        await stream.__anext__()
+        flag["skip"] = True
+        await asyncio.create_task(stream.aclose())  # type: ignore[arg-type]  # an ``aclose`` awaitable is a coroutine
+        assert (source.locked(), target.locked()) == (False, False)
+
+    @pytest.mark.parametrize("teardown", [pytest.param(False, id="changed"), pytest.param(True, id="removed")])
+    def test_helper_driven_exit_releases_entered_lock(self, teardown: bool) -> None:
+        """Enter and leave through ``contextlib.ExitStack``, whose two halves run in different functions.
+
+        No ``with`` statement of the caller owns the entry, so it is paired by being the only one still open.
+        """
+        source, target = threading.Lock(), threading.Lock()
+        flag = {"skip": False}
+        proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(proxy)
+            assert target.locked()
+            # Teardown can remove the setting that the entry predicate requires.
+            if teardown:
+                flag.clear()
+            else:
+                flag["skip"] = True
+        assert (source.locked(), target.locked()) == (False, False)
+
+    @pytest.mark.asyncio
+    async def test_helper_driven_async_halves_follow_a_per_task_flag(self) -> None:
+        """Keep a flag that is constant per task working when a helper awaits both halves.
+
+        ``asyncio.wait_for`` runs entry and exit from its own frame. With the flag in a context variable each task
+        always serves one lock, so the earlier task must release its own lock while the later one still holds another.
+        """
+        source, target = asyncio.Lock(), asyncio.Lock()
+        skip: ContextVar[bool] = ContextVar("skip", default=False)
+        proxy = make_warn_after_success_proxy(obj=source, target=target, skip_if=skip.get, stream=None)
+
+        async def _worker(index: int, entered: asyncio.Event, finish: asyncio.Event) -> None:
+            skip.set(bool(index))
+            await asyncio.wait_for(proxy.__aenter__(), timeout=5)
+            try:
+                entered.set()
+                await finish.wait()
+            finally:
+                await asyncio.wait_for(proxy.__aexit__(None, None, None), timeout=5)
+
+        await _check_overlapping_locks(worker=_worker, source=source, target=target)
+
+    def test_stacked_proxy_pairs_inner_entry(self) -> None:
+        """A silent outer alias leaves the manager its inner proxy entered.
+
+        Two aliases of one lock are stacked and only the inner one carries the flag. Nested blocks through the outer
+        alias must still end in the lock each of them acquired.
+        """
+        source, target = threading.Lock(), threading.Lock()
+        flag = {"skip": False}
+        proxy = make_silent_proxy_stack(obj=make_flag_switched_proxy(source=source, target=target, flag=flag), layers=1)
+        with proxy:
+            flag["skip"] = True
+            with proxy:
+                flag["skip"] = False
+                assert (source.locked(), target.locked()) == (True, True)
+            assert (source.locked(), target.locked()) == (False, True)
+        assert (source.locked(), target.locked()) == (False, False)
+
+    def test_exit_without_entry_reaches_active_object(self) -> None:
+        """A cleanup that is retried, or follows a failed entry, goes to the object the proxy serves now.
+
+        A caller repeats ``__exit__`` after the block already ended. The proxy has no entry left to pair, so it
+        forwards like the wrapped object would and leaves the decision to that object.
+        """
+        source, target = RecordingEntryContext(), RecordingEntryContext()
+        flag = {"skip": False}
+        proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
+        with proxy:
+            pass
+        flag["skip"] = True
+        proxy.__exit__(None, None, None)
+        assert (len(source.exits), len(target.exits)) == (1, 1)
+
+    @pytest.mark.parametrize("drive", [pytest.param(_drive_enter, id="sync"), pytest.param(_drive_aenter, id="async")])
+    @pytest.mark.parametrize(
+        "link", [pytest.param(lambda inner: inner, id="direct"), pytest.param(weakref.proxy, id="weak-reference")]
+    )
+    def test_failed_alias_entry_preserves_enclosing_context(
+        self, link: Callable[[Any], Any], drive: Callable[[Any], object]
+    ) -> None:
+        """Roll back only the acquisition made through a failing alias.
+
+        A warning sink restores the migration flag before raising. The replacement still protects an enclosing
+        block, so only the original resource should receive the error and the replacement must remain open. The alias
+        may hold the inner proxy directly or through a weak reference, which hides that it is a proxy.
+        """
+        source, target = RecordingEntryContext(), RecordingEntryContext()
+        flag = {"skip": False}
+        inner = make_flag_switched_proxy(source=source, target=target, flag=flag)
+
+        def _fail(*args: object, **kwargs: object) -> None:
+            flag["skip"] = False
+            raise RuntimeError("delivery failed")
+
+        outer = make_warn_after_success_proxy(RecordingEntryContext(), target=link(inner), stream=_fail)
+        with inner:
+            flag["skip"] = True
+            with pytest.raises(RuntimeError, match="^delivery failed$") as raised:
+                drive(outer)
+            assert target.exits == []
+            assert len(source.exits) == 1
+            assert source.exits[0][1] is raised.value
+        assert target.exits == [(None, None, None)]
+
+    def test_failed_delivery_leaves_no_open_entry(self) -> None:
+        """An entry undone by a failing warning sink is not paired with a later exit.
+
+        The sink raises after switching the flag. The replacement was already released once, so a later manual cleanup
+        must not release it again.
+        """
+        source, target = RecordingEntryContext(), RecordingEntryContext()
+        proxy = make_switching_entry_proxy(source=source, target=target)
+        with pytest.raises(RuntimeError, match="^delivery failed$"):
+            proxy.__enter__()
+        proxy.__exit__(None, None, None)
+        assert (len(source.exits), len(target.exits)) == (1, 1)
+
+    @pytest.mark.parametrize(
+        "duplicate",
+        [
+            pytest.param(copy.copy, id="copy"),
+            pytest.param(copy.deepcopy, id="deepcopy"),
+            pytest.param(lambda proxy: pickle.loads(pickle.dumps(proxy)), id="pickle"),  # noqa: S301 - payload from test
+        ],
+    )
+    def test_copies_carry_no_open_entry(self, duplicate: Callable[[Any], Any]) -> None:
+        """A proxy copied or pickled inside a block starts without the block's entry.
+
+        A worker receives a snapshot of a resource that is in use. The snapshot entered nothing, and taking it must
+        neither fail nor disturb the block that is still open.
+        """
+        resource = RecordingEntryContext()
+        proxy = make_warn_after_success_proxy(obj=resource, skip_if=bool, stream=None)
+        with proxy:
+            assert duplicate(proxy)._cfg.entered == []
+        assert resource.exits == [(None, None, None)]
+
+    def test_block_opened_during_exit_keeps_its_lock(self) -> None:
+        """Release only the lock of the block that ends when another thread opens a block at that moment.
+
+        The migration flag flips while a thread leaves its block, and a second thread enters the same proxy just before
+        the first one picks the manager to leave. The second thread still works under its lock.
+        """
+        retired, replacement = threading.Lock(), threading.Lock()
+        flag = [False]
+        proxy = deprecated_instance(
+            retired, target=replacement, skip_if=lambda: flag[0], stream=None, deprecated_in="1.0", remove_in="2.0"
+        )
+
+        def _hold() -> Generator[None, None, None]:
+            with proxy:
+                yield
+
+        second = _hold()
+
+        class _Entries(list[Any]):
+            """Open the second block right before the list of open blocks is read."""
+
+            def __getitem__(self, index: Any) -> Any:  # noqa: ANN401
+                if not flag[0]:
+                    flag[0] = True
+                    next(second)
+                return super().__getitem__(index)
+
+        proxy._cfg.entered = _Entries()
+        with proxy:
+            assert (retired.locked(), replacement.locked()) == (False, True)
+        assert (retired.locked(), replacement.locked()) == (True, False)
+        second.close()
+        assert (retired.locked(), replacement.locked()) == (False, False)
+
+
+class TestDeniedFrameInspection:
+    """A host that forbids frame inspection must never keep a resource the proxy acquired."""
+
+    @pytest.mark.parametrize("dynamic", [pytest.param(False, id="constant"), pytest.param(True, id="callable")])
+    @pytest.mark.parametrize("asynchronous", [pytest.param(False, id="with"), pytest.param(True, id="async-with")])
+    @pytest.mark.parametrize("denied_inside", [pytest.param(False, id="from-start"), pytest.param(True, id="inside")])
+    def test_lock_is_released(self, dynamic: bool, asynchronous: bool, denied_inside: bool) -> None:
+        """Run the block and release the lock when ``sys._getframe`` is refused.
+
+        A sandbox installs an audit hook that rejects frame inspection, either before the block or while it runs. The
+        frame only helps to pair entry and exit, so the block works without it.
+        """
+        skip_if = (lambda: False) if dynamic else False
+        locked: list[bool] = []
+        denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=RuntimeError("frame access disabled"))
+
+        def _guard(lock: Any) -> Any:  # noqa: ANN401
+            return deprecated_instance(lock, skip_if=skip_if, stream=None, deprecated_in="1.0", remove_in="2.0")
+
+        async def _enter_async() -> None:
+            # Python 3.9 creates an asyncio lock only inside a running loop.
+            lock = asyncio.Lock()
+            async with _guard(lock):
+                locked.append(lock.locked())
+                if denied_inside:
+                    denied.start()
+            locked.append(lock.locked())
+
+        def _enter() -> None:
+            lock = threading.Lock()
+            with _guard(lock):
+                locked.append(lock.locked())
+                if denied_inside:
+                    denied.start()
+            locked.append(lock.locked())
+
+        if not denied_inside:
+            denied.start()
+        try:
+            asyncio.run(_enter_async()) if asynchronous else _enter()
+        finally:
+            denied.stop()
+        assert locked == [True, False]
+
+    def test_only_open_block_is_left_without_inspection(self) -> None:
+        """Release the lock of a single open block even when the host stops inspection with a fatal error.
+
+        The audit hook of a sandbox raises an error outside ``Exception``. With one block open there is nothing to tell
+        apart, so leaving it must not depend on the frame.
+        """
+
+        class _Refused(BaseException):
+            """An error that a handler for ``Exception`` does not catch."""
+
+        lock = threading.Lock()
+        proxy = deprecated_instance(lock, skip_if=lambda: False, stream=None, deprecated_in="1.0", remove_in="2.0")
+        denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=_Refused("frame access disabled"))
+        try:
+            with proxy:
+                denied.start()
+        finally:
+            denied.stop()
+        assert not lock.locked()
+
+    def test_failed_warning_still_unwinds_inner_proxy(self) -> None:
+        """Release the inner lock and keep the delivery error when the outer warning fails in such a host."""
+        lock = threading.Lock()
+        inner = deprecated_instance(lock, skip_if=lambda: False, stream=None, deprecated_in="1.0", remove_in="2.0")
+        denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=RuntimeError("frame access disabled"))
+
+        def _broken_stream(message: str) -> None:
+            denied.start()
+            raise ValueError("stream failed")
+
+        outer = deprecated_instance(inner, stream=_broken_stream, deprecated_in="1.0", remove_in="2.0")
+        try:
+            with pytest.raises(ValueError, match="stream failed"), outer:
+                pass
+        finally:
+            denied.stop()
+        assert not lock.locked()
 
 
 class TestSkippedInplaceReadOnly:
