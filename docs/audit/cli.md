@@ -386,7 +386,7 @@ It survives moved code, a version bump and reworded messages. It changes only wh
 | Its `__name__` is private (`old = deprecated(...)(_impl)`), or it is a proxy (`deprecated_class`, `deprecated_instance`) | It is reported under the first public name in alphabetical order. A new alias that sorts earlier would rename it. |
 | A subpackage is scanned instead of its package with `--no-recursive`                                                     | A re-export can be reported under another module.                                                                 |
 
-For recursive scans, a public re-export can supply the name when the defining module was scanned but has no public binding. An excluded definition stays excluded.
+For recursive import scans, a public re-export can supply the name when the defining module was scanned but has no public binding. An excluded definition stays excluded.
 
 The rule slugs are `invalid-args`, `misconfigured-target`, `inner-order-property`, `identity-mapping`, `no-effect`, `positional-only-mapping`, `chain`, `expired`, `min-grace` and `message-required`.
 

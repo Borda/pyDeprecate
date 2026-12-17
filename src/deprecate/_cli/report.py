@@ -72,7 +72,7 @@ class _Gap(NamedTuple):
         if reason == _INNER_DEPRECATION:
             return "inspect each inner decorator's removal deadline separately"
         if reason == _NAMESPACE_CHILD:
-            return "scan the child directory separately or add an __init__.py for a regular package"
+            return "scan each directory that holds modules separately or add an __init__.py to each package level"
         if reason == _STACKED_RENAME:
             return (
                 "use one `deprecated_class` for the replacement and the renames, or check the original class separately"
