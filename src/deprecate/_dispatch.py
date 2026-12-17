@@ -1435,7 +1435,9 @@ def _wraps_argument_mapping(source: Callable[..., Any]) -> bool:
 
     """
     layer: Any = source
-    while layer is not None:
+    seen: set[int] = set()
+    while layer is not None and id(layer) not in seen:
+        seen.add(id(layer))
         config = get_deprecation_config(layer)
         if config is not None and config.args_mapping:
             return True
