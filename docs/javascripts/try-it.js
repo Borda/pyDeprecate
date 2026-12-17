@@ -139,7 +139,7 @@
     }
   }
 
-  // Lets tests/docs/test_try_it.cjs call runCode with a real Pyodide; browsers have no `module`.
+  // Lets .github/scripts/_tests/test_try_it.cjs call runCode with a real Pyodide; browsers have no `module`.
   if (typeof module !== "undefined" && module.exports) {
     module.exports = { runCode: runCode };
   }

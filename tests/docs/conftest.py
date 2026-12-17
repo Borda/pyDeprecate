@@ -1,7 +1,7 @@
 """Guard against stale locally-generated docs example tests.
 
 The ``test_*.py`` files in this directory are **not** tracked in git — they are generated from the ``docs/*.md``
-sources by ``make docs-tests`` (the only supported entry point, which deletes and regenerates them). A checkout
+sources by ``make docs-tests`` (the local entry point for the shared CI generator). A checkout
 carrying older generated files produces confusing failures: ``ModuleNotFoundError`` for placeholder imports and
 assertion drift against reprs that have since changed. This conftest fails collection fast, with a clear
 instruction, when any generated test file is older than the Markdown source it was generated from.

@@ -158,6 +158,35 @@ def _validate_message_template(message_template: Optional[str]) -> None:
         ) from exc
 
 
+def _validate_stream(stream: object) -> None:
+    """Reject a ``stream`` that is neither ``None`` nor callable, at decoration time.
+
+    ``None`` silences the notices; any callable receives them, including an empty collector whose truth value is
+    false, because the call path tests ``stream is not None`` rather than truthiness.  Any other value would only
+    fail later, on the first warning, so it is refused when the deprecation is declared.
+
+    Args:
+        stream: The ``stream`` argument given to a deprecation factory.
+
+    Raises:
+        TypeError: When ``stream`` is not ``None`` and not callable (for example ``False``, ``0`` or ``""``).
+
+    Example:
+        >>> _validate_stream(None)
+        >>> _validate_stream(print)
+        >>> _validate_stream(False)
+        Traceback (most recent call last):
+        ...
+        TypeError: `stream` must be a callable or None, got False (bool). Pass `stream=None` to silence warnings.
+
+    """
+    if stream is not None and not callable(stream):
+        raise TypeError(
+            f"`stream` must be a callable or None, got {stream!r} ({type(stream).__name__})."
+            " Pass `stream=None` to silence warnings."
+        )
+
+
 def _raise_warn(
     stream: Optional[Callable],
     source: Callable,

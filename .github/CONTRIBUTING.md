@@ -184,9 +184,6 @@ pre-commit install
 # Run linting and formatting first (optional - runs automatically on commit)
 pre-commit run --all-files
 
-# Generate/extract README examples as tests (when updating README examples)
-phmdoctest README.md --outfile tests/integration/test_readme.py
-
 # Generate tests from README and all docs pages
 make docs-tests
 
@@ -222,7 +219,7 @@ A test that reads a child's `sys.modules` therefore starts it with `run_isolated
 
 > [!IMPORTANT]
 >
-> **`make docs-tests` is the only supported way to (re)generate the docs example tests** under `tests/docs/` (and `tests/integration/test_readme.py`). It deletes the old generated `test_*.py` files first, so it never leaves stale artifacts behind.
+> **`make docs-tests` is the only supported way to (re)generate the docs example tests** under `tests/docs/` (and `tests/integration/test_readme.py`). It runs `.github/scripts/generate_docs_tests.py`, which also runs in CI. It generates every page before writing the tests and removes obsolete generated tests after page moves.
 >
 > These files are gitignored local artifacts. Running `pytest tests/docs/` against an out-of-date checkout otherwise produces confusing failures. Examples include `ModuleNotFoundError` for placeholder imports, or assertion drift against reprs that have since changed.
 >
@@ -339,9 +336,17 @@ When a proposed feature conflicts with simplicity, complexity wins only when rob
 - Write meaningful variable and function names — prefer `expired_callables` over `lst`, `source_func` over `f`
 - Write Python code that is readable on its own — good names and structure are the primary documentation. Add an inline comment only when it carries context the code cannot:
   - Explain **why** a non-obvious choice was made, a hidden constraint, a subtle invariant, or a workaround for a specific external behaviour.
-  - Keep it to one short line; never explain what the code does.
+  - Keep it to one short line; apart from the complex statements below, never restate what the code does.
+  - **Complex statements always get a comment** — an `if` condition, `return` statement or assignment that typically spans several lines or combines several tests carries a compact plain-English comment on the line above it, saying what it decides, returns or builds (for example `# keep public wrappers whose removal version is already reached`). Write it for a reader who has not yet parsed the expression; a short one-line statement needs none.
+  - **Parenthesised sub-expressions get their own inline comment** — when such a statement holds a sub-group in `(...)` (a grouped condition, a computed argument, a nested call), add a short `# ...` comment on that line or the line above it saying what that group means, in addition to the comment on the whole statement.
+- **Positional or keyword arguments** — pass a simple, obvious call positionally, and use keywords whenever they cost no extra line; a positional-only parameter always stays positional:
+  - keywords that do not increase the line count under the configured formatter (`ruff format`, settings in `pyproject.toml`) → use keywords: `_row(module=owner, function=name, wrapper=wrapper)`
+  - keywords that would add lines → keep a simple, obvious call positional, such as `_is_excluded(module, exclude)`; a call with a bare `None`, `True` or number, or with a computed value, is not obvious and uses keywords anyway
+  - a call with one obvious argument stays positional: `len(rows)`
+  - apply this to the calls a change touches; never rewrite other calls or files only for this rule
 - When changing existing behavior, scan changed files for stale inline comments — update or remove them (stale comments mislead more than none)
 - No bare `except:` — always catch specific exceptions (e.g., `except ValueError:`, `except ImportError:`)
+- To ignore an expected exception use `with contextlib.suppress(SomeError):` instead of a `try`/`except` whose body is only `pass`; put the reason in a comment on the line above the `with`
 
 > [!TIP]
 >
@@ -476,8 +481,7 @@ pyDeprecate/
 │   │   ├── static_forms.py              # Every source shape the CLI's --static reader handles, or reports
 │   │   ├── docstrings.py                # Examples for update_docstring=True behaviour
 │   │   └── modules/                     # Modules for deprecated_module() integration tests
-│   ├── docs/                            # Gitignored generated Python examples and tracked browser-runner test
-│   │   └── test_try_it.cjs              # Run with `node --test tests/docs/test_try_it.cjs`
+│   ├── docs/                            # Gitignored generated Python examples and their freshness guard
 │   ├── integration/                     # End-to-end tests via the public API
 │   │   ├── test_action.py               # GitHub Action: runner subprocess runs and action.yml parity
 │   │   ├── test_agent_plugin.py         # Claude plugin validation; SKILL.md API references and code fences
@@ -510,7 +514,8 @@ pyDeprecate/
 │       ├── docstring/                   # Mirrors docstring/: test_inject.py, test_griffe_ext.py; extension imports in test___init__.py
 │       └── proxy/                       # Mirrors proxy submodules; core tests split by runtime, attributes, calls, and warnings
 ├── .github/
-│   ├── scripts/                # Self-contained helpers, including plugin compat-floor, GitHub Action, and call-overhead benchmark scripts
+│   ├── scripts/                # Helpers including generate_docs_tests.py, plugin compat-floor, GitHub Action and call benchmark
+│   │   └── _tests/             # Tests of the scripts and the docs site; run with `pytest .github/scripts/_tests`
 │   ├── skills/code-review/     # Shared specialist review process for GitHub-hosted and local agents
 │   ├── workflows/              # CI/CD pipelines
 │   └── *.md                    # Documentation and guidelines
@@ -539,6 +544,8 @@ def my_function(arg: SomeType) -> None:
 
 ### Test Organization
 
+`tests/` holds only tests of the package, its integrations and its core offering. Tests of a CI or repository script under `.github/scripts/`, and of the docs site (`docs/mkdocs_hooks.py` and `docs/javascripts/`), live in `.github/scripts/_tests/`. The default `pytest` run skips them; run them with `pytest .github/scripts/_tests` and `node --test .github/scripts/_tests/test_try_it.cjs`, as the `scripts` job of `ci_makefile.yml` does.
+
 Tests live in `tests/` and follow a **three-layer separation**:
 
 | File/Folder                   | Purpose                                                                                                                                                                                                                                                                                                    |
@@ -561,7 +568,7 @@ Tests live in `tests/` and follow a **three-layer separation**:
 | `unittests/proxy/`            | Mirrors `src/deprecate/proxy/`: factories and typing in `test_factories.py` (for `factories.py`), runtime in `test_core.py` plus `test_core_attrs.py`, `test_core_calls.py`, and `test_core_warnings.py`, resolution in `test_resolve.py`, protocols in `test_dunders.py`; shared helpers in `_helpers.py` |
 | `unittests/static/`           | Tests the private `src/deprecate/_static/` source reader in `test_reader.py`, source discovery in `test_discovery.py`, and placeholder targets in `test_model.py`; shared source fixtures and row helpers in `_helpers.py`                                                                                 |
 | `unittests/docstring/`        | Mirrors `src/deprecate/docstring/`: `test_inject.py` and `test_griffe_ext.py`, with the extension imports in `test___init__.py`; the Sphinx tests stay in `integration/test_sphinx_ext.py`                                                                                                                 |
-| `_helpers.py`                 | Helpers shared across test packages: `captured_warnings`, `write_pkg` and `run_isolated_python`                                                                                                                                                                                                            |
+| `_helpers.py`                 | Helpers shared across test packages: `captured_warnings`, `_Collector`, `write_pkg` and `run_isolated_python`                                                                                                                                                                                              |
 
 **`integration/`** — Each file covers one area of the public surface. These areas include functions, classes, audit, utils, docstrings, README examples, agent-plugin manifests, or the GitHub Action runner. Tests call `@deprecated`-decorated code as a user would and assert on warnings, return values, and forwarded types.
 
@@ -585,7 +592,7 @@ The integration suite also keeps characterization for positional and keyword for
 >
 >   **Exception:** bare `assert` statements inside `def test_...` function bodies shown as pytest integration examples are allowed and idiomatic. The test function itself is the test.
 >
-> - Regenerate `test_readme.py` after any README change: `phmdoctest README.md --outfile tests/integration/test_readme.py`
+> - Regenerate `test_readme.py` after any README change: `make docs-tests`
 
 > [!IMPORTANT]
 >
