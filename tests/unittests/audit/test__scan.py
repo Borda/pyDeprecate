@@ -914,6 +914,24 @@ class TestCollectSkippedModules:
 
         assert (layers, skipped) == ((current,), {})
 
+    def test_cached_empty_values_are_no_gap(self) -> None:
+        """Accept that a lazy tracer already found no schedule and no link.
+
+        The tracer computes both values once and caches ``None``. Nothing is hidden any more, so the audit reports no
+        gap and still reads the schedule stored under the key used before v0.13.
+        """
+
+        class Tracer:
+            __deprecation_config__ = cached_property(lambda self: None)
+            __wrapped__ = cached_property(lambda self: None)
+
+        tracer, legacy = Tracer(), DeprecationConfig(remove_in="2.0")
+        vars(tracer).update(__deprecation_config__=None, __wrapped__=None, __deprecated__=legacy)
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((legacy,), {})
+
     @pytest.mark.parametrize("namespace", [None, pytest.param(property(vars), id="property")])
     def test_hidden_dictionary_is_a_gap_and_keeps_slot_link(self, namespace: object) -> None:
         """Follow a slot even when the class hides the instance dictionary that may hold a schedule.
@@ -937,6 +955,8 @@ class TestCollectSkippedModules:
             pytest.param(col.depr_target_mode_whole_executes_original_body, id="function"),
             pytest.param(lru_cache(targets_module.base_sum_kwargs), id="lru-cache"),
             pytest.param(str.upper, id="method-descriptor"),
+            pytest.param(classmethod(callable), id="classmethod"),
+            pytest.param(staticmethod(callable), id="staticmethod"),
         ],
     )
     def test_class_level_wrapped_link_is_no_gap(self, wrapped: Callable[..., Any]) -> None:

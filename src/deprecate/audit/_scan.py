@@ -266,8 +266,9 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
     """
     entry = _type_entry(type(obj), name)
     traits = {hook: _type_entry(type(entry), hook) is not _MISSING for hook in ("__get__", "__set__", "__call__")}
-    # a callable such as a function or an ``lru_cache`` wrapper only binds as a method
-    is_accessor = traits["__get__"] and not traits["__call__"]
+    # a callable such as a function or an ``lru_cache`` wrapper only binds as a method, and so do these two built-ins
+    is_method = traits["__call__"] or issubclass(type(entry), (classmethod, staticmethod))
+    is_accessor = traits["__get__"] and not is_method
     # a slot or a property comes before the namespace; a ``cached_property`` comes after it
     value = _read_storage(entry, obj) if is_accessor and traits["__set__"] else None
     if value is not None:
@@ -277,8 +278,12 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
         return _UNREADABLE
     if namespace is not None:
         # A custom instance dictionary can override get() too. Class namespaces are built-in mapping proxies.
-        value = dict.get(namespace, name) if issubclass(type(namespace), dict) else namespace.get(name)
-    return _read_storage(entry, obj) if value is None and is_accessor else value
+        lookup = partial(dict.get, namespace) if issubclass(type(namespace), dict) else namespace.get
+        value = lookup(name, _MISSING)
+        # a stored ``None`` is an answer, for example of a ``cached_property`` that found nothing
+        if value is not _MISSING:
+            return value
+    return _read_storage(entry, obj) if is_accessor else None
 
 
 def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tuple[DeprecationConfig, ...]:
