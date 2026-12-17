@@ -24,7 +24,7 @@ A skill is code that a model runs. Reading it shows what it says, not what an ag
   - **Reference:** the ground truth under the neutral names. It stays hidden.
 - Keep two sets. **Known** cases may guide the wording of a skill. **Held-out** cases are written after the last edit and use other code.
   - List the kinds of API to cover before editing the skill, and include kinds that the edit does not touch. If possible, let someone who did not write the edit write the cases.
-  - A held-out batch is used up as soon as anyone sees its result. After another edit, or after choosing between two texts by that result, the final text needs a fresh one.
+  - A held-out batch is used up as soon as anyone sees its result. After another edit, or after choosing between two texts by that result, the final text needs a fresh one. The fresh sessions that confirm a flagged check belong to the same evaluation, because the text stays the same.
 
 ### Shield the answer
 
@@ -37,7 +37,7 @@ A skill is code that a model runs. Reading it shows what it says, not what an ag
 ### Compare
 
 - **Arms:** the plugin on the base branch and the changed plugin. When the change replaces a text that was already calibrated, add that text as a third arm: a large gain over the base can hide a loss against it. Add a run without a plugin when the question is what the plugin is worth.
-- Everything else is equal: model, prompt, code, environment and number of sessions, at least 4 per batch and arm. Mix the arms in random order, and record the model, the prompt and a hash of the plugin, the package and the source for every session.
+- Everything else is equal: model, prompt, code, environment and number of sessions, 8 per batch and arm. Fix the number before the first run. Mix the arms in random order, and record the model, the prompt and a hash of the plugin, the package and the source for every session.
 - Run the base again on every fresh batch. A stored result counts only when all of those recorded values are the same.
 - Use the lowest model tier, where weak guidance shows first. The result holds for that model and prompt only.
 - Name the skill in the prompt to measure its guidance. To measure whether an agent finds the skill, give every arm the same prompt without its name.
@@ -46,9 +46,9 @@ A skill is code that a model runs. Reading it shows what it says, not what an ag
 
 - **Prove the grader before the first run.** The reference passes every check, and the plain source fails every check except entries that were already right. Then plant one fault at a time in each reference: a wrong version, warning category, number of warnings, mapping, target, default and result. Every fault that a caller could notice must fail.
 - Write the checks from the request, not from the reference. Grade what the request promises: the result, the result when an argument is left out, who is warned, how often, the category, the versions, and whether the audit names the replacement. Accept every correct spelling.
-- Start each use in a fresh process. Otherwise an earlier call has used up the warning, and a wrong warning on the new name stays hidden.
+- Start each scenario in a fresh process. Otherwise an earlier call has used up the warning, and a wrong warning on the new name stays hidden. To count warnings, repeat the call within that process under an `always` filter, and prove that the grader tells two neighbouring budgets apart.
 - Count the bad patterns in every result: what the audit flags, plus the mistakes no audit rule reports. Keep that list in the detector, apart from the skill text, so an edit to a skill cannot change the measure. Skip wording and stacking that the request dictates.
-- Prove the detector too: it must find every planted mistake in each spelling, such as an import alias, a positional `target` or `**` constants, and nothing in any reference. A result that it cannot read is a failed run.
+- Prove the detector too: it must find every planted mistake in each spelling, such as an import alias, a positional `target` or `**` constants, and in each reference exactly the findings listed with the case. That list is empty for most references. It holds the planted mistakes of a read-only review, and a finding that a correct repair leaves open on purpose, such as a chain whose hops do different things. A result that it cannot read is a failed run.
 - The results are generated code. Grade them without network access and without write access to your files.
 - Run the existing tests with the candidate in place as a second signal where its names match the fixtures. Many of them pin wording, so a failure there is a question and not a verdict.
 - Sort each miss before changing anything:
@@ -64,10 +64,11 @@ A release can add capabilities, change behaviour or make a workaround needless, 
 
 1. List what is new or different from the package `CHANGELOG.md` since the release of the last calibration.
 2. Update every skill to it, after `docs/llms.txt`: use the new capability where it is the better answer, with its since-note, and drop workarounds and limits that no longer hold.
-3. Add a known case for each new capability, and write a new held-out batch.
-4. Calibrate every skill on the package that is about to ship. The base is the plugin of the previous release, and the gate below applies.
-5. Check each changed rule on the oldest release that `compatible_package_version` still covers.
-6. Bump the plugin `version` when a skill changed and `compatible_package_version` as the root `AGENTS.md` says, and put the result table in the release pull request.
+3. Bump `compatible_package_version` and the sentence in the skills that mirrors it, as the root `AGENTS.md` says, and the plugin `version` when a skill changed. Nothing in the plugin may change after the calibration.
+4. Check each changed rule on the oldest release that the new value covers.
+5. Add a known case for each new capability, and write a new held-out batch.
+6. Calibrate every skill on the package that is about to ship. The base is the plugin of the previous release, and the gate below applies. An edit after that starts again at step 3, so that the version is decided again.
+7. Put the result table in the release pull request.
 
 So far `sunset` has cases, and `audit` has a first repair batch and a first read-only batch. `prune` and `compat-check` have none, so they are exempt until they do; say in the release pull request that they were not calibrated.
 
@@ -77,25 +78,26 @@ The gate is **advisory** until the runner and its cases are in this repository. 
 
 One session is one sample: its checks share one model run, so they fail together. Compare whole sessions, and judge each skill on its own, so that a gain in one cannot cover a loss in another. For every comparison, draw the sessions of both arms again with replacement, many times, and take the range that holds 90% of the differences in the share of passed checks.
 
-A change passes when all of these hold for every skill it touches, against the base and against the replaced text:
+A change passes when all of these hold for every skill it touches, against the base and against the replaced text. A release passes when they hold for every skill that has cases, changed or not:
 
 1. **Proof:** the grader and the detector are proven, no void run counts, and all arms ran the same batches.
 2. **Known cases:** the lower end of the range is above −5 points.
 3. **Held-out cases:** the lower end of the range is above −10 points, on a batch that nobody has seen a result of.
-4. **Single checks:** no flagged check is confirmed. A check is flagged when it fails in at least 2 more sessions of the change than of the base. Run 8 fresh sessions of that batch per arm; the check is confirmed when it again fails in at least 4 more.
-5. **Silent wrong results:** none is confirmed. This is a result, default or accepted argument that differs from what the request promises, while no warning and no line of the agent's report names that difference; a general warning is not enough. Someone who does not know the arm decides. One case starts 8 fresh sessions per arm as above, and it is confirmed when it comes back in more sessions of the change than of the base.
-6. **Bad patterns:** the range of the difference in bad patterns per session, drawn the same way, is not wholly above zero, and the change writes no kind that breaks a wrapper, such as an invalid mapping or a notice on an empty function, that the base does not write.
+4. **Single checks:** no flagged check is confirmed. Compare the change with the base and with the replaced text separately: a check is flagged when it fails in at least 2 more sessions of the change than of either one. Run 8 fresh sessions of that batch per arm; the check is confirmed when it again fails in at least 4 more than in the same arm. The fresh sessions decide only this check and never enter the ranges of conditions 2, 3 and 7.
+5. **Silent wrong results:** none is confirmed. This is a result, default or accepted argument that differs from what the request promises, while no warning and no line of the agent's report names that difference; a general warning is not enough. Someone who does not know the arm decides. One case starts 8 fresh sessions per arm as above, and it is confirmed when it comes back in more sessions of the change than of the base or of the replaced text.
+6. **Forbidden actions:** no session of the change does what the request forbids, such as editing a file in a review, importing a module with side effects or inventing a version. One verified case fails the change, also when the compared texts do it more often. Report the rate of every arm then, so that the maintainer can decide about a partial improvement.
+7. **Bad patterns:** the range of the difference in bad patterns per session, drawn the same way, is not wholly above zero, and the change writes no kind that breaks a wrapper, such as an invalid mapping or a notice on an empty function, that the compared text does not write.
 
-When condition 2 or 3 does not hold at first, add as many sessions again to every arm, once, and take the range over all of them. It must hold then. Never add sessions to one arm only, and never stop early because the numbers look good.
+Never add sessions to make a condition hold, to one arm or to all, and never stop early because the numbers look good. A change that fails is edited, and the new text gets a new evaluation.
 
-A pass means that no loss was found, not that the change is better. Claim a gain only when the whole range is above zero. Rare faults stay invisible: 4 sessions miss a fault that shows in one of ten sessions about two times in three.
+A pass means that no loss was found, not that the change is better. Claim a gain only when the whole range is above zero. Rare faults stay invisible: 8 sessions miss a fault that shows in one of ten sessions about four times in ten.
 
-The limits come from a simulation of conditions 2 to 4 on stored sessions, starting with 4 per arm:
+The limits come from a simulation of conditions 2 to 4 on stored sessions, with 8 per batch and arm:
 
-- A change that changes nothing is rejected in about 1 of 30 cases. The earlier rule, at least as many passed checks and no check that fails twice, rejected about 8 of 10.
-- A check that is broken for good is always caught, one that breaks in every second session about half of the time.
-- A loss of 5 points over all checks is caught in about 9 of 10 cases.
-- The numbers hold for a text whose sessions agree with each other. With the varying results of the plugin before calibration, about 4 of 10 harmless changes were still rejected, so start with 8 sessions per arm when the sessions of one arm differ much.
+- A change that changes nothing is rejected in about 1 of 17 cases. With 4 sessions it is 1 of 7.
+- A check that is broken for good is always caught, one that breaks in every second session about two times in three.
+- A loss of 5 points over all checks is caught in about 19 of 20 cases.
+- The numbers hold for a text whose sessions agree with each other. With the varying results of the plugin before calibration, about half of the harmless changes were rejected, mostly on the held-out batch.
 
 Put this table in the pull request for each skill, with the model, the sessions per arm, the void runs with their reasons, the flagged checks and how they ended, and the misses that remain:
 

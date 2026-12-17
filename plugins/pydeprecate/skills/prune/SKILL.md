@@ -81,7 +81,7 @@ Preserve the source cross-checks and candidate confirmation above.
 
 Trace replacement chains before deleting a target still used by a retained wrapper. Preserve remaining mappings, `args_extra`, `skip_if` and proxy behavior unless their migration is explicitly due.
 
-Before switching a caller from a forwarding wrapper to its target, compare the defaults. The wrapper passes its own defaults and any `args_extra`, so write out every value the target would choose differently, such as `mode="slow"`.
+Before switching a caller from a forwarding wrapper to its target, run the caller's own call on both and compare the results. A wrapper can pass its own defaults and any `args_extra`, so write out every value the target would choose differently, such as `mode="slow"`. Take the value from what reaches the target, not from the old signature: a default there may never have been passed on. Call only what is safe to call, with test doubles for payments, deletions, messages and other outside effects. If the package must not be imported or the call cannot be made safe, trace the values in the source and say so.
 
 Do not replace an old wrapper with a permanent silent alias when the old entry point is meant to disappear. Updating local callers does not establish compatibility for unknown downstream users.
 
@@ -110,5 +110,5 @@ Update active docs, imports, exports and tests. Preserve historical changelog en
   - Before v0.16, read every `pydeprecate gap:` line.
   - Before v0.15, inspect free-form skipped-scan, import, version and packaging diagnostics.
   - Never use `--exit-zero`, add `--ignore`/`--baseline` entries (since v0.16), postpone `remove_in`, suppress scan warnings or change versions to manufacture success.
-- Run the consumer's relevant tests, lint/types and docs checks. Report removed, retained and unresolved items, target release, scan coverage and exact verification. Claim complete cleanup only for the verified scope.
+- Run the consumer's relevant tests, lint/types and docs checks. The step 4 import-safety condition holds for each of them, docs builds included; report every check it rules out. Report removed, retained and unresolved items, target release, scan coverage and exact verification. Claim complete cleanup only for the verified scope.
 - Commit, publish and host-configuration changes require their own user request.

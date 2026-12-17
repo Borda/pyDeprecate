@@ -2,21 +2,33 @@
 
 All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
-## [0.8.1] - 2026-12-16
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- `sunset`:
+  - A section on declaring a deprecation instead of imitating a warning: what to wrap, where versions live, what a custom template must say and which target to name.
+  - `pydeprecate check` after every conversion.
+- `audit`:
+  - A decision on import safety before the first scan, with exclusions since v0.16 and no import in case of doubt.
+  - A list of mistakes that no audit rule reports, and the number of hand-written deprecations outside the audit.
+  - A comparison of calls around every repair.
 
 ### Changed
 
-- `sunset`: new section on declaring a deprecation on the API callers use. Versions live only in `deprecated_in` and `remove_in`, templates use placeholders, and empty functions or placeholder objects are not wrapped to act as notices.
-- `sunset`: templates keep the deprecated name and the removal release, targets are names callers may import, stubs repeat the old signature with an empty body, a renamed argument stays in the signature, and `message_template` is spelled so the static scan can read it.
-- `sunset`: `pydeprecate check` runs after every conversion.
-- `sunset`: a scan also covers the project's own deprecation helpers and the contributor guides that prescribe them.
-- `sunset`: a warning that depends on an argument's value or type, the current instance's state or an omitted default is reported as `keep`, because no wrapper can express it; a condition on global state uses `skip_if`.
-- `sunset`: states the decorator order for properties, the warn-only form for a class, when to keep the old data of a replaced constant, which removal release to pick without a documented cadence, and that a converted deprecation keeps its announced versions.
-- `sunset`: says which constructor default applies when a class is replaced, how to keep the old one, which form covers each use of a renamed attribute, when a generator or method can forward, how to fix an argument's value, and to name a wrapped object.
-- `sunset`: corrects the rule on old defaults, which a renamed argument does not keep when the replacement has its own.
-- `prune`: callers moved off a forwarding wrapper keep the defaults that wrapper passed.
-- `sunset`, `prune`: a request that already confirms the set no longer needs a second confirmation.
-- `audit`: lists mistakes no audit rule reports: versions typed into `message_template`, templates without the name or the removal release, notice-only wrappers, private targets shown to callers and catch-all stubs. It also counts hand-written deprecations that stay outside the audit.
+- `sunset`, choosing the form:
+  - Forwarding stubs repeat the old signature instead of `*args, **kwargs`.
+  - The rule on old defaults is corrected for renamed arguments and replaced classes.
+  - Guidance for properties, generators, methods, warn-only classes, fixed arguments, renamed attributes and replaced constants.
+- `sunset`, scanning and planning:
+  - A scan covers the project's own deprecation helpers and the contributor guides that prescribe them.
+  - Conditions that no wrapper can express are reported as `keep`.
+  - When a request needs no further confirmation.
+  - Versions: which removal release to pick without a documented cadence, and which versions a converted deprecation keeps.
+- `audit`: a repaired argument mapping brings the dropped name back, so that old calls bind again.
+- `prune`:
+  - Callers moved off a wrapper keep the values that reached the target.
+  - A request that already confirms the removal set is not asked again.
 
 ## [0.8.0] - 2026-12-10
 
