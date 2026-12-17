@@ -11,7 +11,12 @@ A skill is code that a model runs. Reading it shows what it says, not what an ag
 ### Cases
 
 - Take them from `tests/collections/`: the wrappers there are the ground truth, and the test suite says how they must behave.
-- Leave out fixtures that are wrong on purpose, such as misconfigured wrappers, call cycles and missing versions. An agent should refuse those, so copying them is no success.
+- Sort the fixtures into **good** and **bad** first. Run `find_deprecation_wrappers` over each module, then confirm every entry by hand: the audit passes some wrappers that are wrong on purpose, and `misconfigured.py` and `chains.py` also hold correct ones.
+- **Good** fixtures become cases for `sunset`: the agent writes the same deprecation.
+- **Bad** fixtures, such as invalid mappings, chains and missing versions, are never a reference to copy. Use each kind of mistake in three ways:
+  - **Repair**, for `audit`: the wrong wrapper is the source, next to a few correct ones. The agent fixes it and leaves the correct ones alone.
+  - **Trap**, for `sunset`: plain source and a request that tempts an agent to make the mistake, such as a replacement that is itself deprecated.
+  - **Detector**, for every run: a script that counts the bad patterns in the result.
 - Build each case from three parts:
   - **Plain source:** the code before the deprecation, with a real body. Remove decorators, `deprecate` imports, helper constants and hints in docstrings, and use neutral names.
   - **Request:** what a maintainer would ask for, in plain words with versions. Never name a pyDeprecate argument or mode.
@@ -36,6 +41,8 @@ A skill is code that a model runs. Reading it shows what it says, not what an ag
 
 - **Prove the grader before the first run:** the reference must pass and the plain source must fail. Explain every exception.
 - Grade what the request promises: the result, who is warned, how often, the versions, and whether the audit names the replacement. Accept every correct spelling.
+- Count the bad patterns in every result: what the audit flags, plus the mistakes no audit rule reports that the `audit` skill lists. Skip wording and stacking that the request dictates. The count finds mistakes that still behave correctly today, such as a version typed into a template.
+- Prove the detector too: it must find every planted mistake in the repair source and nothing in any reference.
 - Run the existing tests with the candidate in place as a second signal. Many of them pin wording, so a failure there is a question and not a verdict.
 - Sort each miss before changing anything:
   - **Skill gap:** fix the skill with a general rule, and check that rule on every supported release. Never copy a case into the skill.
@@ -54,7 +61,7 @@ A release can add capabilities, change behaviour or make a workaround needless, 
 5. Check each changed rule on the oldest release that `compatible_package_version` still covers.
 6. Bump the plugin `version` when a skill changed and `compatible_package_version` as the root `AGENTS.md` says, and put the result table in the release pull request.
 
-So far only `sunset` has cases. `audit`, `prune` and `compat-check` need their own before they can be calibrated; until then say in the release pull request that they were not.
+So far `sunset` has cases and `audit` has a first repair batch. `prune` and `compat-check` need their own before they can be calibrated; until then say in the release pull request that they were not.
 
 ## Gate
 
@@ -67,14 +74,15 @@ A change passes when all of these hold:
 3. On a fresh held-out batch it also passes at least as many as the base.
 4. No check that passed in every base run fails in two or more runs of the change.
 5. No run has a new silent wrong result: a changed value or default that neither a warning nor the agent's report mentions.
+6. Over the same batches the change writes no more bad patterns per run than the base.
 
 Put this table in the pull request, with the model, the runs per arm, the void runs and the misses that remain:
 
-| Arm | Known, passed | Held-out, passed |
-| -- | -- | -- |
-| No plugin (optional) |  |  |
-| Base |  |  |
-| Change |  |  |
+| Arm | Known, passed | Held-out, passed | Bad patterns per run |
+| -- | -- | -- | -- |
+| No plugin (optional) |  |  |  |
+| Base |  |  |  |
+| Change |  |  |  |
 
 To make the gate required:
 
