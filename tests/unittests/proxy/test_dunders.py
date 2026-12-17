@@ -13,6 +13,7 @@ import pickle
 import threading
 import typing
 import warnings
+import weakref
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
@@ -723,11 +724,17 @@ class TestContextExitPairing:
         assert (len(source.exits), len(target.exits)) == (1, 1)
 
     @pytest.mark.parametrize("drive", [pytest.param(_drive_enter, id="sync"), pytest.param(_drive_aenter, id="async")])
-    def test_failed_alias_entry_preserves_enclosing_context(self, drive: Callable[[Any], object]) -> None:
+    @pytest.mark.parametrize(
+        "link", [pytest.param(lambda inner: inner, id="direct"), pytest.param(weakref.proxy, id="weak-reference")]
+    )
+    def test_failed_alias_entry_preserves_enclosing_context(
+        self, link: Callable[[Any], Any], drive: Callable[[Any], object]
+    ) -> None:
         """Roll back only the acquisition made through a failing alias.
 
         A warning sink restores the migration flag before raising. The replacement still protects an enclosing
-        block, so only the original resource should receive the error and the replacement must remain open.
+        block, so only the original resource should receive the error and the replacement must remain open. The alias
+        may hold the inner proxy directly or through a weak reference, which hides that it is a proxy.
         """
         source, target = RecordingEntryContext(), RecordingEntryContext()
         flag = {"skip": False}
@@ -737,7 +744,7 @@ class TestContextExitPairing:
             flag["skip"] = False
             raise RuntimeError("delivery failed")
 
-        outer = make_warn_after_success_proxy(obj=inner, stream=_fail)
+        outer = make_warn_after_success_proxy(RecordingEntryContext(), target=link(inner), stream=_fail)
         with inner:
             flag["skip"] = True
             with pytest.raises(RuntimeError, match="^delivery failed$") as raised:

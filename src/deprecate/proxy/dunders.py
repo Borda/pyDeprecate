@@ -118,12 +118,13 @@ def _close_abandoned(acquired: Any, owner: Any, *exc_info: Any) -> None:  # noqa
     acquired.close()
 
 
-def _calling_position() -> Optional[tuple[int, types.CodeType, int]]:
-    """Return the frame id, code and instruction of the block that enters or leaves the proxy.
+def _calling_position() -> Optional[tuple[int, types.CodeType, int, bool]]:
+    """Return the frame id, code and instruction of the block at the proxy, and whether it is entering.
 
-    That is the innermost running frame outside this module, so a stack of proxies sees the same caller at every layer.
-    An awaited ``__aenter__`` sees the coroutine that awaits it. A suspended generator keeps its frame, so the id
-    identifies the block whichever task or thread later resumes or closes it.
+    The frame is the innermost running one outside this module, so a stack of proxies sees the same caller at every
+    layer. An awaited ``__aenter__`` sees the coroutine that awaits it. A suspended generator keeps its frame, so the id
+    identifies the block whichever task or thread later resumes or closes it. Leaving a layer while an outer one is
+    still entering undoes a failed entry, so it counts as entering as well.
 
     Returns ``None`` when the host refuses any part of the inspection, for example through an audit hook. The position
     only helps to pair entries, so a refusal must not interrupt a block that holds a resource.
@@ -137,9 +138,11 @@ def _calling_position() -> Optional[tuple[int, types.CodeType, int]]:
     """
     try:
         frame: Optional[types.FrameType] = sys._getframe()
+        entering = False
         while frame is not None and frame.f_globals is globals():
+            entering = entering or frame.f_code in (__enter__.__code__, __aenter__.__code__)
             frame = frame.f_back
-        return None if frame is None else (id(frame), frame.f_code, frame.f_lasti)
+        return None if frame is None else (id(frame), frame.f_code, frame.f_lasti, entering)
     except Exception:
         return None
 
@@ -150,10 +153,10 @@ def _record_entry(proxy: _DeprecatedProxy, manager: Any) -> None:  # noqa: ANN40
         proxy._cfg.entered.append(_ContextEntry(manager=manager, position=_calling_position()))
 
 
-def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  # noqa: ANN401
+def _claim_entered(proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
     """Return the manager to leave: the one this block entered, else the object the proxy serves now.
 
-    Rollback runs at the same instruction as the failed entry. A normal block exits at a different instruction. Helpers
+    A failed entry is undone at the instruction that entered. A normal block exits at a different instruction. Helpers
     such as ``contextlib.ExitStack`` may exit from another frame. Take a sole entry directly. When several remain,
     prefer the object served now, then the latest entry. With no open entry, forward the exit as it is.
 
@@ -170,7 +173,7 @@ def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  
         # another thread may enter at any point, and its entry must be told apart from this one.
         if len(entries) > 1:
             here = _calling_position()
-        # Match the latest entry from this frame, distinguishing rollback from normal exit.
+        # Match the latest entry from this frame, telling the undoing of a failed entry from a normal exit.
         entry = next(
             (
                 entry
@@ -178,7 +181,7 @@ def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  
                 if here is not None
                 and entry.position is not None
                 and entry.position[:2] == here[:2]
-                and (entry.position[2] == here[2]) == rollback
+                and (entry.position[2] == here[2]) == here[3]
             ),
             None,
         )
@@ -195,13 +198,6 @@ def _claim_entered(proxy: _DeprecatedProxy, *, rollback: bool = False) -> Any:  
     return proxy._get_active()
 
 
-def _rollback_manager(manager: Any) -> Any:  # noqa: ANN401
-    """Follow nested proxies to the acquired manager while the caller is still at the entry instruction."""
-    while issubclass(type(manager), _DeprecatedProxy):
-        manager = _claim_entered(proxy=manager, rollback=True)
-    return manager
-
-
 def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     """Enter the active context, unwinding it if warning delivery after acquisition fails."""
     active, live = self._gate()
@@ -212,7 +208,7 @@ def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
         self._deliver(live)
         _record_entry(proxy=self, manager=active)
     except BaseException:
-        _rollback_manager(manager=active).__exit__(*sys.exc_info())
+        active.__exit__(*sys.exc_info())
         raise
     return entered
 
@@ -233,7 +229,7 @@ async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
         # Entry has acquired the resource, but Python will not call __aexit__ on its failure.
         # Release the acquired context via __aexit__, then re-raise the delivery error unchanged, whatever
         # __aexit__ returns: its return value is ignored, so a suppressing context cannot swallow the error.
-        await _rollback_manager(manager=active).__aexit__(*sys.exc_info())
+        await active.__aexit__(*sys.exc_info())
         raise
     return entered
 

@@ -526,15 +526,16 @@ class _ContextEntry:
 
     Attributes:
         manager: The object whose ``__enter__`` or ``__aenter__`` succeeded.
-        position: Identity of the calling frame, its code object and the index of the entering instruction, or ``None``
-            when the host refuses frame inspection. The frame itself is not kept, so no caller variables stay alive, and
-            the code guards against a reused identity. A ``with`` statement enters and leaves at different
-            instructions, whereas a helper that merely calls what it is given does both at the same one.
+        position: Identity of the calling frame, its code object, the index of the entering instruction and ``True``
+            (the proxy is entering), or ``None`` when the host refuses frame inspection. The frame itself is not kept,
+            so no caller variables stay alive, and the code guards against a reused identity. A ``with`` statement
+            enters and leaves at different instructions, whereas a helper that merely calls what it is given does both
+            at the same one.
 
     """
 
     manager: Any
-    position: Optional[tuple[int, types.CodeType, int]]
+    position: Optional[tuple[int, types.CodeType, int, bool]]
 
 
 @dataclass
