@@ -818,6 +818,95 @@ class TestCollectSkippedModules:
         assert layers == ((inner,) if readable else ())
         assert skipped == ({} if readable else {"pkg.trace": "inner deprecation not audited"})
 
+    @pytest.mark.parametrize("with_dictionary", [False, True])
+    def test_slots_hold_inner_schedules(self, with_dictionary: bool) -> None:
+        """Keep the deadlines that a tracing wrapper without an instance dictionary passes on.
+
+        A memory-saving tracer declares its wrapped link and the copied schedule as slots. A later outer deadline
+        must not hide the earlier ones, also when a subclass of the tracer adds a dictionary that lacks both.
+        """
+
+        class Tracer:
+            __slots__ = ("__deprecation_config__", "__wrapped__")
+            __deprecation_config__: DeprecationConfig
+            __wrapped__: Any
+
+        class Extended(Tracer):
+            """Gain an instance dictionary while both values stay in the inherited slots."""
+
+        own = DeprecationConfig(remove_in="3.0")
+        inner = col.depr_target_mode_whole_executes_original_body
+        tracer, unset = (Extended(), Extended()) if with_dictionary else (Tracer(), Tracer())
+        tracer.__deprecation_config__, tracer.__wrapped__ = own, inner
+        with _collect_skipped_modules() as skipped:
+            layers = [_inner_schedules(obj, DeprecationConfig(), "pkg.trace") for obj in (tracer, unset)]
+
+        assert layers == [(own, vars(inner)["__deprecation_config__"]), ()]
+        assert skipped == {}
+
+    @pytest.mark.parametrize("hook", [property, cached_property])
+    def test_computed_wrapped_link_is_a_gap(self, hook: Callable[[Callable[..., Any]], Any]) -> None:
+        """Report a wrapper whose link to the traced function exists only as application code.
+
+        A lazy tracer computes ``__wrapped__`` on access. Discovery must not run that code, so it cannot see the
+        deadlines below and says so, while a schedule the tracer stores itself is still checked.
+        """
+        reads: list[object] = []
+
+        class Tracer:
+            __wrapped__ = hook(reads.append)
+
+        tracer = Tracer()
+        own = vars(tracer)["__deprecation_config__"] = DeprecationConfig(remove_in="3.0")
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, reads) == ((own,), [])
+        assert skipped == {"pkg.trace": "inner deprecation not audited"}
+
+    def test_computed_schedule_is_a_gap_and_keeps_wrapped_link(self) -> None:
+        """Report a schedule that only application code knows and still follow the link below it.
+
+        A tracer builds its own schedule in a property and compares by value through a remote client. Discovery runs
+        neither of them, reports the hidden schedule and still checks the deadline of the function underneath.
+        """
+        reads: list[object] = []
+
+        class Tracer:
+            __slots__ = ("__wrapped__",)
+            __wrapped__: Any
+            __deprecation_config__ = property(reads.append)
+            __hash__ = None  # type: ignore[assignment]
+
+            def __eq__(self, other: object) -> bool:
+                reads.append(other)
+                return True
+
+        inner = col.depr_target_mode_whole_executes_original_body
+        outer, tracer = Tracer(), Tracer()
+        outer.__wrapped__, tracer.__wrapped__ = tracer, inner
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(outer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, reads) == ((vars(inner)["__deprecation_config__"],), [])
+        assert skipped == {"pkg.trace": "inner deprecation not audited"}
+
+    def test_class_level_wrapped_link_is_no_gap(self) -> None:
+        """Leave an instance alone when only its class records what it was made from.
+
+        ``functools.wraps`` on a class stores the wrapped function as a class attribute. The instance itself wraps
+        nothing, so no deadline is hidden and a strict audit stays green.
+        """
+
+        @wraps(col.depr_target_mode_whole_executes_original_body, updated=())
+        class Tracer:
+            pass
+
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(Tracer(), DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((), {})
+
     def test_stored_dictionary_lookup_stays_inert(self) -> None:
         """Read a wrapped object's stored metadata without invoking its dictionary hooks.
 

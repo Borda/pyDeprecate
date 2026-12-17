@@ -175,8 +175,44 @@ def _own_attribute(obj: Any, name: str) -> Any:  # noqa: ANN401
     return None if namespace is None or namespace is _UNREADABLE else namespace.get(name)
 
 
-#: What :func:`_own_namespace` returns for a namespace that only an application hook could read.
+#: What :func:`_own_namespace` and :func:`_stored_value` return for what only an application hook could read.
 _UNREADABLE = object()
+
+
+def _type_entry(cls: type, name: str) -> Any:  # noqa: ANN401
+    """Return what the first class in *cls*'s MRO that declares *name* stores there, or ``None`` without one.
+
+    Examples:
+        >>> _type_entry(bool, "real") is vars(int)["real"], _type_entry(bool, "missing")
+        (True, None)
+
+    """
+    namespace_of = type.__dict__["__dict__"].__get__
+    bases = type.__dict__["__mro__"].__get__(cls)
+    return next((namespace_of(base)[name] for base in bases if name in namespace_of(base)), None)
+
+
+def _read_storage(getter: Any, obj: Any) -> Any:  # noqa: ANN401
+    """Return the value the built-in descriptor *getter* stores for *obj*, or ``None`` while it is unset.
+
+    Any other *getter*, such as a property, is application code: it never runs and yields :data:`_UNREADABLE`.
+
+    Examples:
+        >>> class Slotted:
+        ...     __slots__ = ("value",)
+        >>> _read_storage(Slotted.value, Slotted()), _read_storage(property(print), Slotted()) is _UNREADABLE
+        (None, True)
+
+    """
+    if not issubclass(type(getter), (types.GetSetDescriptorType, types.MemberDescriptorType)):
+        return _UNREADABLE
+    try:
+        return getter.__get__(obj, type(obj))
+    except AttributeError:
+        return None
+    except (Exception, SystemExit):
+        # a built-in read can still fail on a broken object; report it instead of aborting the scan
+        return _UNREADABLE
 
 
 def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
@@ -202,23 +238,44 @@ def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
         return namespace_of(obj)
     if issubclass(type(obj), types.ModuleType):
         return vars(types.ModuleType)["__dict__"].__get__(obj)
-    # the first class in the MRO that declares how its instances store ``__dict__``
-    owner = next(
-        (base for base in type.__dict__["__mro__"].__get__(type(obj)) if "__dict__" in namespace_of(base)),
-        None,
-    )
-    if owner is None:
-        return None
-    getter = namespace_of(owner)["__dict__"]
-    if not isinstance(getter, (types.GetSetDescriptorType, types.MemberDescriptorType)):
+    getter = _type_entry(type(obj), "__dict__")
+    return None if getter is None else _read_storage(getter, obj)
+
+
+def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
+    """Return the value *obj* itself stores as *name*, ``None`` without one, else :data:`_UNREADABLE`.
+
+    The value is in the object's own namespace or, for a class with ``__slots__``, in a slot. A plain value or function
+    on the class describes the class, not the object, and does not count. Any other descriptor there computes the value
+    in application code, which never runs.
+
+    Examples:
+        >>> class Slotted:
+        ...     __slots__ = ("value",)
+        ...     label = "on the class"
+        ...     computed = property(print)
+        >>> sample = Slotted()
+        >>> sample.value = 1
+        >>> _stored_value(sample, "value"), _stored_value(sample, "label")
+        (1, None)
+        >>> _stored_value(sample, "computed") is _UNREADABLE
+        True
+
+    """
+    namespace = _own_namespace(obj)
+    if namespace is _UNREADABLE:
         return _UNREADABLE
-    try:
-        return getter.__get__(obj, type(obj))
-    except AttributeError:
+    if namespace is not None:
+        # A custom instance dictionary can override get() too. Class namespaces are built-in mapping proxies.
+        lookup = partial(dict.get, namespace) if issubclass(type(namespace), dict) else namespace.get
+        value = lookup(name)
+        if value is not None:
+            return value
+    entry = _type_entry(type(obj), name)
+    # a plain value has no getter, and a function only binds as a method
+    if type(entry) is types.FunctionType or _type_entry(type(entry), "__get__") is None:
         return None
-    except (Exception, SystemExit):
-        # a built-in namespace read can still fail on a broken object; report it instead of aborting the scan
-        return _UNREADABLE
+    return _read_storage(entry, obj)
 
 
 def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tuple[DeprecationConfig, ...]:
@@ -227,9 +284,9 @@ def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tup
     Wrapped links are followed even when a decorator omits metadata or copies a schedule; a copy (the same
     configuration object again, as ``functools.wraps`` leaves it) is no schedule of its own and is listed once. A
     proxy links to its ``wrapped`` source, which is the inner proxy of a stacked class deprecation. That source's
-    metadata is read from its own namespace, so neither the proxy, its condition nor a lookup hook of the source runs.
-    A namespace only an application hook could read (see :func:`_own_namespace`) ends the walk, and the layers below it
-    are reported as an omission of *subject*.
+    metadata is read from its own storage, so neither the proxy, its condition nor a lookup hook of the source runs.
+    Metadata or a link that only an application hook could read (see :func:`_stored_value`) is reported as an omission
+    of *subject*, and such a link ends the walk.
 
     Examples:
         >>> from deprecate import TargetMode, deprecated
@@ -247,22 +304,19 @@ def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tup
         # A bound method stores its wrapper links and deprecation metadata on the underlying function.
         if type(obj) is types.MethodType:
             obj = obj.__func__
-        namespace = _own_namespace(obj)
-        if namespace is _UNREADABLE:
-            _report_omission(subject=subject, reason=_INNER_DEPRECATION)
-            break
-        if namespace is None:
-            break
-        # A custom instance dictionary can override get() too. Class namespaces are built-in mapping proxies.
-        lookup = partial(dict.get, namespace) if issubclass(type(namespace), dict) else namespace.get
         # Mirror get_deprecation_config's legacy fallback without dispatching attribute hooks on a wrapped object.
-        inner = lookup(_DEPRECATION_CONFIG_ATTR)
-        if not issubclass(type(inner), DeprecationConfig):
-            inner = lookup(_LEGACY_DEPRECATED_ATTR)
+        inner = _stored_value(obj, _DEPRECATION_CONFIG_ATTR)
+        if inner is not _UNREADABLE and not issubclass(type(inner), DeprecationConfig):
+            inner = _stored_value(obj, _LEGACY_DEPRECATED_ATTR)
         # a schedule of its own: neither the outer one nor one already listed, which a copying decorator repeats
         if issubclass(type(inner), DeprecationConfig) and inner is not outer and all(inner is not s for s in schedules):
             schedules.append(cast(DeprecationConfig, inner))
-        obj = cast(_DeprecatedProxy, obj).wrapped if issubclass(type(obj), _DeprecatedProxy) else lookup("__wrapped__")
+        # a proxy knows its source; any other layer stores a link
+        is_proxy = issubclass(type(obj), _DeprecatedProxy)
+        obj = cast(_DeprecatedProxy, obj).wrapped if is_proxy else _stored_value(obj, "__wrapped__")
+        # by identity, because an equality check could run a hook of the wrapped object
+        if inner is _UNREADABLE or obj is _UNREADABLE:
+            _report_omission(subject=subject, reason=_INNER_DEPRECATION)
     return tuple(schedules)
 
 
