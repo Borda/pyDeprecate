@@ -3548,6 +3548,8 @@
 <li><strong>An empty callable warning collector receives warnings.</strong> (<a href="https://github.com/Borda/pyDeprecate/pull/294">#294</a>)</li>
 <li><strong>An <code>async def</code> function forwarding to an object with <code>async def __call__</code> returns the awaited value.</strong> An ordinary synchronous target still passes its result through, including an awaitable value. (<a href="https://github.com/Borda/pyDeprecate/pull/283">#283</a>)</li>
 <li><strong>Enum members using standard by-value reduction pickle after in-place deprecation.</strong> They load back as the same member, across pickle protocols, without a warning. Custom reducers in place at decoration continue to receive the requested protocol. (<a href="https://github.com/Borda/pyDeprecate/pull/283">#283</a>)</li>
+<li><strong>A <code>with</code> block on a proxy leaves the object it entered.</strong> If a callable <code>skip_if</code> changed inside the block, exit reached the other object and a lock stayed locked. This covers <code>async with</code>, nested blocks, overlapping tasks and generators closed elsewhere. (<a href="https://github.com/Borda/pyDeprecate/pull/295">#295</a>)</li>
+<li><strong>Proxies keep the right object.</strong> Warn-only attributes follow the active replacement through nested proxies and fall back to the source only when the attribute is missing. A refused deletion leaves the source intact, and one read, write or deletion evaluates each layer's <code>skip_if</code> once, except a <code>__class__</code> read whose <code>skip_if</code> raises <code>AttributeError</code>. (<a href="https://github.com/Borda/pyDeprecate/pull/295">#295</a>)</li>
 <li><strong>Two deprecated modules whose <code>attrs_mapping</code> sends a name to each other raise <code>AttributeError</code>.</strong> A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until <code>RecursionError</code>. (<a href="https://github.com/Borda/pyDeprecate/pull/282">#282</a>)</li>
 </ul>
 <h2 id="0160-2026-11-23-import-free-static-audit-sarif-reports-multi-path-ci-gates">[0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, &amp; multi-path CI gates<a class="headerlink" href="#0160-2026-11-23-import-free-static-audit-sarif-reports-multi-path-ci-gates" title="Permanent link">🔗</a></h2>
@@ -4132,7 +4134,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 12:08:47 UTC">2026-12-17</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 13:05:59 UTC">2026-12-17</span>
   </span>
 
     

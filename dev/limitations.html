@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-10-29",
-  "dateModified": "2026-12-04"
+  "dateModified": "2026-12-17"
 }
 </script>
 
@@ -1511,6 +1511,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-outer-proxy-warns-before-an-inner-proxy-refuses-a-mapped-write" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An outer proxy warns before an inner proxy refuses a mapped write
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-read-only-replacement-refuses-every-deletion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A read-only replacement refuses every deletion
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-weakrefproxy-hides-a-proxy-layer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A weakref.proxy hides a proxy layer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#read_only-covers-only-the-standard-mutators" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1708,6 +1741,17 @@
     <span class="md-ellipsis">
       
         An as_exceptions() scope held across a generator yield applies to the consumer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#overlapping-manual-entries-need-a-constant-skip_if" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overlapping manual entries need a constant skip_if
       
     </span>
   </a>
@@ -2124,6 +2168,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#an-outer-proxy-warns-before-an-inner-proxy-refuses-a-mapped-write" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An outer proxy warns before an inner proxy refuses a mapped write
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-read-only-replacement-refuses-every-deletion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A read-only replacement refuses every deletion
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-weakrefproxy-hides-a-proxy-layer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A weakref.proxy hides a proxy layer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#read_only-covers-only-the-standard-mutators" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2327,6 +2404,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#overlapping-manual-entries-need-a-constant-skip_if" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Overlapping manual entries need a constant skip_if
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2495,7 +2583,13 @@
 <p>Recurse through the replacement's own name instead. See <a href="troubleshooting.html#runtimeerror-circular-deprecation-cycle-detected">the cycle error</a>.</p>
 <h2 id="proxies-deprecated_instance-deprecated_class">Proxies (<code>deprecated_instance</code>, <code>deprecated_class</code>)<a class="headerlink" href="#proxies-deprecated_instance-deprecated_class" title="Permanent link">🔗</a></h2>
 <h3 id="item-writes-never-warn">Item writes never warn<a class="headerlink" href="#item-writes-never-warn" title="Permanent link">🔗</a></h3>
-<p><code>proxy["key"] = value</code> and <code>del proxy["key"]</code> pass through silently, like attribute writes, and they honour <code>skip_if</code>. With <code>read_only=True</code> they raise <code>AttributeError</code> unless <code>skip_if</code> is active. See <a href="usage/classes.html">deprecated_instance</a>.</p>
+<p><code>proxy["key"] = value</code> and <code>del proxy["key"]</code> pass through silently, like attribute writes outside <code>attrs_mapping</code>, and they honour <code>skip_if</code>. With <code>read_only=True</code> they raise <code>AttributeError</code> unless <code>skip_if</code> is active. See <a href="usage/classes.html">deprecated_instance</a>.</p>
+<h3 id="an-outer-proxy-warns-before-an-inner-proxy-refuses-a-mapped-write">An outer proxy warns before an inner proxy refuses a mapped write<a class="headerlink" href="#an-outer-proxy-warns-before-an-inner-proxy-refuses-a-mapped-write" title="Permanent link">🔗</a></h3>
+<p>A write or deletion of an <code>attrs_mapping</code> name warns before it runs, so when a read-only or fatal inner proxy refuses it, the outer layer has already spent that name's budget; set <code>num_warns=-1</code> on the outer layer to report every attempt.</p>
+<h3 id="a-read-only-replacement-refuses-every-deletion">A read-only replacement refuses every deletion<a class="headerlink" href="#a-read-only-replacement-refuses-every-deletion" title="Permanent link">🔗</a></h3>
+<p><code>del proxy.name</code> raises <code>AttributeError</code> when a <code>read_only=True</code> proxy serves the replacement, even if only the retired object still has the name. While <code>skip_if</code> switches that proxy off, its guard is off too and the deletion goes through. The proxy does not look behind a read-only layer. To remove the retired value, delete it on the original object.</p>
+<h3 id="a-weakrefproxy-hides-a-proxy-layer">A <code>weakref.proxy</code> hides a proxy layer<a class="headerlink" href="#a-weakrefproxy-hides-a-proxy-layer" title="Permanent link">🔗</a></h3>
+<p>When the replacement is a <code>weakref.proxy</code> around another deprecated proxy, the outer layer sees an ordinary object. For an <code>attrs_mapping</code> name set to <code>None</code>, an <code>AttributeError</code> that a read or a deletion raises then counts as a missing name. After such a read, reads and writes use the retired object; such a deletion removes the retired object's copy, whatever the reason for the refusal. Once a write has found the name, it asks the inner <code>skip_if</code> a second time, so a flag that changes in between decides which object is written. The outer layer does not keep the inner proxy alive either: if it disappears before a <code>with</code> block ends, the block fails with <code>ReferenceError</code> and the resource it entered may stay held. Pass the inner proxy itself as the replacement.</p>
 <h3 id="read_only-covers-only-the-standard-mutators"><code>read_only</code> covers only the standard mutators<a class="headerlink" href="#read_only-covers-only-the-standard-mutators" title="Permanent link">🔗</a></h3>
 <div class="admonition warning">
 <p class="admonition-title">A custom mutator slips through</p>
@@ -2582,6 +2676,8 @@
 <p class="admonition-title">Open and close the scope within one step</p>
 <p>If the generator is closed from another task (<code>aclose()</code> elsewhere, garbage collection), the scope stays open in the consumer's context. See <a href="usage/functions.html#the-global-switch">The global switch</a>.</p>
 </div>
+<h3 id="overlapping-manual-entries-need-a-constant-skip_if">Overlapping manual entries need a constant <code>skip_if</code><a class="headerlink" href="#overlapping-manual-entries-need-a-constant-skip_if" title="Permanent link">🔗</a></h3>
+<p>A <code>with</code> or <code>async with</code> block always leaves the object it entered, even when a callable <code>skip_if</code> changes inside it. Only code that calls <code>__enter__</code> and <code>__exit__</code> itself, or through a helper such as <code>contextlib.ExitStack</code>, can be ambiguous: if the condition changes while <strong>several such entries overlap</strong>, the proxy cannot tell which one is ending. Use a <code>with</code> statement there, or keep the condition unchanged until the last entry ends. The same applies to overlapping <code>with</code> blocks on a host that refuses frame inspection, for example through an audit hook.</p>
 <h2 id="static-checkers">Static checkers<a class="headerlink" href="#static-checkers" title="Permanent link">🔗</a></h2>
 <h3 id="only-a-literal-warningsdeprecated-is-visible-to-type-checkers">Only a literal <code>warnings.deprecated</code> is visible to type checkers<a class="headerlink" href="#only-a-literal-warningsdeprecated-is-visible-to-type-checkers" title="Permanent link">🔗</a></h3>
 <p>PEP 702 tools recognise the decorator by name, so deprecations that pyDeprecate applies at runtime are invisible to mypy, pyright and IDEs.</p>
@@ -2649,7 +2745,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 4, 2026 08:24:28 UTC">2026-12-04</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 13:05:59 UTC">2026-12-17</span>
   </span>
 
     

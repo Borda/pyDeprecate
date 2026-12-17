@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-04"
+  "dateModified": "2026-12-17"
 }
 </script>
 
@@ -2040,6 +2040,7 @@
 <p>Synchronous operations warn <em>only after</em> success. A subscript miss (<code>KeyError</code>) or another failed operation emits nothing and preserves the <code>num_warns</code> budget.</p>
 <p><code>next()</code> warns <em>before</em> advancing the wrapped iterator. An exhausted <code>next()</code> (<code>StopIteration</code>) still warns and spends the budget. A warning raised as an error consumes no item.</p>
 <p><code>__await__</code> and <code>__anext__</code> warn when obtaining the underlying awaitable, before it runs. Later rejection or async exhaustion still consumes the warning budget. Calls also warn before execution, like <code>@deprecated</code>.</p>
+<p>Writing or deleting a name listed in <code>attrs_mapping</code> warns <em>before</em> the mutation, once the proxy's own <code>read_only</code> and fatal checks pass. A setter, deleter or inner proxy that then refuses it has already spent the budget.</p>
 </details>
 <p><strong>Fatal operations.</strong> With <code>as_exception=True</code>, these operations raise <code>DeprecatedError</code> before touching the wrapped object:</p>
 <ul>
@@ -2049,7 +2050,8 @@
 <p>A missing key therefore raises <code>DeprecatedError</code> rather than <code>KeyError</code>, and a <code>defaultdict</code> gains no entry. Binary operators compute first and raise after a successful result.</p>
 <p>In-place operators (<code>+=</code>, <code>-=</code>, etc.) return the active object's result rather than a re-wrapped proxy.</p>
 <p><strong>Right-hand operands.</strong> Python cannot fall back to the proxy when the left-operand type raises <code>TypeError</code> directly, as with <code>"prefix" + proxy_str</code> for <code>str</code>. <strong>Put the proxy on the left</strong> or wrap the value in a container. See <a href="../troubleshooting.html#do-arithmetic-and-operator-protocol-methods-emit-deprecation-notices-on-deprecated_instance-proxies">Troubleshooting</a> for details.</p>
-<p>A warning filter or custom stream can raise after synchronous or asynchronous context entry acquires a resource. The proxy invokes that context's exit method before propagating the error. Failed underlying entry does not invoke exit.</p>
+<p>A warning filter or custom stream can raise after synchronous or asynchronous context entry acquires a resource. The proxy invokes that context's exit method, then propagates the warning error. If the exit method raises, its own exception propagates instead. Failed underlying entry does not invoke exit.</p>
+<p>A block leaves <strong>the object it entered</strong>, even when a callable <code>skip_if</code> changes its answer inside the block. See <a href="../limitations.html#overlapping-manual-entries-need-a-constant-skip_if">limitations</a> for code that calls <code>__enter__</code> and <code>__exit__</code> itself.</p>
 <p><code>isinstance(DEFAULTS, dict)</code> returns <code>True</code>: the proxy reports the wrapped object's type through <code>__class__</code>.</p>
 <details class="note">
 <summary>Introspection limits</summary>
@@ -2057,7 +2059,7 @@
 <p>Detect proxies with <code>isinstance(DEFAULTS, DeprecationProxy)</code> after <code>from deprecate import DeprecationProxy</code>. Never use <code>type(DEFAULTS) is _DeprecatedProxy</code>, which names a private class.</p>
 <p><code>isinstance</code> checks, dunder reads, and failed <code>hasattr</code> probes stay silent. They do not consume the <code>num_warns</code> budget.</p>
 </details>
-<p>Writes never warn. Item writes and deletes (<code>DEFAULTS["lr"] = 0.01</code>, <code>del DEFAULTS["lr"]</code>) follow the attribute-write rule. With <code>read_only=True</code>, writes raise <code>AttributeError</code> unless <code>skip_if</code> evaluates <code>True</code>. During a skip, every write goes directly to the wrapped object.</p>
+<p>Item writes and deletes (<code>DEFAULTS["lr"] = 0.01</code>, <code>del DEFAULTS["lr"]</code>) are silent. Attribute writes and deletes can warn for names listed in <code>attrs_mapping</code>. With <code>read_only=True</code>, writes raise <code>AttributeError</code> unless <code>skip_if</code> evaluates <code>True</code>. During a skip, every write goes directly to the wrapped object.</p>
 <p>A <code>deprecated_instance</code> over a plain function can act as a method in a class body: <code>class Model: scale = deprecated_instance(legacy_scale, ...)</code>.</p>
 <ul>
 <li>Through an instance, the proxy binds like the wrapped function. <code>Model().scale(2)</code> calls <code>legacy_scale(model, 2)</code> and warns against one <code>num_warns</code> budget shared across instances.</li>
@@ -2494,7 +2496,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 4, 2026 08:24:28 UTC">2026-12-04</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 13:05:59 UTC">2026-12-17</span>
   </span>
 
     

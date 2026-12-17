@@ -4432,7 +4432,12 @@ attributes are forwarded silently.  The redirect applies to reads (<code>__getat
 on the target class when <code>target</code> is provided, or on the wrapped source class otherwise.
 <code>None</code> values keep the same attribute name but still resolve against the active class, so with
 <code>target=SomeClass</code> a warn-only mapping such as <code>{"size": None}</code> reads, writes, and deletes
-<code>SomeClass.size</code>.
+<code>SomeClass.size</code>. If the target lacks the name, the operation falls back to the source. Errors
+from an existing target descriptor propagate without retrying the operation on the source. A target
+whose metaclass defines <code>__delattr__</code> in Python handles deletion itself, even when it lacks the name or
+cannot read it; a <code>__delattr__</code> in the target class body applies to its instances and does not count.
+A value that the target only computes in <code>__getattr__</code> counts for reads and writes, not for deletes.
+When the target is another proxy, these checks follow it to the object it serves.
 Redirect chains such as <code>{"a": "b", "b": "c"}</code> are allowed at decoration time and reported by audit as
 :attr:<code>~deprecate.audit.ChainType.STACKED</code>. Cycles such as <code>{"a": "b", "b": "a"}</code> raise
 :class:<code>ValueError</code> at decoration time.</p>
@@ -4792,8 +4797,10 @@ aliases emit a warning; other attribute accesses pass through silently.</p>
         <p>Wrap any Python object with deprecation warnings.</p>
 <p>Returns a :class:<code>~deprecate.proxy._DeprecatedProxy</code> that transparently forwards all read access to <em>obj</em> while
 emitting a :class:<code>FutureWarning</code>.  In <em>read-only</em> mode any write attempt through the proxy raises
-:class:<code>AttributeError</code> (unless <code>skip_if</code> is active); writes never warn.  A proxy over a function stored as a
-class attribute binds like a method, so <code>Model().scale(2)</code> passes the instance and warns on the call.</p>
+:class:<code>AttributeError</code> (unless <code>skip_if</code> is active). Only mapped attribute writes and deletions warn, before
+they run, so a setter, deleter or inner proxy that refuses one has already spent the warning.
+A proxy over a function stored as a class attribute binds like a method, so <code>Model().scale(2)</code> passes the
+instance and warns on the call.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -4898,7 +4905,10 @@ apply, so it emits a :class:<code>UserWarning</code> (:class:<code>TypeError</co
 silently.  Redirect values must exist on <em>target</em> when it is given, otherwise on <em>obj</em>; a missing name
 raises :class:<code>ValueError</code> at creation.  The mapping covers attributes, not the keys of a mapping
 object.  Without a <em>target</em> the mode auto-resolves to :attr:<code>~deprecate._types.TargetMode.ATTRS_REMAP</code>.
-See :func:<code>deprecated_class</code> for redirect chains and cycles.</p>
+A warn-only name falls back to the source only when absent from the target. An existing descriptor's
+errors propagate. A target whose class defines <code>__delattr__</code> in Python handles deletion itself, even
+when it lacks the name. A value computed in <code>__getattr__</code> counts for reads and writes, not for
+deletes. See :func:<code>deprecated_class</code> for redirect chains and cycles.</p>
               </div>
             </td>
             <td>
@@ -5007,7 +5017,9 @@ module-level :func:<code>logging.warning</code> before Python 3.11, land one fra
 returning <code>bool</code>, evaluated at access time.  When it evaluates <code>True</code>, the proxy transparently
 serves <em>obj</em> with no warning and no <code>read_only</code> enforcement.  The condition may be consulted more
 than once per proxy operation; a callable that returns a non-<code>bool</code> raises :class:<code>TypeError</code> at
-access time.  For picklable proxies, use a module-level callable or a plain <code>bool</code> (same constraint
+access time. A <code>with</code> block leaves the object it entered even if the condition changes inside it; blocks
+that overlap on a host that refuses frame inspection need a constant condition.
+For picklable proxies, use a module-level callable or a plain <code>bool</code> (same constraint
 as <em>stream</em>).</p>
               </div>
             </td>
