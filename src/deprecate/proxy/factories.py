@@ -17,7 +17,7 @@ from typing import (
 from deprecate._frames import _caller_stacklevel
 from deprecate._types import DeprecationProxy, TargetMode, get_deprecation_config
 from deprecate.docstring.inject import _update_docstring_with_deprecation
-from deprecate.messaging import _resolve_message_template_alias, deprecation_warning
+from deprecate.messaging import _resolve_message_template_alias, _validate_stream, deprecation_warning
 from deprecate.proxy.core import _DeprecatedProxy, _proxy_type_for, _ProxySpec, _register_class_instance_reducer
 from deprecate.proxy.resolve import _get_static_attr_owner
 
@@ -261,6 +261,9 @@ def deprecated_class(
         compatible with *target*.  A ``**options`` dict of type ``dict[str, Any]`` hides whether *target* is passed,
         so the type checker cannot pick a result and infers ``Any`` — spell the keywords out to keep the precise type.
 
+    Raises:
+        TypeError: If ``stream`` is neither ``None`` nor callable (e.g. ``False``); raised when the decorator is built.
+
     Note:
         **Subclassing (PEP 560)**: the proxy implements ``__mro_entries__`` so
         ``class Child(deprecated_alias):`` resolves to ``class Child(target_or_source_class):``
@@ -317,6 +320,7 @@ def deprecated_class(
 
     """
     message_template = _resolve_message_template_alias(message_template, template_mgs)
+    _validate_stream(stream)
     _reject_auto_target(target, "deprecated_class", "class")
 
     def decorator(cls: _ClassOrProxy) -> "_DeprecatedProxy":
@@ -463,8 +467,8 @@ def deprecated_instance(
         any C-level type). Reading either emits no warning.
 
     Raises:
-        TypeError: If *target* is ``TargetMode.AUTO``, a ``bool`` or a module, or if both ``template_mgs`` and
-            ``message_template`` are supplied.
+        TypeError: If *target* is ``TargetMode.AUTO``, a ``bool`` or a module, if both ``template_mgs`` and
+            ``message_template`` are supplied, or if ``stream`` is neither ``None`` nor callable (e.g. ``False``).
         ValueError: If ``message_template`` names an unknown placeholder or uses a malformed conversion specifier, or
             if ``attrs_mapping`` contains a redirect cycle, a redirect value missing from the active object, or a
             warn-only (``None``) key found on neither *target* nor *obj*.
@@ -492,6 +496,7 @@ def deprecated_instance(
 
     """
     message_template = _resolve_message_template_alias(message_template, template_mgs)
+    _validate_stream(stream)
     _reject_instance_target(target)
     resolved_name = name or type(obj).__name__
     # nudge the author when the notice would be shown (a stream is set) yet nothing names the deprecation version

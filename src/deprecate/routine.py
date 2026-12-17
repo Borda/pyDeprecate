@@ -69,6 +69,7 @@ from deprecate.messaging import (
     _resolve_message_template_alias,
     _source_display_name,
     _validate_message_template,
+    _validate_stream,
     deprecation_warning,
 )
 from deprecate.utils import _unwrap_descriptor_target
@@ -920,6 +921,7 @@ def deprecated_callable(
 
         TypeError: If skip_if is a callable that doesn't return a bool.
         TypeError: If arguments in args_mapping don't exist in target function and target doesn't accept **kwargs.
+        TypeError: If ``stream`` is neither ``None`` nor callable (e.g. ``False``); raised when the decorator is built.
 
     Example:
         >>> # Basic forwarding
@@ -957,6 +959,7 @@ def deprecated_callable(
 
     """
     message_template = _resolve_message_template_alias(message_template, template_mgs)
+    _validate_stream(stream)
     # ``TargetMode.AUTO`` is the ``@deprecated`` front-door default only — the strict form requires an
     # explicit mode so the decoration site documents its own intent.
     if target is TargetMode.AUTO:

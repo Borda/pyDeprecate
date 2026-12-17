@@ -57,6 +57,12 @@ def remap_migrated(x: int, y: int = 1) -> int:
     return x + y
 
 
+@deprecated(target=TargetMode.ARGS_REMAP, deprecated_in="0.1", remove_in="9.0", args_mapping={"old": "new"})
+def remap_tail(old: int = 0, *items: int, new: int = 0) -> int:
+    """Rename a positional value before a variadic tail."""
+    return new + sum(items)
+
+
 async def plain_async(x: int, y: int = 1) -> int:
     """Undecorated reference coroutine."""
     return x + y
@@ -92,24 +98,32 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=7, help="timing runs per scenario; the minimum is reported")
     args = parser.parse_args()
 
+    sync_cases = {
+        "plain function": _sync_case(func=plain),
+        "NOTIFY stream=None": _sync_case(func=notify_silent),
+        "NOTIFY default stream, budget spent": _sync_case(func=notify_spent),
+        "callable forward, budget spent": _sync_case(func=forward_spent),
+        "ARGS_REMAP migrated caller": _sync_case(func=remap_migrated),
+        "ARGS_REMAP old keyword": lambda: remap_migrated(1, old_y=2),  # type: ignore[call-arg]
+        "ARGS_REMAP positional before tail": lambda: remap_tail(1, 2, 3),
+    }
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        notify_spent(1)
-        forward_spent(1)
+        for case in sync_cases.values():
+            case()
         asyncio.run(notify_async_spent(1))
 
-    sync_cases = {
-        "plain function": plain,
-        "NOTIFY stream=None": notify_silent,
-        "NOTIFY default stream, budget spent": notify_spent,
-        "callable forward, budget spent": forward_spent,
-        "ARGS_REMAP migrated caller": remap_migrated,
-    }
-    rows = [(name, _best_ns(_sync_case(func), args.number, args.repeat, 1)) for name, func in sync_cases.items()]
+    rows = [
+        (name, _best_ns(stmt=case, number=args.number, repeat=args.repeat, calls_per_run=1))
+        for name, case in sync_cases.items()
+    ]
     # one asyncio.run per timing run, so the event-loop start-up is amortised over `number` awaits
     async_cases = {"plain coroutine": plain_async, "async NOTIFY, budget spent": notify_async_spent}
     async_rows = [
-        (name, _best_ns(_async_case(func, args.number), 1, args.repeat, args.number))
+        (
+            name,
+            _best_ns(stmt=_async_case(func, args.number), number=1, repeat=args.repeat, calls_per_run=args.number),
+        )
         for name, func in async_cases.items()
     ]
 

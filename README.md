@@ -59,7 +59,7 @@ See [async functions](https://borda.github.io/pyDeprecate/stable/usage/async.htm
 
 ### 🧭 Migration controls
 
-- Warn **once per callable** by default, with configurable warning budgets.
+- Set warning limits for whole calls, deprecated arguments or individual proxy attributes.
 - Send notices through Python warnings, logging, or a custom callable.
 - Configure message templates and conditional `skip_if` behavior.
 - Raise `DeprecatedError` when a deprecation must become fatal.
@@ -146,7 +146,7 @@ A hand-written `warnings.warn` shim covers the **first row only**. pyDeprecate c
 | Forward calls to the replacement            | Write a shim per function                  | `target=new_function`                |
 | Rename or drop arguments                    | Translate keyword arguments by hand        | `args_mapping`                       |
 | Keep old class, constant, and module names  | Subclass or write a module `__getattr__`   | Transparent proxies                  |
-| Warn once instead of on every call          | Track call state yourself                  | `num_warns` budget per wrapper       |
+| Warn once instead of on every call          | Track call state yourself                  | `num_warns` warning limits           |
 | Fail CI once the removal version is reached | Not available                              | `pydeprecate expiry`                 |
 
 Use `warnings.deprecated` (PEP 702, Python 3.13+) or `typing_extensions.deprecated` when you *only* need a type-checker signal; stack it above `@deprecated` with `category=None`, so callers get the type-checker signal and only one runtime warning. See the [Python deprecation tools comparison](https://borda.github.io/pyDeprecate/stable/adoption/compare-python-deprecation-tools.html) for `deprecation`, `Deprecated` and other libraries, and [Convert existing deprecations](https://github.com/Borda/pyDeprecate/blob/main/docs/adoption/convert-existing.md) to replace hand-written warnings, shims and subclasses.
@@ -185,6 +185,8 @@ print(resize_width(100, scale=2))  # warns: FutureWarning
 ```text
 FutureWarning: The `resize_width` uses deprecated arguments: `scale` -> `factor`. They were deprecated since v0.2 and will be removed in v0.4.
 ```
+
+A rename also works when the caller passes the old value positionally before `*args`. The extra arguments keep their order. Supplying the old and new names together keeps the new value and normally emits `UserWarning`. Binding the same parameter twice raises `TypeError`.
 
 ### 🚚 Move a function and rename its arguments
 
@@ -522,8 +524,9 @@ WARNING:root:`clean` is deprecated, call `normalize` instead.
 WARNING:root:`clean` is deprecated, call `normalize` instead.
 ```
 
-- `stream` accepts any callable that takes the message, such as `print` or your own function. `stream=None` silences the notice; `deprecated_module` still warns with it until v1.0.
-- `num_warns` defaults to `1`, so each wrapper warns once per process. A positive number sets the budget and `-1` warns on every call.
+- `stream` accepts any callable that takes the message, including `print` or an initially empty callable collector. `stream=None` silences the notice; `deprecated_module` still warns with it until v1.0. Functions and proxies reject other non-callable values such as `False` with `TypeError` at decoration. A module raises only when it tries to deliver a notice, so a zero warning budget can hide the error.
+- `num_warns=1` gives each wrapper one **whole-call notice** by default. Argument-only remaps get one notice per deprecated argument, and proxy attribute maps get one per listed name. `-1` allows unlimited attempts.
+- `deprecated_module` defaults to `-1` and warns on each public access. A finite module budget covers all names. Python’s warning filters can hide repeated notices.
 - `message_template` always accepts `%(source_name)s`, `%(deprecated_in)s` and `%(remove_in)s`. With a callable `target` it also accepts `%(target_name)s` and `%(target_path)s`.
 
 See [customization](https://borda.github.io/pyDeprecate/stable/usage/customization.html) for every placeholder and stream recipe.
@@ -691,7 +694,7 @@ test_deprecated_function_shows_warning()
 test_new_function_no_warning()
 ```
 
-A wrapper warns once by default (`num_warns=1`). A `pytest.warns` check must therefore be the **first call** of that deprecated function in the test process, or the wrapper needs `num_warns=-1`. See [testing deprecated code](https://borda.github.io/pyDeprecate/stable/integrations/testing.html) for more patterns.
+Use `pytest.warns` while the relevant budget is **still available**. With `num_warns=1`, an earlier whole-call notice spends that wrapper’s budget, while an argument rename only spends the budget for the old name used. Isolate the wrapper in your test or set `num_warns=-1` for repeated checks. See [testing deprecated code](https://borda.github.io/pyDeprecate/stable/integrations/testing.html) for more patterns.
 
 ## 📝 Documentation tools
 
