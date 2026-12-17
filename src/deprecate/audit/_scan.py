@@ -513,9 +513,18 @@ def _member_defined_in_other_package(obj: Any, module_name: str) -> bool:  # noq
 
 
 def _nested_class_names(
-    cls: type, members: Sequence[tuple[str, Any]], module_name: str, exclude: Sequence[str]
+    cls: type,
+    members: Sequence[tuple[str, Any]],
+    module_name: str,
+    exclude: Sequence[str],
+    *,
+    only: Optional[Mapping[str, str]] = None,
 ) -> dict[int, str]:
-    """Choose one public binding for each class defined directly inside an owner in the MRO."""
+    """Choose one public binding for each class defined directly inside an owner in the MRO.
+
+    ``only`` maps a member to the name callers use for it, which decides whether the binding is public.
+
+    """
     mro = type.__dict__["__mro__"].__get__(cls)
     namespaces: list[Mapping[str, Any]] = []
     for base in mro:
@@ -530,7 +539,8 @@ def _nested_class_names(
     for attr, binding in members:
         # Check lexical ownership on the original class, but claim the binding callers actually see.
         obj = _innermost_source(binding) if issubclass(type(binding), _DeprecatedProxy) else binding
-        if attr.startswith("_") or not issubclass(type(obj), type):
+        public_name = attr if only is None else only[attr]
+        if public_name.startswith("_") or not issubclass(type(obj), type):
             continue
         # A metaclass attribute alone is not a binding on the scanned class.
         if not any(attr in namespace for namespace in namespaces):
@@ -577,11 +587,14 @@ def _scan_class(
         if only is not None:
             members = [(name, value) for name, value in members if name in only]
         # map nested classes to one binding only for a claimed module-level class; a nested scan goes no deeper
-        nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
+        nested_names = (
+            {} if module_classes is None else _nested_class_names(cls, members, module_name, exclude, only=only)
+        )
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
         # dozens of members every class inherits from ``object`` and its bases.
         pep702_names = _pep702_member_names(cls) if include_pep702 else frozenset()
-    except (AttributeError, TypeError, ImportError, RuntimeError, OSError) as exc:
+    except Exception as exc:
+        # A metaclass hook of the audited package can raise any error; one class must not end the audit of the others.
         _report_omission(subject=f"{module_name}.{cls_name}", reason=f"cannot inspect class members: {exc!r}")
         return results
     # A proxy aliased under another member name is a rename only while the class's own name does not hold it too.
@@ -590,13 +603,14 @@ def _scan_class(
         name: value.__func__ if isinstance(value, (classmethod, staticmethod)) else value for name, value in members
     }
     for attr_name, obj in members:
+        public_name = attr_name if only is None else only[attr_name]
         # Looked up once per owned member; the private-member gate and the row below share it.
         pep702_message = _descriptor_pep702_message(obj) if attr_name in pep702_names else None
         if pep702_message is not None and _member_defined_in_other_package(obj, module_name):
             pep702_message = None
         if (
             # skip private helpers and dunders; keep ``__init__``, and any private member that is itself deprecated
-            attr_name.startswith("_")
+            public_name.startswith("_")
             and attr_name != "__init__"
             and not (_member_has_deprecation_meta(obj) or pep702_message is not None)
         ):
@@ -606,7 +620,6 @@ def _scan_class(
         nested_proxy = nested and issubclass(type(obj), _DeprecatedProxy)
         if nested_proxy and module_classes is not None and id(obj) in module_classes:
             continue
-        public_name = attr_name if only is None else only[attr_name]
         qualified = f"{cls_name}.{public_name}"
         result = _scan_class_member(obj, module_name, qualified, attr_name, bindings=bindings)
         if result is None and pep702_message is not None:
@@ -811,8 +824,14 @@ def _proxy_source_names(proxy: _DeprecatedProxy) -> tuple[Optional[set[str]], Op
 
 
 def _proxy_member_names(layers: Sequence[_DeprecatedProxy]) -> tuple[Optional[dict[str, str]], Optional[str]]:
-    """Track the caller's spelling as each layer restricts or redirects the remaining source names."""
-    only: Optional[dict[str, str]] = None
+    """Map each source member the layers still serve to the name a caller uses for it, outermost layer first.
+
+    Returns ``None`` for all members when no layer replaces the source, because its instances keep every method.
+
+    """
+    names: Optional[dict[str, str]] = None  # caller's name -> name the next layer looks up; None leaves all open
+    # Names an outer rename sends elsewhere. A rename target exists on the replacement, so it never falls back.
+    renamed: set[str] = set()
     reason = None
     for layer in layers:
         served, unsettled = _proxy_source_names(layer)
@@ -821,24 +840,27 @@ def _proxy_member_names(layers: Sequence[_DeprecatedProxy]) -> tuple[Optional[di
             return {}, None
         reason = reason or unsettled
         if served is not None:
-            only = (
-                {name: name for name in sorted(served)}
-                if only is None
-                else {name: public for name, public in only.items() if name in served}
-            )
+            if names is None:
+                names = {name: name for name in sorted(served - renamed)}
+            names = {public: name for public, name in names.items() if name in served}
             continue
         cfg = layer._cfg
-        if only is None or not cfg.attrs_mapping or cfg.skip_if is True:
+        redirects = {name: redirect for name, redirect in (cfg.attrs_mapping or {}).items() if redirect is not None}
+        if not redirects or cfg.skip_if is True:
+            continue
+        if callable(cfg.skip_if):
+            # The condition decides where these names lead. While all names are open, each may still reach the source.
+            if names is not None and not redirects.keys().isdisjoint(names.values()):
+                reason = reason or "a dynamic skip_if may expose additional source members"
+                names = {public: name for public, name in names.items() if name not in redirects}
             continue
         # A live redirect changes the lookup name once, before the next layer sees it.
-        translated: dict[str, str] = {}
-        for name, public in only.items():
-            redirect = cfg.attrs_mapping.get(name)
-            if redirect is not None and callable(cfg.skip_if):
-                reason = reason or "a dynamic skip_if may expose additional source members"
-                continue
-            translated.setdefault(redirect if redirect is not None else name, public)
-        only = translated
+        if names is None:
+            renamed.update(redirects)
+        else:
+            names = {public: redirects.get(name, name) for public, name in names.items()}
+    # two callers' names can lead to one member; the first one is reported
+    only = None if names is None else {name: public for public, name in reversed(list(names.items()))}
     return only, reason
 
 
@@ -870,27 +892,20 @@ def _proxy_members(
         return []
 
     only, reason = _proxy_member_names(layers)
-    # A dynamic condition matters only when the source has schedules the audit could miss.
-    if reason and _scan_class(
+    scan = partial(
+        _scan_class,
         cls=wrapped,
         module_name=info.module,
         cls_name=info.function,
         include_pep702=include_pep702,
         module_classes=module_classes,
         exclude=exclude,
-    ):
-        _report_omission(subject=f"{info.module}.{info.function}", reason=reason)
-    if only is not None and not only:
-        return []
-    return _scan_class(
-        cls=wrapped,
-        module_name=info.module,
-        cls_name=info.function,
-        include_pep702=include_pep702,
-        module_classes=module_classes,
-        exclude=exclude,
-        only=only,
     )
+    rows = [] if only is not None and not only else scan(only=only)
+    # An unsettled condition matters only when the source has schedules beyond the reported ones.
+    if reason and only is not None and len(scan()) > len(rows):
+        _report_omission(subject=f"{info.module}.{info.function}", reason=reason)
+    return rows
 
 
 def _defines_class(obj: Any, mod_name: str) -> bool:  # noqa: ANN401

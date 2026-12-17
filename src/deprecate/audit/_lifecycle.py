@@ -318,7 +318,8 @@ def _layer_expiry(
 ) -> Optional[_Finding]:
     """Return the ``expired`` finding of one schedule *layer* named *subject*, or ``None`` when it is not due."""
     remove_in = layer.deprecated_info.remove_in
-    if not remove_in:
+    # only None and an empty string mean "no deadline"; a falsy number is a mistake to report
+    if remove_in is None or remove_in == "":
         return None
     try:
         remove_ver = _parse_version(remove_in)

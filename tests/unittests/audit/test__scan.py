@@ -1027,6 +1027,134 @@ class TestCollectSkippedModules:
         assert [row.function for row in rows] == expected
         assert skipped == ({f"{__name__}.Catalog": reason} if reason else {})
 
+    @pytest.mark.parametrize(
+        ("skip_if", "expected"),
+        [
+            pytest.param(False, ["Catalog"], id="active"),
+            pytest.param(True, ["Catalog", "Catalog.run"], id="disabled"),
+            pytest.param(lambda: False, ["Catalog", "Catalog.run"], id="dynamic"),
+        ],
+    )
+    def test_proxy_fallback_follows_outer_rename(self, skip_if: Any, expected: list[str]) -> None:  # noqa: ANN401
+        """Report a source method only under a name that still leads to it through an outer rename.
+
+        A catalog was replaced but keeps serving its retired ``run``. A later release adds another deprecation that
+        renames attributes first. A name it sends to the replacement no longer reaches the retired method.
+        """
+
+        class Legacy:
+            run = staticmethod(col.decorated_sum)
+            start = None
+
+        class Replacement:
+            start = None
+
+        inner = deprecated_class(target=Replacement, attrs_mapping={"run": None}, deprecated_in="1.3", remove_in="2.3")(
+            Legacy
+        )
+        outer = deprecated_class(attrs_mapping={"run": "start"}, skip_if=skip_if, deprecated_in="2.3", remove_in="3.3")(
+            inner
+        )
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = outer
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], skipped) == (expected, {})
+
+    def test_private_nested_class_under_public_rename(self) -> None:
+        """Read a private nested class that a proxy publishes under a public name.
+
+        A catalog moved ``Product`` to ``_Product`` and redirects the old name. The class is replaced afterwards, but
+        callers still reach the retired lookup through ``Catalog.Product``.
+        """
+
+        class Legacy:
+            Product = None
+
+            @deprecated_class(deprecated_in="1.2", remove_in="3.2")
+            class _Product:
+                lookup = staticmethod(col.decorated_sum)
+
+        class Replacement:
+            pass
+
+        inner = deprecated_class(attrs_mapping={"Product": "_Product"}, deprecated_in="1.3", remove_in="2.3")(Legacy)
+        outer = deprecated_class(
+            target=Replacement, attrs_mapping={"Product": None}, deprecated_in="2.3", remove_in="3.3"
+        )(inner)
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = outer
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [row.function for row in rows] == ["Catalog", "Catalog.Product", "Catalog.Product.lookup"]
+        assert skipped == {}
+
+    def test_dynamic_condition_without_hidden_member_is_no_gap(self) -> None:
+        """Pass strict mode when both outcomes of a condition expose the same deprecated methods.
+
+        A feature flag switches between a catalog and its replacement, which still serves the only retired method. The
+        report already lists that method, so the unread flag leaves nothing unaudited.
+        """
+
+        class Legacy:
+            run = staticmethod(col.decorated_sum)
+
+            def start(self) -> None:
+                """Stand in for a current method."""
+
+        class Replacement:
+            pass
+
+        condition = MagicMock(return_value=False)
+        proxy = deprecated_class(
+            target=Replacement, attrs_mapping={"run": None}, skip_if=condition, deprecated_in="1.3", remove_in="2.3"
+        )(Legacy)
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = proxy
+        condition.reset_mock()
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        condition.assert_not_called()
+        assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.run"], {})
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_failing_metaclass_hook_is_a_gap(self, nested: bool) -> None:
+        """Report a class whose metaclass refuses the static member lookup and keep auditing the rest.
+
+        A lazily configured registry raises its own error type when its namespace is read. One such class must not end
+        the audit of the package around it.
+        """
+
+        class Meta(type):
+            def __getattribute__(cls, name: str) -> Any:  # noqa: ANN401
+                if name == "__dict__":
+                    raise ValueError("registry is not configured")
+                return super().__getattribute__(name)
+
+        class Registry(metaclass=Meta):
+            __qualname__ = "Catalog.Registry" if nested else "Registry"
+
+        class Catalog:
+            Registry: Any
+            run = staticmethod(col.decorated_sum)
+
+        Catalog.__qualname__ = "Catalog"
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = Catalog
+        if nested:
+            Catalog.Registry = Registry
+        else:
+            vars(module)["Registry"] = Registry
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [row.function for row in rows] == ["Catalog.run"]
+        subject = f"{__name__}.Catalog.Registry" if nested else f"{__name__}.Registry"
+        assert skipped == {subject: "cannot inspect class members: ValueError('registry is not configured')"}
+
     def test_proxy_cycle_reports_unreachable_source(self) -> None:
         """Stop at a repeated proxy and record the missing source.
 

@@ -413,7 +413,15 @@ class TestExpiryInnerSchedules:
         assert skipped == []
 
     @_requires_packaging
-    @pytest.mark.parametrize("deadline", [pytest.param("one", id="typo"), pytest.param(1, id="number")])
+    @pytest.mark.parametrize(
+        "deadline",
+        [
+            pytest.param("one", id="typo"),
+            pytest.param(1, id="number"),
+            pytest.param(0, id="zero"),
+            pytest.param(False, id="false"),
+        ],
+    )
     def test_expired_outer_preserves_inner_skip(self, deadline: Any) -> None:  # noqa: ANN401
         """Report the outer expiry and the unreadable inner deadline once each.
 
