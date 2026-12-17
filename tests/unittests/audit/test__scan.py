@@ -1028,6 +1028,30 @@ class TestCollectSkippedModules:
         reason = "a stacked proxy renames attributes of a replaced source"
         assert skipped == ({f"{__name__}.Catalog": reason} if is_gap else {})
 
+    def test_own_attribute_of_the_proxy_hides_the_source_member(self) -> None:
+        """Leave out a source method that the proxy's own attribute of the same name hides.
+
+        A decorator library has a retired method called ``wrapped``, and its replacement serves no such name. The proxy
+        answers ``wrapped`` with the original class, so no caller reaches the method and CI must not ask to remove it.
+        """
+
+        class Legacy:
+            wrapped = run = staticmethod(col.decorated_sum)
+
+        class Replacement:
+            pass
+
+        proxy = deprecated_class(
+            target=Replacement, attrs_mapping={"wrapped": None, "run": None}, deprecated_in="1.3", remove_in="2.3"
+        )(Legacy)
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = proxy
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert vars(module)["Catalog"].wrapped is Legacy
+        assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.run"], {})
+
     def test_dynamic_condition_without_hidden_member_is_no_gap(self) -> None:
         """Pass strict mode when both outcomes of a condition expose the same deprecated methods.
 

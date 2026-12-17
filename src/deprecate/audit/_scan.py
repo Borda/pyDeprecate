@@ -801,7 +801,12 @@ def _proxy_source_names(proxy: _DeprecatedProxy) -> tuple[Optional[set[str]], Op
     only, reason = _served_source_names(
         replaces=target is not proxy.wrapped and _is_replacement_target(target=target),
         skip_if=True if skip_if is True else (None if callable(skip_if) else False),
-        fallback_keys={key for key, redirect in (config.attrs_mapping or {}).items() if redirect is None},
+        # the proxy answers its own attributes, such as ``wrapped``, before it falls back to the source
+        fallback_keys={
+            key
+            for key, redirect in (config.attrs_mapping or {}).items()
+            if redirect is None and inspect.getattr_static(type(proxy), key, missing) is missing
+        },
         lacks_key=lambda key: inspect.getattr_static(target, key, missing) is missing,
     )
     # A dynamic replacement can provide a warn-only key even when static lookup found no binding.

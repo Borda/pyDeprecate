@@ -247,7 +247,7 @@ The full audit also lists the deprecated methods that callers still reach on the
 pydeprecate gap: module not audited: mypackage.Catalog: a stacked proxy renames attributes of a replaced source
 ```
 
-Declare the replacement and the renames in **one** `deprecated_class`, which the audit reads in full. The deadlines of the proxies themselves are always checked.
+Declare the replacement and the renames in **one** `deprecated_class`, which the audit can read. This works when the replacement has every name the renames lead to; otherwise check the deadlines of the original class's methods yourself. The deadlines of the proxies themselves are always checked.
 
 ### CLI `--static` covers `expiry` and `policy` only, and only what the source spells
 

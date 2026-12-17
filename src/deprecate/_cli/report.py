@@ -74,7 +74,9 @@ class _Gap(NamedTuple):
         if reason == _NAMESPACE_CHILD:
             return "scan the child directory separately or add an __init__.py for a regular package"
         if reason == _STACKED_RENAME:
-            return "declare the replacement and the renames in one `deprecated_class`"
+            return (
+                "use one `deprecated_class` for the replacement and the renames, or check the original class separately"
+            )
         return _GAP_HINTS[self.kind]
 
 

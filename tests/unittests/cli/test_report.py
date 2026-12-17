@@ -40,7 +40,7 @@ def _findings_of(wrappers: list[DeprecationWrapperInfo]) -> list[_Finding]:
     [
         pytest.param(_INNER_DEPRECATION, "inner decorator's removal deadline", id="inner-deprecation"),
         pytest.param(_NAMESPACE_CHILD, "add an __init__.py", id="namespace-child"),
-        pytest.param(_STACKED_RENAME, "in one `deprecated_class`", id="stacked-rename"),
+        pytest.param(_STACKED_RENAME, "check the original class separately", id="stacked-rename"),
         pytest.param("ImportError('yaml')", "runtime dependencies", id="failed-import"),
     ],
 )
