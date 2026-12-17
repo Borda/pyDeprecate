@@ -1510,6 +1510,32 @@ class TestCollectSkippedModules:
 
         assert ([row.function for row in rows], reads, skipped) == (["Catalog.Product.old"], [], {})
 
+    def test_metaclass_member_is_found_without_listing_hook(self) -> None:
+        """Keep a retired helper that a metaclass offers on each of its classes.
+
+        A registry metaclass lists its own helpers next to the class members. Discovery does not run that listing,
+        so it reads the stored helpers of the metaclass, and the class's own binding wins for a shared name.
+        """
+        listings: list[str] = []
+
+        class Registry(type):
+            lookup = staticmethod(col.decorated_sum)
+            shared = staticmethod(col.decorated_sum)
+
+            def __dir__(cls) -> list[str]:
+                listings.append(cls.__name__)
+                return ["lookup", "shared"]
+
+        class Catalog(metaclass=Registry):
+            shared = None
+
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = Catalog
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], listings, skipped) == (["Catalog.lookup"], [], {})
+
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.
 
@@ -1527,11 +1553,12 @@ class TestCollectSkippedModules:
         ("operation", "blocked"),
         [
             pytest.param("iterdir", "extra", id="path-listing"),
-            pytest.param("is_dir", "extra", id="path-stat"),
-            pytest.param("is_dir", "denied", id="child-stat"),
+            pytest.param("stat", "extra", id="path-stat"),
+            pytest.param("stat", "denied", id="child-stat"),
+            pytest.param("stat", "plugins/access", id="entry-stat"),
             pytest.param("iterdir", "denied", id="child-listing"),
-            pytest.param("is_file", "denied/api.py", id="module-stat"),
-            pytest.param("is_file", "extra/plugins.py", id="shadow-probe"),
+            pytest.param("stat", "denied/api.py", id="module-stat"),
+            pytest.param("stat", "extra/plugins.py", id="shadow-probe"),
         ],
     )
     def test_unreadable_path_preserves_sibling_gaps_and_regular_modules(
@@ -1540,12 +1567,14 @@ class TestCollectSkippedModules:
         """Report a filesystem error and keep auditing readable directories and regular modules.
 
         A plugin distribution extends a package path. One location or child refuses inspection, but a separate
-        namespace child still needs a gap and a regular module still exports an expired function.
+        namespace child still needs a gap and a regular module still exports an expired function. The check uses
+        ``stat``, because the ``pathlib`` predicates hide an access error since Python 3.14.
         """
         package = probe_package(
             {
                 "__init__.py": "",
                 "plugins/api.py": "",
+                "plugins/access": "",
                 "regular.py": f"from deprecate import deprecated\n@{_EXPIRED}\ndef old(): pass\n",
             }
         )
@@ -1660,6 +1689,32 @@ class TestCollectSkippedModules:
             find_deprecation_wrappers(module=_PKG, recursive=True)
 
         expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if reported else {}
+        assert skipped == expected
+
+    @pytest.mark.parametrize("has_module", [True, False])
+    def test_namespace_child_follows_directory_links(
+        self, probe_package: Callable[..., Path], has_module: bool
+    ) -> None:
+        """Report a namespace child whose only module sits behind a directory link.
+
+        A plugin folder without an initializer links to a checkout kept elsewhere, which links back to the folder.
+        Import follows the link, so the module is reachable and unaudited. The way back must not loop forever, and
+        a linked folder without any module stays quiet.
+        """
+        package = probe_package({"__init__.py": ""})
+        plugins, checkout = package / "plugins", package.parent / "checkout"
+        plugins.mkdir()
+        checkout.mkdir()
+        (checkout / ("api.py" if has_module else "data.txt")).touch()
+        try:
+            (plugins / "linked").symlink_to(checkout, target_is_directory=True)
+            (checkout / "back").symlink_to(plugins, target_is_directory=True)
+        except OSError:
+            pytest.skip("the platform does not allow symbolic links")
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module=_PKG, recursive=True)
+
+        expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if has_module else {}
         assert skipped == expected
 
     def test_bytecode_package_is_scanned_without_namespace_gap(

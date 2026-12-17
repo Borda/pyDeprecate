@@ -6,10 +6,13 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 
 """
 
+import errno
 import fnmatch
 import importlib
 import inspect
+import os
 import pkgutil
+import stat
 import types
 import warnings
 from collections.abc import Iterator, Mapping, Sequence
@@ -41,6 +44,34 @@ from deprecate.audit._wrappers import (
 from deprecate.proxy import _DeprecatedProxy
 from deprecate.proxy.core import _STATIC_TYPE_VIEW, _innermost_source, _proxy_sources, _static_type_view
 from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
+
+
+def _unlisted_metaclass_names(obj: Any) -> set[str]:  # noqa: ANN401
+    """Return the names a custom metaclass of class *obj* stores, when its ``__dir__`` hook could list them.
+
+    The default listing leaves metaclass members out, and so does the scan. A custom one can offer them as members of
+    the class, but it is application code and never runs, so every stored name is a candidate.
+
+    Examples:
+        >>> class Meta(type):
+        ...     label = "shared"
+        ...     def __dir__(cls):
+        ...         return ["label"]
+        >>> "label" in _unlisted_metaclass_names(Meta("Sample", (), {})), _unlisted_metaclass_names(int)
+        (True, set())
+
+    """
+    if not issubclass(type(obj), type) or inspect.getattr_static(type(obj), "__dir__") is type.__dir__:
+        return set()
+    metaclasses = type.__dict__["__mro__"].__get__(type(obj))
+    # the hook's own classes only; what ``type`` and ``object`` define is no member of a class
+    return {
+        name
+        for owner in metaclasses
+        if owner is not type and owner is not object
+        for name in _own_namespace(owner)
+        if isinstance(name, str)
+    }
 
 
 # Note: Proxy objects are discoverable via the generic ``_has_deprecation_meta(obj)`` gate (no ``callable(obj)``
@@ -83,6 +114,7 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
         else:
             bindings.update(_own_namespace(obj))
         names.update(name for name in bindings if isinstance(name, str))
+        names.update(_unlisted_metaclass_names(obj))
         members: list[tuple[str, Any]] = []
         missing = object()
         for name in sorted(names):
@@ -1158,6 +1190,50 @@ def _collect_skipped_modules() -> Iterator[dict[str, str]]:
         _SKIPPED_MODULES.reset(token)
 
 
+def _status(path: Path) -> Optional[os.stat_result]:
+    """Return the status of what *path* leads to, or ``None`` when nothing is there.
+
+    An access error is raised for the caller to report. ``Path.is_dir`` and ``Path.is_file`` hide it since Python 3.14.
+
+    Examples:
+        >>> stdlib = Path(inspect.__file__).parent
+        >>> stat.S_ISDIR(_status(stdlib).st_mode), _status(stdlib / "no_such_module")
+        (True, None)
+
+    """
+    try:
+        return path.stat()
+    except OSError as exc:
+        # a missing entry, a file used as a directory, or a link that leads only to itself
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return None
+        raise
+
+
+def _is_file(path: Path) -> bool:
+    """Return whether *path* leads to a regular file, raising an access error.
+
+    Examples:
+        >>> _is_file(Path(inspect.__file__)), _is_file(Path(inspect.__file__).parent)
+        (True, False)
+
+    """
+    status = _status(path)
+    return status is not None and stat.S_ISREG(status.st_mode)
+
+
+def _is_directory(path: Path) -> bool:
+    """Return whether *path* leads to a directory, raising an access error.
+
+    Examples:
+        >>> _is_directory(Path(inspect.__file__)), _is_directory(Path(inspect.__file__).parent)
+        (False, True)
+
+    """
+    status = _status(path)
+    return status is not None and stat.S_ISDIR(status.st_mode)
+
+
 def _is_regular_child(directory: Path, name: str) -> bool:
     """Return whether *directory* holds a regular package or module *name*, which import prefers over a namespace.
 
@@ -1171,18 +1247,31 @@ def _is_regular_child(directory: Path, name: str) -> bool:
         False
 
     """
-    child = directory / name
     # a package initializer inside the child, or a module file named like it, in any supported suffix
     return any(
-        (child / f"__init__{suffix}").is_file() or (directory / f"{name}{suffix}").is_file()
+        _is_file(directory / name / f"__init__{suffix}") or _is_file(directory / f"{name}{suffix}")
         for suffix in all_suffixes()
     )
+
+
+def _importable_name(path: Path) -> Optional[str]:
+    """Return the name under which import finds *path*, a package directory or a module file, or ``None``.
+
+    Examples:
+        >>> [_importable_name(Path(name)) for name in ("plugins", "api.py", "data.txt", "__pycache__", "my-tool.py")]
+        ['plugins', 'api', None, None, None]
+
+    """
+    # getmodulename removes the full extension suffix, including an interpreter tag on a compiled module.
+    name = path.name if path.name.isidentifier() else inspect.getmodulename(path.name)
+    return name if name and name.isidentifier() and name != "__pycache__" else None
 
 
 def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
     """Return whether directory *child* holds, at any depth, a module importable under *package* and not excluded.
 
-    Source, bytecode and extension modules all count; a bytecode cache directory never does.
+    Source, bytecode and extension modules all count; a bytecode cache directory never does. Directory links are
+    followed as import does, except back into a directory on the way to the link.
 
     Examples:
         >>> _holds_module(child=Path(inspect.__file__).parent / "json", package="json", exclude=[])
@@ -1192,31 +1281,40 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
 
     """
     # Path.rglob suppresses directory listing errors. Visit directories explicitly so each failure is visible.
-    pending = [(child, package)]
+    pending: list[tuple[Path, str, frozenset[tuple[int, int]]]] = [(child, package, frozenset())]
     while pending:
-        directory, parent = pending.pop()
+        directory, parent, ancestors = pending.pop()
         try:
-            for path in directory.iterdir():
-                if path.name.isidentifier() and path.name != "__pycache__" and path.is_dir():
-                    name = f"{parent}.{path.name}"
-                    if not path.is_symlink() and not _is_excluded(name, exclude):
-                        pending.append((path, name))
-                    continue
-                # Remove the full extension suffix, including an interpreter tag on a compiled module.
-                stem = inspect.getmodulename(path.name)
-                if not stem or not stem.isidentifier() or stem == "__pycache__":
-                    continue
-                if not _is_excluded(f"{parent}.{stem}", exclude) and path.is_file():
-                    return True
+            entries = sorted(directory.iterdir())
         except OSError as exc:
             _report_omission(subject=f"{parent}: {directory}", reason=f"cannot inspect namespace: {exc!r}")
+            continue
+        for path in entries:
+            name = _importable_name(path)
+            if name is None or _is_excluded(f"{parent}.{name}", exclude):
+                continue
+            # A failed stat must not cost the remaining entries their inspection.
+            try:
+                status = _status(path)
+            except OSError as exc:
+                _report_omission(subject=f"{parent}.{name}: {path}", reason=f"cannot inspect namespace: {exc!r}")
+                continue
+            if status is None:
+                continue
+            # a module file has a suffix, a package directory has none
+            if name != path.name and stat.S_ISREG(status.st_mode):
+                return True
+            identity = (status.st_dev, status.st_ino)
+            if name == path.name and stat.S_ISDIR(status.st_mode) and identity not in ancestors:
+                pending.append((path, f"{parent}.{name}", ancestors | {identity}))
     return False
 
 
 def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[str]:
     """Identify namespace children with importable modules missed by regular package traversal."""
     try:
-        children = sorted(directory.iterdir()) if directory.is_dir() else []
+        # a package path entry can be missing, or a zip archive, which holds no directory to list
+        children = sorted(directory.iterdir()) if _is_directory(directory) else []
     except OSError as exc:
         _report_omission(subject=f"{package}.*: {directory}", reason=f"cannot inspect package path: {exc!r}")
         return
@@ -1226,7 +1324,7 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
             continue
         # A failed stat or recursive listing must not cost the remaining siblings their inspection.
         try:
-            if not child.is_dir() or _is_regular_child(directory=directory, name=child.name):
+            if not _is_directory(child) or _is_regular_child(directory=directory, name=child.name):
                 continue
             if _holds_module(child=child, package=name, exclude=exclude):
                 yield name
