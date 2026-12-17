@@ -891,14 +891,62 @@ class TestCollectSkippedModules:
         assert (layers, reads) == ((vars(inner)["__deprecation_config__"],), [])
         assert skipped == {"pkg.trace": "inner deprecation not audited"}
 
-    def test_class_level_wrapped_link_is_no_gap(self) -> None:
+    def test_slot_wins_over_stale_dictionary_entry(self) -> None:
+        """Read the deadline that callers of a tracer see, not a leftover copy in its dictionary.
+
+        ``functools.update_wrapper`` copies the traced function's schedule into the dictionary of a tracer that keeps
+        its own schedule in an inherited slot. Attribute access returns the slot, so the audit checks that one.
+        """
+
+        class Tracer:
+            __slots__ = ("__deprecation_config__",)
+            __deprecation_config__: DeprecationConfig
+
+        class Extended(Tracer):
+            """Gain an instance dictionary beside the inherited slot."""
+
+        current = DeprecationConfig(remove_in="1.0")
+        tracer = Extended()
+        tracer.__deprecation_config__ = current
+        vars(tracer)["__deprecation_config__"] = DeprecationConfig(remove_in="9.0")
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((current,), {})
+
+    @pytest.mark.parametrize("namespace", [None, pytest.param(property(vars), id="property")])
+    def test_hidden_dictionary_is_a_gap_and_keeps_slot_link(self, namespace: object) -> None:
+        """Follow a slot even when the class hides the instance dictionary that may hold a schedule.
+
+        A tracer blocks access to its dictionary but declares the link to the traced function as a slot. The audit
+        cannot rule out a schedule in the dictionary and says so, and still checks the deadline below the link.
+        """
+        tracer_type = type("Tracer", (), {"__slots__": ("__wrapped__",), "__dict__": namespace})
+        inner = col.depr_target_mode_whole_executes_original_body
+        tracer = tracer_type()
+        tracer.__wrapped__ = inner
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert layers == (vars(inner)["__deprecation_config__"],)
+        assert skipped == {"pkg.trace": "inner deprecation not audited"}
+
+    @pytest.mark.parametrize(
+        "wrapped",
+        [
+            pytest.param(col.depr_target_mode_whole_executes_original_body, id="function"),
+            pytest.param(lru_cache(targets_module.base_sum_kwargs), id="lru-cache"),
+            pytest.param(str.upper, id="method-descriptor"),
+        ],
+    )
+    def test_class_level_wrapped_link_is_no_gap(self, wrapped: Callable[..., Any]) -> None:
         """Leave an instance alone when only its class records what it was made from.
 
-        ``functools.wraps`` on a class stores the wrapped function as a class attribute. The instance itself wraps
+        ``functools.wraps`` on a class stores the wrapped callable as a class attribute. The instance itself wraps
         nothing, so no deadline is hidden and a strict audit stays green.
         """
 
-        @wraps(col.depr_target_mode_whole_executes_original_body, updated=())
+        @wraps(wrapped, updated=())
         class Tracer:
             pass
 

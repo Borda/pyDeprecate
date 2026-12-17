@@ -177,19 +177,21 @@ def _own_attribute(obj: Any, name: str) -> Any:  # noqa: ANN401
 
 #: What :func:`_own_namespace` and :func:`_stored_value` return for what only an application hook could read.
 _UNREADABLE = object()
+#: What :func:`_type_entry` returns for a name that no class declares; ``None`` can be a declared value.
+_MISSING = object()
 
 
 def _type_entry(cls: type, name: str) -> Any:  # noqa: ANN401
-    """Return what the first class in *cls*'s MRO that declares *name* stores there, or ``None`` without one.
+    """Return what the first class in *cls*'s MRO that declares *name* stores there, else :data:`_MISSING`.
 
     Examples:
-        >>> _type_entry(bool, "real") is vars(int)["real"], _type_entry(bool, "missing")
-        (True, None)
+        >>> _type_entry(bool, "real") is vars(int)["real"], _type_entry(bool, "missing") is _MISSING
+        (True, True)
 
     """
     namespace_of = type.__dict__["__dict__"].__get__
     bases = type.__dict__["__mro__"].__get__(cls)
-    return next((namespace_of(base)[name] for base in bases if name in namespace_of(base)), None)
+    return next((namespace_of(base)[name] for base in bases if name in namespace_of(base)), _MISSING)
 
 
 def _read_storage(getter: Any, obj: Any) -> Any:  # noqa: ANN401
@@ -239,15 +241,15 @@ def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
     if issubclass(type(obj), types.ModuleType):
         return vars(types.ModuleType)["__dict__"].__get__(obj)
     getter = _type_entry(type(obj), "__dict__")
-    return None if getter is None else _read_storage(getter, obj)
+    return None if getter is _MISSING else _read_storage(getter, obj)
 
 
 def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
     """Return the value *obj* itself stores as *name*, ``None`` without one, else :data:`_UNREADABLE`.
 
-    The value is in the object's own namespace or, for a class with ``__slots__``, in a slot. A plain value or function
-    on the class describes the class, not the object, and does not count. Any other descriptor there computes the value
-    in application code, which never runs.
+    The value is in a slot or in the object's own namespace, and an assigned slot wins as in normal attribute access. A
+    plain value or a callable on the class describes the class, not the object, and does not count. Any other descriptor
+    there computes the value in application code, which never runs.
 
     Examples:
         >>> class Slotted:
@@ -262,20 +264,21 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
         True
 
     """
+    entry = _type_entry(type(obj), name)
+    traits = {hook: _type_entry(type(entry), hook) is not _MISSING for hook in ("__get__", "__set__", "__call__")}
+    # a callable such as a function or an ``lru_cache`` wrapper only binds as a method
+    is_accessor = traits["__get__"] and not traits["__call__"]
+    # a slot or a property comes before the namespace; a ``cached_property`` comes after it
+    value = _read_storage(entry, obj) if is_accessor and traits["__set__"] else None
+    if value is not None:
+        return value
     namespace = _own_namespace(obj)
     if namespace is _UNREADABLE:
         return _UNREADABLE
     if namespace is not None:
         # A custom instance dictionary can override get() too. Class namespaces are built-in mapping proxies.
-        lookup = partial(dict.get, namespace) if issubclass(type(namespace), dict) else namespace.get
-        value = lookup(name)
-        if value is not None:
-            return value
-    entry = _type_entry(type(obj), name)
-    # a plain value has no getter, and a function only binds as a method
-    if type(entry) is types.FunctionType or _type_entry(type(entry), "__get__") is None:
-        return None
-    return _read_storage(entry, obj)
+        value = dict.get(namespace, name) if issubclass(type(namespace), dict) else namespace.get(name)
+    return _read_storage(entry, obj) if value is None and is_accessor else value
 
 
 def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tuple[DeprecationConfig, ...]:
