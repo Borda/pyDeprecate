@@ -1475,27 +1475,23 @@ def test_later_alias_wins_over_position(
     assert _remap({"old": "new", "alias": "new"})(options)(*args, **kwargs) == expected
 
 
-@pytest.mark.parametrize(
-    ("args", "kwargs", "expected"),
-    [
-        pytest.param((5, 9), {"mid": 7}, ((9,), {"new": 7}), id="position-and-tail"),
-        pytest.param((5,), {"mid": 7, "new": 8}, ((), {"new": 8}), id="new-name-wins"),
-        pytest.param((), {"old": 5, "mid": 7}, ((), {"new": 7}), id="keywords"),
-    ],
-)
-def test_chained_rename_fills_only_the_newest_name(
-    args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
-) -> None:
-    """Pass a value on to the newest name only when one wrapper lists two renames of the same option.
+def test_chained_rename_reaches_stacked_target() -> None:
+    """Fill the middle name of two renames when the replacement is deprecated and forwards to a function that needs it.
 
-    The wrapper maps ``old`` to ``mid`` and ``mid`` to ``new``. A caller passes both old names while the function
-    forwards its options to an API that knows only ``new``, so a leftover ``mid`` would make the call fail.
+    The first replacement collects any option, so its own signature does not show that the function behind it still
+    requires ``mid``. A caller passes both old names and the call must arrive complete.
     """
 
-    def options(old: int = 0, *items: int, **options: int) -> tuple[tuple[int, ...], dict[str, int]]:
-        return items, options
+    def resize(mid: int, new: int) -> tuple[int, int]:
+        return mid, new
 
-    assert _remap({"old": "mid", "mid": "new"})(options)(*args, **kwargs) == expected
+    def stage(**options: int) -> None: ...
+
+    def legacy(**options: int) -> None: ...
+
+    inner = deprecated(resize, stream=None, **_DEPRS_CASE_STD_ARGS)(stage)
+    outer = deprecated(inner, args_mapping={"old": "mid", "mid": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS)(legacy)
+    assert outer(old=5, mid=7) == (7, 7)
 
 
 @pytest.mark.parametrize(
@@ -1586,11 +1582,11 @@ def test_forwarded_default_stays_ahead_of_split_off_keyword(variadic: bool) -> N
 
 
 @pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
-def test_ignored_old_name_holds_no_place(variadic: bool) -> None:
-    """Keep the order of the options a forwarded call applies when an ignored old name comes first.
+def test_ignored_old_name_stays_behind_declared_option(variadic: bool) -> None:
+    """Keep a declared option ahead of a renamed one in a forwarded call that has an ignored old name.
 
-    A caller passes an option under both names. The old one is reported and dropped, so it must not pull the new one
-    ahead of an option written before it.
+    A caller passes an option under both names, the old one first. The replacement receives the options the source
+    declares first, in their declared order, with and without ``*args``.
     """
 
     def apply(**options: int) -> list[str]:

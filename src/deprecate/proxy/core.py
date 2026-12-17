@@ -1765,14 +1765,7 @@ def _remap_call_kwargs(
         if name in facts.target_positional_only and name not in kwargs
     }
     mapping = {old: new for old, new in (dep.args_mapping or {}).items() if old not in bound}
-    active = dep.target if callable(dep.target) else cfg.obj
-    remapped = _remap_kwargs(
-        mapping,
-        {**kwargs, **bound},
-        name=dep.name,
-        stream=cfg.stream,
-        read_callee=lambda: _read_call_facts(active),
-    )
+    remapped = _remap_kwargs(mapping, {**kwargs, **bound}, name=dep.name, stream=cfg.stream)
     return {key: value for key, value in remapped.items() if value is not _BOUND_POSITIONALLY}
 
 

@@ -8,6 +8,7 @@ import warnings
 from collections.abc import Callable
 from types import MethodType
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -355,17 +356,43 @@ class TestChainedRename:
         assert self._wrap(Window, as_class)(old=5, mid=7).size == (7, 7)
 
     @pytest.mark.parametrize("as_class", [pytest.param(True, id="class"), pytest.param(False, id="instance")])
-    def test_undeclared_middle_name_is_left_out(self, as_class: bool) -> None:
-        """Pass only the newest name to a replacement that no longer knows the middle one.
+    def test_middle_name_reaches_stacked_target(self, as_class: bool) -> None:
+        """Fill the middle name when the replacement is itself deprecated and forwards to a class that requires it.
 
-        A caller passes both old names. A leftover ``mid`` would be rejected as an unexpected keyword.
+        The first replacement collects any option, so its own signature does not show that the class behind it still
+        needs ``mid``. A caller passes both old names and the call must arrive complete.
         """
 
-        class Window:
-            def __init__(self, new: int) -> None:
-                self.size = new
+        class Stage:
+            def __init__(self, **options: int) -> None:
+                self.size = options
 
-        assert self._wrap(Window, as_class)(old=5, mid=7).size == 7
+        class Window:
+            def __init__(self, mid: int, new: int) -> None:
+                self.size = (mid, new)
+
+        stage = deprecated_class(target=Window, stream=None, **_DEPRS_CASE_STD_ARGS)(Stage)
+        assert self._wrap(stage, as_class)(old=5, mid=7).size == (7, 7)
+
+    def test_replacement_condition_is_asked_once(self) -> None:
+        """Ask the ``skip_if`` of a deprecated replacement only for the call itself.
+
+        The condition of the replacement counts its questions and skips the first one. Looking at the replacement before
+        the call must not use up that answer, or the call would build the wrong class.
+        """
+
+        class Stage:
+            def __init__(self, **options: int) -> None: ...
+
+        class Window(Stage): ...
+
+        skip = Mock(return_value=False)
+        stage = deprecated_class(target=Window, skip_if=skip, stream=None, **_DEPRS_CASE_STD_ARGS)(Stage)
+        legacy = self._wrap(stage, as_class=True)
+        skip.reset_mock()
+        skip.side_effect = [True, *[False] * 10]
+        assert type(legacy(old=5, mid=7)) is Stage
+        assert skip.call_count == 1
 
 
 class TestArgsRemapUntouchedCall:

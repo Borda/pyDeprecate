@@ -1049,14 +1049,7 @@ def _resolve_forward_kwargs(
         receiver_name = cast(str, ctx.source_receiver)
         receiver = kwargs.pop(receiver_name, ctx.facts.source_defaults.get(receiver_name, _NO_RECEIVER))
     if mapping and ctx.remap_active:
-        callee = target if callable(target) else source
-        kwargs = _remap_kwargs(
-            mapping,
-            kwargs,
-            name=source.__name__,
-            stream=ctx.stream,
-            read_callee=lambda: _signature_facts(callee, empty_on_error=True),
-        )
+        kwargs = _remap_kwargs(mapping, kwargs, name=source.__name__, stream=ctx.stream)
     if extra and ctx.remap_active:
         # copy before injecting extras unless the rename or the defaults merge already built a new dict
         if not mapping and not reason_callable:
@@ -1399,9 +1392,10 @@ def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[
     """Return the final keywords in the caller's order after renaming, including the split-off ones.
 
     A variadic source that remaps its own arguments also needs this without split-off keywords: its positional values
-    were resolved ahead of the keywords, which must not move a keyword the caller passed. In a call forwarded to another
-    function, the defaults filled in for the caller come first: a target that renames its own options settles for the
-    later of two old names, so a default placed last would replace the caller's value.
+    were resolved ahead of the keywords, which must not move a keyword the caller passed. Without split-off keywords, a
+    call forwarded to another function keeps the order of the source's parameters. With them, the parameters that
+    have a default and got no keyword go first: a target that renames its own options settles for the later of two old
+    names, so a default placed last would replace the caller's value.
 
     """
     remaps_variadic_source = ctx.target is TargetMode.ARGS_REMAP and ctx.facts.source_has_var_positional
@@ -1464,13 +1458,7 @@ def _stacked_var_positional_call(
     bound = ctx.facts.source_positional_names[: len(args)]
     original = plan.original_kwargs
     # Silent: _resolve_forward_kwargs already reported every collision of this call.
-    kw_args = _remap_kwargs(
-        ctx.cfg.args_mapping or {},
-        original,
-        name=ctx.source.__name__,
-        stream=None,
-        read_callee=lambda: _signature_facts(ctx.source, empty_on_error=True),
-    )
+    kw_args = _remap_kwargs(ctx.cfg.args_mapping or {}, original, name=ctx.source.__name__, stream=None)
     for name in bound:
         if name not in original:
             kw_args.pop(name, None)
