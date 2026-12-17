@@ -248,8 +248,9 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
     """Return the value *obj* itself stores as *name*, ``None`` without one, else :data:`_UNREADABLE`.
 
     The value is in a slot or in the object's own namespace, and an assigned slot wins as in normal attribute access. A
-    plain value or a callable on the class describes the class, not the object, and does not count. Any other descriptor
-    there computes the value in application code, which never runs.
+    property, another data descriptor or a ``cached_property`` without a cached value computes it in application code,
+    which never runs. Anything else on the class, such as the callable ``functools.wraps`` leaves there, describes the
+    class, not the object, and does not count.
 
     Examples:
         >>> class Slotted:
@@ -265,12 +266,9 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
 
     """
     entry = _type_entry(type(obj), name)
-    traits = {hook: _type_entry(type(entry), hook) is not _MISSING for hook in ("__get__", "__set__", "__call__")}
-    # a callable such as a function or an ``lru_cache`` wrapper only binds as a method, and so do these two built-ins
-    is_method = traits["__call__"] or issubclass(type(entry), (classmethod, staticmethod))
-    is_accessor = traits["__get__"] and not is_method
     # a slot or a property comes before the namespace; a ``cached_property`` comes after it
-    value = _read_storage(entry, obj) if is_accessor and traits["__set__"] else None
+    is_data = _type_entry(type(entry), "__set__") is not _MISSING
+    value = _read_storage(entry, obj) if is_data else None
     if value is not None:
         return value
     namespace = _own_namespace(obj)
@@ -283,7 +281,7 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
         # a stored ``None`` is an answer, for example of a ``cached_property`` that found nothing
         if value is not _MISSING:
             return value
-    return _read_storage(entry, obj) if is_accessor else None
+    return _UNREADABLE if issubclass(type(entry), cached_property) else None
 
 
 def _inner_schedules(obj: object, outer: DeprecationConfig, subject: str) -> tuple[DeprecationConfig, ...]:

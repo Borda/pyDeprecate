@@ -7,7 +7,7 @@ import py_compile
 import types
 from collections.abc import Callable
 from enum import Enum
-from functools import cached_property, lru_cache, wraps
+from functools import cached_property, lru_cache, partialmethod, singledispatchmethod, wraps
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from typing import Any
@@ -957,9 +957,11 @@ class TestCollectSkippedModules:
             pytest.param(str.upper, id="method-descriptor"),
             pytest.param(classmethod(callable), id="classmethod"),
             pytest.param(staticmethod(callable), id="staticmethod"),
+            pytest.param(partialmethod(callable), id="partialmethod"),
+            pytest.param(singledispatchmethod(callable), id="singledispatchmethod"),
         ],
     )
-    def test_class_level_wrapped_link_is_no_gap(self, wrapped: Callable[..., Any]) -> None:
+    def test_class_level_wrapped_link_is_no_gap(self, wrapped: Any) -> None:  # noqa: ANN401
         """Leave an instance alone when only its class records what it was made from.
 
         ``functools.wraps`` on a class stores the wrapped callable as a class attribute. The instance itself wraps
