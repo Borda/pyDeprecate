@@ -1,10 +1,12 @@
 """Unit tests for private helpers in :mod:`deprecate.audit._scan`."""
 
 import dataclasses
+import gc
 import importlib
 import pkgutil
 import py_compile
 import types
+import weakref
 from collections.abc import Callable
 from enum import Enum
 from functools import cached_property, lru_cache, partialmethod, singledispatchmethod, wraps
@@ -1536,6 +1538,32 @@ class TestCollectSkippedModules:
 
         assert ([row.function for row in rows], listings, skipped) == (["Catalog.lookup"], [], {})
 
+    @pytest.mark.parametrize("holder", ["class", "metaclass", "module"])
+    def test_dead_weak_reference_does_not_stop_scan(self, holder: str) -> None:
+        """Audit a catalog although a session it once pointed to is gone.
+
+        A registry keeps a weak proxy of the active session. After the session ends, every look at the proxy raises
+        ``ReferenceError``. The proxy can hide no deprecation, so the retired method beside it is still reported.
+        """
+
+        class Registry(type):
+            def __dir__(cls) -> list[str]:
+                return []
+
+        class Catalog(metaclass=Registry):
+            old = col.decorated_sum
+
+        module = types.ModuleType(__name__)
+        session = {"user"}
+        setattr({"class": Catalog, "metaclass": Registry, "module": module}[holder], "active", weakref.proxy(session))
+        del session
+        gc.collect()
+        vars(module)["Catalog"] = Catalog
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], skipped) == (["Catalog.old"], {})
+
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.
 
@@ -1716,6 +1744,22 @@ class TestCollectSkippedModules:
 
         expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if has_module else {}
         assert skipped == expected
+
+    def test_link_back_to_namespace_child_keeps_exclusion(self, probe_package: Callable[..., Path]) -> None:
+        """Honour an exclusion although a link leads back to the excluded folder's parent.
+
+        A plugin folder links to itself. Its only module is excluded, and reading the folder again through the link
+        would find the same module under a second name that no exclusion mentions.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        try:
+            (package / "plugins" / "back").symlink_to(package / "plugins", target_is_directory=True)
+        except OSError:
+            pytest.skip("the platform does not allow symbolic links")
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module=_PKG, recursive=True, exclude=[f"{_PKG}.plugins.api"])
+
+        assert skipped == {}
 
     def test_bytecode_package_is_scanned_without_namespace_gap(
         self, tmp_path: Path, make_package: Callable[[str, dict[str, str]], None]

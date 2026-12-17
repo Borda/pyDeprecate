@@ -15,6 +15,7 @@ import pkgutil
 import stat
 import types
 import warnings
+import weakref
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -44,6 +45,27 @@ from deprecate.audit._wrappers import (
 from deprecate.proxy import _DeprecatedProxy
 from deprecate.proxy.core import _STATIC_TYPE_VIEW, _innermost_source, _proxy_sources, _static_type_view
 from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
+
+
+def _is_dead_weak_proxy(value: Any) -> bool:  # noqa: ANN401
+    """Return whether *value* is a ``weakref.proxy`` of a collected object, on which even ``isinstance`` raises.
+
+    Examples:
+        >>> class Session:
+        ...     pass
+        >>> session = Session()
+        >>> link = weakref.proxy(session)
+        >>> _is_dead_weak_proxy(link), _is_dead_weak_proxy(session)
+        (False, False)
+
+    """
+    if not issubclass(type(value), weakref.ProxyTypes):
+        return False
+    try:
+        isinstance(value, _DeprecatedProperty)
+    except ReferenceError:
+        return True
+    return False
 
 
 def _unlisted_metaclass_names(obj: Any) -> set[str]:  # noqa: ANN401
@@ -120,7 +142,7 @@ def _getmembers_static_compat(obj: Any) -> list[tuple[str, Any]]:  # noqa: ANN40
         for name in sorted(names):
             # Static lookup can miss stored members when __dict__ is shadowed.
             value = inspect.getattr_static(obj, name, bindings.get(name, missing))
-            if value is not missing:
+            if value is not missing and not _is_dead_weak_proxy(value):
                 members.append((name, value))
         return members
     finally:
@@ -1281,7 +1303,8 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
 
     """
     # Path.rglob suppresses directory listing errors. Visit directories explicitly so each failure is visible.
-    pending: list[tuple[Path, str, frozenset[tuple[int, int]]]] = [(child, package, frozenset())]
+    start = child.stat()
+    pending = [(child, package, frozenset({(start.st_dev, start.st_ino)}))]
     while pending:
         directory, parent, ancestors = pending.pop()
         try:
