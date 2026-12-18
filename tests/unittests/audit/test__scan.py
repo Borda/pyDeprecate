@@ -5,6 +5,7 @@ import gc
 import importlib
 import pkgutil
 import py_compile
+import sys
 import types
 import weakref
 import zipfile
@@ -29,6 +30,7 @@ from deprecate import (
     deprecated,
     validate_mapping_compatibility,
 )
+from deprecate._gaps import _NAMESPACE_CHILD
 from deprecate._types import DeprecationConfig
 from deprecate.audit import (
     DeprecationWrapperInfo,
@@ -1244,20 +1246,11 @@ class TestCollectSkippedModules:
         reason = "a stacked proxy renames attributes of a replaced source"
         assert skipped == ({f"{__name__}.Catalog": reason} if is_gap else {})
 
-    @pytest.mark.parametrize(
-        ("replace", "skip"),
-        [
-            pytest.param(True, False, id="replacement-fallback"),
-            pytest.param(False, False, id="in-place"),
-            pytest.param(False, True, id="skipped-in-place"),
-            pytest.param(True, True, id="skipped-replacement"),
-        ],
-    )
-    def test_own_attribute_of_the_proxy_hides_the_source_member(self, replace: bool, skip: bool) -> None:
+    def test_own_attribute_of_the_proxy_hides_the_source_member(self) -> None:
         """Leave out a source method that the proxy's own attribute of the same name hides.
 
-        A decorator library retires ``wrapped`` and ``run``. Even when the proxy skips a replacement or deprecates the
-        class in place, it answers ``wrapped`` with the original class and only forwards ``run``.
+        A decorator library has a retired method called ``wrapped``, and its replacement serves no such name. The proxy
+        answers ``wrapped`` with the original class, so no caller reaches the method and CI must not ask to remove it.
         """
 
         class Legacy:
@@ -1266,13 +1259,8 @@ class TestCollectSkippedModules:
         class Replacement:
             pass
 
-        # A replacement falls back to the source for both warn-only names.
         proxy = deprecated_class(
-            target=Replacement if replace else None,
-            attrs_mapping={"wrapped": None, "run": None} if replace else None,
-            skip_if=skip,
-            deprecated_in="1.3",
-            remove_in="2.3",
+            target=Replacement, attrs_mapping={"wrapped": None, "run": None}, deprecated_in="1.3", remove_in="2.3"
         )(Legacy)
         module = types.ModuleType(__name__)
         vars(module)["Catalog"] = proxy
@@ -1282,40 +1270,14 @@ class TestCollectSkippedModules:
         assert vars(module)["Catalog"].wrapped is Legacy
         assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.run"], {})
 
-    @pytest.mark.parametrize("skip", [pytest.param(False, id="in-place"), pytest.param(True, id="skipped-replacement")])
-    def test_proxy_keeps_source_construction_and_forwarded_names(self, skip: bool) -> None:
-        """Retain the constructor and a method whose name also exists on the proxy's metaclass.
-
-        Calling the catalog still constructs the original class. Its retired method named ``mro`` is reachable
-        too because the metaclass provides that name only on the proxy type.
-        """
-
-        class Legacy(col.ThisCls):
-            mro = staticmethod(col.decorated_sum)
-
-        # Both routes construct the source, even though the proxy has its own initializer.
-        proxy = deprecated_class(
-            target=object if skip else None, skip_if=skip, deprecated_in="1.1", remove_in="3.1", stream=None
-        )(Legacy)
-        module = types.ModuleType(__name__)
-        vars(module)["Catalog"] = proxy
-        with _collect_skipped_modules() as skipped:
-            rows = find_deprecation_wrappers(module)
-
-        assert type(proxy()) is Legacy
-        assert proxy.mro is col.decorated_sum
-        assert [row.function for row in rows] == ["Catalog", "Catalog.__init__", "Catalog.mro"]
-        assert skipped == {}
-
     def test_dynamic_condition_without_hidden_member_is_no_gap(self) -> None:
         """Pass strict mode when both outcomes of a condition expose the same deprecated methods.
 
-        A feature flag switches between a catalog and its replacement. Both routes serve the retired ``run``,
-        while the proxy hides ``wrapped`` on either route. The unread flag leaves nothing unaudited.
+        A feature flag switches between a catalog and its replacement, which still serves the only retired method. The
+        report already lists that method, so the unread flag leaves nothing unaudited.
         """
 
         class Legacy:
-            wrapped = staticmethod(col.decorated_sum)
             run = staticmethod(col.decorated_sum)
 
             def start(self) -> None:
@@ -1336,6 +1298,30 @@ class TestCollectSkippedModules:
 
         condition.assert_not_called()
         assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.run"], {})
+
+    @pytest.mark.parametrize("skip", [pytest.param(False, id="in-place"), pytest.param(True, id="skipped-replacement")])
+    def test_source_member_named_like_proxy_attribute_stays_reported(self, skip: bool) -> None:
+        """Report a retired method that instances still reach although the proxy owns its name.
+
+        A catalog keeps a retired ``wrapped`` method. On the proxy, ``Catalog.wrapped`` answers the original class, but
+        ``Catalog()`` still builds the original class, whose instances reach the retired method, so CI keeps asking to
+        remove it.
+        """
+
+        class Legacy:
+            wrapped = staticmethod(col.decorated_sum)
+
+        # Both routes build the original class: in place, or with a replacement the condition skips.
+        proxy = deprecated_class(
+            target=object if skip else None, skip_if=skip, deprecated_in="1.1", remove_in="3.1", stream=None
+        )(Legacy)
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = proxy
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert (proxy.wrapped, proxy().wrapped) == (Legacy, col.decorated_sum)
+        assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.wrapped"], {})
 
     @pytest.mark.parametrize("nested", [False, True])
     def test_failing_metaclass_hook_is_a_gap(self, nested: bool) -> None:
@@ -1865,6 +1851,48 @@ class TestCollectSkippedModules:
 
         assert [(row.module, row.function) for row in rows] == [(f"{_PKG}.plugins", "old")]
         assert skipped == {f"{_PKG}.extras": "namespace child has Python files but no __init__.py"}
+
+    @patch.dict("sys.path_importer_cache")
+    def test_namespace_check_caches_no_refused_path_entry(
+        self, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Leave the importer cache as import would, so a path hook registered later still finds its modules.
+
+        A plugin host lists a folder that a hook installed later will serve. Import caches no refusal for it, and the
+        audit must not either, or modules of that folder vanish from every later scan in the same process.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        later = str(tmp_path / "served-later")
+        module = importlib.import_module(package.name)
+        module.__path__.append(later)
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert (later in sys.path_importer_cache, skipped) == (False, {f"{_PKG}.plugins": _NAMESPACE_CHILD})
+
+    @patch.dict("sys.path_importer_cache")
+    def test_failing_finder_on_path_does_not_stop_namespace_check(
+        self, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Finish the scan although a finder on the package path fails for every name it is asked about.
+
+        A plugin host installs its own finder for a virtual path entry, and that finder raises on lookups. The audit
+        never asks it to find a module, so the folder without an initializer is still reported.
+        """
+
+        class _Refusing:
+            def find_spec(self, fullname: str, target: object = None) -> None:
+                raise RuntimeError(fullname)
+
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        virtual = str(tmp_path / "virtual")
+        sys.path_importer_cache[virtual] = _Refusing()
+        module = importlib.import_module(package.name)
+        module.__path__.insert(0, virtual)
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_CHILD}
 
     @pytest.mark.parametrize(
         ("module_path", "is_directory", "reported"),

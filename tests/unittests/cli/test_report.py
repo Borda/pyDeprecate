@@ -1,10 +1,11 @@
 """Unit tests for :mod:`deprecate._cli.report`: the plain-text finding sections and the ``--report-json`` file."""
 
+import dataclasses
 import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Optional, Union
 from unittest.mock import MagicMock, patch
 
 import jsonschema
@@ -12,11 +13,13 @@ import pytest
 
 from deprecate._cli import cli
 from deprecate._cli.commands import cmd_all, cmd_chains, cmd_check, cmd_expiry, cmd_policy
+from deprecate._cli.findings import _Level
 from deprecate._cli.report import (
     _Gap,
     _print,
     _print_found_gaps,
     _record_run,
+    _report_finding,
     _Reporter,
     _RunRecord,
     _ScanRecord,
@@ -287,6 +290,24 @@ def rename(old: int = 0, middle: int = 0, new: int = 0) -> int:
         assert finding["id"] == f"{rule}:stacked_versions:rename"
         assert finding["deprecated_in"] == deprecated_in
         assert finding["remove_in"] == remove_in
+
+    def test_version_with_class_hook_becomes_null_without_running_it(self) -> None:
+        """Write the report although a version object of the audited package refuses ``__class__`` lookups.
+
+        A package builds its versions from an ``int`` subclass whose ``__class__`` hook raises. The report checks the
+        version's real type, so the hook never runs and the version is written as ``null``.
+        """
+
+        class _Version(int):
+            @property  # type: ignore[misc]
+            def __class__(self) -> type:  # type: ignore[override]
+                raise RuntimeError("version class hook ran")
+
+        versions: dict[str, Any] = {"deprecated_in": _Version(1), "remove_in": _Version(2)}
+        finding = dataclasses.replace(_EXPIRED_FINDING, **versions)
+        record = _report_finding(finding, level=_Level.ERROR, path=None, root=Path.cwd())
+
+        assert (record["deprecated_in"], record["remove_in"]) == (None, None)
 
     def test_legacy_report_is_accepted(self) -> None:
         """A 0.15 report omits fields added later without changing its schema version.

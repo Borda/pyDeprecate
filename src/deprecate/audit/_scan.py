@@ -14,7 +14,6 @@ import os
 import pkgutil
 import stat
 import string
-import sys
 import types
 import warnings
 import weakref
@@ -23,7 +22,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import cached_property, partial
-from importlib.machinery import PathFinder, all_suffixes
+from importlib.machinery import all_suffixes
 from pathlib import Path
 from typing import Any, Optional, Union, cast
 
@@ -51,7 +50,7 @@ from deprecate.audit._wrappers import (
     validate_deprecation_wrapper,
 )
 from deprecate.proxy import _DeprecatedProxy
-from deprecate.proxy.core import _STATIC_TYPE_VIEW, _innermost_source, _is_dunder, _proxy_sources, _static_type_view
+from deprecate.proxy.core import _STATIC_TYPE_VIEW, _innermost_source, _proxy_sources, _static_type_view
 from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
 
 
@@ -702,32 +701,19 @@ def _scan_class(
     module_classes: Optional[frozenset[int]] = frozenset(),
     exclude: Sequence[str] = (),
     only: Optional[set[str]] = None,
-    proxy_types: tuple[type, ...] = (),
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
     With ``include_pep702`` a PEP 702 marker counts only on a member the class defines itself (see
     :func:`_pep702_member_names`); pyDeprecate rows keep covering inherited members either way, so the opt-in scan is
-    always a superset of the default one. ``only`` limits the scan to the members a replacing proxy still serves. Names
-    owned by any of the ``proxy_types`` mask ordinary attribute reads, even when a layer skips its replacement.
+    always a superset of the default one. ``only`` limits the scan to the members a replacing proxy still serves.
 
     """
     results: list[DeprecationWrapperInfo] = []
     try:
         members = _getmembers_static_compat(cls)
-        if proxy_types or only is not None:
-            # Apply shadowing to both the reported members and the comparison scan for possible gaps.
-            members = [
-                (name, value)
-                for name, value in members
-                if (only is None or name in only)  # a replacement may restrict fallback to a few keys
-                and (
-                    # Construction and instance protocols still reach the source's special methods.
-                    (only is None and _is_dunder(name))
-                    # Only the proxy type's MRO masks a name. Its metaclass can own names such as mro.
-                    or all(_type_entry(owner, name) is _MISSING for owner in proxy_types)
-                )
-            ]
+        if only is not None:
+            members = [(name, value) for name, value in members if name in only]
         # map nested classes to one binding only for a claimed module-level class; a nested scan goes no deeper
         nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
@@ -1024,11 +1010,9 @@ def _proxy_members(
     except Exception as exc:
         # A metaclass hook of the replacement can raise any error, as one of the scanned class can.
         only, reason = set(), f"cannot inspect replacement members: {exc!r}"
-    # Each layer answers its own attributes before forwarding to the next layer.
     scan = partial(
         _scan_class,
         cls=wrapped,
-        proxy_types=tuple(map(type, layers)),
         module_name=info.module,
         cls_name=info.function,
         include_pep702=include_pep702,
@@ -1381,8 +1365,29 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
     return False
 
 
-def _package_directories(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[Path]:
-    """Yield candidate package directories without letting one failed probe hide its siblings."""
+def _package_initializer(child: Path) -> bool:
+    """Return whether directory *child* holds a package initializer, in any supported suffix, raising an access error.
+
+    Examples:
+        >>> stdlib = Path(inspect.__file__).parent
+        >>> _package_initializer(stdlib / "json"), _package_initializer(stdlib)
+        (True, False)
+
+    """
+    return any(_is_file(child / f"__init__{suffix}") for suffix in all_suffixes())
+
+
+def _check_package_listing(child: Path, name: str) -> None:
+    """Report a package whose initializer exists but whose directory pkgutil cannot list, so it skips it."""
+    try:
+        with os.scandir(child) as entries:
+            next(entries, None)
+    except OSError as exc:
+        _report_omission(subject=f"{name}: {child}", reason=f"{exc!r}: {_PACKAGE_NOT_LISTED}")
+
+
+def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[str]:
+    """Identify namespace children with importable modules missed by regular package traversal."""
     try:
         # a package path entry can be missing, or a zip archive, which holds no directory to list
         children = sorted(directory.iterdir()) if _is_directory(directory) else []
@@ -1393,57 +1398,63 @@ def _package_directories(directory: Path, package: str, exclude: Sequence[str]) 
         name = f"{package}.{child.name}"
         if not child.name.isidentifier() or child.name == "__pycache__" or _is_excluded(modname=name, exclude=exclude):
             continue
+        # A failed stat or recursive listing must not cost the remaining siblings their inspection.
         try:
-            if _is_directory(child):
-                yield child
+            if not _is_directory(child):
+                continue
+            if _package_initializer(child):
+                _check_package_listing(child=child, name=name)
+                continue
+            if _is_regular_child(directory=directory, name=child.name):
+                continue
+            if _holds_module(child=child, package=name, exclude=exclude):
+                yield name
         except OSError as exc:
             _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
 
 
-def _check_package_listing(child: Path, name: str) -> None:
-    """Report a package whose initializer is searchable but invisible to directory enumeration."""
-    try:
-        with os.scandir(child) as entries:
-            next(entries, None)
-    except OSError as exc:
-        _report_omission(subject=f"{name}: {child}", reason=f"{exc!r}: {_PACKAGE_NOT_LISTED}")
+def _importer_lists(location: str, name: str) -> bool:
+    """Return whether the importer of path entry *location*, such as a zip archive, lists module or package *name*.
+
+    ``pkgutil`` keeps only an importer that a path hook accepts, while ``PathFinder`` also caches a refusal, which can
+    hide modules that a hook registered later would find.
+
+    Examples:
+        >>> _importer_lists(location=str(Path(inspect.__file__).parent), name="json")
+        True
+
+    """
+    return any(found == name for _finder, found, _ispkg in pkgutil.iter_modules([location]))
 
 
-def _regular_child_found(locations: Sequence[str], package: str, child: Path) -> bool:
-    """Check path entries in import order and verify that pkgutil can list the selected package."""
-    name = f"{package}.{child.name}"
-    # A namespace spec for a dotted name needs its parent in sys.modules, even for a directly supplied module.
-    lookup = name if package in sys.modules else child.name
-    for location in locations:
-        directory = Path(location)
-        try:
-            # PathFinder also handles older importers such as Python 3.9's zipimporter without executing the module.
-            spec = PathFinder.find_spec(lookup, path=[location])
-            if spec is not None and spec.loader is not None:
-                # Compare the original path entries, since the finder can turn a relative path into an absolute one.
-                if directory == child.parent and spec.submodule_search_locations is not None:
-                    _check_package_listing(child=child, name=name)
-                return True
-            # A finder can suppress access errors. Keep explicit probes so those still produce gaps.
-            if _is_regular_child(directory=directory, name=child.name):
-                return True
-        except (OSError, ImportError) as exc:
-            _report_omission(subject=f"{package}.*: {location}", reason=f"cannot inspect package path: {exc!r}")
-    return False
+def _shadows(location: str, name: str) -> bool:
+    """Return whether path entry *location* supplies a regular module or package *name*, raising its importer's error.
+
+    A directory is probed with ``stat``, which reports an access error. Any other entry, such as a zip archive, is asked
+    through its importer, as import itself does.
+
+    """
+    directory = Path(location)
+    if _is_directory(directory):
+        return _is_regular_child(directory=directory, name=name)
+    return _importer_lists(location=location, name=name)
 
 
 def _report_namespace_omissions(locations: Sequence[str], package: str, exclude: Sequence[str]) -> None:
-    """Report unlistable packages and unshadowed namespace children missed by regular traversal."""
+    """Check all package paths for regular modules that shadow a namespace child."""
     for location in locations:
-        for child in _package_directories(directory=Path(location), package=package, exclude=exclude):
-            if _regular_child_found(locations=locations, package=package, child=child):
-                continue
-            name = f"{package}.{child.name}"
-            try:
-                if _holds_module(child=child, package=name, exclude=exclude):
-                    _report_omission(subject=name, reason=_NAMESPACE_CHILD)
-            except OSError as exc:
-                _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
+        for missing in _namespace_omissions(directory=Path(location), package=package, exclude=exclude):
+            child_name = missing.rpartition(".")[2]
+            # A failed shadow check on one path says nothing about the remaining entries.
+            for other in locations:
+                try:
+                    if other != location and _shadows(location=other, name=child_name):
+                        break
+                except Exception as exc:
+                    # an importer of the audited environment can raise any error; one entry must not end the audit
+                    _report_omission(subject=f"{package}.*: {other}", reason=f"cannot inspect package path: {exc!r}")
+            else:
+                _report_omission(subject=missing, reason=_NAMESPACE_CHILD)
 
 
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
@@ -1458,6 +1469,7 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     remaining submodules.
 
     """
+    # the path entries as given: a changed spelling would add a second importer cache entry for the same place
     _report_namespace_omissions(locations=list(package.__path__), package=package.__name__, exclude=exclude)
     for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
         if _is_excluded(modname, exclude):

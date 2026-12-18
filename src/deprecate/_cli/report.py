@@ -603,8 +603,9 @@ def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root:
             "api_type": finding.api_type,
             "label": finding.label,
         },
-        "deprecated_in": finding.deprecated_in if isinstance(finding.deprecated_in, str) else None,
-        "remove_in": finding.remove_in if isinstance(finding.remove_in, str) else None,
+        # the type itself, since ``isinstance`` would read a ``__class__`` the audited package defines
+        "deprecated_in": finding.deprecated_in if issubclass(type(finding.deprecated_in), str) else None,
+        "remove_in": finding.remove_in if issubclass(type(finding.remove_in), str) else None,
         "location": _report_location(finding, root),
         "path": path,
     }
