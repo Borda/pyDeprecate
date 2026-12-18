@@ -1838,49 +1838,6 @@ class TestCollectSkippedModules:
         expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if has_module else {}
         assert skipped == expected
 
-    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
-    def test_directory_limit_of_shadowed_child_is_no_gap(
-        self, probe_package: Callable[..., Path], tmp_path: Path
-    ) -> None:
-        """Report no listing limit for a namespace folder that a module on another path entry hides.
-
-        A split plugin install keeps a deep data folder beside the package, while another path entry provides a
-        module of that name. Import picks the module, so the folder is never reached and needs no search.
-        """
-        package = probe_package({"__init__.py": "", "plugins/one/data.txt": ""})
-        extra = tmp_path / "extra"
-        extra.mkdir()
-        (extra / "plugins.py").write_text("", encoding="utf-8")
-        module = importlib.import_module(package.name)
-        vars(module)["__path__"].append(str(extra))
-        with _collect_skipped_modules() as skipped:
-            find_deprecation_wrappers(module)
-
-        assert skipped == {}
-
-    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
-    def test_failed_shadow_probe_before_shadowing_module_is_no_gap(
-        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Report nothing for a limited folder that a later module hides, although an earlier probe failed.
-
-        A package path holds a deep data folder that stops at the listing limit, a plugin directory that refuses
-        inspection, and then a module of the folder's name. Import picks the module, so no part of the folder needs
-        a gap, and the refused probe says nothing the later module did not settle.
-        """
-        package = probe_package({"__init__.py": "", "plugins/one/two/data.txt": ""})
-        refusing, shadowing = tmp_path / "refusing", tmp_path / "shadowing"
-        refusing.mkdir()
-        shadowing.mkdir()
-        (shadowing / "plugins.py").write_text("", encoding="utf-8")
-        module = importlib.import_module(package.name)
-        vars(module)["__path__"].extend([str(refusing), str(shadowing)])
-        monkeypatch.setattr(Path, "stat", _refusing(Path.stat, refusing / "plugins.py"))
-        with _collect_skipped_modules() as skipped:
-            find_deprecation_wrappers(module)
-
-        assert skipped == {}
-
     def test_interrupted_path_listing_keeps_found_namespace_gap(
         self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1940,14 +1897,14 @@ class TestCollectSkippedModules:
         assert f"{_PKG}.*: {refusing}" in skipped
 
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
-    def test_import_error_in_shadow_probe_of_limited_folder_keeps_walk(
+    def test_limited_folder_is_reported_without_probing_other_paths(
         self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Keep auditing the package when a file access hook fails while checking a folder that hit the limit.
+        """Report a folder that hit the listing limit by its path, without checking other path entries.
 
-        A split install keeps a deep data folder beside the package, and a file access hook raises ``ImportError``
-        while the scan checks another path entry for a module of the folder's name. The failed check is reported
-        like a refused one, and the walk goes on to the regular submodules instead of stopping.
+        A split install keeps a deep data folder beside the package, and a file access hook would raise
+        ``ImportError`` if the scan checked another path entry for a module of the folder's name. The limit gap
+        needs no such check, so the hook never runs and the walk goes on to the regular submodules.
         """
         package = probe_package({"__init__.py": "", "plugins/one/two/data.txt": ""})
         hooked = tmp_path / "hooked"
@@ -1965,20 +1922,17 @@ class TestCollectSkippedModules:
         with _collect_skipped_modules() as skipped:
             find_deprecation_wrappers(module)
 
-        assert skipped == {
-            f"{_PKG}.plugins": _NAMESPACE_LIMIT,
-            f"{_PKG}.*: {hooked}": "cannot inspect package path: ImportError('stat hook failed')",
-        }
+        assert skipped == {f"{_PKG}.plugins: {package / 'plugins'}": _NAMESPACE_LIMIT}
 
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
-    def test_found_module_outranks_directory_limit_of_split_child(
+    def test_found_module_keeps_gap_beside_directory_limit_of_split_child(
         self, probe_package: Callable[..., Path], tmp_path: Path
     ) -> None:
-        """Report the found Python files of a split namespace child, not the listing limit of another part.
+        """Report the found Python files of a split namespace child next to the listing limit of another part.
 
         A namespace child is split across two path entries. One part holds only deep data folders and stops at the
-        listing limit; the other holds a module. The gap names the module, whose remedy applies, although the limited
-        part comes first on the path.
+        listing limit; the other holds a module. The limit gap names its folder, so the module's gap under the child
+        name is kept although the limited part comes first on the path.
         """
         package = probe_package({"__init__.py": "", "plugins/one/two/data.txt": ""})
         extra = tmp_path / "extra"
@@ -1989,7 +1943,10 @@ class TestCollectSkippedModules:
         with _collect_skipped_modules() as skipped:
             find_deprecation_wrappers(module)
 
-        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_CHILD}
+        assert skipped == {
+            f"{_PKG}.plugins": _NAMESPACE_CHILD,
+            f"{_PKG}.plugins: {package / 'plugins'}": _NAMESPACE_LIMIT,
+        }
 
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 3)
     @patch.object(Path, "iterdir", autospec=True, side_effect=Path.iterdir)
@@ -2015,7 +1972,7 @@ class TestCollectSkippedModules:
         with _collect_skipped_modules() as skipped:
             find_deprecation_wrappers(module=_PKG, recursive=True)
 
-        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_LIMIT}
+        assert skipped == {f"{_PKG}.plugins: {plugins}": _NAMESPACE_LIMIT}
         assert sum(call.args[0].is_relative_to(plugins) for call in listing.call_args_list) == 3
 
     def test_link_back_to_namespace_child_keeps_exclusion(self, probe_package: Callable[..., Path]) -> None:

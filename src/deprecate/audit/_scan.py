@@ -27,12 +27,7 @@ from pathlib import Path
 from typing import Any, Optional, Union, cast
 
 from deprecate._frames import _caller_stacklevel
-from deprecate._gaps import (
-    _INNER_DEPRECATION,
-    _NAMESPACE_CHILD,
-    _NAMESPACE_LIMIT,
-    _STACKED_RENAME,
-)
+from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _NAMESPACE_LIMIT, _STACKED_RENAME
 from deprecate._properties import _DeprecatedProperty
 from deprecate._types import (
     _DEPRECATION_CONFIG_ATTR,
@@ -1319,7 +1314,7 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
 
     Source, bytecode and extension modules all count; a bytecode cache directory never does. Directory links are
     followed as import does, except back into a directory on the way to the link. Raise :class:`_SearchLimitError`
-    when the directory limit prevents another listing, so the caller reports it only for a folder import reaches.
+    when the directory limit prevents another listing, so the caller reports the folder as not fully searched.
 
     Examples:
         >>> _holds_module(child=Path(inspect.__file__).parent / "json", package="json", exclude=[])
@@ -1364,8 +1359,8 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
     return False
 
 
-def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[tuple[str, str]]:
-    """Identify namespace children with importable modules missed by regular package traversal, with the reason."""
+def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[str]:
+    """Identify namespace children with importable modules missed by regular package traversal."""
     try:
         # a package path entry can be missing, or a zip archive, which holds no directory to list
         children = sorted(directory.iterdir()) if _is_directory(directory) else []
@@ -1380,50 +1375,29 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
         try:
             if not _is_directory(child) or _is_regular_child(directory=directory, name=child.name):
                 continue
-            holds = _holds_module(child=child, package=name, exclude=exclude)
+            if _holds_module(child=child, package=name, exclude=exclude):
+                yield name
         except _SearchLimitError:
-            yield name, _NAMESPACE_LIMIT
-            continue
+            # Keyed by the folder, like a failed inspection, so it never hides a module found on another path entry.
+            _report_omission(subject=f"{name}: {child}", reason=_NAMESPACE_LIMIT)
         except OSError as exc:
             _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
-            continue
-        if holds:
-            yield name, _NAMESPACE_CHILD
 
 
 def _report_namespace_omissions(locations: Sequence[Path], package: str, exclude: Sequence[str]) -> None:
     """Check all package paths for regular modules that shadow a namespace child."""
-    found: list[tuple[str, str]] = []
-    try:
-        for location in locations:
-            for missing, reason in _namespace_omissions(directory=location, package=package, exclude=exclude):
-                child_name = missing.rpartition(".")[2]
-                # A failed shadow check on one path says nothing about the remaining entries, and counts only when
-                # none of them shadows the child. A file access hook that raises ``ImportError`` counts as failed too,
-                # as the walk would otherwise stop before the regular submodules.
-                failed: list[tuple[Path, Exception]] = []
-                shadowed = False
+    for location in locations:
+        for missing in _namespace_omissions(directory=location, package=package, exclude=exclude):
+            child_name = missing.rpartition(".")[2]
+            # A failed shadow check on one path says nothing about the remaining entries.
+            for other in locations:
                 try:
-                    for other in locations:
-                        try:
-                            if other != location and _is_regular_child(directory=other, name=child_name):
-                                shadowed = True
-                                break
-                        except (OSError, ImportError) as exc:
-                            failed.append((other, exc))
-                finally:
-                    # also when a later probe fails unexpectedly, as nothing then settled the child
-                    for other, exc in [] if shadowed else failed:
-                        _report_omission(
-                            subject=f"{package}.*: {other}", reason=f"cannot inspect package path: {exc!r}"
-                        )
-                if not shadowed:
-                    found.append((missing, reason))
-    finally:
-        # Also after a failed listing of a later entry. The first reason of a child is kept, so found modules go
-        # before a search that stopped at the limit elsewhere.
-        for missing, reason in sorted(found, key=lambda item: item[1] != _NAMESPACE_CHILD):
-            _report_omission(subject=missing, reason=reason)
+                    if other != location and _is_regular_child(directory=other, name=child_name):
+                        break
+                except OSError as exc:
+                    _report_omission(subject=f"{package}.*: {other}", reason=f"cannot inspect package path: {exc!r}")
+            else:
+                _report_omission(subject=missing, reason=_NAMESPACE_CHILD)
 
 
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
