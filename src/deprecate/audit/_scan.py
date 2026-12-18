@@ -265,8 +265,8 @@ def _type_entry(cls: type, name: str) -> Any:  # noqa: ANN401
     return next((namespace_of(base)[name] for base in bases if name in namespace_of(base)), _MISSING)
 
 
-def _read_storage(getter: Any, obj: Any, unset: Any = None) -> Any:  # noqa: ANN401
-    """Return the value the built-in descriptor *getter* stores for *obj*, or *unset* while it is unset.
+def _read_storage(getter: Any, obj: Any) -> Any:  # noqa: ANN401
+    """Return the value the built-in descriptor *getter* stores for *obj*, or ``None`` while it is unset.
 
     Any other *getter*, such as a property, is application code: it never runs and yields :data:`_UNREADABLE`.
 
@@ -282,7 +282,7 @@ def _read_storage(getter: Any, obj: Any, unset: Any = None) -> Any:  # noqa: ANN
     try:
         return getter.__get__(obj, type(obj))
     except AttributeError:
-        return unset
+        return None
     except (Exception, SystemExit):
         # a built-in read can still fail on a broken object; report it instead of aborting the scan
         return _UNREADABLE
@@ -315,31 +315,11 @@ def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
     return None if getter is _MISSING else _read_storage(getter, obj)
 
 
-def _is_data_descriptor(entry: Any) -> bool:  # noqa: ANN401
-    """Return whether class entry *entry* is a data descriptor, read by normal access before the instance dictionary.
-
-    Its type is checked without running any of its hooks: a getter with a setter or a deleter.
-
-    Examples:
-        >>> class Slotted:
-        ...     __slots__ = ("value",)
-        >>> _is_data_descriptor(Slotted.value), _is_data_descriptor(cached_property(print)), _is_data_descriptor(1)
-        (True, False, False)
-
-    """
-    kind = type(entry)
-    # either operation gives the descriptor precedence over the instance dictionary
-    return _type_entry(kind, "__get__") is not _MISSING and any(
-        _type_entry(kind, operation) is not _MISSING for operation in ("__set__", "__delete__")
-    )
-
-
 def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
     """Return the value *obj* itself stores as *name*, ``None`` without one, else :data:`_UNREADABLE`.
 
-    A slot masks the object's own namespace even when unset or set to ``None``; an unset one is unreadable when the
-    class defines ``__getattr__``, whose answer normal access would use instead. A property, another data descriptor
-    or a ``cached_property`` without a cached value computes the value in application code,
+    The value is in a slot or in the object's own namespace, and an assigned slot wins as in normal attribute access. A
+    property, another data descriptor or a ``cached_property`` without a cached value computes it in application code,
     which never runs. Anything else on the class, such as the callable ``functools.wraps`` leaves there, describes the
     class, not the object, and does not count.
 
@@ -356,20 +336,12 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
         True
 
     """
-    try:
-        entry = _type_entry(type(obj), name)
-        descriptor = entry is not _MISSING and _is_data_descriptor(entry)
-        fallback = descriptor and _type_entry(type(obj), "__getattr__") is not _MISSING
-    except (Exception, SystemExit):
-        # a class key that compares in application code can fail the lookup; report it instead of aborting the scan
-        return _UNREADABLE
-    # A data descriptor controls the read even when the slot is empty.
-    if descriptor:
-        value = _read_storage(entry, obj, unset=_MISSING)
-        if value is not _MISSING:
-            return value
-        # an unset slot sends normal access to the class's ``__getattr__``, application code that never runs here
-        return _UNREADABLE if fallback else None
+    entry = _type_entry(type(obj), name)
+    # a slot or a property comes before the namespace; a ``cached_property`` comes after it
+    is_data = _type_entry(type(entry), "__set__") is not _MISSING
+    value = _read_storage(entry, obj) if is_data else None
+    if value is not None:
+        return value
     namespace = _own_namespace(obj)
     if namespace is _UNREADABLE:
         return _UNREADABLE
