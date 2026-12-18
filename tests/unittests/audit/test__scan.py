@@ -8,6 +8,7 @@ import pkgutil
 import py_compile
 import sys
 import types
+import warnings
 import weakref
 import zipfile
 import zipimport
@@ -49,7 +50,7 @@ from deprecate.audit._scan import (
     _scan_class,
 )
 from deprecate.proxy import _DeprecatedProxy, _ProxySpec, deprecated_class, deprecated_instance
-from tests.unittests.static._helpers import _EXPIRED, _PKG, _refusing
+from tests.unittests.static._helpers import _DEP, _EXPIRED, _PKG, _refusing
 from tests.unittests.static._helpers import probe_package as probe_package
 
 
@@ -1836,28 +1837,28 @@ class TestCollectSkippedModules:
         assert skipped == {"collskip_split_pkg.plugins": "namespace child has Python files but no __init__.py"}
 
     @pytest.mark.parametrize(
-        ("member", "setup", "audited"),
+        ("member", "setup", "outcome"),
         [
-            pytest.param("plugins.py", "", True, id="source-module"),
-            pytest.param(f"plugins{EXTENSION_SUFFIXES[0]}", "", False, id="extension-zip-cannot-load"),
-            pytest.param("plugins.py", "preloaded", False, id="namespace-already-imported"),
-            pytest.param("plugins.py", "refused", False, id="archive-refused-by-import"),
-            pytest.param("plugins.py", "path-object", False, id="archive-as-path-object"),
-            pytest.param("plugins.py", "replaced", False, id="archive-replaced-after-caching"),
+            pytest.param("plugins.py", "", "zip-module", id="source-module"),
+            pytest.param(f"plugins{EXTENSION_SUFFIXES[0]}", "", "namespace", id="extension-zip-cannot-load"),
+            pytest.param("plugins.py", "preloaded", "namespace", id="namespace-already-imported"),
+            pytest.param("plugins.py", "path-object", "namespace", id="archive-as-path-object"),
+            pytest.param("plugins.py", "refused", "gap", id="archive-refused-by-import"),
+            pytest.param("plugins.py", "replaced", "gap", id="archive-replaced-after-caching"),
         ],
     )
     @patch.dict("sys.path_importer_cache")
     @patch.dict("zipimport._zip_directory_cache")
     def test_zip_module_shadows_namespace_directory(
-        self, probe_package: Callable[..., Path], tmp_path: Path, member: str, setup: str, audited: bool
+        self, probe_package: Callable[..., Path], tmp_path: Path, member: str, setup: str, outcome: str
     ) -> None:
-        """Report a namespace child unless the module that import picks from a zip archive is audited instead.
+        """Audit whatever import returns for a name a zip archive also offers, and report a folder nothing reaches.
 
         A plugin distribution supplies ``plugins`` in a zip archive, beside a disk directory of that name without an
-        initializer. Import picks a source module from the archive, but it cannot load an extension module from one, a
-        namespace imported earlier stays in place, an archive import already refused stays unread, import skips an
-        entry that is a path object, and an importer cached before the archive changed keeps its old index. In those
-        cases the directory is what the scan meets.
+        initializer. Import picks a source module from the archive. It returns the disk namespace instead when it
+        cannot load an extension module from the archive, when that namespace was imported earlier, or when the
+        archive is a path object, and the scan then goes into that namespace. When import already refused the archive,
+        or cached an importer before the archive changed, the scan never meets the name and reports the folder.
         """
         package = probe_package({"__init__.py": "", "plugins/api.py": "", "extras/api.py": ""})
         archive = tmp_path / "extensions.zip"
@@ -1879,12 +1880,82 @@ class TestCollectSkippedModules:
             rows = find_deprecation_wrappers(module)
 
         gaps = {f"{_PKG}.extras": _NAMESPACE_CHILD}
-        if not audited:
+        if outcome == "gap":
             gaps[f"{_PKG}.plugins"] = _NAMESPACE_CHILD
         assert ([(row.module, row.function) for row in rows], skipped) == (
-            [(f"{_PKG}.plugins", "old")] if audited else [],
+            [(f"{_PKG}.plugins", "old")] if outcome == "zip-module" else [],
             gaps,
         )
+
+    @patch.dict("sys.path_importer_cache")
+    def test_package_listed_as_module_is_entered(self, probe_package: Callable[..., Path], tmp_path: Path) -> None:
+        """Audit the package import returns, even when the walk first meets its name as a plain module.
+
+        A plugin host puts a wheel holding a ``plugins`` module in front of the package path as a path object, which
+        ``pkgutil`` reads but import skips. Import returns the disk package, so its retired helper is audited.
+        """
+        package = probe_package(
+            {"__init__.py": "", "plugins/__init__.py": "", "plugins/api.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\n"}
+        )
+        archive = tmp_path / "extensions.zip"
+        with zipfile.ZipFile(archive, mode="w") as bundle:
+            bundle.writestr("plugins.py", "")
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].insert(0, archive)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([(row.module, row.function) for row in rows], skipped) == ([(f"{_PKG}.plugins.api", "old")], {})
+
+    def test_child_that_changes_package_path_keeps_namespace_gap(self, probe_package: Callable[..., Path]) -> None:
+        """Report a namespace child although a sibling module replaces the package path while it is imported.
+
+        A plugin loader module rewrites its package's search path when imported. The namespace folder it drops stays
+        reachable through import's cache, so its unaudited modules are still reported.
+        """
+        package = probe_package(
+            {"__init__.py": "", "plugins/api.py": "", "late.py": f"import {_PKG}\n{_PKG}.__path__ = []\n"}
+        )
+        module = importlib.import_module(package.name)
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_CHILD}
+
+    def test_gap_warning_follows_caller_filters(self, probe_package: Callable[..., Path]) -> None:
+        """Warn about a namespace child under the caller's warning filters, not under ones a scanned module set.
+
+        A plugin module turns every ``UserWarning`` into an error when imported. A library scan outside the CLI must
+        still return its results and show the gap as a warning.
+        """
+        package = probe_package(
+            {
+                "__init__.py": "",
+                "plugins/api.py": "",
+                "late.py": "import warnings\nwarnings.simplefilter('error', UserWarning)\n",
+            }
+        )
+        module = importlib.import_module(package.name)
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            rows = find_deprecation_wrappers(module)
+
+        assert rows == []
+        assert [str(warning.message) for warning in seen] == [f"audit: skipped {_PKG}.plugins: {_NAMESPACE_CHILD}"]
+
+    def test_walk_stopped_below_keeps_namespace_gap(self, probe_package: Callable[..., Path]) -> None:
+        """Report a namespace child although the walk stops in a sibling package with an unreadable search path.
+
+        A plugin package exposes a search path that fails when read. The walk stops there, and the namespace folder
+        beside it must still be named, not only the stopped walk.
+        """
+        broken = "class _Paths:\n    def __iter__(self):\n        raise OSError('denied')\n__path__ = _Paths()\n"
+        package = probe_package({"__init__.py": "", "plugins/api.py": "", "child/__init__.py": broken})
+        module = importlib.import_module(package.name)
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert sorted(skipped) == [f"{_PKG}.*", f"{_PKG}.plugins"]
 
     def test_broken_zip_module_is_a_failed_import(self, probe_package: Callable[..., Path], tmp_path: Path) -> None:
         """Keep scanning when a module in a zip archive does not compile.

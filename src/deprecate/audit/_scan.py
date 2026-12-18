@@ -1426,7 +1426,12 @@ def _is_package_module(module: Any) -> bool:  # noqa: ANN401
 
     """
     namespace = _own_namespace(module)
-    return namespace is _UNREADABLE or (namespace is not None and "__path__" in namespace)
+    return namespace is _UNREADABLE or _stores_path(namespace)
+
+
+def _stores_path(namespace: Any) -> bool:  # noqa: ANN401
+    """Return whether a readable module namespace holds a ``__path__``, the mark of a package."""
+    return namespace is not None and namespace is not _UNREADABLE and "__path__" in namespace
 
 
 def _report_namespace_omissions(
@@ -1463,6 +1468,19 @@ def _report_namespace_omissions(
                 _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
 
 
+def _active_warning_filters() -> list[Any]:
+    """Return the warning filter list in force here, which a free-threaded build keeps per context since Python 3.14.
+
+    Examples:
+        >>> isinstance(_active_warning_filters(), list)
+        True
+
+    """
+    # Python 3.14 reads the filters of the current context through this function; older versions have one global list.
+    get_filters = getattr(warnings, "_get_filters", None)
+    return cast(list[Any], get_filters() if get_filters is not None else warnings.filters)
+
+
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
     """Import and yield every submodule of *package* depth-first, never entering an excluded subtree.
 
@@ -1475,28 +1493,39 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     remaining submodules. Child folders the walk left unaudited are reported once the package's level is done.
 
     """
+    # Read the search path once, as text like pkgutil reads it: a child module may change it, and reading a namespace
+    # package's path again recalculates it through the import system.
+    locations = [os.fsdecode(location) for location in package.__path__]
+    # the caller's warning filters, since a scanned module may change them while the walk imports it
+    caller_filters = list(_active_warning_filters())
     walked: dict[str, Any] = {}
     entered: set[str] = set()
-    for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
-        if _is_excluded(modname, exclude):
-            continue
-        try:
-            submod = importlib.import_module(modname)
-        except (Exception, SystemExit) as exc:
-            walked[modname] = None
-            collected = _SKIPPED_MODULES.get()
-            if collected is not None:
-                collected.setdefault(modname, repr(exc))
-            warnings.warn(f"audit: skipped {modname}: {exc!r}", stacklevel=_caller_stacklevel())
-            continue
-        walked[modname] = submod
-        yield submod
-        if ispkg and hasattr(submod, "__path__"):
-            entered.add(modname)
-            yield from _walk_submodules(submod, exclude)
-    # path entries as text, as pkgutil reads them; a path object becomes the same text, not a new spelling
-    locations = [os.fsdecode(location) for location in package.__path__]
-    _report_namespace_omissions(locations, package=package.__name__, exclude=exclude, walked=walked, entered=entered)
+    try:
+        for _finder, modname, ispkg in pkgutil.iter_modules(locations, package.__name__ + "."):
+            if _is_excluded(modname, exclude):
+                continue
+            try:
+                submod = importlib.import_module(modname)
+            except (Exception, SystemExit) as exc:
+                walked[modname] = None
+                collected = _SKIPPED_MODULES.get()
+                if collected is not None:
+                    collected.setdefault(modname, repr(exc))
+                warnings.warn(f"audit: skipped {modname}: {exc!r}", stacklevel=_caller_stacklevel())
+                continue
+            walked[modname] = submod
+            yield submod
+            # Enter what import returned: a name pkgutil lists as a module can still resolve to a package.
+            if (ispkg and hasattr(submod, "__path__")) or (not ispkg and _stores_path(_own_namespace(submod))):
+                entered.add(modname)
+                yield from _walk_submodules(submod, exclude)
+    finally:
+        # Also after a stop below this level, so the folders this level left unaudited are still named.
+        with warnings.catch_warnings():
+            _active_warning_filters()[:] = caller_filters
+            _report_namespace_omissions(
+                locations, package=package.__name__, exclude=exclude, walked=walked, entered=entered
+            )
 
 
 def find_deprecation_wrappers(
