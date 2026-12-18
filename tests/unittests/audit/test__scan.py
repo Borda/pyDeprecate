@@ -1916,7 +1916,7 @@ class TestCollectSkippedModules:
         """Keep a refused shadow probe of one path entry when probing a later entry fails with an unexpected error.
 
         A namespace child is checked against two plugin directories: one refuses inspection, and a file access hook
-        raises ``ImportError`` on the next. The refused directory must still be reported next to the stopped walk.
+        raises ``RuntimeError`` on the next, which ends the audit. The refused directory must still be reported.
         """
         package = probe_package({"__init__.py": "", "plugins/api.py": ""})
         refusing, hooked = tmp_path / "refusing", tmp_path / "hooked"
@@ -1930,17 +1930,45 @@ class TestCollectSkippedModules:
             if path == refusing / "plugins.py":
                 raise PermissionError("denied")
             if path == hooked / "plugins.py":
+                raise RuntimeError("stat hook failed")
+            return status(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        with _collect_skipped_modules() as skipped, pytest.raises(RuntimeError, match="stat hook failed"):
+            find_deprecation_wrappers(module)
+
+        assert f"{_PKG}.*: {refusing}" in skipped
+
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
+    def test_import_error_in_shadow_probe_of_limited_folder_keeps_walk(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Keep auditing the package when a file access hook fails while checking a folder that hit the limit.
+
+        A split install keeps a deep data folder beside the package, and a file access hook raises ``ImportError``
+        while the scan checks another path entry for a module of the folder's name. The failed check is reported
+        like a refused one, and the walk goes on to the regular submodules instead of stopping.
+        """
+        package = probe_package({"__init__.py": "", "plugins/one/two/data.txt": ""})
+        hooked = tmp_path / "hooked"
+        hooked.mkdir()
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].append(str(hooked))
+        status = Path.stat
+
+        def _stat(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:  # noqa: ANN401
+            if path == hooked / "plugins.py":
                 raise ImportError("stat hook failed")
             return status(path, *args, **kwargs)
 
         monkeypatch.setattr(Path, "stat", _stat)
-        with (
-            _collect_skipped_modules() as skipped,
-            pytest.warns(UserWarning, match=rf"audit: submodule walk of {_PKG} stopped early"),
-        ):
+        with _collect_skipped_modules() as skipped:
             find_deprecation_wrappers(module)
 
-        assert f"{_PKG}.*: {refusing}" in skipped
+        assert skipped == {
+            f"{_PKG}.plugins": _NAMESPACE_LIMIT,
+            f"{_PKG}.*: {hooked}": "cannot inspect package path: ImportError('stat hook failed')",
+        }
 
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
     def test_found_module_outranks_directory_limit_of_split_child(

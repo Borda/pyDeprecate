@@ -1399,8 +1399,9 @@ def _report_namespace_omissions(locations: Sequence[Path], package: str, exclude
             for missing, reason in _namespace_omissions(directory=location, package=package, exclude=exclude):
                 child_name = missing.rpartition(".")[2]
                 # A failed shadow check on one path says nothing about the remaining entries, and counts only when
-                # none of them shadows the child.
-                failed: list[tuple[Path, OSError]] = []
+                # none of them shadows the child. A file access hook that raises ``ImportError`` counts as failed too,
+                # as the walk would otherwise stop before the regular submodules.
+                failed: list[tuple[Path, Exception]] = []
                 shadowed = False
                 try:
                     for other in locations:
@@ -1408,7 +1409,7 @@ def _report_namespace_omissions(locations: Sequence[Path], package: str, exclude
                             if other != location and _is_regular_child(directory=other, name=child_name):
                                 shadowed = True
                                 break
-                        except OSError as exc:
+                        except (OSError, ImportError) as exc:
                             failed.append((other, exc))
                 finally:
                     # also when a later probe fails unexpectedly, as nothing then settled the child
