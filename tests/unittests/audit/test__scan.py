@@ -7,7 +7,7 @@ import pkgutil
 import py_compile
 import types
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from enum import Enum
 from functools import cached_property, lru_cache, partialmethod, singledispatchmethod, wraps
 from importlib.machinery import EXTENSION_SUFFIXES
@@ -1879,6 +1879,32 @@ class TestCollectSkippedModules:
             find_deprecation_wrappers(module)
 
         assert skipped == {}
+
+    def test_interrupted_path_listing_keeps_found_namespace_gap(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Keep the namespace gap of one path entry when listing a later entry fails with an unexpected error.
+
+        A deployment's file access hook raises ``ImportError`` while the scan lists a plugin directory on the package
+        path. The namespace folder already found on the first entry must still be reported next to the stopped walk.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        extra = tmp_path / "extra"
+        extra.mkdir()
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].append(str(extra))
+        listing = Path.iterdir
+
+        def _iterdir(path: Path) -> Iterator[Path]:
+            if path == extra:
+                raise ImportError("listing hook failed")
+            return listing(path)
+
+        monkeypatch.setattr(Path, "iterdir", _iterdir)
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped.get(f"{_PKG}.plugins") == _NAMESPACE_CHILD
 
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
     def test_found_module_outranks_directory_limit_of_split_child(

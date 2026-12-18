@@ -1394,25 +1394,30 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
 def _report_namespace_omissions(locations: Sequence[Path], package: str, exclude: Sequence[str]) -> None:
     """Check all package paths for regular modules that shadow a namespace child."""
     found: list[tuple[str, str]] = []
-    for location in locations:
-        for missing, reason in _namespace_omissions(directory=location, package=package, exclude=exclude):
-            child_name = missing.rpartition(".")[2]
-            # A failed shadow check on one path says nothing about the remaining entries, and counts only when none of
-            # them shadows the child.
-            failed: list[tuple[Path, OSError]] = []
-            for other in locations:
-                try:
-                    if other != location and _is_regular_child(directory=other, name=child_name):
-                        break
-                except OSError as exc:
-                    failed.append((other, exc))
-            else:
-                for other, exc in failed:
-                    _report_omission(subject=f"{package}.*: {other}", reason=f"cannot inspect package path: {exc!r}")
-                found.append((missing, reason))
-    # The first reason of a child is kept, so found modules go before a search that stopped at the limit elsewhere.
-    for missing, reason in sorted(found, key=lambda item: item[1] != _NAMESPACE_CHILD):
-        _report_omission(subject=missing, reason=reason)
+    try:
+        for location in locations:
+            for missing, reason in _namespace_omissions(directory=location, package=package, exclude=exclude):
+                child_name = missing.rpartition(".")[2]
+                # A failed shadow check on one path says nothing about the remaining entries, and counts only when
+                # none of them shadows the child.
+                failed: list[tuple[Path, OSError]] = []
+                for other in locations:
+                    try:
+                        if other != location and _is_regular_child(directory=other, name=child_name):
+                            break
+                    except OSError as exc:
+                        failed.append((other, exc))
+                else:
+                    for other, exc in failed:
+                        _report_omission(
+                            subject=f"{package}.*: {other}", reason=f"cannot inspect package path: {exc!r}"
+                        )
+                    found.append((missing, reason))
+    finally:
+        # Also after a failed listing of a later entry. The first reason of a child is kept, so found modules go
+        # before a search that stopped at the limit elsewhere.
+        for missing, reason in sorted(found, key=lambda item: item[1] != _NAMESPACE_CHILD):
+            _report_omission(subject=missing, reason=reason)
 
 
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
