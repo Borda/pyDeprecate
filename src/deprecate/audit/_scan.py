@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import cached_property, partial
-from importlib.machinery import all_suffixes
+from importlib.machinery import ModuleSpec, all_suffixes
 from pathlib import Path
 from typing import Any, Optional, Union, cast
 
@@ -1438,7 +1438,8 @@ def _is_own_package(module: Any, name: str) -> bool:  # noqa: ANN401
     """Return whether import made *module* a package under *name*, read without running any of its hooks.
 
     An alias bound in ``sys.modules`` carries another name, and a plain module that sets ``__path__`` itself has a
-    module spec, so the walk goes into neither.
+    module spec without search locations, so the walk goes into neither. A spec of another class is not read, since
+    reading it could run that class's code.
 
     Examples:
         >>> import json
@@ -1447,15 +1448,45 @@ def _is_own_package(module: Any, name: str) -> bool:  # noqa: ANN401
 
     """
     namespace = _own_namespace(module)
-    if namespace is None or namespace is _UNREADABLE:
+    if not _stores_path(namespace):
         return False
     own_name, spec = namespace.get("__name__"), namespace.get("__spec__")
     # the stored name, compared as plain text; then the search locations import gives only to a package
     return (
         type(own_name) is str
         and own_name == name
-        and inspect.getattr_static(spec, "submodule_search_locations", None) is not None
+        and type(spec) is ModuleSpec
+        and spec.submodule_search_locations is not None
     )
+
+
+def _anchored(entry: str, cwd: Optional[str]) -> str:
+    """Return search path *entry* made absolute against *cwd*, or the current directory, keeping every ``..`` step.
+
+    The file system resolves ``..`` after following links, as import does, so the text is not shortened.
+
+    Examples:
+        >>> _anchored("/srv/plugins", None)
+        '/srv/plugins'
+        >>> _anchored(os.path.join("src", ".."), "/srv") == os.path.join("/srv", "src", "..")
+        True
+
+    """
+    return entry if os.path.isabs(entry) else os.path.join(cwd if cwd is not None else os.getcwd(), entry)
+
+
+def _searches(module: Any, directory: Path, cwd: Optional[str]) -> bool:  # noqa: ANN401
+    """Return whether package *module* looks for its submodules in *directory*, read without running any of its hooks.
+
+    A search path that is not a plain list of text, such as a namespace package's, counts as searching it, so the folder
+    is still checked.
+
+    """
+    namespace = _own_namespace(module)
+    path = namespace.get("__path__") if _stores_path(namespace) else None
+    if type(path) is not list or any(type(entry) is not str for entry in path):
+        return True
+    return any(Path(_anchored(entry, cwd)) == directory for entry in path)
 
 
 def _report_namespace_omissions(
@@ -1464,19 +1495,22 @@ def _report_namespace_omissions(
     exclude: Sequence[str],
     walked: Mapping[str, Any],
     entered: set[str],
+    cwd: Optional[str],
 ) -> None:
     """Report the child folders of *package* that the walk left unaudited, from what it imported.
 
     ``walked`` maps each child the walk imported to its module, ``None`` when the import failed; ``entered`` holds the
-    packages the walk went into. Watching the walk, not predicting import, keeps every importer, cache and archive
-    format as import itself handles them.
+    packages the walk went into, and ``cwd`` is the working directory the relative ``locations`` were read against.
+    Watching the walk, not predicting import, keeps every importer, cache and archive format as import itself handles
+    them.
 
     """
     for location in locations:
-        for child, is_package in _namespace_candidates(directory=Path(location), package=package, exclude=exclude):
+        directory = Path(location)
+        for child, is_package in _namespace_candidates(directory=directory, package=package, exclude=exclude):
             name = f"{package}.{child.name}"
+            module = walked.get(name)
             if name in walked:
-                module = walked[name]
                 # A failed import has its own gap, an entered package was audited, and a plain module hides the folder.
                 if module is None or name in entered or not _is_package_module(module):
                     continue
@@ -1484,28 +1518,21 @@ def _report_namespace_omissions(
                 # Import finds the package by its initializer, but the walk never met it when its folder is unlisted.
                 _check_package_listing(child=child, name=name)
                 continue
-            # The folder is what import reaches under this name, and the walk did not go into it.
+            # The folder is what import reaches under this name, unless a package bound there searches elsewhere.
             try:
-                if _holds_module(child=child, package=name, exclude=exclude):
+                if (module is None or _searches(module, directory=child, cwd=cwd)) and _holds_module(
+                    child=child, package=name, exclude=exclude
+                ):
                     _report_omission(subject=name, reason=_NAMESPACE_CHILD)
             except OSError as exc:
                 _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
 
 
-def _active_warning_filters() -> list[Any]:
-    """Return the warning filter list in force here, which a free-threaded build keeps per context since Python 3.14.
-
-    Examples:
-        >>> isinstance(_active_warning_filters(), list)
-        True
-
-    """
-    # Python 3.14 reads the filters of the current context through this function; older versions have one global list.
-    get_filters = getattr(warnings, "_get_filters", None)
-    return cast(list[Any], get_filters() if get_filters is not None else warnings.filters)
-
-
-def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
+def _walk_submodules(
+    package: Any,  # noqa: ANN401
+    exclude: Sequence[str],
+    audited: Optional[set[tuple[str, ...]]] = None,
+) -> Iterator[Any]:
     """Import and yield every submodule of *package* depth-first, never entering an excluded subtree.
 
     Replaces :func:`pkgutil.walk_packages`, which imports a package before it can be told to skip it; here the walk
@@ -1515,13 +1542,20 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     submodule must not abort the whole scan — and with it every audit gate built on top — so the failure is kept as a
     warning (and recorded for an active :func:`_collect_skipped_modules` block) and the walk continues with the
     remaining submodules. Child folders the walk left unaudited are reported once the package's level is done.
+    ``audited`` holds the search paths already walked in this scan, so a package reached again through an alias or a
+    copied search path is not walked twice or without end.
 
     """
+    entries = [os.fsdecode(location) for location in package.__path__]
+    # the working directory, read only when a relative entry needs it, as a child module may change it
+    cwd = None if all(os.path.isabs(entry) for entry in entries) else os.getcwd()
     # The folders of the search path as the walk begins, for the namespace check after it: a child module may change
-    # the path or the working directory, and reading a namespace package's path again recalculates it.
-    locations = [os.path.abspath(os.fsdecode(location)) for location in package.__path__]
-    # the caller's warning filters, since a scanned module may change them while the walk imports it
-    caller_filters = list(_active_warning_filters())
+    # the path, and reading a namespace package's path again recalculates it.
+    locations = [_anchored(entry, cwd) for entry in entries]
+    audited = set() if audited is None else audited
+    if tuple(locations) in audited:
+        return
+    audited.add(tuple(locations))
     walked: dict[str, Any] = {}
     entered: set[str] = set()
     try:
@@ -1543,26 +1577,12 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
             # Enter what import returned: a name pkgutil lists as a module can still resolve to a package.
             if (ispkg and hasattr(submod, "__path__")) or (not ispkg and _is_own_package(submod, modname)):
                 entered.add(modname)
-                yield from _walk_submodules(submod, exclude)
+                yield from _walk_submodules(submod, exclude, audited)
     finally:
         # Also after a stop below this level, so the folders this level left unaudited are still named.
-        report = partial(
-            _report_namespace_omissions,
-            locations,
-            package=package.__name__,
-            exclude=exclude,
-            walked=walked,
-            entered=entered,
+        _report_namespace_omissions(
+            locations, package=package.__name__, exclude=exclude, walked=walked, entered=entered, cwd=cwd
         )
-        current = _active_warning_filters()
-        # Restore the caller's filters only when a scanned module changed them, since that resets which warnings the
-        # caller has already seen.
-        if len(current) != len(caller_filters) or any(a is not b for a, b in zip(current, caller_filters)):
-            with warnings.catch_warnings():
-                _active_warning_filters()[:] = caller_filters
-                report()
-        else:
-            report()
 
 
 def find_deprecation_wrappers(
