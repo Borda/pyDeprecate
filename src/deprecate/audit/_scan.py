@@ -18,6 +18,7 @@ import sys
 import types
 import warnings
 import weakref
+import zipfile
 import zipimport
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -1417,28 +1418,57 @@ def _namespace_candidates(directory: Path, package: str, exclude: Sequence[str])
             _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
 
 
+#: Where import looks inside a zip archive for module or package ``{}``: a package initializer, then a module file.
+_ZIP_MODULE_FILES = ("{}/__init__.py", "{}/__init__.pyc", "{}.py", "{}.pyc")
+
+
+def _zip_archive(location: str) -> Optional[tuple[str, str]]:
+    """Return the archive file of zip path entry *location* and the folder prefix inside it, as ``zipimport`` splits it.
+
+    Examples:
+        >>> _zip_archive(location=inspect.__file__ + "/inner/pkg")[1], _zip_archive(location="no-such-archive")
+        ('inner/pkg/', None)
+
+    """
+    head = location
+    parts: list[str] = []
+    # walk up until a path that exists; the rest names a folder inside the archive
+    while _status(Path(head)) is None:
+        parent, part = os.path.split(head)
+        if not part or parent == head:
+            return None
+        head, parts = parent, [part, *parts]
+    return (head, "".join(f"{part}/" for part in parts)) if _is_file(Path(head)) else None
+
+
 def _zip_supplies(location: str, name: str) -> bool:
     """Return whether path entry *location* is a zip archive from which import loads a module or package *name*.
 
-    A private ``zipimporter`` reads only the archive's index: it runs no code of the audited environment and leaves the
-    importer cache as it is. A namespace directory inside the archive, and a file import cannot load from one, such as
-    an extension module, do not count.
+    Only the archive's index is read: no module is compiled, no importer or codec of the audited environment runs, and
+    the importer cache stays as it is. An entry for which import already cached another answer stays unread, as import
+    leaves it. A namespace directory inside the archive and an extension module, which import cannot load from one,
+    do not count.
 
     Examples:
         >>> _zip_supplies(location=inspect.__file__, name="inspect")
         False
 
     """
+    cached = sys.path_importer_cache.get(location, _MISSING)
+    # the type itself, since a cached importer of the audited environment could answer ``isinstance`` on its own
+    if cached is not _MISSING and not issubclass(type(cached), zipimport.zipimporter):
+        return False
+    found = _zip_archive(location)
+    if found is None:
+        return False
+    archive, prefix = found
     try:
-        archive = zipimport.zipimporter(location)
-    except ImportError:
+        with zipfile.ZipFile(archive) as bundle:
+            names = set(bundle.namelist())
+    except (OSError, zipfile.BadZipFile):
         # not a zip archive, so import would not read it as one either
         return False
-    if sys.version_info >= (3, 10):
-        spec = archive.find_spec(name)
-        return spec is not None and spec.loader is not None
-    # Python 3.9 has only the older finder API, which finds no namespace portion
-    return archive.find_module(name) is not None
+    return any(prefix + pattern.format(name) in names for pattern in _ZIP_MODULE_FILES)
 
 
 def _supplies(location: str, name: str) -> bool:
@@ -1484,18 +1514,19 @@ def _imported_as_namespace(name: str) -> Optional[bool]:
 
 
 def _report_namespace_omissions(locations: Sequence[str], package: str, exclude: Sequence[str]) -> None:
-    """Report namespace children that no regular module shadows, and selected packages that cannot be listed."""
+    """Report namespace children that no regular module shadows, and packages that no readable entry lists."""
     for index, location in enumerate(locations):
+        # the other entries by position: an entry of the audited environment may compare in its own way
+        others = [*locations[:index], *locations[index + 1 :]]
         for child, is_package in _namespace_candidates(directory=Path(location), package=package, exclude=exclude):
             name = f"{package}.{child.name}"
             if is_package:
-                # Import selects the first copy on the path, so only that copy must be listable.
-                if not _supplied_by(locations=locations[:index], package=package, name=child.name):
+                # The walk meets the name through any entry that lists it; only an unlisted sole copy is lost.
+                if not _supplied_by(locations=others, package=package, name=child.name):
                     _check_package_listing(child=child, name=name)
                 continue
             imported = _imported_as_namespace(name)
             # A regular module anywhere on the path wins over a namespace directory, unless import holds one already.
-            others = [other for other in locations if other != location]
             if imported is False or (imported is None and _supplied_by(others, package=package, name=child.name)):
                 continue
             # The shadow check comes first, so a directory that import never reads costs no search.
@@ -1518,8 +1549,9 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     remaining submodules.
 
     """
-    # the path entries as given: a changed spelling would add a second importer cache entry for the same place
-    _report_namespace_omissions(locations=list(package.__path__), package=package.__name__, exclude=exclude)
+    # path entries as text, as pkgutil reads them; a path object becomes the same text, not a new spelling
+    locations = [os.fsdecode(location) for location in package.__path__]
+    _report_namespace_omissions(locations=locations, package=package.__name__, exclude=exclude)
     for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
         if _is_excluded(modname, exclude):
             continue

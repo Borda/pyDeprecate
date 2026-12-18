@@ -1836,29 +1836,35 @@ class TestCollectSkippedModules:
         assert skipped == {"collskip_split_pkg.plugins": "namespace child has Python files but no __init__.py"}
 
     @pytest.mark.parametrize(
-        ("member", "preloaded", "audited"),
+        ("member", "setup", "audited"),
         [
-            pytest.param("plugins.py", False, True, id="source-module"),
-            pytest.param(f"plugins{EXTENSION_SUFFIXES[0]}", False, False, id="extension-zip-cannot-load"),
-            pytest.param("plugins.py", True, False, id="namespace-already-imported"),
+            pytest.param("plugins.py", "", True, id="source-module"),
+            pytest.param(f"plugins{EXTENSION_SUFFIXES[0]}", "", False, id="extension-zip-cannot-load"),
+            pytest.param("plugins.py", "preloaded", False, id="namespace-already-imported"),
+            pytest.param("plugins.py", "refused", False, id="archive-refused-by-import"),
         ],
     )
+    @patch.dict("sys.path_importer_cache")
     def test_zip_module_shadows_namespace_directory(
-        self, probe_package: Callable[..., Path], tmp_path: Path, member: str, preloaded: bool, audited: bool
+        self, probe_package: Callable[..., Path], tmp_path: Path, member: str, setup: str, audited: bool
     ) -> None:
         """Report a namespace child unless the module that import picks from a zip archive is audited instead.
 
         A plugin distribution supplies ``plugins`` in a zip archive, beside a disk directory of that name without an
-        initializer. Import picks a source module from the archive, but it cannot load an extension module from one,
-        and a namespace imported earlier stays in place. In those two cases the directory is what the scan meets.
+        initializer. Import picks a source module from the archive, but it cannot load an extension module from one, a
+        namespace imported earlier stays in place, and an archive import already refused stays unread. In those cases
+        the directory is what the scan meets.
         """
         package = probe_package({"__init__.py": "", "plugins/api.py": "", "extras/api.py": ""})
         archive = tmp_path / "extensions.zip"
         with zipfile.ZipFile(archive, mode="w") as bundle:
             bundle.writestr(member, f"from deprecate import deprecated\n@{_EXPIRED}\ndef old(): pass\n")
         module = importlib.import_module(package.name)
-        if preloaded:
+        if setup == "preloaded":
             importlib.import_module(f"{_PKG}.plugins")
+        if setup == "refused":
+            # import found no importer for the entry before the archive appeared, and keeps that answer
+            sys.path_importer_cache[str(archive)] = None
         module.__path__.append(str(archive))
         with _collect_skipped_modules() as skipped:
             rows = find_deprecation_wrappers(module)
@@ -1870,6 +1876,40 @@ class TestCollectSkippedModules:
             [(f"{_PKG}.plugins", "old")] if audited else [],
             gaps,
         )
+
+    def test_broken_zip_module_is_a_failed_import(self, probe_package: Callable[..., Path], tmp_path: Path) -> None:
+        """Keep scanning when a module in a zip archive does not compile.
+
+        A plugin archive ships a ``plugins`` module with a syntax error beside a disk directory of that name. Import
+        picks the module and fails, so the scan reports the failed import, not the directory, and goes on.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        archive = tmp_path / "extensions.zip"
+        with zipfile.ZipFile(archive, mode="w") as bundle:
+            bundle.writestr("plugins.py", "bad syntax !\n")
+        module = importlib.import_module(package.name)
+        module.__path__.append(str(archive))
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert list(skipped) == [f"{_PKG}.plugins"]
+        assert skipped[f"{_PKG}.plugins"].startswith("SyntaxError")
+
+    def test_path_object_on_package_path_is_read_like_text(
+        self, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Accept a ``pathlib.Path`` that an application adds to a package path, as import does.
+
+        A plugin host appends an optional folder as a ``Path`` object, and the folder does not exist yet. Import and
+        ``pkgutil`` read such an entry as its text, so the scan finishes without a gap.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].append(tmp_path / "optional")
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_CHILD}
 
     @patch.dict("sys.path_importer_cache")
     def test_namespace_check_calls_no_importer_of_path_entry(
@@ -1920,20 +1960,28 @@ class TestCollectSkippedModules:
 
         assert skipped == {}
 
-    def test_outranked_unlistable_package_copy_is_no_gap(
-        self, probe_package: Callable[..., Path], tmp_path: Path
+    @pytest.mark.parametrize(
+        "locked_first", [pytest.param(False, id="locked-last"), pytest.param(True, id="locked-first")]
+    )
+    def test_unlistable_package_copy_beside_readable_one_is_no_gap(
+        self, probe_package: Callable[..., Path], tmp_path: Path, locked_first: bool
     ) -> None:
-        """Ignore an unreadable copy of a package that an earlier path entry already supplies.
+        """Ignore an unreadable copy of a package that import does not hand to the scan.
 
-        An old deployment leaves a locked ``plugins`` package on a later path entry. Import picks the readable copy
-        on the first entry, which the scan audits, so the locked copy leaves nothing unaudited.
+        An old deployment leaves a locked ``plugins`` package on one path entry and a readable copy on another. Import
+        picks the readable copy because it comes first, or because it was imported before the locked entry was put in
+        front of it, so nothing stays unaudited.
         """
         package = probe_package({"__init__.py": "", "plugins/__init__.py": ""})
         locked = tmp_path / "old" / "plugins"
         locked.mkdir(parents=True)
         (locked / "__init__.py").write_text("", encoding="utf-8")
         module = importlib.import_module(package.name)
-        module.__path__.append(str(locked.parent))
+        if locked_first:
+            importlib.import_module(f"{_PKG}.plugins")
+            module.__path__.insert(0, str(locked.parent))
+        else:
+            module.__path__.append(str(locked.parent))
         mode = locked.stat().st_mode
         try:
             locked.chmod(0o111)
