@@ -1858,6 +1858,29 @@ class TestCollectSkippedModules:
         assert skipped == {}
 
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
+    def test_failed_shadow_probe_before_shadowing_module_is_no_gap(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Report nothing for a limited folder that a later module hides, although an earlier probe failed.
+
+        A package path holds a deep data folder that stops at the listing limit, a plugin directory that refuses
+        inspection, and then a module of the folder's name. Import picks the module, so no part of the folder needs
+        a gap, and the refused probe says nothing the later module did not settle.
+        """
+        package = probe_package({"__init__.py": "", "plugins/one/two/data.txt": ""})
+        refusing, shadowing = tmp_path / "refusing", tmp_path / "shadowing"
+        refusing.mkdir()
+        shadowing.mkdir()
+        (shadowing / "plugins.py").write_text("", encoding="utf-8")
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].extend([str(refusing), str(shadowing)])
+        monkeypatch.setattr(Path, "stat", _refusing(Path.stat, refusing / "plugins.py"))
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {}
+
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
     def test_found_module_outranks_directory_limit_of_split_child(
         self, probe_package: Callable[..., Path], tmp_path: Path
     ) -> None:
