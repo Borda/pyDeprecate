@@ -14,9 +14,11 @@ import os
 import pkgutil
 import stat
 import string
+import sys
 import types
 import warnings
 import weakref
+import zipimport
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1386,8 +1388,13 @@ def _check_package_listing(child: Path, name: str) -> None:
         _report_omission(subject=f"{name}: {child}", reason=f"{exc!r}: {_PACKAGE_NOT_LISTED}")
 
 
-def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[str]:
-    """Identify namespace children with importable modules missed by regular package traversal."""
+def _namespace_candidates(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[tuple[Path, bool]]:
+    """Yield each child directory of path entry *directory* that may need a check, and whether it is a package.
+
+    A package directory holds its own initializer. A directory beside a module file of the same name is skipped, since
+    import picks the module; every other directory is a namespace candidate.
+
+    """
     try:
         # a package path entry can be missing, or a zip archive, which holds no directory to list
         children = sorted(directory.iterdir()) if _is_directory(directory) else []
@@ -1398,63 +1405,105 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
         name = f"{package}.{child.name}"
         if not child.name.isidentifier() or child.name == "__pycache__" or _is_excluded(modname=name, exclude=exclude):
             continue
-        # A failed stat or recursive listing must not cost the remaining siblings their inspection.
+        # A failed stat must not cost the remaining siblings their inspection.
         try:
             if not _is_directory(child):
                 continue
             if _package_initializer(child):
-                _check_package_listing(child=child, name=name)
-                continue
-            if _is_regular_child(directory=directory, name=child.name):
-                continue
-            if _holds_module(child=child, package=name, exclude=exclude):
-                yield name
+                yield child, True
+            elif not _is_regular_child(directory=directory, name=child.name):
+                yield child, False
         except OSError as exc:
             _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
 
 
-def _importer_lists(location: str, name: str) -> bool:
-    """Return whether the importer of path entry *location*, such as a zip archive, lists module or package *name*.
+def _zip_supplies(location: str, name: str) -> bool:
+    """Return whether path entry *location* is a zip archive from which import loads a module or package *name*.
 
-    ``pkgutil`` keeps only an importer that a path hook accepts, while ``PathFinder`` also caches a refusal, which can
-    hide modules that a hook registered later would find.
+    A private ``zipimporter`` reads only the archive's index: it runs no code of the audited environment and leaves the
+    importer cache as it is. A namespace directory inside the archive, and a file import cannot load from one, such as
+    an extension module, do not count.
 
     Examples:
-        >>> _importer_lists(location=str(Path(inspect.__file__).parent), name="json")
-        True
+        >>> _zip_supplies(location=inspect.__file__, name="inspect")
+        False
 
     """
-    return any(found == name for _finder, found, _ispkg in pkgutil.iter_modules([location]))
+    try:
+        archive = zipimport.zipimporter(location)
+    except ImportError:
+        # not a zip archive, so import would not read it as one either
+        return False
+    if sys.version_info >= (3, 10):
+        spec = archive.find_spec(name)
+        return spec is not None and spec.loader is not None
+    # Python 3.9 has only the older finder API, which finds no namespace portion
+    return archive.find_module(name) is not None
 
 
-def _shadows(location: str, name: str) -> bool:
-    """Return whether path entry *location* supplies a regular module or package *name*, raising its importer's error.
-
-    A directory is probed with ``stat``, which reports an access error. Any other entry, such as a zip archive, is asked
-    through its importer, as import itself does.
-
-    """
+def _supplies(location: str, name: str) -> bool:
+    """Return whether path entry *location* supplies a regular module or package *name*, raising an access error."""
     directory = Path(location)
     if _is_directory(directory):
         return _is_regular_child(directory=directory, name=name)
-    return _importer_lists(location=location, name=name)
+    return _zip_supplies(location=location, name=name)
+
+
+def _supplied_by(locations: Sequence[str], package: str, name: str) -> bool:
+    """Return whether any of the path entries *locations* supplies *name*, reporting an entry it cannot inspect."""
+    for location in locations:
+        # A failed probe of one entry says nothing about the remaining entries.
+        try:
+            if _supplies(location=location, name=name):
+                return True
+        except OSError as exc:
+            _report_omission(subject=f"{package}.*: {location}", reason=f"cannot inspect package path: {exc!r}")
+    return False
+
+
+def _imported_as_namespace(name: str) -> Optional[bool]:
+    """Return whether import already holds module *name* as a namespace package, or ``None`` when it holds none.
+
+    Import returns that module to the scan, whatever the path entries hold now.
+
+    Examples:
+        >>> _imported_as_namespace("inspect"), _imported_as_namespace("no_such_module")
+        (False, None)
+
+    """
+    module = sys.modules.get(name)
+    if module is None:
+        return None
+    spec = inspect.getattr_static(module, "__spec__", None)
+    # A namespace package has search locations but no origin; import gives it a loader once loaded.
+    return (
+        spec is not None
+        and inspect.getattr_static(spec, "origin", None) is None
+        and inspect.getattr_static(spec, "submodule_search_locations", None) is not None
+    )
 
 
 def _report_namespace_omissions(locations: Sequence[str], package: str, exclude: Sequence[str]) -> None:
-    """Check all package paths for regular modules that shadow a namespace child."""
-    for location in locations:
-        for missing in _namespace_omissions(directory=Path(location), package=package, exclude=exclude):
-            child_name = missing.rpartition(".")[2]
-            # A failed shadow check on one path says nothing about the remaining entries.
-            for other in locations:
-                try:
-                    if other != location and _shadows(location=other, name=child_name):
-                        break
-                except Exception as exc:
-                    # an importer of the audited environment can raise any error; one entry must not end the audit
-                    _report_omission(subject=f"{package}.*: {other}", reason=f"cannot inspect package path: {exc!r}")
-            else:
-                _report_omission(subject=missing, reason=_NAMESPACE_CHILD)
+    """Report namespace children that no regular module shadows, and selected packages that cannot be listed."""
+    for index, location in enumerate(locations):
+        for child, is_package in _namespace_candidates(directory=Path(location), package=package, exclude=exclude):
+            name = f"{package}.{child.name}"
+            if is_package:
+                # Import selects the first copy on the path, so only that copy must be listable.
+                if not _supplied_by(locations=locations[:index], package=package, name=child.name):
+                    _check_package_listing(child=child, name=name)
+                continue
+            imported = _imported_as_namespace(name)
+            # A regular module anywhere on the path wins over a namespace directory, unless import holds one already.
+            others = [other for other in locations if other != location]
+            if imported is False or (imported is None and _supplied_by(others, package=package, name=child.name)):
+                continue
+            # The shadow check comes first, so a directory that import never reads costs no search.
+            try:
+                if _holds_module(child=child, package=name, exclude=exclude):
+                    _report_omission(subject=name, reason=_NAMESPACE_CHILD)
+            except OSError as exc:
+                _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
 
 
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401

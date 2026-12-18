@@ -3,13 +3,14 @@
 import dataclasses
 import gc
 import importlib
+import os
 import pkgutil
 import py_compile
 import sys
 import types
 import weakref
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from enum import Enum
 from functools import cached_property, lru_cache, partialmethod, singledispatchmethod, wraps
 from importlib.machinery import EXTENSION_SUFFIXES
@@ -1834,65 +1835,119 @@ class TestCollectSkippedModules:
         assert [(row.module, row.function) for row in rows] == [("collskip_split_pkg.child", "old")]
         assert skipped == {"collskip_split_pkg.plugins": "namespace child has Python files but no __init__.py"}
 
-    def test_zip_module_shadows_namespace_directory(self, probe_package: Callable[..., Path], tmp_path: Path) -> None:
-        """Only report the namespace child that has no regular module on the package path.
+    @pytest.mark.parametrize(
+        ("member", "preloaded", "audited"),
+        [
+            pytest.param("plugins.py", False, True, id="source-module"),
+            pytest.param(f"plugins{EXTENSION_SUFFIXES[0]}", False, False, id="extension-zip-cannot-load"),
+            pytest.param("plugins.py", True, False, id="namespace-already-imported"),
+        ],
+    )
+    def test_zip_module_shadows_namespace_directory(
+        self, probe_package: Callable[..., Path], tmp_path: Path, member: str, preloaded: bool, audited: bool
+    ) -> None:
+        """Report a namespace child unless the module that import picks from a zip archive is audited instead.
 
-        A plugin distribution supplies a module in a zip archive. Import picks it over a same-named disk directory
-        without an initializer, while a second directory still contains unreachable code.
+        A plugin distribution supplies ``plugins`` in a zip archive, beside a disk directory of that name without an
+        initializer. Import picks a source module from the archive, but it cannot load an extension module from one,
+        and a namespace imported earlier stays in place. In those two cases the directory is what the scan meets.
         """
         package = probe_package({"__init__.py": "", "plugins/api.py": "", "extras/api.py": ""})
         archive = tmp_path / "extensions.zip"
         with zipfile.ZipFile(archive, mode="w") as bundle:
-            bundle.writestr("plugins.py", f"from deprecate import deprecated\n@{_EXPIRED}\ndef old(): pass\n")
+            bundle.writestr(member, f"from deprecate import deprecated\n@{_EXPIRED}\ndef old(): pass\n")
         module = importlib.import_module(package.name)
+        if preloaded:
+            importlib.import_module(f"{_PKG}.plugins")
         module.__path__.append(str(archive))
         with _collect_skipped_modules() as skipped:
             rows = find_deprecation_wrappers(module)
 
-        assert [(row.module, row.function) for row in rows] == [(f"{_PKG}.plugins", "old")]
-        assert skipped == {f"{_PKG}.extras": "namespace child has Python files but no __init__.py"}
+        gaps = {f"{_PKG}.extras": _NAMESPACE_CHILD}
+        if not audited:
+            gaps[f"{_PKG}.plugins"] = _NAMESPACE_CHILD
+        assert ([(row.module, row.function) for row in rows], skipped) == (
+            [(f"{_PKG}.plugins", "old")] if audited else [],
+            gaps,
+        )
 
     @patch.dict("sys.path_importer_cache")
-    def test_namespace_check_caches_no_refused_path_entry(
+    def test_namespace_check_calls_no_importer_of_path_entry(
         self, probe_package: Callable[..., Path], tmp_path: Path
     ) -> None:
-        """Leave the importer cache as import would, so a path hook registered later still finds its modules.
+        """Leave a plugin host's own importer to the walk, which asks it once for the package's modules.
 
-        A plugin host lists a folder that a hook installed later will serve. Import caches no refusal for it, and the
-        audit must not either, or modules of that folder vanish from every later scan in the same process.
+        A plugin host serves a virtual path entry with an importer that hands out its module names only once. The
+        namespace check must not ask that importer first, or the walk finds nothing to audit.
         """
-        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
-        later = str(tmp_path / "served-later")
-        module = importlib.import_module(package.name)
-        module.__path__.append(later)
-        with _collect_skipped_modules() as skipped:
-            find_deprecation_wrappers(module)
+        prefixes: list[str] = []
 
-        assert (later in sys.path_importer_cache, skipped) == (False, {f"{_PKG}.plugins": _NAMESPACE_CHILD})
-
-    @patch.dict("sys.path_importer_cache")
-    def test_failing_finder_on_path_does_not_stop_namespace_check(
-        self, probe_package: Callable[..., Path], tmp_path: Path
-    ) -> None:
-        """Finish the scan although a finder on the package path fails for every name it is asked about.
-
-        A plugin host installs its own finder for a virtual path entry, and that finder raises on lookups. The audit
-        never asks it to find a module, so the folder without an initializer is still reported.
-        """
-
-        class _Refusing:
+        class _Host:
             def find_spec(self, fullname: str, target: object = None) -> None:
-                raise RuntimeError(fullname)
+                return None
+
+            def iter_modules(self, prefix: str) -> Iterator[tuple[str, bool]]:
+                prefixes.append(prefix)
+                return iter(())
 
         package = probe_package({"__init__.py": "", "plugins/api.py": ""})
         virtual = str(tmp_path / "virtual")
-        sys.path_importer_cache[virtual] = _Refusing()
+        sys.path_importer_cache[virtual] = _Host()
         module = importlib.import_module(package.name)
-        module.__path__.insert(0, virtual)
+        module.__path__.append(virtual)
         with _collect_skipped_modules() as skipped:
             find_deprecation_wrappers(module)
 
-        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_CHILD}
+        assert (prefixes, skipped) == ([f"{_PKG}."], {f"{_PKG}.plugins": _NAMESPACE_CHILD})
+
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
+    def test_shadowed_namespace_directory_is_not_searched(
+        self, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Skip the search of a namespace directory that a regular module on a later path entry shadows.
+
+        A deep data folder named ``plugins`` sits beside a ``plugins`` module that another path entry supplies.
+        Import picks the module, so the folder needs no search and its size must not raise the listing-limit gap.
+        """
+        package = probe_package({"__init__.py": "", "plugins/a/b/data.txt": ""})
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "plugins.py").write_text("", encoding="utf-8")
+        module = importlib.import_module(package.name)
+        module.__path__.append(str(other))
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {}
+
+    def test_outranked_unlistable_package_copy_is_no_gap(
+        self, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Ignore an unreadable copy of a package that an earlier path entry already supplies.
+
+        An old deployment leaves a locked ``plugins`` package on a later path entry. Import picks the readable copy
+        on the first entry, which the scan audits, so the locked copy leaves nothing unaudited.
+        """
+        package = probe_package({"__init__.py": "", "plugins/__init__.py": ""})
+        locked = tmp_path / "old" / "plugins"
+        locked.mkdir(parents=True)
+        (locked / "__init__.py").write_text("", encoding="utf-8")
+        module = importlib.import_module(package.name)
+        module.__path__.append(str(locked.parent))
+        mode = locked.stat().st_mode
+        try:
+            locked.chmod(0o111)
+        except OSError:
+            pytest.skip("the platform does not allow changing directory permissions")
+        try:
+            if os.access(locked, os.R_OK):
+                pytest.skip("the platform does not enforce search-only directory permissions")
+            with _collect_skipped_modules() as skipped:
+                find_deprecation_wrappers(module)
+        finally:
+            locked.chmod(mode)
+
+        assert skipped == {}
 
     @pytest.mark.parametrize(
         ("module_path", "is_directory", "reported"),
