@@ -1434,6 +1434,30 @@ def _stores_path(namespace: Any) -> bool:  # noqa: ANN401
     return namespace is not None and namespace is not _UNREADABLE and "__path__" in namespace
 
 
+def _is_own_package(module: Any, name: str) -> bool:  # noqa: ANN401
+    """Return whether import made *module* a package under *name*, read without running any of its hooks.
+
+    An alias bound in ``sys.modules`` carries another name, and a plain module that sets ``__path__`` itself has a
+    module spec, so the walk goes into neither.
+
+    Examples:
+        >>> import json
+        >>> _is_own_package(json, "json"), _is_own_package(json, "compat"), _is_own_package(inspect, "inspect")
+        (True, False, False)
+
+    """
+    namespace = _own_namespace(module)
+    if namespace is None or namespace is _UNREADABLE:
+        return False
+    own_name, spec = namespace.get("__name__"), namespace.get("__spec__")
+    # the stored name, compared as plain text; then the search locations import gives only to a package
+    return (
+        type(own_name) is str
+        and own_name == name
+        and inspect.getattr_static(spec, "submodule_search_locations", None) is not None
+    )
+
+
 def _report_namespace_omissions(
     locations: Sequence[str],
     package: str,
@@ -1493,15 +1517,16 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     remaining submodules. Child folders the walk left unaudited are reported once the package's level is done.
 
     """
-    # Read the search path once, as text like pkgutil reads it: a child module may change it, and reading a namespace
-    # package's path again recalculates it through the import system.
-    locations = [os.fsdecode(location) for location in package.__path__]
+    # The folders of the search path as the walk begins, for the namespace check after it: a child module may change
+    # the path or the working directory, and reading a namespace package's path again recalculates it.
+    locations = [os.path.abspath(os.fsdecode(location)) for location in package.__path__]
     # the caller's warning filters, since a scanned module may change them while the walk imports it
     caller_filters = list(_active_warning_filters())
     walked: dict[str, Any] = {}
     entered: set[str] = set()
     try:
-        for _finder, modname, ispkg in pkgutil.iter_modules(locations, package.__name__ + "."):
+        # the live path, as import reads it, so a folder a plugin loader adds during the walk is listed too
+        for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
             if _is_excluded(modname, exclude):
                 continue
             try:
@@ -1516,16 +1541,28 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
             walked[modname] = submod
             yield submod
             # Enter what import returned: a name pkgutil lists as a module can still resolve to a package.
-            if (ispkg and hasattr(submod, "__path__")) or (not ispkg and _stores_path(_own_namespace(submod))):
+            if (ispkg and hasattr(submod, "__path__")) or (not ispkg and _is_own_package(submod, modname)):
                 entered.add(modname)
                 yield from _walk_submodules(submod, exclude)
     finally:
         # Also after a stop below this level, so the folders this level left unaudited are still named.
-        with warnings.catch_warnings():
-            _active_warning_filters()[:] = caller_filters
-            _report_namespace_omissions(
-                locations, package=package.__name__, exclude=exclude, walked=walked, entered=entered
-            )
+        report = partial(
+            _report_namespace_omissions,
+            locations,
+            package=package.__name__,
+            exclude=exclude,
+            walked=walked,
+            entered=entered,
+        )
+        current = _active_warning_filters()
+        # Restore the caller's filters only when a scanned module changed them, since that resets which warnings the
+        # caller has already seen.
+        if len(current) != len(caller_filters) or any(a is not b for a, b in zip(current, caller_filters)):
+            with warnings.catch_warnings():
+                _active_warning_filters()[:] = caller_filters
+                report()
+        else:
+            report()
 
 
 def find_deprecation_wrappers(

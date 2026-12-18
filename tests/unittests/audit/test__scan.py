@@ -1957,6 +1957,104 @@ class TestCollectSkippedModules:
 
         assert sorted(skipped) == [f"{_PKG}.*", f"{_PKG}.plugins"]
 
+    def test_path_entry_added_during_walk_is_scanned(self, probe_package: Callable[..., Path], tmp_path: Path) -> None:
+        """Audit a module that a plugin loader makes importable while the walk runs.
+
+        Importing the loader appends a plugin folder to the package path. Import finds the retired helper there, so
+        the scan must find it too.
+        """
+        plugins = tmp_path / "registered"
+        plugins.mkdir()
+        (plugins / "legacy.py").write_text(f"{_DEP}@{_EXPIRED}\ndef old(): pass\n", encoding="utf-8")
+        loader = f"import {_PKG}\n{_PKG}.__path__.append({str(plugins)!r})\n"
+        package = probe_package({"__init__.py": "", "loader.py": loader})
+        module = importlib.import_module(package.name)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([(row.module, row.function) for row in rows], skipped) == ([(f"{_PKG}.legacy", "old")], {})
+
+    @pytest.mark.parametrize(
+        "target", [pytest.param("parent", id="alias-of-parent"), pytest.param("sibling", id="alias-of-sibling")]
+    )
+    def test_module_alias_of_package_is_not_entered(self, probe_package: Callable[..., Path], target: str) -> None:
+        """Audit each package once, under its own name, although a compatibility alias points a module name at it.
+
+        A library keeps an old module name importable by binding it in ``sys.modules`` to the parent package or to the
+        package that replaced it. Going into the alias would loop back into the parent or audit the sibling twice.
+        """
+        legacy = f"{_DEP}@{_EXPIRED}\ndef old(): pass\n"
+        package = probe_package(
+            {"__init__.py": "", "compat.py": "", "modern/__init__.py": "", "modern/legacy.py": legacy}
+        )
+        module = importlib.import_module(package.name)
+        aliased = module if target == "parent" else importlib.import_module(f"{_PKG}.modern")
+        sys.modules[f"{_PKG}.compat"] = aliased
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([(row.module, row.function) for row in rows], skipped) == ([(f"{_PKG}.modern.legacy", "old")], {})
+
+    @pytest.mark.parametrize(
+        "path_value",
+        [pytest.param(f"{_PKG}.__path__", id="parent-path"), pytest.param("None", id="none")],
+    )
+    def test_module_with_own_path_attribute_is_not_entered(
+        self, probe_package: Callable[..., Path], path_value: str
+    ) -> None:
+        """Treat a plain module that sets ``__path__`` itself as the module import made it.
+
+        A helper module copies its package's search path, or clears it to ``None``. Import made it a module, so the
+        walk must not go into it and loop or fail on the value.
+        """
+        package = probe_package({"__init__.py": "", "plug.py": f"import {_PKG}\n__path__ = {path_value}\n"})
+        module = importlib.import_module(package.name)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert (rows, skipped) == ([], {})
+
+    def test_working_directory_change_keeps_relative_namespace_gap(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Check a relative package path where it pointed when the walk began.
+
+        A package path holds a relative entry, and a module changes the working directory when imported. The namespace
+        folder under the original directory stays reachable through import's cache and is still reported.
+        """
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        package = probe_package(
+            {"__init__.py": "", "plugins/api.py": "", "late.py": f"import os\nos.chdir({str(elsewhere)!r})\n"}
+        )
+        monkeypatch.chdir(package.parent)
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"] = [_PKG]
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_CHILD}
+
+    def test_scan_keeps_warning_memory_of_caller(self, probe_package: Callable[..., Path]) -> None:
+        """Leave the caller's record of shown warnings alone when the scan has no gap to report.
+
+        An application shows each warning once per location. A scan between two identical warnings must not make the
+        second one show again.
+        """
+        package = probe_package({"__init__.py": ""})
+        module = importlib.import_module(package.name)
+
+        def _emit() -> None:
+            warnings.warn("same", UserWarning)
+
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("default")
+            _emit()
+            find_deprecation_wrappers(module)
+            _emit()
+
+        assert len(seen) == 1
+
     def test_broken_zip_module_is_a_failed_import(self, probe_package: Callable[..., Path], tmp_path: Path) -> None:
         """Keep scanning when a module in a zip archive does not compile.
 
