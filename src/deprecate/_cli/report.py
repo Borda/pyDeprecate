@@ -74,7 +74,7 @@ class _Gap(NamedTuple):
             return "inspect each inner decorator's removal deadline separately"
         if reason == _NAMESPACE_CHILD:
             return "scan each directory that holds modules separately or add an __init__.py to each package level"
-        if reason.startswith(_NAMESPACE_LIMIT):
+        if reason == _NAMESPACE_LIMIT:
             return "scan smaller directories separately or exclude redundant directory links"
         if reason == _STACKED_RENAME:
             # A combined proxy validates each redirect against the replacement.

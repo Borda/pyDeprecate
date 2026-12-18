@@ -28,6 +28,7 @@ from deprecate import (
     deprecated,
     validate_mapping_compatibility,
 )
+from deprecate._gaps import _NAMESPACE_CHILD, _NAMESPACE_LIMIT
 from deprecate._types import DeprecationConfig
 from deprecate.audit import (
     DeprecationWrapperInfo,
@@ -1856,6 +1857,27 @@ class TestCollectSkippedModules:
 
         assert skipped == {}
 
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
+    def test_found_module_outranks_directory_limit_of_split_child(
+        self, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Report the found Python files of a split namespace child, not the listing limit of another part.
+
+        A namespace child is split across two path entries. One part holds only deep data folders and stops at the
+        listing limit; the other holds a module. The gap names the module, whose remedy applies, although the limited
+        part comes first on the path.
+        """
+        package = probe_package({"__init__.py": "", "plugins/one/two/data.txt": ""})
+        extra = tmp_path / "extra"
+        (extra / "plugins").mkdir(parents=True)
+        (extra / "plugins" / "api.py").write_text("", encoding="utf-8")
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].append(str(extra))
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_CHILD}
+
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 3)
     @patch.object(Path, "iterdir", autospec=True, side_effect=Path.iterdir)
     def test_sibling_links_stop_at_directory_limit(
@@ -1880,7 +1902,7 @@ class TestCollectSkippedModules:
         with _collect_skipped_modules() as skipped:
             find_deprecation_wrappers(module=_PKG, recursive=True)
 
-        assert skipped == {f"{_PKG}.plugins": "namespace search exceeded the limit of 3 directories"}
+        assert skipped == {f"{_PKG}.plugins": _NAMESPACE_LIMIT}
         assert sum(call.args[0].is_relative_to(plugins) for call in listing.call_args_list) == 3
 
     def test_link_back_to_namespace_child_keeps_exclusion(self, probe_package: Callable[..., Path]) -> None:

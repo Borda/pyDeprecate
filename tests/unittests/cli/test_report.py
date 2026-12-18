@@ -25,7 +25,14 @@ from deprecate._cli.report import (
     _ScanRecord,
     _write_report,
 )
-from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _STACKED_RENAME, _FoundGap, _GapKind
+from deprecate._gaps import (
+    _INNER_DEPRECATION,
+    _NAMESPACE_CHILD,
+    _NAMESPACE_LIMIT,
+    _STACKED_RENAME,
+    _FoundGap,
+    _GapKind,
+)
 from deprecate._types import DeprecationConfig, TargetMode
 from deprecate.audit import ChainType, DeprecationWrapperInfo
 from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule, _wrapper_findings
@@ -56,6 +63,10 @@ def _findings_of(wrappers: list[DeprecationWrapperInfo]) -> list[_Finding]:
             id="stacked-rename",
         ),
         pytest.param("ImportError('yaml')", "runtime dependencies", id="failed-import"),
+        pytest.param(_NAMESPACE_LIMIT, "scan smaller directories separately", id="namespace-limit"),
+        pytest.param(
+            repr(ImportError(f"loader: {_NAMESPACE_LIMIT}")), "runtime dependencies", id="limit-text-in-import-error"
+        ),
     ],
 )
 def test_gap_hint_names_the_remedy_for_its_reason(reason: str, remedy: str) -> None:
