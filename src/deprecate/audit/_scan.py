@@ -14,12 +14,9 @@ import os
 import pkgutil
 import stat
 import string
-import sys
 import types
 import warnings
 import weakref
-import zipfile
-import zipimport
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1418,118 +1415,47 @@ def _namespace_candidates(directory: Path, package: str, exclude: Sequence[str])
             _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
 
 
-#: Where import looks inside a zip archive for module or package ``{}``: a package initializer, then a module file.
-_ZIP_MODULE_FILES = ("{}/__init__.py", "{}/__init__.pyc", "{}.py", "{}.pyc")
+def _is_package_module(module: Any) -> bool:  # noqa: ANN401
+    """Return whether *module* is a package, read from its own namespace without running any of its hooks.
 
-
-def _zip_archive(location: str) -> Optional[tuple[str, str]]:
-    """Return the archive file of zip path entry *location* and the folder prefix inside it, as ``zipimport`` splits it.
+    A namespace that cannot be read counts as a package, so its folders are checked rather than assumed audited.
 
     Examples:
-        >>> _zip_archive(location=inspect.__file__ + "/inner/pkg")[1], _zip_archive(location="no-such-archive")
-        ('inner/pkg/', None)
+        >>> _is_package_module(inspect), _is_package_module(types.ModuleType("plugins"))
+        (False, False)
 
     """
-    head = location
-    parts: list[str] = []
-    # walk up until a path that exists; the rest names a folder inside the archive
-    while _status(Path(head)) is None:
-        parent, part = os.path.split(head)
-        if not part or parent == head:
-            return None
-        head, parts = parent, [part, *parts]
-    return (head, "".join(f"{part}/" for part in parts)) if _is_file(Path(head)) else None
+    namespace = _own_namespace(module)
+    return namespace is _UNREADABLE or (namespace is not None and "__path__" in namespace)
 
 
-def _zip_supplies(location: str, name: str) -> bool:
-    """Return whether path entry *location* is a zip archive from which import loads a module or package *name*.
+def _report_namespace_omissions(
+    locations: Sequence[str],
+    package: str,
+    exclude: Sequence[str],
+    walked: Mapping[str, Any],
+    entered: set[str],
+) -> None:
+    """Report the child folders of *package* that the walk left unaudited, from what it imported.
 
-    Only the archive's index is read: no module is compiled, no importer or codec of the audited environment runs, and
-    the importer cache stays as it is. An entry for which import already cached another answer stays unread, as import
-    leaves it. A namespace directory inside the archive and an extension module, which import cannot load from one,
-    do not count.
-
-    Examples:
-        >>> _zip_supplies(location=inspect.__file__, name="inspect")
-        False
+    ``walked`` maps each child the walk imported to its module, ``None`` when the import failed; ``entered`` holds the
+    packages the walk went into. Watching the walk, not predicting import, keeps every importer, cache and archive
+    format as import itself handles them.
 
     """
-    cached = sys.path_importer_cache.get(location, _MISSING)
-    # the type itself, since a cached importer of the audited environment could answer ``isinstance`` on its own
-    if cached is not _MISSING and not issubclass(type(cached), zipimport.zipimporter):
-        return False
-    found = _zip_archive(location)
-    if found is None:
-        return False
-    archive, prefix = found
-    try:
-        with zipfile.ZipFile(archive) as bundle:
-            names = set(bundle.namelist())
-    except (OSError, zipfile.BadZipFile):
-        # not a zip archive, so import would not read it as one either
-        return False
-    return any(prefix + pattern.format(name) in names for pattern in _ZIP_MODULE_FILES)
-
-
-def _supplies(location: str, name: str) -> bool:
-    """Return whether path entry *location* supplies a regular module or package *name*, raising an access error."""
-    directory = Path(location)
-    if _is_directory(directory):
-        return _is_regular_child(directory=directory, name=name)
-    return _zip_supplies(location=location, name=name)
-
-
-def _supplied_by(locations: Sequence[str], package: str, name: str) -> bool:
-    """Return whether any of the path entries *locations* supplies *name*, reporting an entry it cannot inspect."""
     for location in locations:
-        # A failed probe of one entry says nothing about the remaining entries.
-        try:
-            if _supplies(location=location, name=name):
-                return True
-        except OSError as exc:
-            _report_omission(subject=f"{package}.*: {location}", reason=f"cannot inspect package path: {exc!r}")
-    return False
-
-
-def _imported_as_namespace(name: str) -> Optional[bool]:
-    """Return whether import already holds module *name* as a namespace package, or ``None`` when it holds none.
-
-    Import returns that module to the scan, whatever the path entries hold now.
-
-    Examples:
-        >>> _imported_as_namespace("inspect"), _imported_as_namespace("no_such_module")
-        (False, None)
-
-    """
-    module = sys.modules.get(name)
-    if module is None:
-        return None
-    spec = inspect.getattr_static(module, "__spec__", None)
-    # A namespace package has search locations but no origin; import gives it a loader once loaded.
-    return (
-        spec is not None
-        and inspect.getattr_static(spec, "origin", None) is None
-        and inspect.getattr_static(spec, "submodule_search_locations", None) is not None
-    )
-
-
-def _report_namespace_omissions(locations: Sequence[str], package: str, exclude: Sequence[str]) -> None:
-    """Report namespace children that no regular module shadows, and packages that no readable entry lists."""
-    for index, location in enumerate(locations):
-        # the other entries by position: an entry of the audited environment may compare in its own way
-        others = [*locations[:index], *locations[index + 1 :]]
         for child, is_package in _namespace_candidates(directory=Path(location), package=package, exclude=exclude):
             name = f"{package}.{child.name}"
-            if is_package:
-                # The walk meets the name through any entry that lists it; only an unlisted sole copy is lost.
-                if not _supplied_by(locations=others, package=package, name=child.name):
-                    _check_package_listing(child=child, name=name)
+            if name in walked:
+                module = walked[name]
+                # A failed import has its own gap, an entered package was audited, and a plain module hides the folder.
+                if module is None or name in entered or not _is_package_module(module):
+                    continue
+            elif is_package:
+                # Import finds the package by its initializer, but the walk never met it when its folder is unlisted.
+                _check_package_listing(child=child, name=name)
                 continue
-            imported = _imported_as_namespace(name)
-            # A regular module anywhere on the path wins over a namespace directory, unless import holds one already.
-            if imported is False or (imported is None and _supplied_by(others, package=package, name=child.name)):
-                continue
-            # The shadow check comes first, so a directory that import never reads costs no search.
+            # The folder is what import reaches under this name, and the walk did not go into it.
             try:
                 if _holds_module(child=child, package=name, exclude=exclude):
                     _report_omission(subject=name, reason=_NAMESPACE_CHILD)
@@ -1546,26 +1472,31 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     ...), not just ``ImportError``, and an unguarded ``__main__.py`` or script module calls ``sys.exit()``. One broken
     submodule must not abort the whole scan — and with it every audit gate built on top — so the failure is kept as a
     warning (and recorded for an active :func:`_collect_skipped_modules` block) and the walk continues with the
-    remaining submodules.
+    remaining submodules. Child folders the walk left unaudited are reported once the package's level is done.
 
     """
-    # path entries as text, as pkgutil reads them; a path object becomes the same text, not a new spelling
-    locations = [os.fsdecode(location) for location in package.__path__]
-    _report_namespace_omissions(locations=locations, package=package.__name__, exclude=exclude)
+    walked: dict[str, Any] = {}
+    entered: set[str] = set()
     for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
         if _is_excluded(modname, exclude):
             continue
         try:
             submod = importlib.import_module(modname)
         except (Exception, SystemExit) as exc:
+            walked[modname] = None
             collected = _SKIPPED_MODULES.get()
             if collected is not None:
                 collected.setdefault(modname, repr(exc))
             warnings.warn(f"audit: skipped {modname}: {exc!r}", stacklevel=_caller_stacklevel())
             continue
+        walked[modname] = submod
         yield submod
         if ispkg and hasattr(submod, "__path__"):
+            entered.add(modname)
             yield from _walk_submodules(submod, exclude)
+    # path entries as text, as pkgutil reads them; a path object becomes the same text, not a new spelling
+    locations = [os.fsdecode(location) for location in package.__path__]
+    _report_namespace_omissions(locations, package=package.__name__, exclude=exclude, walked=walked, entered=entered)
 
 
 def find_deprecation_wrappers(

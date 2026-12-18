@@ -10,6 +10,7 @@ import sys
 import types
 import weakref
 import zipfile
+import zipimport
 from collections.abc import Callable, Iterator
 from enum import Enum
 from functools import cached_property, lru_cache, partialmethod, singledispatchmethod, wraps
@@ -1735,7 +1736,6 @@ class TestCollectSkippedModules:
             pytest.param("stat", "plugins/access", id="entry-stat"),
             pytest.param("iterdir", "denied", id="child-listing"),
             pytest.param("stat", "denied/api.py", id="module-stat"),
-            pytest.param("stat", "extra/plugins.py", id="shadow-probe"),
         ],
     )
     def test_unreadable_path_preserves_sibling_gaps_and_regular_modules(
@@ -1842,9 +1842,12 @@ class TestCollectSkippedModules:
             pytest.param(f"plugins{EXTENSION_SUFFIXES[0]}", "", False, id="extension-zip-cannot-load"),
             pytest.param("plugins.py", "preloaded", False, id="namespace-already-imported"),
             pytest.param("plugins.py", "refused", False, id="archive-refused-by-import"),
+            pytest.param("plugins.py", "path-object", False, id="archive-as-path-object"),
+            pytest.param("plugins.py", "replaced", False, id="archive-replaced-after-caching"),
         ],
     )
     @patch.dict("sys.path_importer_cache")
+    @patch.dict("zipimport._zip_directory_cache")
     def test_zip_module_shadows_namespace_directory(
         self, probe_package: Callable[..., Path], tmp_path: Path, member: str, setup: str, audited: bool
     ) -> None:
@@ -1852,11 +1855,17 @@ class TestCollectSkippedModules:
 
         A plugin distribution supplies ``plugins`` in a zip archive, beside a disk directory of that name without an
         initializer. Import picks a source module from the archive, but it cannot load an extension module from one, a
-        namespace imported earlier stays in place, and an archive import already refused stays unread. In those cases
-        the directory is what the scan meets.
+        namespace imported earlier stays in place, an archive import already refused stays unread, import skips an
+        entry that is a path object, and an importer cached before the archive changed keeps its old index. In those
+        cases the directory is what the scan meets.
         """
         package = probe_package({"__init__.py": "", "plugins/api.py": "", "extras/api.py": ""})
         archive = tmp_path / "extensions.zip"
+        if setup == "replaced":
+            # a plugin host cached the importer of an older archive, which it then replaced in place
+            with zipfile.ZipFile(archive, mode="w") as bundle:
+                bundle.writestr("other.py", "")
+            sys.path_importer_cache[str(archive)] = zipimport.zipimporter(str(archive))
         with zipfile.ZipFile(archive, mode="w") as bundle:
             bundle.writestr(member, f"from deprecate import deprecated\n@{_EXPIRED}\ndef old(): pass\n")
         module = importlib.import_module(package.name)
@@ -1865,7 +1874,7 @@ class TestCollectSkippedModules:
         if setup == "refused":
             # import found no importer for the entry before the archive appeared, and keeps that answer
             sys.path_importer_cache[str(archive)] = None
-        module.__path__.append(str(archive))
+        vars(module)["__path__"].append(archive if setup == "path-object" else str(archive))
         with _collect_skipped_modules() as skipped:
             rows = find_deprecation_wrappers(module)
 
