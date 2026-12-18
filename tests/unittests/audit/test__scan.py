@@ -970,6 +970,52 @@ class TestCollectSkippedModules:
 
         assert (layers, skipped) == ((), {"pkg.trace": "inner deprecation not audited"})
 
+    def test_unset_slot_with_attribute_fallback_is_gap(self) -> None:
+        """Report a link that an unset slot leaves to the tracer's own attribute fallback.
+
+        A tracer keeps its link in a slot, and while the slot is unset its ``__getattr__`` answers from the instance
+        dictionary. Discovery cannot run that fallback, so it reports the layer instead of dropping it.
+        """
+
+        class Tracer:
+            __slots__ = ("__wrapped__", "__dict__")
+
+            def __getattr__(self, name: str) -> object:
+                namespace = vars(self)
+                if name in namespace:
+                    return namespace[name]
+                raise AttributeError(name)
+
+        tracer = Tracer()
+        vars(tracer)["__wrapped__"] = col.depr_target_mode_whole_executes_original_body
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((), {"pkg.trace": "inner deprecation not audited"})
+
+    def test_class_key_with_own_comparison_is_gap(self) -> None:
+        """Report a link whose class lookup would run a key's own comparison.
+
+        A generated descriptor class stores its getter under a string subclass key that compares in application
+        code. Discovery must not run that comparison, and reports the layer instead.
+        """
+
+        class _Key(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other: object) -> bool:
+                raise AssertionError("audit compared a class key")
+
+        link_type = type("Link", (), {_Key("__get__"): lambda *_args: None})
+
+        class Tracer:
+            __wrapped__ = link_type()
+
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(Tracer(), DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((), {"pkg.trace": "inner deprecation not audited"})
+
     def test_cached_empty_values_are_no_gap(self) -> None:
         """Accept that a lazy tracer already found no schedule and no link.
 
@@ -1889,6 +1935,26 @@ class TestCollectSkippedModules:
 
         expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if has_module else {}
         assert skipped == expected
+
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
+    def test_directory_limit_of_shadowed_child_is_no_gap(
+        self, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Report no listing limit for a namespace folder that a module on another path entry hides.
+
+        A split plugin install keeps a deep data folder beside the package, while another path entry provides a
+        module of that name. Import picks the module, so the folder is never reached and needs no search.
+        """
+        package = probe_package({"__init__.py": "", "plugins/one/data.txt": ""})
+        extra = tmp_path / "extra"
+        extra.mkdir()
+        (extra / "plugins.py").write_text("", encoding="utf-8")
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].append(str(extra))
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {}
 
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 3)
     @patch.object(Path, "iterdir", autospec=True, side_effect=Path.iterdir)

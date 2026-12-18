@@ -265,8 +265,8 @@ def _type_entry(cls: type, name: str) -> Any:  # noqa: ANN401
     return next((namespace_of(base)[name] for base in bases if name in namespace_of(base)), _MISSING)
 
 
-def _read_storage(getter: Any, obj: Any) -> Any:  # noqa: ANN401
-    """Return the value the built-in descriptor *getter* stores for *obj*, or ``None`` while it is unset.
+def _read_storage(getter: Any, obj: Any, unset: Any = None) -> Any:  # noqa: ANN401
+    """Return the value the built-in descriptor *getter* stores for *obj*, or *unset* while it is unset.
 
     Any other *getter*, such as a property, is application code: it never runs and yields :data:`_UNREADABLE`.
 
@@ -282,7 +282,7 @@ def _read_storage(getter: Any, obj: Any) -> Any:  # noqa: ANN401
     try:
         return getter.__get__(obj, type(obj))
     except AttributeError:
-        return None
+        return unset
     except (Exception, SystemExit):
         # a built-in read can still fail on a broken object; report it instead of aborting the scan
         return _UNREADABLE
@@ -315,10 +315,30 @@ def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
     return None if getter is _MISSING else _read_storage(getter, obj)
 
 
+def _is_data_descriptor(entry: Any) -> bool:  # noqa: ANN401
+    """Return whether class entry *entry* is a data descriptor, read by normal access before the instance dictionary.
+
+    Its type is checked without running any of its hooks: a getter with a setter or a deleter.
+
+    Examples:
+        >>> class Slotted:
+        ...     __slots__ = ("value",)
+        >>> _is_data_descriptor(Slotted.value), _is_data_descriptor(cached_property(print)), _is_data_descriptor(1)
+        (True, False, False)
+
+    """
+    kind = type(entry)
+    # either operation gives the descriptor precedence over the instance dictionary
+    return _type_entry(kind, "__get__") is not _MISSING and any(
+        _type_entry(kind, operation) is not _MISSING for operation in ("__set__", "__delete__")
+    )
+
+
 def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
     """Return the value *obj* itself stores as *name*, ``None`` without one, else :data:`_UNREADABLE`.
 
-    A slot masks the object's own namespace even when unset or set to ``None``. A property, another data descriptor
+    A slot masks the object's own namespace even when unset or set to ``None``; an unset one is unreadable when the
+    class defines ``__getattr__``, whose answer normal access would use instead. A property, another data descriptor
     or a ``cached_property`` without a cached value computes the value in application code,
     which never runs. Anything else on the class, such as the callable ``functools.wraps`` leaves there, describes the
     class, not the object, and does not count.
@@ -336,15 +356,20 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
         True
 
     """
-    entry = _type_entry(type(obj), name)
-    # A data descriptor controls the read even when the slot is empty. Check its type without running hooks.
-    if (
-        entry is not _MISSING
-        and _type_entry(type(entry), "__get__") is not _MISSING
-        # Either operation gives the descriptor precedence over the instance dictionary.
-        and any(_type_entry(type(entry), op) is not _MISSING for op in ("__set__", "__delete__"))
-    ):
-        return _read_storage(entry, obj)
+    try:
+        entry = _type_entry(type(obj), name)
+        descriptor = entry is not _MISSING and _is_data_descriptor(entry)
+        fallback = descriptor and _type_entry(type(obj), "__getattr__") is not _MISSING
+    except (Exception, SystemExit):
+        # a class key that compares in application code can fail the lookup; report it instead of aborting the scan
+        return _UNREADABLE
+    # A data descriptor controls the read even when the slot is empty.
+    if descriptor:
+        value = _read_storage(entry, obj, unset=_MISSING)
+        if value is not _MISSING:
+            return value
+        # an unset slot sends normal access to the class's ``__getattr__``, application code that never runs here
+        return _UNREADABLE if fallback else None
     namespace = _own_namespace(obj)
     if namespace is _UNREADABLE:
         return _UNREADABLE
@@ -1313,12 +1338,16 @@ def _importable_name(path: Path) -> Optional[str]:
 _MAX_NAMESPACE_DIRECTORIES = 1000
 
 
+class _SearchLimitError(Exception):
+    """Raised by :func:`_holds_module` when the directory limit stops its search before an answer."""
+
+
 def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
     """Return whether directory *child* holds, at any depth, a module importable under *package* and not excluded.
 
     Source, bytecode and extension modules all count; a bytecode cache directory never does. Directory links are
-    followed as import does, except back into a directory on the way to the link. Report incomplete searches
-    when the directory limit prevents another listing.
+    followed as import does, except back into a directory on the way to the link. Raise :class:`_SearchLimitError`
+    when the directory limit prevents another listing, so the caller reports it only for a folder import reaches.
 
     Examples:
         >>> _holds_module(child=Path(inspect.__file__).parent / "json", package="json", exclude=[])
@@ -1334,8 +1363,7 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
     while pending:
         # Sibling aliases can multiply paths exponentially, but their dotted names can match different exclusions.
         if listed >= _MAX_NAMESPACE_DIRECTORIES:
-            _report_omission(subject=package, reason=f"{_NAMESPACE_LIMIT} {_MAX_NAMESPACE_DIRECTORIES} directories")
-            return False
+            raise _SearchLimitError
         listed += 1
         directory, parent, ancestors = pending.pop()
         try:
@@ -1364,8 +1392,8 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
     return False
 
 
-def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[str]:
-    """Identify namespace children with importable modules missed by regular package traversal."""
+def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) -> Iterator[tuple[str, str]]:
+    """Identify namespace children with importable modules missed by regular package traversal, with the reason."""
     try:
         # a package path entry can be missing, or a zip archive, which holds no directory to list
         children = sorted(directory.iterdir()) if _is_directory(directory) else []
@@ -1380,16 +1408,21 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
         try:
             if not _is_directory(child) or _is_regular_child(directory=directory, name=child.name):
                 continue
-            if _holds_module(child=child, package=name, exclude=exclude):
-                yield name
+            holds = _holds_module(child=child, package=name, exclude=exclude)
+        except _SearchLimitError:
+            yield name, f"{_NAMESPACE_LIMIT} {_MAX_NAMESPACE_DIRECTORIES} directories"
+            continue
         except OSError as exc:
             _report_omission(subject=f"{name}: {child}", reason=f"cannot inspect namespace: {exc!r}")
+            continue
+        if holds:
+            yield name, _NAMESPACE_CHILD
 
 
 def _report_namespace_omissions(locations: Sequence[Path], package: str, exclude: Sequence[str]) -> None:
     """Check all package paths for regular modules that shadow a namespace child."""
     for location in locations:
-        for missing in _namespace_omissions(directory=location, package=package, exclude=exclude):
+        for missing, reason in _namespace_omissions(directory=location, package=package, exclude=exclude):
             child_name = missing.rpartition(".")[2]
             # A failed shadow check on one path says nothing about the remaining entries.
             for other in locations:
@@ -1399,7 +1432,7 @@ def _report_namespace_omissions(locations: Sequence[Path], package: str, exclude
                 except OSError as exc:
                     _report_omission(subject=f"{package}.*: {other}", reason=f"cannot inspect package path: {exc!r}")
             else:
-                _report_omission(subject=missing, reason=_NAMESPACE_CHILD)
+                _report_omission(subject=missing, reason=reason)
 
 
 def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # noqa: ANN401
