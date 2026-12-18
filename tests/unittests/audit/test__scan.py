@@ -7,6 +7,7 @@ import pkgutil
 import py_compile
 import types
 import weakref
+import zipfile
 from collections.abc import Callable
 from enum import Enum
 from functools import cached_property, lru_cache, partialmethod, singledispatchmethod, wraps
@@ -1847,6 +1848,24 @@ class TestCollectSkippedModules:
         assert [(row.module, row.function) for row in rows] == [("collskip_split_pkg.child", "old")]
         assert skipped == {"collskip_split_pkg.plugins": "namespace child has Python files but no __init__.py"}
 
+    def test_zip_module_shadows_namespace_directory(self, probe_package: Callable[..., Path], tmp_path: Path) -> None:
+        """Only report the namespace child that has no regular module on the package path.
+
+        A plugin distribution supplies a module in a zip archive. Import picks it over a same-named disk directory
+        without an initializer, while a second directory still contains unreachable code.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": "", "extras/api.py": ""})
+        archive = tmp_path / "extensions.zip"
+        with zipfile.ZipFile(archive, mode="w") as bundle:
+            bundle.writestr("plugins.py", f"from deprecate import deprecated\n@{_EXPIRED}\ndef old(): pass\n")
+        module = importlib.import_module(package.name)
+        module.__path__.append(str(archive))
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [(row.module, row.function) for row in rows] == [(f"{_PKG}.plugins", "old")]
+        assert skipped == {f"{_PKG}.extras": "namespace child has Python files but no __init__.py"}
+
     @pytest.mark.parametrize(
         ("module_path", "is_directory", "reported"),
         [
@@ -1905,6 +1924,33 @@ class TestCollectSkippedModules:
 
         expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if has_module else {}
         assert skipped == expected
+
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 3)
+    @patch.object(Path, "iterdir", autospec=True, side_effect=Path.iterdir)
+    def test_sibling_links_stop_at_directory_limit(
+        self, listing: MagicMock, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Report a child whose linked directories exceed the listing limit.
+
+        Two aliases per level give seven paths to check across just three physical directories. An ordinary
+        three-directory tree in the same package fits exactly and must stay quiet.
+        """
+        package = probe_package({"__init__.py": "", "plugins/data.txt": "", "regular/one/two/data.txt": ""})
+        plugins, middle, leaf = package / "plugins", tmp_path / "middle", tmp_path / "leaf"
+        middle.mkdir()
+        leaf.mkdir()
+        try:
+            (plugins / "first").symlink_to(middle, target_is_directory=True)
+            (plugins / "second").symlink_to(middle, target_is_directory=True)
+            (middle / "first").symlink_to(leaf, target_is_directory=True)
+            (middle / "second").symlink_to(leaf, target_is_directory=True)
+        except OSError:
+            pytest.skip("the platform does not allow symbolic links")
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module=_PKG, recursive=True)
+
+        assert skipped == {f"{_PKG}.plugins": "namespace search exceeded the limit of 3 directories"}
+        assert sum(call.args[0].is_relative_to(plugins) for call in listing.call_args_list) == 3
 
     def test_link_back_to_namespace_child_keeps_exclusion(self, probe_package: Callable[..., Path]) -> None:
         """Honour an exclusion although a link leads back to the excluded folder's parent.

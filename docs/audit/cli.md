@@ -316,6 +316,10 @@ Each gap is reported as one unwrapped stderr line starting with `pydeprecate gap
 | `other copy audited`        | The scanned package's import name was already taken by a copy from another directory, so that copy was audited. It may be the CLI's own `deprecate`, or an editable install of another checkout. Run the scan in the checkout's own environment. |
 | `not statically resolvable` | A `--static` run could not read a wrapper, or a setting one of its rules needs, from the source alone. See [Static mode](#static-mode).                                                                                                          |
 
+The recursive import scan also reports `module not audited` when it **cannot list a child package**. Check the directory permissions. A namespace directory without `__init__.py` raises the same gap if it contains modules the scan misses, unless a regular module or package takes precedence on the import path, including in a ZIP archive.
+
+The namespace check lists up to **1,000 directories per child**. Separate paths to the same directory count separately because `--exclude` matches dotted names. If more listings are needed, the scan reports a gap. Scan smaller directories separately or exclude redundant links.
+
 #### JSON report
 
 For tooling, `--report-json FILE` records the same run as JSON — every subcommand takes it. The file has layout version (`schema`) 1; since v0.16 it also holds one record per finding:

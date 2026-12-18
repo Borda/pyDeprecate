@@ -18,6 +18,8 @@ from deprecate._cli.suppress import _Suppressor
 from deprecate._gaps import (
     _INNER_DEPRECATION,
     _NAMESPACE_CHILD,
+    _NAMESPACE_LIMIT,
+    _PACKAGE_NOT_LISTED,
     _STACKED_RENAME,
     _FoundGap,
     _GapKind,
@@ -73,6 +75,10 @@ class _Gap(NamedTuple):
             return "inspect each inner decorator's removal deadline separately"
         if reason == _NAMESPACE_CHILD:
             return "scan each directory that holds modules separately or add an __init__.py to each package level"
+        if reason.startswith(_NAMESPACE_LIMIT):
+            return "scan smaller directories separately or exclude redundant directory links"
+        if reason == _PACKAGE_NOT_LISTED:
+            return "check directory permissions so the audit can list the package"
         if reason == _STACKED_RENAME:
             # A combined proxy validates each redirect against the replacement.
             return (

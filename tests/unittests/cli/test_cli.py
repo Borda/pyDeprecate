@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from deprecate._cli import cli
 from deprecate._cli.commands import cmd_all, cmd_chains, cmd_check, cmd_expiry, cmd_policy, cmd_status
 from deprecate._cli.config import _FROM_PYPROJECT
 from tests.unittests.cli._helpers import _EXPIRED_FINDING, _POLICY_VIOLATION
+from tests.unittests.static._helpers import probe_package as probe_package
 
 
 def _called_with(function: Callable[..., int], mock: MagicMock) -> dict[str, object]:
@@ -502,6 +504,53 @@ def _nested_run_then_fail(report: Path, seen: dict[str, Any]) -> Callable[..., i
 
 class TestCliReportJson:
     """``--report-json`` writes the run's record only for exit 0 or 1 of the outermost run; never changes the code."""
+
+    @pytest.mark.skipif(getattr(os, "geteuid", lambda: -1)() == 0, reason="root can list protected directories")
+    @pytest.mark.parametrize(
+        "initializer",
+        [
+            pytest.param("", id="absolute-path"),
+            pytest.param("__path__ = [__name__]", id="relative-path"),
+        ],
+    )
+    @patch.dict("sys.path_importer_cache")
+    def test_strict_fails_for_unlistable_child_package(
+        self,
+        probe_package: Callable[..., Path],
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+        initializer: str,
+    ) -> None:
+        """Fail strict mode when a regular child package cannot be listed.
+
+        A deployment allows searching a directory by name but denies listing its contents. Python can still
+        find the initializer, so a clean audit would hide the fact that the package was never inspected.
+        """
+        monkeypatch.chdir(tmp_path)
+        package = probe_package({"__init__.py": initializer, "plugins/__init__.py": "", "plugins/api.py": ""})
+        child = package / "plugins"
+        report = tmp_path / "report.json"
+        argv = ["pydeprecate", "check", package.name, "--strict", f"--report-json={report}"]
+        mode = child.stat().st_mode
+        try:
+            child.chmod(0o111)
+        except OSError:
+            pytest.skip("the platform does not allow changing directory permissions")
+        try:
+            if os.access(child, os.R_OK) or not os.access(child, os.X_OK):
+                pytest.skip("the platform does not enforce search-only directory permissions")
+            (child / "__init__.py").stat()
+            with patch("sys.argv", argv), pytest.raises(SystemExit) as exc_info:
+                cli()
+        finally:
+            child.chmod(mode)
+
+        assert exc_info.value.code == 1
+        assert f"pydeprecate gap: module not audited: {package.name}.plugins:" in capsys.readouterr().err
+        (gap,) = json.loads(report.read_text(encoding="utf-8"))["gaps"]
+        assert "package directory cannot be listed" in gap["detail"]
+        assert "permissions" in gap["hint"]
 
     def test_usage_error_writes_no_report(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """A command line rejected by the parser exits 2 and leaves no report file behind.
