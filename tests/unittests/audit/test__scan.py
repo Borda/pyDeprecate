@@ -3,6 +3,7 @@
 import dataclasses
 import gc
 import importlib
+import os
 import pkgutil
 import py_compile
 import types
@@ -1908,6 +1909,38 @@ class TestCollectSkippedModules:
             find_deprecation_wrappers(module)
 
         assert skipped.get(f"{_PKG}.plugins") == _NAMESPACE_CHILD
+
+    def test_interrupted_shadow_probe_keeps_earlier_failed_probe(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Keep a refused shadow probe of one path entry when probing a later entry fails with an unexpected error.
+
+        A namespace child is checked against two plugin directories: one refuses inspection, and a file access hook
+        raises ``ImportError`` on the next. The refused directory must still be reported next to the stopped walk.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        refusing, hooked = tmp_path / "refusing", tmp_path / "hooked"
+        refusing.mkdir()
+        hooked.mkdir()
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].extend([str(refusing), str(hooked)])
+        status = Path.stat
+
+        def _stat(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:  # noqa: ANN401
+            if path == refusing / "plugins.py":
+                raise PermissionError("denied")
+            if path == hooked / "plugins.py":
+                raise ImportError("stat hook failed")
+            return status(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        with (
+            _collect_skipped_modules() as skipped,
+            pytest.warns(UserWarning, match=rf"audit: submodule walk of {_PKG} stopped early"),
+        ):
+            find_deprecation_wrappers(module)
+
+        assert f"{_PKG}.*: {refusing}" in skipped
 
     @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
     def test_found_module_outranks_directory_limit_of_split_child(
