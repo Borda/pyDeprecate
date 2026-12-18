@@ -1901,7 +1901,10 @@ class TestCollectSkippedModules:
             return listing(path)
 
         monkeypatch.setattr(Path, "iterdir", _iterdir)
-        with _collect_skipped_modules() as skipped:
+        with (
+            _collect_skipped_modules() as skipped,
+            pytest.warns(UserWarning, match=rf"audit: submodule walk of {_PKG} stopped early"),
+        ):
             find_deprecation_wrappers(module)
 
         assert skipped.get(f"{_PKG}.plugins") == _NAMESPACE_CHILD
