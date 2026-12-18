@@ -1,13 +1,16 @@
 """Unit tests for :mod:`deprecate._cli.report`: the plain-text finding sections and the ``--report-json`` file."""
 
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Optional, Union
 from unittest.mock import MagicMock, patch
 
 import jsonschema
 import pytest
 
+from deprecate._cli import cli
 from deprecate._cli.commands import cmd_all, cmd_chains, cmd_check, cmd_expiry, cmd_policy
 from deprecate._cli.report import (
     _Gap,
@@ -23,7 +26,10 @@ from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _STACKED_RENAM
 from deprecate._types import DeprecationConfig, TargetMode
 from deprecate.audit import ChainType, DeprecationWrapperInfo
 from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule, _wrapper_findings
+from tests._helpers import _requires_packaging, write_pkg
 from tests.unittests.cli._helpers import _EXPIRED_FINDING, _EXPIRED_MSG, _scanned
+
+_REPORT_SCHEMA_FILE = Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json"
 
 # ---------------------------------------------------------------------------
 # Chain and expiry reporters
@@ -40,7 +46,12 @@ def _findings_of(wrappers: list[DeprecationWrapperInfo]) -> list[_Finding]:
     [
         pytest.param(_INNER_DEPRECATION, "inner decorator's removal deadline", id="inner-deprecation"),
         pytest.param(_NAMESPACE_CHILD, "each directory that holds modules", id="namespace-child"),
-        pytest.param(_STACKED_RENAME, "check the original class separately", id="stacked-rename"),
+        pytest.param(
+            _STACKED_RENAME,
+            "declare both in one `deprecated_class` when the replacement has every redirect target,"
+            " otherwise check the original class separately",
+            id="stacked-rename",
+        ),
         pytest.param("ImportError('yaml')", "runtime dependencies", id="failed-import"),
     ],
 )
@@ -227,15 +238,63 @@ class TestReportIssues:
 class TestReportSchema:
     """Validate schema 1 reports from both legacy and current producers."""
 
+    @pytest.mark.parametrize(
+        ("command", "outer_removal", "rule", "deprecated_in", "remove_in"),
+        [
+            pytest.param("expiry", "4", "expired", None, "2", marks=_requires_packaging, id="inner-numeric-start"),
+            pytest.param("chains", 4, "chain", "1", None, id="outer-numeric-deadline"),
+        ],
+    )
+    def test_non_string_versions_become_null(
+        self,
+        tmp_path: Path,
+        command: str,
+        outer_removal: Union[str, int],
+        rule: str,
+        deprecated_in: Optional[str],
+        remove_in: Optional[str],
+    ) -> None:
+        """Keep findings and valid version strings when a stacked decorator has a numeric version.
+
+        A CI reader checks the expired inner rename and the outer chain against the same schema. An unquoted
+        start or removal version must not invalidate the report or hide the other version on that layer.
+        """
+        # Only the inner schedule has reached its removal deadline.
+        source = f"""\
+from deprecate import TargetMode, deprecated
+
+__version__ = "2"
+
+@deprecated(TargetMode.ARGS_REMAP, args_mapping={{"middle": "new"}}, deprecated_in="1", remove_in={outer_removal!r})
+@deprecated(TargetMode.ARGS_REMAP, args_mapping={{"old": "middle"}}, deprecated_in=3, remove_in="2")
+def rename(old: int = 0, middle: int = 0, new: int = 0) -> int:
+    return new
+"""
+        pkg = write_pkg(root=tmp_path, name="stacked_versions", init_body=source)
+        report_file = tmp_path / "report.json"
+        args = ["pydeprecate", command, str(pkg), f"--report-json={report_file}"]
+        try:
+            with patch("sys.argv", args), pytest.raises(SystemExit) as exited:
+                cli()
+        finally:
+            # Each case imports a fresh package under the same name.
+            sys.modules.pop(pkg.name, None)
+        assert exited.value.code == 1
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
+        jsonschema.validate(instance=report, schema=schema)
+        (finding,) = report["findings"]
+        assert finding["id"] == f"{rule}:stacked_versions:rename"
+        assert finding["deprecated_in"] == deprecated_in
+        assert finding["remove_in"] == remove_in
+
     def test_legacy_report_is_accepted(self) -> None:
         """A 0.15 report omits fields added later without changing its schema version.
 
         Consumers validating older audit results must still accept their original three-field layout and gap records.
 
         """
-        schema = json.loads(
-            (Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json").read_text(encoding="utf-8")
-        )
+        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
         report = {
             "schema": 1,
             "table": None,
@@ -249,9 +308,7 @@ class TestReportSchema:
         Legacy gaps omit the path, but consumers must reject malformed path values from newer producers.
 
         """
-        schema = json.loads(
-            (Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json").read_text(encoding="utf-8")
-        )
+        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
         report = {"schema": 1, "table": None, "gaps": [{"kind": "x", "detail": "x", "hint": "x", "path": 7}]}
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(report, schema)
@@ -269,9 +326,7 @@ class TestReportSchema:
         A malformed later field must not become valid merely because legacy reports may omit it.
 
         """
-        schema = json.loads(
-            (Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json").read_text(encoding="utf-8")
-        )
+        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
         report = {"schema": 1, "table": None, "gaps": [], field: value}
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(report, schema)

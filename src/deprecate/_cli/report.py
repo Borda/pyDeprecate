@@ -74,8 +74,10 @@ class _Gap(NamedTuple):
         if reason == _NAMESPACE_CHILD:
             return "scan each directory that holds modules separately or add an __init__.py to each package level"
         if reason == _STACKED_RENAME:
+            # A combined proxy validates each redirect against the replacement.
             return (
-                "use one `deprecated_class` for the replacement and the renames, or check the original class separately"
+                "declare both in one `deprecated_class` when the replacement has every redirect target,"
+                " otherwise check the original class separately"
             )
         return _GAP_HINTS[self.kind]
 
@@ -581,6 +583,7 @@ def _report_location(finding: _Finding, root: Path) -> Optional[dict[str, Any]]:
 
 def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root: Path) -> dict[str, Any]:
     """Return the report record of one finding at the level it has in this run, located relative to *root*."""
+    # Keep the finding even if a decorator supplied a non-string version that schema 1 cannot represent.
     return {
         "id": finding.id,
         "rule": finding.rule.value,
@@ -594,8 +597,8 @@ def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root:
             "api_type": finding.api_type,
             "label": finding.label,
         },
-        "deprecated_in": finding.deprecated_in,
-        "remove_in": finding.remove_in,
+        "deprecated_in": finding.deprecated_in if isinstance(finding.deprecated_in, str) else None,
+        "remove_in": finding.remove_in if isinstance(finding.remove_in, str) else None,
         "location": _report_location(finding, root),
         "path": path,
     }

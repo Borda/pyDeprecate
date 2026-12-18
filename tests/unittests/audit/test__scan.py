@@ -916,6 +916,60 @@ class TestCollectSkippedModules:
 
         assert (layers, skipped) == ((current,), {})
 
+    @pytest.mark.parametrize(
+        ("name", "stale"),
+        [
+            pytest.param("__wrapped__", col.depr_target_mode_whole_executes_original_body, id="link"),
+            pytest.param("__deprecation_config__", DeprecationConfig(remove_in="2.0"), id="schedule"),
+        ],
+    )
+    @pytest.mark.parametrize("assigned", [pytest.param(False, id="unset"), pytest.param(True, id="none")])
+    def test_empty_inherited_slot_masks_stale_dictionary_entry(self, name: str, stale: object, assigned: bool) -> None:
+        """Ignore obsolete deadlines hidden by an inherited slot.
+
+        A tracer copies a function's dictionary but keeps its active link and schedule in slots. A fresh tracer
+        and one that explicitly cleared a slot must both ignore the copied value.
+        """
+
+        class Tracer:
+            __slots__ = ("__wrapped__", "__deprecation_config__")
+
+        class Extended(Tracer):
+            """Keep the copied dictionary alongside the inherited slots."""
+
+        tracer = Extended()
+        vars(tracer)[name] = stale
+        if assigned:
+            setattr(tracer, name, None)
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((), {})
+
+    def test_deletable_link_masks_stale_dictionary_entry(self) -> None:
+        """Report a computed link even when only deletion is supported.
+
+        A tracer lets callers clear its link but computes it on every read. A stale copy in the dictionary
+        cannot reveal the active link and discovery must leave the getter alone.
+        """
+
+        class Link:
+            def __get__(self, instance: object, owner: type) -> object:
+                raise AssertionError("audit ran the link getter")
+
+            def __delete__(self, instance: object) -> None:
+                vars(instance).pop("__wrapped__", None)
+
+        class Tracer:
+            __wrapped__ = Link()
+
+        tracer = Tracer()
+        vars(tracer)["__wrapped__"] = col.depr_target_mode_whole_executes_original_body
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((), {"pkg.trace": "inner deprecation not audited"})
+
     def test_cached_empty_values_are_no_gap(self) -> None:
         """Accept that a lazy tracer already found no schedule and no link.
 
@@ -1189,11 +1243,20 @@ class TestCollectSkippedModules:
         reason = "a stacked proxy renames attributes of a replaced source"
         assert skipped == ({f"{__name__}.Catalog": reason} if is_gap else {})
 
-    def test_own_attribute_of_the_proxy_hides_the_source_member(self) -> None:
+    @pytest.mark.parametrize(
+        ("replace", "skip"),
+        [
+            pytest.param(True, False, id="replacement-fallback"),
+            pytest.param(False, False, id="in-place"),
+            pytest.param(False, True, id="skipped-in-place"),
+            pytest.param(True, True, id="skipped-replacement"),
+        ],
+    )
+    def test_own_attribute_of_the_proxy_hides_the_source_member(self, replace: bool, skip: bool) -> None:
         """Leave out a source method that the proxy's own attribute of the same name hides.
 
-        A decorator library has a retired method called ``wrapped``, and its replacement serves no such name. The proxy
-        answers ``wrapped`` with the original class, so no caller reaches the method and CI must not ask to remove it.
+        A decorator library retires ``wrapped`` and ``run``. Even when the proxy skips a replacement or deprecates the
+        class in place, it answers ``wrapped`` with the original class and only forwards ``run``.
         """
 
         class Legacy:
@@ -1202,8 +1265,13 @@ class TestCollectSkippedModules:
         class Replacement:
             pass
 
+        # A replacement falls back to the source for both warn-only names.
         proxy = deprecated_class(
-            target=Replacement, attrs_mapping={"wrapped": None, "run": None}, deprecated_in="1.3", remove_in="2.3"
+            target=Replacement if replace else None,
+            attrs_mapping={"wrapped": None, "run": None} if replace else None,
+            skip_if=skip,
+            deprecated_in="1.3",
+            remove_in="2.3",
         )(Legacy)
         module = types.ModuleType(__name__)
         vars(module)["Catalog"] = proxy
@@ -1213,14 +1281,40 @@ class TestCollectSkippedModules:
         assert vars(module)["Catalog"].wrapped is Legacy
         assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.run"], {})
 
+    @pytest.mark.parametrize("skip", [pytest.param(False, id="in-place"), pytest.param(True, id="skipped-replacement")])
+    def test_proxy_keeps_source_construction_and_forwarded_names(self, skip: bool) -> None:
+        """Retain the constructor and a method whose name also exists on the proxy's metaclass.
+
+        Calling the catalog still constructs the original class. Its retired method named ``mro`` is reachable
+        too because the metaclass provides that name only on the proxy type.
+        """
+
+        class Legacy(col.ThisCls):
+            mro = staticmethod(col.decorated_sum)
+
+        # Both routes construct the source, even though the proxy has its own initializer.
+        proxy = deprecated_class(
+            target=object if skip else None, skip_if=skip, deprecated_in="1.1", remove_in="3.1", stream=None
+        )(Legacy)
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = proxy
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert type(proxy()) is Legacy
+        assert proxy.mro is col.decorated_sum
+        assert [row.function for row in rows] == ["Catalog", "Catalog.__init__", "Catalog.mro"]
+        assert skipped == {}
+
     def test_dynamic_condition_without_hidden_member_is_no_gap(self) -> None:
         """Pass strict mode when both outcomes of a condition expose the same deprecated methods.
 
-        A feature flag switches between a catalog and its replacement, which still serves the only retired method. The
-        report already lists that method, so the unread flag leaves nothing unaudited.
+        A feature flag switches between a catalog and its replacement. Both routes serve the retired ``run``,
+        while the proxy hides ``wrapped`` on either route. The unread flag leaves nothing unaudited.
         """
 
         class Legacy:
+            wrapped = staticmethod(col.decorated_sum)
             run = staticmethod(col.decorated_sum)
 
             def start(self) -> None:

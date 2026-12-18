@@ -44,7 +44,7 @@ from deprecate.audit._wrappers import (
     validate_deprecation_wrapper,
 )
 from deprecate.proxy import _DeprecatedProxy
-from deprecate.proxy.core import _STATIC_TYPE_VIEW, _innermost_source, _proxy_sources, _static_type_view
+from deprecate.proxy.core import _STATIC_TYPE_VIEW, _innermost_source, _is_dunder, _proxy_sources, _static_type_view
 from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
 
 
@@ -313,8 +313,8 @@ def _own_namespace(obj: Any) -> Any:  # noqa: ANN401
 def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
     """Return the value *obj* itself stores as *name*, ``None`` without one, else :data:`_UNREADABLE`.
 
-    The value is in a slot or in the object's own namespace, and an assigned slot wins as in normal attribute access. A
-    property, another data descriptor or a ``cached_property`` without a cached value computes it in application code,
+    A slot masks the object's own namespace even when unset or set to ``None``. A property, another data descriptor
+    or a ``cached_property`` without a cached value computes the value in application code,
     which never runs. Anything else on the class, such as the callable ``functools.wraps`` leaves there, describes the
     class, not the object, and does not count.
 
@@ -332,11 +332,14 @@ def _stored_value(obj: Any, name: str) -> Any:  # noqa: ANN401
 
     """
     entry = _type_entry(type(obj), name)
-    # a slot or a property comes before the namespace; a ``cached_property`` comes after it
-    is_data = _type_entry(type(entry), "__set__") is not _MISSING
-    value = _read_storage(entry, obj) if is_data else None
-    if value is not None:
-        return value
+    # A data descriptor controls the read even when the slot is empty. Check its type without running hooks.
+    if (
+        entry is not _MISSING
+        and _type_entry(type(entry), "__get__") is not _MISSING
+        # Either operation gives the descriptor precedence over the instance dictionary.
+        and any(_type_entry(type(entry), op) is not _MISSING for op in ("__set__", "__delete__"))
+    ):
+        return _read_storage(entry, obj)
     namespace = _own_namespace(obj)
     if namespace is _UNREADABLE:
         return _UNREADABLE
@@ -692,19 +695,32 @@ def _scan_class(
     module_classes: Optional[frozenset[int]] = frozenset(),
     exclude: Sequence[str] = (),
     only: Optional[set[str]] = None,
+    proxy_types: tuple[type, ...] = (),
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
     With ``include_pep702`` a PEP 702 marker counts only on a member the class defines itself (see
     :func:`_pep702_member_names`); pyDeprecate rows keep covering inherited members either way, so the opt-in scan is
-    always a superset of the default one. ``only`` limits the scan to the members a replacing proxy still serves.
+    always a superset of the default one. ``only`` limits the scan to the members a replacing proxy still serves. Names
+    owned by any of the ``proxy_types`` mask ordinary attribute reads, even when a layer skips its replacement.
 
     """
     results: list[DeprecationWrapperInfo] = []
     try:
         members = _getmembers_static_compat(cls)
-        if only is not None:
-            members = [(name, value) for name, value in members if name in only]
+        if proxy_types or only is not None:
+            # Apply shadowing to both the reported members and the comparison scan for possible gaps.
+            members = [
+                (name, value)
+                for name, value in members
+                if (only is None or name in only)  # a replacement may restrict fallback to a few keys
+                and (
+                    # Construction and instance protocols still reach the source's special methods.
+                    (only is None and _is_dunder(name))
+                    # Only the proxy type's MRO masks a name. Its metaclass can own names such as mro.
+                    or all(_type_entry(owner, name) is _MISSING for owner in proxy_types)
+                )
+            ]
         # map nested classes to one binding only for a claimed module-level class; a nested scan goes no deeper
         nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
@@ -1001,9 +1017,11 @@ def _proxy_members(
     except Exception as exc:
         # A metaclass hook of the replacement can raise any error, as one of the scanned class can.
         only, reason = set(), f"cannot inspect replacement members: {exc!r}"
+    # Each layer answers its own attributes before forwarding to the next layer.
     scan = partial(
         _scan_class,
         cls=wrapped,
+        proxy_types=tuple(map(type, layers)),
         module_name=info.module,
         cls_name=info.function,
         include_pep702=include_pep702,
