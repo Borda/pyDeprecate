@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="assets/brand/favicon.svg">
-      <meta name="generator" content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.8.3">
     
     
       
@@ -57,7 +57,7 @@
     
       <link rel="stylesheet" href="stylesheets/extra.css">
     
-    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
   
@@ -66,7 +66,7 @@
   
   
 
-<script id="__analytics">function __md_analytics(){function e(){dataLayer.push(arguments)}window.dataLayer=window.dataLayer||[],e("js",new Date),e("config","G-BBGEX0Y6TM"),document.addEventListener("DOMContentLoaded",(function(){document.forms.search&&document.forms.search.query.addEventListener("blur",(function(){this.value&&e("event","search",{search_term:this.value})}));document$.subscribe((function(){var t=document.forms.feedback;if(void 0!==t)for(var a of t.querySelectorAll("[type=submit]"))a.addEventListener("click",(function(a){a.preventDefault();var n=document.location.pathname,d=this.getAttribute("data-md-value");e("event","feedback",{page:n,data:d}),t.firstElementChild.disabled=!0;var r=t.querySelector(".md-feedback__note [data-md-value='"+d+"']");r&&(r.hidden=!1)})),t.hidden=!1})),location$.subscribe((function(t){e("config","G-BBGEX0Y6TM",{page_path:t.pathname})}))}));var t=document.createElement("script");t.async=!0,t.src="https://www.googletagmanager.com/gtag/js?id=G-BBGEX0Y6TM",document.getElementById("__analytics").insertAdjacentElement("afterEnd",t)}</script>
+<script id="__analytics">function __md_analytics(){function e(){dataLayer.push(arguments)}window.dataLayer=window.dataLayer||[],e("js",new Date),e("config","G-BBGEX0Y6TM"),document.addEventListener("DOMContentLoaded",function(){document.forms.search&&document.forms.search.query.addEventListener("blur",function(){this.value&&e("event","search",{search_term:this.value})});document$.subscribe(function(){var t=document.forms.feedback;if(void 0!==t)for(var a of t.querySelectorAll("[type=submit]"))a.addEventListener("click",function(a){a.preventDefault();var n=document.location.pathname,d=this.getAttribute("data-md-value");e("event","feedback",{page:n,data:d}),t.firstElementChild.disabled=!0;var r=t.querySelector(".md-feedback__note [data-md-value='"+d+"']");r&&(r.hidden=!1)}),t.hidden=!1}),location$.subscribe(function(t){e("config","G-BBGEX0Y6TM",{page_path:t.pathname})})});var t=document.createElement("script");t.async=!0,t.src="https://www.googletagmanager.com/gtag/js?id=G-BBGEX0Y6TM",document.getElementById("__analytics").insertAdjacentElement("afterEnd",t)}</script>
   
     <script>if("undefined"!=typeof __md_analytics){var consent=__md_get("__consent");consent&&consent.analytics&&__md_analytics()}</script>
   
@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-10-29",
-  "dateModified": "2026-12-17"
+  "dateModified": "2026-12-19"
 }
 </script>
 
@@ -1826,6 +1826,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-rename-stacked-on-a-replaced-class-is-a-gap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A rename stacked on a replaced class is a gap
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#cli-static-covers-expiry-and-policy-only-and-only-what-the-source-spells" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2483,6 +2494,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#a-rename-stacked-on-a-replaced-class-is-a-gap" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A rename stacked on a replaced class is a gap
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#cli-static-covers-expiry-and-policy-only-and-only-what-the-source-spells" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2690,6 +2712,11 @@
 <h3 id="the-full-audit-imports-the-package-it-scans">The full audit imports the package it scans<a class="headerlink" href="#the-full-audit-imports-the-package-it-scans" title="Permanent link">🔗</a></h3>
 <p>The full audit imports the package, so its <u>module-level code runs</u> and its runtime dependencies must be installed in the scanning environment. The import-mode remote pre-commit hooks therefore only suit packages without such dependencies; use a <code>repo: local</code> hook otherwise.</p>
 <p>See <a href="audit/index.html">Audit Tools</a> and <a href="audit/cli.html">the CLI reference</a>.</p>
+<h3 id="a-rename-stacked-on-a-replaced-class-is-a-gap">A rename stacked on a replaced class is a gap<a class="headerlink" href="#a-rename-stacked-on-a-replaced-class-is-a-gap" title="Permanent link">🔗</a></h3>
+<p>The full audit also lists the deprecated methods that callers still reach on the original class behind a <code>deprecated_class</code> proxy. When proxies are stacked, and one layer replaces the class while <em>another</em> redirects attribute names with <code>attrs_mapping</code>, the audit does not work out which name reaches which method. If the original class has deprecated methods, the audit reports this gap instead, and <code>--strict</code> fails:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>pydeprecate gap: module not audited: mypackage.Catalog: a stacked proxy renames attributes of a replaced source
+</code></pre></div>
+<p>Declare the replacement and the renames in <strong>one</strong> <code>deprecated_class</code>, which the audit can read. This works when the replacement has every name the renames lead to; otherwise check the deadlines of the original class's methods yourself. The deadlines of the proxies themselves are always checked.</p>
 <h3 id="cli-static-covers-expiry-and-policy-only-and-only-what-the-source-spells">CLI <code>--static</code> covers <code>expiry</code> and <code>policy</code> only, and only what the source spells<a class="headerlink" href="#cli-static-covers-expiry-and-policy-only-and-only-what-the-source-spells" title="Permanent link">🔗</a></h3>
 <p><code>pydeprecate expiry --static</code> and <code>policy --static</code> read the source with <code>ast</code>. <code>check</code>, <code>chains</code>, <code>all</code> and <code>status</code> need the imported wrappers, so they have no static mode.</p>
 <p>The following settings are reported as a <code>not statically resolvable</code> gap rather than checked:</p>
@@ -2745,7 +2772,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 13:05:59 UTC">2026-12-17</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 19, 2026 21:41:12 UTC">2026-12-19</span>
   </span>
 
     
@@ -2880,7 +2907,7 @@
           </form>
         </aside>
       </div>
-      <script>var consent=__md_get("__consent");if(consent)for(var input of document.forms.consent.elements)input.name&&(input.checked=consent[input.name]||!1);else"file:"!==location.protocol&&setTimeout((function(){document.querySelector("[data-md-component=consent]").hidden=!1}),250);var form=document.forms.consent;for(var action of["submit","reset"])form.addEventListener(action,(function(e){if(e.preventDefault(),"reset"===e.type)for(var n of document.forms.consent.elements)n.name&&(n.checked=!1);__md_set("__consent",Object.fromEntries(Array.from(new FormData(form).keys()).map((function(e){return[e,!0]})))),location.hash="",location.reload()}))</script>
+      <script>var consent=__md_get("__consent");if(consent)for(var input of document.forms.consent.elements)input.name&&(input.checked=consent[input.name]||!1);else"file:"!==location.protocol&&setTimeout(function(){document.querySelector("[data-md-component=consent]").hidden=!1},250);var form=document.forms.consent;for(var action of["submit","reset"])form.addEventListener(action,function(e){if(e.preventDefault(),"reset"===e.type)for(var n of document.forms.consent.elements)n.name&&(n.checked=!1);__md_set("__consent",Object.fromEntries(Array.from(new FormData(form).keys()).map(function(e){return[e,!0]}))),location.hash="",location.reload()})</script>
     
     
       

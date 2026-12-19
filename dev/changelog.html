@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="assets/brand/favicon.svg">
-      <meta name="generator" content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.8.3">
     
     
       
@@ -57,7 +57,7 @@
     
       <link rel="stylesheet" href="stylesheets/extra.css">
     
-    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
   
@@ -66,7 +66,7 @@
   
   
 
-<script id="__analytics">function __md_analytics(){function e(){dataLayer.push(arguments)}window.dataLayer=window.dataLayer||[],e("js",new Date),e("config","G-BBGEX0Y6TM"),document.addEventListener("DOMContentLoaded",(function(){document.forms.search&&document.forms.search.query.addEventListener("blur",(function(){this.value&&e("event","search",{search_term:this.value})}));document$.subscribe((function(){var t=document.forms.feedback;if(void 0!==t)for(var a of t.querySelectorAll("[type=submit]"))a.addEventListener("click",(function(a){a.preventDefault();var n=document.location.pathname,d=this.getAttribute("data-md-value");e("event","feedback",{page:n,data:d}),t.firstElementChild.disabled=!0;var r=t.querySelector(".md-feedback__note [data-md-value='"+d+"']");r&&(r.hidden=!1)})),t.hidden=!1})),location$.subscribe((function(t){e("config","G-BBGEX0Y6TM",{page_path:t.pathname})}))}));var t=document.createElement("script");t.async=!0,t.src="https://www.googletagmanager.com/gtag/js?id=G-BBGEX0Y6TM",document.getElementById("__analytics").insertAdjacentElement("afterEnd",t)}</script>
+<script id="__analytics">function __md_analytics(){function e(){dataLayer.push(arguments)}window.dataLayer=window.dataLayer||[],e("js",new Date),e("config","G-BBGEX0Y6TM"),document.addEventListener("DOMContentLoaded",function(){document.forms.search&&document.forms.search.query.addEventListener("blur",function(){this.value&&e("event","search",{search_term:this.value})});document$.subscribe(function(){var t=document.forms.feedback;if(void 0!==t)for(var a of t.querySelectorAll("[type=submit]"))a.addEventListener("click",function(a){a.preventDefault();var n=document.location.pathname,d=this.getAttribute("data-md-value");e("event","feedback",{page:n,data:d}),t.firstElementChild.disabled=!0;var r=t.querySelector(".md-feedback__note [data-md-value='"+d+"']");r&&(r.hidden=!1)}),t.hidden=!1}),location$.subscribe(function(t){e("config","G-BBGEX0Y6TM",{page_path:t.pathname})})});var t=document.createElement("script");t.async=!0,t.src="https://www.googletagmanager.com/gtag/js?id=G-BBGEX0Y6TM",document.getElementById("__analytics").insertAdjacentElement("afterEnd",t)}</script>
   
     <script>if("undefined"!=typeof __md_analytics){var consent=__md_get("__consent");consent&&consent.analytics&&__md_analytics()}</script>
   
@@ -107,7 +107,7 @@
   "mainEntityOfPage": { "@type": "WebPage", "@id": "https://borda.github.io/pyDeprecate/stable/changelog.html" },
   "author": { "@type": "Person", "name": "Jiri Borovec", "url": "https://github.com/Borda" },
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
-  "dateModified": "2026-12-17"
+  "dateModified": "2026-12-19"
 }
 </script>
 
@@ -3537,6 +3537,12 @@
 <li><strong>Incompatible coroutine targets fail at decoration for unconditional forwarding.</strong> This includes async callable objects and partials over detectable coroutine targets. A callable <code>skip_if</code> defers the error until forwarding is attempted. Generator-based coroutine sources can pass a coroutine through to their awaiting caller. (<a href="https://github.com/Borda/pyDeprecate/pull/283">#283</a>)</li>
 <li><strong>A <code>stream</code> that is neither <code>None</code> nor callable raises <code>TypeError</code> at decoration.</strong> <code>@deprecated</code>, <code>deprecated_callable</code>, <code>deprecated_class</code> and <code>deprecated_instance</code> now reject values such as <code>stream=False</code> when the deprecation is declared. Before, a falsy value silenced warnings; the call path now checks <code>stream is not None</code>, so an empty callable collector still receives warnings. Use <code>stream=None</code> to silence. (<a href="https://github.com/Borda/pyDeprecate/pull/294">#294</a>)</li>
 </ul>
+<p><strong>Audit API</strong></p>
+<ul>
+<li><strong>Import audits find deprecated methods one class level deeper.</strong> A public nested class such as <code>Catalog.Product</code> now contributes its own and inherited methods. Use <code>include_members=False</code> or <code>--no-include-members</code> for a module-only scan. (<a href="https://github.com/Borda/pyDeprecate/pull/296">#296</a>)</li>
+<li><strong>Import audits report more kinds of gap, and they fail <code>--strict</code>.</strong> Incomplete member inspection, unreadable package paths, namespace children, inner deprecations that cannot be read and stacked class proxies that combine a replacement with renames in another layer are reported as gaps. (<a href="https://github.com/Borda/pyDeprecate/pull/296">#296</a>)</li>
+<li><strong>Stacked deprecations are audited layer by layer.</strong> The expiry and <code>min-grace</code> checks each report the first violation among distinct schedules under the public wrapper’s finding id, and still report a later layer whose version cannot be read. (<a href="https://github.com/Borda/pyDeprecate/pull/296">#296</a>)</li>
+</ul>
 <p><strong>Modules</strong></p>
 <ul>
 <li><strong>A redirect module without <code>__all__</code> derives it from its target.</strong> The list combines the replacement's exports and the shim's own public names, including deprecated aliases. Replacement names keep the replacement's listing; the shim's own names exclude names bound to modules, <code>typing</code> and <code>__future__</code> names and pyDeprecate functions, while imported classes stay listed. Names removed by a mapping and dunders available only on the replacement drop from both sides. Explicit shim lists, including those supplied by a module lookup hook, stay authoritative. Declared replacement package submodules load when callers request them. (<a href="https://github.com/Borda/pyDeprecate/pull/282">#282</a>)</li>
@@ -3551,6 +3557,8 @@
 <li><strong>A <code>with</code> block on a proxy leaves the object it entered.</strong> If a callable <code>skip_if</code> changed inside the block, exit reached the other object and a lock stayed locked. This covers <code>async with</code>, nested blocks, overlapping tasks and generators closed elsewhere. (<a href="https://github.com/Borda/pyDeprecate/pull/295">#295</a>)</li>
 <li><strong>Proxies keep the right object.</strong> Warn-only attributes follow the active replacement through nested proxies and fall back to the source only when the attribute is missing. A refused deletion leaves the source intact, and one read, write or deletion evaluates each layer's <code>skip_if</code> once, except a <code>__class__</code> read whose <code>skip_if</code> raises <code>AttributeError</code>. (<a href="https://github.com/Borda/pyDeprecate/pull/295">#295</a>)</li>
 <li><strong>Two deprecated modules whose <code>attrs_mapping</code> sends a name to each other raise <code>AttributeError</code>.</strong> A mapped redirect now goes through the same cycle guard as an unmapped one, so the lookup stops after one round trip instead of recursing until <code>RecursionError</code>. (<a href="https://github.com/Borda/pyDeprecate/pull/282">#282</a>)</li>
+<li><strong>Import audits no longer pass silently over code they missed.</strong> They report public re-exports of private wrappers, nested classes a subclass republishes from its base, and original methods still available through one or more proxies. (<a href="https://github.com/Borda/pyDeprecate/pull/296">#296</a>)</li>
+<li><strong>A deprecated object whose class overrides <code>__dict__</code> no longer aborts the audit.</strong> <code>find_deprecation_wrappers</code> reads wrapped namespaces only through built-in descriptors and reports an unreadable one as an <code>inner deprecation not audited</code> gap instead of running the hook. (<a href="https://github.com/Borda/pyDeprecate/pull/296">#296</a>)</li>
 </ul>
 <h2 id="0160-2026-11-23-import-free-static-audit-sarif-reports-multi-path-ci-gates">[0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, &amp; multi-path CI gates<a class="headerlink" href="#0160-2026-11-23-import-free-static-audit-sarif-reports-multi-path-ci-gates" title="Permanent link">🔗</a></h2>
 <h3 id="added_1">Added<a class="headerlink" href="#added_1" title="Permanent link">🔗</a></h3>
@@ -4134,7 +4142,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 13:05:59 UTC">2026-12-17</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 19, 2026 21:41:12 UTC">2026-12-19</span>
   </span>
 
     
@@ -4269,7 +4277,7 @@
           </form>
         </aside>
       </div>
-      <script>var consent=__md_get("__consent");if(consent)for(var input of document.forms.consent.elements)input.name&&(input.checked=consent[input.name]||!1);else"file:"!==location.protocol&&setTimeout((function(){document.querySelector("[data-md-component=consent]").hidden=!1}),250);var form=document.forms.consent;for(var action of["submit","reset"])form.addEventListener(action,(function(e){if(e.preventDefault(),"reset"===e.type)for(var n of document.forms.consent.elements)n.name&&(n.checked=!1);__md_set("__consent",Object.fromEntries(Array.from(new FormData(form).keys()).map((function(e){return[e,!0]})))),location.hash="",location.reload()}))</script>
+      <script>var consent=__md_get("__consent");if(consent)for(var input of document.forms.consent.elements)input.name&&(input.checked=consent[input.name]||!1);else"file:"!==location.protocol&&setTimeout(function(){document.querySelector("[data-md-component=consent]").hidden=!1},250);var form=document.forms.consent;for(var action of["submit","reset"])form.addEventListener(action,function(e){if(e.preventDefault(),"reset"===e.type)for(var n of document.forms.consent.elements)n.name&&(n.checked=!1);__md_set("__consent",Object.fromEntries(Array.from(new FormData(form).keys()).map(function(e){return[e,!0]}))),location.hash="",location.reload()})</script>
     
     
       
