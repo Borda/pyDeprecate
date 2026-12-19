@@ -4,11 +4,12 @@ The rows are named and ordered as the import scan names and orders them.
 
 """
 
-from collections.abc import Mapping, Sequence
+import inspect
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import Optional
 
-from deprecate._gaps import _FoundGap, _GapKind
+from deprecate._gaps import _STACKED_RENAME, _FoundGap, _GapKind
 from deprecate._static.consts import _CYCLE
 from deprecate._static.discovery import _plain_modules, _StaticSource, _walk_namespace, _walk_package
 from deprecate._static.model import _inner_layers, _ModuleFacts, _PlainClass, _SourceWrapper, _StaticWrapperInfo
@@ -16,7 +17,11 @@ from deprecate._static.reader import _TreeReader
 from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._scan import _is_excluded
+from deprecate.proxy import _DeprecatedProxy
 from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
+
+#: Marks a name the proxy class does not define, as :func:`inspect.getattr_static` reports it.
+_MISSING = object()
 
 
 def _row(
@@ -145,6 +150,7 @@ def _proxy_source(
     only: Optional[set[str]] = None
     reason = None
     replaced = False
+    renames = False
     while wrapper not in seen:
         seen.add(wrapper)
         wrapped, cycle = reader.resolve(value=wrapper.wrapped)
@@ -155,10 +161,16 @@ def _proxy_source(
         # An unrestricted layer preserves earlier restrictions, including an empty intersection.
         if served is not None:
             only = served if only is None else only & served
+        elif wrapper.skip_if is not True:
+            renames = renames or _may_rename(wrapper)
         reason = reason or unsettled
         # A layer that replaces the class for good hides every member, whatever another layer's condition returns.
         replaced = replaced or (served is not None and not served and unsettled is None)
         if isinstance(wrapped, _PlainClass):
+            # a rename in a stack that also replaces the source can send any name anywhere, so it is not followed: no
+            # member counts as served, and the reason names the stack, as the import scan does
+            if only is not None and renames and not replaced:
+                return wrapped, set(), reason or _STACKED_RENAME
             return wrapped, only, None if replaced else reason
         if not isinstance(wrapped, _SourceWrapper) or not wrapped.proxy:
             return None, None, None
@@ -210,8 +222,8 @@ def _proxy_members(
     # a wrapper of unknown kind reports no member rows, as before
     if not wrapper.proxy:
         return []
-    # an unsettled served share matters only when the class has deprecated members or unread bases behind it
-    if reason and _has_auditable_members(reader=reader, value=wrapped):
+    # an unsettled served share matters only when it may hide a member no row lists, or an unread base
+    if reason and _has_auditable_members(reader=reader, value=wrapped, listed=only or ()):
         reader.gaps.append(
             _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {reason}", subject=(module, name))
         )
@@ -229,14 +241,61 @@ def _proxy_members(
     )
 
 
-def _has_auditable_members(reader: _TreeReader, value: _PlainClass) -> bool:
-    """Tell whether a class has deprecated members, nested classes or bases the reader could not read.
+def _has_auditable_members(reader: _TreeReader, value: _PlainClass, *, listed: Collection[str] = ()) -> bool:
+    """Tell whether a class has deprecated members or nested classes beyond *listed*, or bases left unread.
 
-    A proxy whose served share is unsettled is a gap only when there is something to audit behind it.
+    A proxy whose served share is unsettled is a gap only when there is something to audit behind it that no row
+    lists: the members in *listed* are reported whichever way the share settles.
 
     """
     unaudited: list[str] = []
-    return bool(reader.class_members(info=value, unaudited=unaudited)) or bool(unaudited)
+    members = reader.class_members(info=value, unaudited=unaudited)
+    return any(key not in listed for key in members) or bool(unaudited)
+
+
+def _may_rename(wrapper: _SourceWrapper) -> bool:
+    """Tell whether a proxy may rename an attribute: it maps a key that is not warn-only, or its mapping is unsettled.
+
+    Examples:
+        >>> from deprecate._types import DeprecationConfig
+        >>> wrapper = _SourceWrapper("pkg", True, "class", DeprecationConfig(attrs_mapping={"old": None}))
+        >>> _may_rename(replace(wrapper, fallback_attrs={"old"})), _may_rename(replace(wrapper, fallback_attrs=set()))
+        (False, True)
+
+    """
+    fallback = wrapper.fallback_attrs
+    return fallback is None or any(key not in fallback for key in wrapper.config.attrs_mapping or {})
+
+
+def _nested_proxy_hides(
+    reader: _TreeReader,
+    module: str,
+    wrapper: _SourceWrapper,
+    module_classes: Mapping[_PlainClass, str],
+    exclude: Sequence[str],
+) -> bool:
+    """Tell whether a class proxy bound in a class body may serve source members that no row lists.
+
+    The import scan lists them one level down; static mode names the proxy by a gap instead. A source class from another
+    module, one a module-level binding already scans, one excluded on purpose, or one the proxy replaces for good hides
+    nothing here.
+
+    """
+    if not wrapper.proxy:
+        return False
+    wrapped, only, reason = _proxy_source(reader=reader, wrapper=wrapper)
+    # only a class of this module that no module-level binding scans and no pattern excludes is left unread
+    if (
+        not isinstance(wrapped, _PlainClass)
+        or wrapped.module != module
+        or wrapped in module_classes
+        or _is_excluded(modname=wrapped.module, exclude=exclude)
+    ):
+        return False
+    # a layer that replaces the class for good serves none of its members
+    if only is not None and not only and reason is None:
+        return False
+    return wrapped.may_be_replaced or _has_auditable_members(reader=reader, value=wrapped)
 
 
 def _served_source(wrapper: _SourceWrapper, *, same_class: bool = False) -> tuple[Optional[set[str]], Optional[str]]:
@@ -260,10 +319,14 @@ def _served_source(wrapper: _SourceWrapper, *, same_class: bool = False) -> tupl
     if not same_class and "target" in wrapper.unresolved:
         replaces = None
     target_type = wrapper.target_type
+    fallback = wrapper.fallback_attrs
+    # the proxy answers its own attributes, such as ``wrapped``, before it falls back to the source
+    if fallback is not None:
+        fallback = {key for key in fallback if inspect.getattr_static(_DeprecatedProxy, key, _MISSING) is _MISSING}
     return _served_source_names(
         replaces=replaces,
         skip_if=wrapper.skip_if,
-        fallback_keys=wrapper.fallback_attrs,
+        fallback_keys=fallback,
         # Literal replacements have no instance attributes. Check their type, never the placeholder object.
         lacks_key=None
         if target_type is None
@@ -299,15 +362,14 @@ def _member_rows(
 ) -> list[DeprecationWrapperInfo]:
     """Collect inherited and declared members, retaining diagnostics for unread bases."""
     if value.may_be_replaced:
-        # report the gap only when the class has bases, deprecated members or nested classes to audit
-        if value.bases or _has_auditable_members(reader, value):
-            reader.gaps.append(
-                _FoundGap(
-                    kind=_GapKind.STATIC_UNRESOLVED,
-                    detail=f"{module}.{name}: a decorator may replace the class; its members are not audited",
-                    subject=(module, name),
-                )
+        # the decorator may return another class with members of its own, so even an empty class body is a gap
+        reader.gaps.append(
+            _FoundGap(
+                kind=_GapKind.STATIC_UNRESOLVED,
+                detail=f"{module}.{name}: a decorator may replace the class; its members are not audited",
+                subject=(module, name),
             )
+        )
         return []
     unaudited: list[str] = []
     members = reader.class_members(info=value, unaudited=unaudited)
@@ -328,6 +390,15 @@ def _member_rows(
         qualified = f"{name}.{attr}"
         if isinstance(member, _SourceWrapper):
             rows.append(_row(module=module, function=qualified, wrapper=member, reader=reader))
+            # the import scan lists a nested class proxy's source members one level down, which are not read here
+            if module_classes is not None and _nested_proxy_hides(reader, module, member, module_classes, exclude):
+                reader.gaps.append(
+                    _FoundGap(
+                        kind=_GapKind.STATIC_UNRESOLVED,
+                        detail=f"{module}.{qualified}: members of a nested class proxy are not audited",
+                        subject=(module, qualified),
+                    )
+                )
         # recurse once into a nested class under its own name, unless excluded or bound at module level
         elif (
             module_classes is not None

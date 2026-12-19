@@ -44,10 +44,15 @@ def _report_unresolved(
                 rule for rule, keys in active_rules.items() if any(unresolved.get(key) == detail for key in keys)
             )
             subject = _format_subject(info)
+            outer = ""
             if _Rule.EXPIRED.value in rules and info._inner_schedules:
-                subject += " outer deadline"
+                outer = " outer deadline"
             elif _Rule.MIN_GRACE.value in rules and info._inner_schedules:
-                subject += " outer schedule"
+                outer = " outer schedule"
+            # a schedule rule skips only the outer layer, but message-required skips the guidance, so one gap names both
+            if outer and _Rule.MESSAGE_REQUIRED.value in rules:
+                outer += " and migration guidance"
+            subject += outer
             _print_gap(
                 _GapKind.STATIC_UNRESOLVED,
                 f"{detail} ({subject} not checked)",

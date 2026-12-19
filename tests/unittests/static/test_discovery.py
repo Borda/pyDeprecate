@@ -5,11 +5,11 @@ import sys
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from deprecate._gaps import _NAMESPACE_LIMIT, _GapKind
+from deprecate._gaps import _NAMESPACE_CHILD, _NAMESPACE_LIMIT, _GapKind
 from deprecate._static.discovery import _locate_static, _StaticSource
 from deprecate._static.rows import _read_static
 from tests.unittests.static._helpers import (
@@ -22,6 +22,24 @@ from tests.unittests.static._helpers import (
     _write,
     _write_namespace_portion,
 )
+
+
+def _split_namespace(root: Path, monkeypatch: pytest.MonkeyPatch, *, shadowed: bool) -> _StaticSource:
+    """Locate a two-portion namespace whose first portion holds a ``child`` folder with a module two levels down.
+
+    The second portion holds ``child.py`` when *shadowed*, which import prefers over the folder, else ``other.py``.
+
+    """
+    folder = root / "directory" / _NAMESPACE / "child" / "deep"
+    folder.mkdir(parents=True)
+    (folder / "inner.py").write_text("X = 1\n")
+    _write_namespace_portion(root / "module", "child" if shadowed else "other")
+    # the last entry prepended is searched first, so the folder's portion comes first
+    monkeypatch.syspath_prepend(str(root / "module"))
+    monkeypatch.syspath_prepend(str(root / "directory"))
+    source = _locate_static(_NAMESPACE, None)
+    assert isinstance(source, _StaticSource)
+    return source
 
 
 class TestDiscovery:
@@ -256,6 +274,70 @@ class TestDiscovery:
         found, gaps = _read_static(source, recursive=True, include_members=True, exclude=[])
         assert _rows(found) == [f"{_NAMESPACE}.child:old"]
         assert not any(item.kind is _GapKind.MODULE_NOT_AUDITED for item in gaps)
+
+    @pytest.mark.parametrize("shadowed", [True, False], ids=["shadowed", "unshadowed"])
+    @patch("deprecate.audit._scan._holds_module", side_effect=OSError("disk gone"))
+    def test_search_error_in_shadowed_child_is_no_gap(
+        self, mock_search: MagicMock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shadowed: bool
+    ) -> None:
+        """A namespace folder that fails its search is a gap only while no other portion shadows it with a module.
+
+        One import-path entry holds a ``child`` folder the search cannot finish, and another holds ``child.py``, which
+        import prefers. The folder is never imported, so its failed search leaves nothing out; reporting it anyway made
+        ``--strict`` fail on a package whose module was read. Without the module the failure still is a gap.
+
+        """
+        source = _split_namespace(tmp_path, monkeypatch, shadowed=shadowed)
+        _, gaps = _read_static(source, recursive=True, include_members=True, exclude=[])
+        expected = f"{_NAMESPACE}.child: {source.portions[0] / 'child'}: cannot inspect namespace: OSError('disk gone')"
+        details = [item.detail for item in gaps if item.kind is _GapKind.MODULE_NOT_AUDITED]
+        assert details == ([] if shadowed else [expected])
+
+    @pytest.mark.parametrize("shadowed", [True, False], ids=["shadowed", "unshadowed"])
+    def test_listing_error_below_shadowed_child_is_no_gap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shadowed: bool
+    ) -> None:
+        """A folder below a namespace child that cannot be listed is a gap only while no module shadows that child.
+
+        The failure is recorded under the deeper folder's dotted name (``child.deep``), so the shadow check must find
+        the child it belongs to: the first part below the package, not the last.
+
+        """
+        source = _split_namespace(tmp_path, monkeypatch, shadowed=shadowed)
+        deep = source.portions[0] / "child" / "deep"
+        monkeypatch.setattr(Path, "iterdir", _refusing(Path.iterdir, deep, PermissionError("listing denied")))
+        _, gaps = _read_static(source, recursive=True, include_members=True, exclude=[])
+        expected = f"{_NAMESPACE}.child.deep: {deep}: cannot inspect namespace: PermissionError('listing denied')"
+        details = [item.detail for item in gaps if item.kind is _GapKind.MODULE_NOT_AUDITED]
+        assert details == ([] if shadowed else [expected])
+
+    def test_failed_shadow_check_keeps_every_child_gap(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A portion that cannot be checked for a shadowing module is a gap, and every namespace child is still checked.
+
+        One import-path entry holds two plugin folders without an initializer, and checking the other entry for a
+        module named like the first one fails. That error once ended the whole check: neither folder was reported and
+        a strict run passed with both unaudited. The import scan records the failed entry and keeps going.
+
+        """
+        _write_namespace_portion(tmp_path / "first", "mod")
+        for child in ("alpha", "beta"):
+            (tmp_path / "first" / _NAMESPACE / child).mkdir()
+            (tmp_path / "first" / _NAMESPACE / child / "plugin.py").write_text("X = 1\n")
+        _write_namespace_portion(tmp_path / "second", "other")
+        monkeypatch.syspath_prepend(str(tmp_path / "second"))
+        monkeypatch.syspath_prepend(str(tmp_path / "first"))
+        source = _locate_static(_NAMESPACE, None)
+        assert isinstance(source, _StaticSource)
+        other = source.portions[1]
+        blocked = other / "alpha" / "__init__.py"
+        monkeypatch.setattr(Path, "stat", _refusing(Path.stat, blocked, PermissionError("stat denied")))
+        _, gaps = _read_static(source, recursive=True, include_members=True, exclude=[])
+        details = [item.detail for item in gaps if item.kind is _GapKind.MODULE_NOT_AUDITED]
+        assert sorted(details) == [
+            f"{_NAMESPACE}.*: {other}: cannot inspect package path: PermissionError('stat denied')",
+            f"{_NAMESPACE}.alpha: {_NAMESPACE_CHILD}",
+            f"{_NAMESPACE}.beta: {_NAMESPACE_CHILD}",
+        ]
 
     @pytest.mark.parametrize(
         ("path", "message"),

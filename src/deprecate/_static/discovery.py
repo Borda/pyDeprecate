@@ -142,6 +142,34 @@ def _package_entries(
             yield name, is_package
 
 
+def _shadowed(child: str, portions: Sequence[Path], *, directory: Path, package: str, failed: dict[str, str]) -> bool:
+    """Tell whether a portion other than *directory* holds a regular module or package *child*, which import prefers.
+
+    A portion that cannot be checked is recorded in *failed* under ``<package>.*: <portion>``, as the import scan
+    records it, and does not count as shadowing; the remaining portions are still checked.
+
+    Examples:
+        >>> from tempfile import TemporaryDirectory
+        >>> with TemporaryDirectory() as root:
+        ...     first, second = Path(root, "first"), Path(root, "second")
+        ...     second.mkdir()
+        ...     (second / "child.py").touch()
+        ...     failed = {}
+        ...     _shadowed("child", (first, second), directory=first, package="pkg", failed=failed), failed
+        (True, {})
+
+    """
+    for other in portions:
+        if other == directory:
+            continue
+        try:
+            if _is_regular_child(directory=other, name=child):
+                return True
+        except OSError as exc:
+            failed.setdefault(f"{package}.*: {other}", f"cannot inspect package path: {exc!r}")
+    return False
+
+
 def _walk_package(
     pkg_dir: Path,
     name: str,
@@ -165,17 +193,22 @@ def _walk_package(
         return
     # A child folder the search stops in or fails on is reported by the search itself; collecting it keeps it a gap
     # here instead of a bare warning.
+    failed: dict[str, str] = {}
     with suppress(OSError), _collect_skipped_modules() as unchecked:
         for missing in _namespace_omissions(directory=pkg_dir, package=name, exclude=exclude):
             # import prefers a regular module or package found in any path entry over a namespace directory
-            child_name = missing.rpartition(".")[2]
-            if not any(_is_regular_child(directory=other, name=child_name) for other in portions):
+            if not _shadowed(missing.rpartition(".")[2], portions, directory=pkg_dir, package=name, failed=failed):
                 gaps.append(_FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{missing}: {_NAMESPACE_CHILD}"))
     # The package listing below records an unreadable package directory itself, in its own words.
     unchecked.pop(f"{name}.*: {pkg_dir}", None)
+    for subject, reason in unchecked.items():
+        # the child folder the failure is in: the first name below the package (``child`` of ``pkg.child.deep``)
+        child = subject.partition(": ")[0][len(name) + 1 :].partition(".")[0]
+        # a folder a module of another portion shadows is never imported, so a failure inside it leaves nothing out
+        if not _shadowed(child, portions, directory=pkg_dir, package=name, failed=failed):
+            gaps.append(_FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{subject}: {reason}"))
     gaps.extend(
-        _FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{subject}: {reason}")
-        for subject, reason in unchecked.items()
+        _FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{subject}: {reason}") for subject, reason in failed.items()
     )
     for sub, is_package in _package_entries(pkg_dir, name, gaps, claimed=claimed):
         modname = f"{name}.{sub}"
