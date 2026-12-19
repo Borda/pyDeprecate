@@ -3841,7 +3841,9 @@ def test_definition_namespace_writes(
     expected = [f"{_PKG}:old"] if live else []
     assert _rows(find_deprecation_wrappers(_PKG)) == expected
     assert _rows(static) == expected
-    assert any("`old` may be rebound" in gap.detail for gap in gaps) == uncertain
+    rebinds = [gap for gap in gaps if "`old` may be rebound" in gap.detail]
+    # a settled write leaves no gap of any kind, and an uncertain one leaves only the rebind gap
+    assert len(rebinds) == len(gaps) == int(uncertain), [gap.detail for gap in gaps]
 
 
 @pytest.mark.parametrize(

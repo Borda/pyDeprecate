@@ -197,11 +197,14 @@ class TestMatrixVersionColumns:
         ]
 
 
-#: Versions declared as a number or a boolean: none is a string, and the falsy ones once read as "no target".
+#: Versions declared as a number, a boolean or an empty container: none is a string, and the falsy ones once read
+#: as "no target".
 _NON_STRING_VERSIONS = [
     pytest.param(3, id="int"),
     pytest.param(0, id="zero"),
     pytest.param(False, id="false"),
+    pytest.param([], id="empty-list"),
+    pytest.param({}, id="empty-dict"),
 ]
 
 
@@ -234,6 +237,21 @@ class TestNonStringVersions:
         rows = [_matrix_row("old", "1.0", remove_in)]
         assert _matrix_header(rows) == ["v1.0", repr(remove_in)]
         assert _matrix_cells(rows) == [["D", "R"]]
+
+    @_requires_packaging
+    def test_matrix_keeps_equal_values_of_other_types_apart(self) -> None:
+        """``0`` and ``False`` head two columns, and each wrapper's ``R`` marker sits under its own value.
+
+        Python treats ``0`` and ``False`` as one dictionary key, so a package declaring both put the two removal values
+        in one column under whichever heading came first, and the table misreported one wrapper's removal value.
+
+        """
+        # the values a decorator accepts at runtime although its annotation asks for a string
+        false_removal: Any = False
+        zero_removal: Any = 0
+        rows = [_matrix_row("bool_removal", "1.0", false_removal), _matrix_row("zero_removal", "1.0", zero_removal)]
+        assert _matrix_header(rows) == ["v1.0", "0", "False"]
+        assert _matrix_cells(rows) == [["D", "", "R"], ["D", "R", ""]]
 
 
 def test_format_proxy_target_does_not_evaluate_skip() -> None:

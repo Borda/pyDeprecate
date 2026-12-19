@@ -146,42 +146,63 @@ def _report_row_sort_key(info: DeprecationWrapperInfo) -> tuple[str, str, str, b
     return (info.module or "", top_level, function, api_type.endswith(" args"), api_type)
 
 
-def _matrix_columns(wrappers: Sequence[DeprecationWrapperInfo]) -> tuple[list[str], dict[str, int]]:
-    """Return the matrix version headers and the column of every raw version string, one column per release.
+#: Hashable identity of a declared version: the string itself, or the type name and ``repr`` of any other value.
+_VersionKey = Union[str, tuple[str, str]]
+
+
+def _version_key(raw: object) -> _VersionKey:
+    """Return a hashable key that tells a declared version apart from every other declared value.
+
+    Examples:
+        >>> _version_key("1.0"), _version_key(0), _version_key(False), _version_key([])
+        ('1.0', ('int', '0'), ('bool', 'False'), ('list', '[]'))
+
+    """
+    # ``0 == False`` would merge two values, and a list cannot be hashed, so values that are not strings are keyed by
+    # their type and text
+    return raw if isinstance(raw, str) else (type(raw).__qualname__, repr(raw))
+
+
+def _matrix_columns(wrappers: Sequence[DeprecationWrapperInfo]) -> tuple[list[str], dict[_VersionKey, int]]:
+    """Return the matrix version headers and the column of every declared version, one column per release.
 
     Spellings of one release (``1.0``, ``v1.0``, ``1.0.0``) share a column: versions are keyed by their parsed
     ``Version``, or by their ``v``-prefixed text when they do not parse (or ``packaging`` is missing, in which case only
-    spellings that differ by the ``v`` prefix merge). Parsed releases come first in release order, then the rest by
-    text. A merged column is headed by its shortest spelling, so the header does not depend on row order.
+    spellings that differ by the ``v`` prefix merge). A value that is not a string gets a column of its own, headed as
+    written. Parsed releases come first in release order, then the rest by text. A merged column is headed by its
+    shortest spelling, so the header does not depend on row order. Columns are indexed by :func:`_version_key`.
 
     """
-    # many wrappers share the same few releases: parse each distinct raw string once, not once per occurrence
-    raw_versions = {
-        raw
+    # many wrappers share the same few releases: parse each distinct declared value once, not once per occurrence
+    raws = {
+        _version_key(raw): raw
         for info in wrappers
         for raw in (info.deprecated_info.deprecated_in, info.deprecated_info.remove_in)
         if not _is_unset_version(raw)
     }
-    spellings: dict[Union[Version, str], set[str]] = {}
-    for raw in raw_versions:
+    spellings: dict[Union[Version, str], set[_VersionKey]] = {}
+    for key, raw in raws.items():
         parsed = _safe_parse_version(raw)
-        spellings.setdefault(parsed if parsed is not None else _format_version(raw), set()).add(raw)
+        spellings.setdefault(parsed if parsed is not None else _format_version(raw), set()).add(key)
     # the first item tells parsed releases from unparsed text, so a Version is never compared with a str
-    keys = sorted(spellings, key=lambda key: (isinstance(key, str), key))
-    # a version declared as a number or a boolean has no length of its own, so spellings are measured as text
-    headers = [_format_version(min(spellings[key], key=lambda raw: (len(str(raw)), str(raw)))) for key in keys]
-    col_idx = {raw: idx for idx, key in enumerate(keys) for raw in spellings[key]}
+    columns = sorted(spellings, key=lambda column: (isinstance(column, str), column))
+    # each column is headed by its shortest spelling, measured as text since a value may not be a string
+    headers = [
+        _format_version(raws[min(spellings[column], key=lambda key: (len(str(raws[key])), str(raws[key])))])
+        for column in columns
+    ]
+    col_idx = {key: idx for idx, column in enumerate(columns) for key in spellings[column]}
     return headers, col_idx
 
 
-def _format_matrix_row(info: DeprecationWrapperInfo, col_idx: dict[str, int], n_versions: int) -> str:
+def _format_matrix_row(info: DeprecationWrapperInfo, col_idx: dict[_VersionKey, int], n_versions: int) -> str:
     """Format one matrix-style table row for a deprecated wrapper."""
     markers: list[str] = [" "] * n_versions
-    dep_in = info.deprecated_info.deprecated_in
-    rem_in = info.deprecated_info.remove_in
-    if not _is_unset_version(dep_in) and dep_in in col_idx:
+    dep_in = _version_key(info.deprecated_info.deprecated_in)
+    rem_in = _version_key(info.deprecated_info.remove_in)
+    if dep_in in col_idx:
         markers[col_idx[dep_in]] = "D"
-    if not _is_unset_version(rem_in) and rem_in in col_idx:
+    if rem_in in col_idx:
         i = col_idx[rem_in]
         markers[i] = "R" if markers[i] == " " else "D/R"
     cells = (
