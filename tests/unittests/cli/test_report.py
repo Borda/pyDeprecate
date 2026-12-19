@@ -1,29 +1,45 @@
 """Unit tests for :mod:`deprecate._cli.report`: the plain-text finding sections and the ``--report-json`` file."""
 
+import dataclasses
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Optional, Union
 from unittest.mock import MagicMock, patch
 
 import jsonschema
 import pytest
 
+from deprecate._cli import cli
 from deprecate._cli.commands import cmd_all, cmd_chains, cmd_check, cmd_expiry, cmd_policy
+from deprecate._cli.findings import _Level
 from deprecate._cli.report import (
     _Gap,
     _print,
     _print_found_gaps,
     _record_run,
+    _report_finding,
     _Reporter,
     _RunRecord,
     _ScanRecord,
     _write_report,
 )
-from deprecate._gaps import _FoundGap, _GapKind
+from deprecate._gaps import (
+    _INNER_DEPRECATION,
+    _NAMESPACE_CHILD,
+    _NAMESPACE_LIMIT,
+    _STACKED_RENAME,
+    _FoundGap,
+    _GapKind,
+)
 from deprecate._types import DeprecationConfig, TargetMode
 from deprecate.audit import ChainType, DeprecationWrapperInfo
 from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule, _wrapper_findings
+from tests._helpers import _requires_packaging, write_pkg
 from tests.unittests.cli._helpers import _EXPIRED_FINDING, _EXPIRED_MSG, _scanned
+
+_REPORT_SCHEMA_FILE = Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json"
 
 # ---------------------------------------------------------------------------
 # Chain and expiry reporters
@@ -33,6 +49,33 @@ from tests.unittests.cli._helpers import _EXPIRED_FINDING, _EXPIRED_MSG, _scanne
 def _findings_of(wrappers: list[DeprecationWrapperInfo]) -> list[_Finding]:
     """Derive the configuration findings of *wrappers*, as ``check`` does before printing them."""
     return [finding for info in wrappers for finding in _wrapper_findings(info)]
+
+
+@pytest.mark.parametrize(
+    ("reason", "remedy"),
+    [
+        pytest.param(_INNER_DEPRECATION, "inner decorator's removal deadline", id="inner-deprecation"),
+        pytest.param(_NAMESPACE_CHILD, "each directory that holds modules", id="namespace-child"),
+        pytest.param(
+            _STACKED_RENAME,
+            "declare both in one `deprecated_class` when the replacement has every redirect target,"
+            " otherwise check the original class separately",
+            id="stacked-rename",
+        ),
+        pytest.param("ImportError('yaml')", "runtime dependencies", id="failed-import"),
+        pytest.param(_NAMESPACE_LIMIT, "scan smaller directories separately", id="namespace-limit"),
+        pytest.param(
+            repr(ImportError(f"loader: {_NAMESPACE_LIMIT}")), "runtime dependencies", id="limit-text-in-import-error"
+        ),
+    ],
+)
+def test_gap_hint_names_the_remedy_for_its_reason(reason: str, remedy: str) -> None:
+    """Tell the reader how to close a gap instead of always suggesting to install dependencies.
+
+    Several causes share the ``module not audited`` kind. Installing packages fixes only a failed import, so a gap
+    about the structure of the scanned code must name the change that settles it.
+    """
+    assert remedy in _Gap(_GapKind.MODULE_NOT_AUDITED, f"pkg.Catalog: {reason}").hint
 
 
 def test_found_gaps_preserve_order_and_scan_context(capsys: pytest.CaptureFixture[str]) -> None:
@@ -209,15 +252,81 @@ class TestReportIssues:
 class TestReportSchema:
     """Validate schema 1 reports from both legacy and current producers."""
 
+    @pytest.mark.parametrize(
+        ("command", "outer_removal", "rule", "deprecated_in", "remove_in"),
+        [
+            pytest.param("expiry", "4", "expired", None, "2", marks=_requires_packaging, id="inner-numeric-start"),
+            pytest.param("chains", 4, "chain", "1", None, id="outer-numeric-deadline"),
+        ],
+    )
+    def test_non_string_versions_become_null(
+        self,
+        tmp_path: Path,
+        command: str,
+        outer_removal: Union[str, int],
+        rule: str,
+        deprecated_in: Optional[str],
+        remove_in: Optional[str],
+    ) -> None:
+        """Keep findings and valid version strings when a stacked decorator has a numeric version.
+
+        A CI reader checks the expired inner rename and the outer chain against the same schema. An unquoted
+        start or removal version must not invalidate the report or hide the other version on that layer.
+        """
+        # Only the inner schedule has reached its removal deadline.
+        source = f"""\
+from deprecate import TargetMode, deprecated
+
+__version__ = "2"
+
+@deprecated(TargetMode.ARGS_REMAP, args_mapping={{"middle": "new"}}, deprecated_in="1", remove_in={outer_removal!r})
+@deprecated(TargetMode.ARGS_REMAP, args_mapping={{"old": "middle"}}, deprecated_in=3, remove_in="2")
+def rename(old: int = 0, middle: int = 0, new: int = 0) -> int:
+    return new
+"""
+        pkg = write_pkg(root=tmp_path, name="stacked_versions", init_body=source)
+        report_file = tmp_path / "report.json"
+        args = ["pydeprecate", command, str(pkg), f"--report-json={report_file}"]
+        try:
+            with patch("sys.argv", args), pytest.raises(SystemExit) as exited:
+                cli()
+        finally:
+            # Each case imports a fresh package under the same name.
+            sys.modules.pop(pkg.name, None)
+        assert exited.value.code == 1
+        report = json.loads(report_file.read_text(encoding="utf-8"))
+        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
+        jsonschema.validate(instance=report, schema=schema)
+        (finding,) = report["findings"]
+        assert finding["id"] == f"{rule}:stacked_versions:rename"
+        assert finding["deprecated_in"] == deprecated_in
+        assert finding["remove_in"] == remove_in
+
+    def test_version_with_class_hook_becomes_null_without_running_it(self) -> None:
+        """Write the report although a version object of the audited package refuses ``__class__`` lookups.
+
+        A package builds its versions from an ``int`` subclass whose ``__class__`` hook raises. The report checks the
+        version's real type, so the hook never runs and the version is written as ``null``.
+        """
+
+        class _Version(int):
+            @property  # type: ignore[misc]
+            def __class__(self) -> type:  # type: ignore[override]
+                raise RuntimeError("version class hook ran")
+
+        versions: dict[str, Any] = {"deprecated_in": _Version(1), "remove_in": _Version(2)}
+        finding = dataclasses.replace(_EXPIRED_FINDING, **versions)
+        record = _report_finding(finding, level=_Level.ERROR, path=None, root=Path.cwd())
+
+        assert (record["deprecated_in"], record["remove_in"]) == (None, None)
+
     def test_legacy_report_is_accepted(self) -> None:
         """A 0.15 report omits fields added later without changing its schema version.
 
         Consumers validating older audit results must still accept their original three-field layout and gap records.
 
         """
-        schema = json.loads(
-            (Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json").read_text(encoding="utf-8")
-        )
+        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
         report = {
             "schema": 1,
             "table": None,
@@ -231,9 +340,7 @@ class TestReportSchema:
         Legacy gaps omit the path, but consumers must reject malformed path values from newer producers.
 
         """
-        schema = json.loads(
-            (Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json").read_text(encoding="utf-8")
-        )
+        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
         report = {"schema": 1, "table": None, "gaps": [{"kind": "x", "detail": "x", "hint": "x", "path": 7}]}
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(report, schema)
@@ -251,9 +358,7 @@ class TestReportSchema:
         A malformed later field must not become valid merely because legacy reports may omit it.
 
         """
-        schema = json.loads(
-            (Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json").read_text(encoding="utf-8")
-        )
+        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
         report = {"schema": 1, "table": None, "gaps": [], field: value}
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(report, schema)

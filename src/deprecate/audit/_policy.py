@@ -401,7 +401,8 @@ def _parse_policy_version(
         The parsed version, or ``None`` when the field is unset or unparsable.
 
     """
-    if not raw:
+    # only None and an empty string mean "unset"; a falsy number is a mistake to report
+    if raw is None or (isinstance(raw, str) and not raw):
         return None
     try:
         return _parse_version(raw)

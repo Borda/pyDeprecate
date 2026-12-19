@@ -63,12 +63,12 @@ def _write_namespace_portion(root: Path, module: str) -> None:
 def _refusing(lister: Callable[..., Any], blocked: Path, error: Optional[PermissionError] = None) -> Callable[..., Any]:
     """Refuse listing *blocked*, optionally using a fixed error without host-specific filename formatting."""
 
-    def _list(path: Any, *args: Any) -> Any:  # noqa: ANN401
+    def _list(path: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         if Path(path) == blocked:
             if error is not None:
                 raise error
             raise PermissionError(13, "Permission denied", str(path))
-        return lister(path, *args)
+        return lister(path, *args, **kwargs)
 
     return _list
 

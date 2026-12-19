@@ -1745,6 +1745,21 @@ class TestActionOutputSafety:
             "::warning title=pyDeprecate::packaging missing (1): h%0Aline one",
         ]
 
+    def test_gaps_of_one_kind_keep_each_hint_with_its_details(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """One annotation names every remedy next to the gaps it settles.
+
+        A run misses a plugin folder without an initializer and a module with a missing dependency. Both are modules
+        that were not audited, but installing packages does not help the folder, so each keeps its own hint.
+        """
+        failed = {"kind": "module not audited", "detail": "pkg.extra: ImportError()", "hint": "install deps"}
+        folder = {"kind": "module not audited", "detail": "pkg.plugins: no __init__.py", "hint": "scan the folder"}
+        action_runner.annotate_gaps([failed, folder, *[failed] * action_runner.GAP_DETAILS_SHOWN])
+        assert capsys.readouterr().out.splitlines() == [
+            "::warning title=pyDeprecate::module not audited (5)"
+            "%0Ainstall deps:%0Apkg.extra: ImportError()%0Apkg.extra: ImportError()%0Apkg.extra: ImportError()"
+            "%0Ascan the folder:%0Apkg.plugins: no __init__.py%0A... and 1 more in the log above"
+        ]
+
     @pytest.mark.parametrize(
         ("message", "escaped"),
         [

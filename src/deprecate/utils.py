@@ -202,7 +202,7 @@ def _remap_kwargs(
         mapping: The ``args_mapping`` — old argument name to new name, or ``None`` to drop the argument.
         kwargs: The keyword arguments to remap; not modified.
         name: Callable name used in the collision warning.
-        stream: Warning stream; a falsy value (``None``) suppresses the collision warning, not the remap.
+        stream: Warning stream; ``None`` suppresses the collision warning, not the remap.
 
     Returns:
         A new dict with the remapped keyword arguments.
@@ -218,7 +218,7 @@ def _remap_kwargs(
     collisions = [
         (old, new) for old, new in mapping.items() if new and old in kwargs and new in kwargs and new not in dropped
     ]
-    if stream:
+    if stream is not None:
         for old, new in collisions:
             warnings.warn(
                 f"Both `{old}` (deprecated) and `{new}` were supplied to `{name}()`; `{old}` is ignored.",

@@ -15,7 +15,15 @@ from deprecate import __about__
 from deprecate._cli._pkg import _safe_module_name
 from deprecate._cli.findings import _LEVEL_RANK, _GateReason, _Level, _level
 from deprecate._cli.suppress import _Suppressor
-from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _FoundGap, _GapKind, _nested_files_gap
+from deprecate._gaps import (
+    _INNER_DEPRECATION,
+    _NAMESPACE_CHILD,
+    _NAMESPACE_LIMIT,
+    _STACKED_RENAME,
+    _FoundGap,
+    _GapKind,
+    _nested_files_gap,
+)
 from deprecate.audit import DeprecationWrapperInfo, TableStyle
 from deprecate.audit._findings import _Finding, _Rule
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
@@ -65,7 +73,15 @@ class _Gap(NamedTuple):
         if reason == _INNER_DEPRECATION:
             return "inspect each inner decorator's removal deadline separately"
         if reason == _NAMESPACE_CHILD:
-            return "scan the child directory separately or add an __init__.py for a regular package"
+            return "scan each directory that holds modules separately or add an __init__.py to each package level"
+        if reason == _NAMESPACE_LIMIT:
+            return "scan smaller directories separately or exclude redundant directory links"
+        if reason == _STACKED_RENAME:
+            # A combined proxy validates each redirect against the replacement.
+            return (
+                "declare both in one `deprecated_class` when the replacement has every redirect target,"
+                " otherwise check the original class separately"
+            )
         return _GAP_HINTS[self.kind]
 
 
@@ -570,6 +586,7 @@ def _report_location(finding: _Finding, root: Path) -> Optional[dict[str, Any]]:
 
 def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root: Path) -> dict[str, Any]:
     """Return the report record of one finding at the level it has in this run, located relative to *root*."""
+    # Keep the finding even if a decorator supplied a non-string version that schema 1 cannot represent.
     return {
         "id": finding.id,
         "rule": finding.rule.value,
@@ -583,8 +600,9 @@ def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root:
             "api_type": finding.api_type,
             "label": finding.label,
         },
-        "deprecated_in": finding.deprecated_in,
-        "remove_in": finding.remove_in,
+        # the type itself, since ``isinstance`` would read a ``__class__`` the audited package defines
+        "deprecated_in": finding.deprecated_in if issubclass(type(finding.deprecated_in), str) else None,
+        "remove_in": finding.remove_in if issubclass(type(finding.remove_in), str) else None,
         "location": _report_location(finding, root),
         "path": path,
     }

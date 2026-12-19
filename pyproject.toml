@@ -129,6 +129,9 @@ lint.extend-select = [
   "SIM",     # see: https://pypi.org/project/flake8-simplify
   "YTT",     # see: https://pypi.org/project/flake8-2020
 ]
+lint.per-file-ignores.".github/scripts/_tests/**" = [
+  "S101", # tests of the repository scripts assert like the package tests below
+]
 lint.per-file-ignores."tests/**" = [
   "S101", # flake8-bandit: Bandit — Use of assert detected (raising potential security/logic issues) (see: https://pypi.org/project/flake8-bandit)
   "S603", # flake8-bandit: Bandit — subprocess call with fixed arguments in tests (see: https://pypi.org/project/flake8-bandit)

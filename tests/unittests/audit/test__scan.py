@@ -1,13 +1,16 @@
 """Unit tests for private helpers in :mod:`deprecate.audit._scan`."""
 
 import dataclasses
+import gc
 import importlib
+import os
 import pkgutil
 import py_compile
 import types
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Iterator
 from enum import Enum
-from functools import cached_property, lru_cache, wraps
+from functools import cached_property, lru_cache, partialmethod, singledispatchmethod, wraps
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from typing import Any
@@ -26,6 +29,7 @@ from deprecate import (
     deprecated,
     validate_mapping_compatibility,
 )
+from deprecate._gaps import _NAMESPACE_CHILD, _NAMESPACE_LIMIT
 from deprecate._types import DeprecationConfig
 from deprecate.audit import (
     DeprecationWrapperInfo,
@@ -926,6 +930,165 @@ class TestCollectSkippedModules:
         assert layers == ((inner,) if readable else ())
         assert skipped == ({} if readable else {"pkg.trace": "inner deprecation not audited"})
 
+    @pytest.mark.parametrize("with_dictionary", [False, True])
+    def test_slots_hold_inner_schedules(self, with_dictionary: bool) -> None:
+        """Keep the deadlines that a tracing wrapper without an instance dictionary passes on.
+
+        A memory-saving tracer declares its wrapped link and the copied schedule as slots. A later outer deadline
+        must not hide the earlier ones, also when a subclass of the tracer adds a dictionary that lacks both.
+        """
+
+        class Tracer:
+            __slots__ = ("__deprecation_config__", "__wrapped__")
+            __deprecation_config__: DeprecationConfig
+            __wrapped__: Any
+
+        class Extended(Tracer):
+            """Gain an instance dictionary while both values stay in the inherited slots."""
+
+        own = DeprecationConfig(remove_in="3.0")
+        inner = col.depr_target_mode_whole_executes_original_body
+        tracer, unset = (Extended(), Extended()) if with_dictionary else (Tracer(), Tracer())
+        tracer.__deprecation_config__, tracer.__wrapped__ = own, inner
+        with _collect_skipped_modules() as skipped:
+            layers = [_inner_schedules(obj, DeprecationConfig(), "pkg.trace") for obj in (tracer, unset)]
+
+        assert layers == [(own, vars(inner)["__deprecation_config__"]), ()]
+        assert skipped == {}
+
+    @pytest.mark.parametrize("hook", [property, cached_property])
+    def test_computed_wrapped_link_is_a_gap(self, hook: Callable[[Callable[..., Any]], Any]) -> None:
+        """Report a wrapper whose link to the traced function exists only as application code.
+
+        A lazy tracer computes ``__wrapped__`` on access. Discovery must not run that code, so it cannot see the
+        deadlines below and says so, while a schedule the tracer stores itself is still checked.
+        """
+        reads: list[object] = []
+
+        class Tracer:
+            __wrapped__ = hook(reads.append)
+
+        tracer = Tracer()
+        own = vars(tracer)["__deprecation_config__"] = DeprecationConfig(remove_in="3.0")
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, reads) == ((own,), [])
+        assert skipped == {"pkg.trace": "inner deprecation not audited"}
+
+    def test_computed_schedule_is_a_gap_and_keeps_wrapped_link(self) -> None:
+        """Report a schedule that only application code knows and still follow the link below it.
+
+        A tracer builds its own schedule in a property and compares by value through a remote client. Discovery runs
+        neither of them, reports the hidden schedule and still checks the deadline of the function underneath.
+        """
+        reads: list[object] = []
+
+        class Tracer:
+            __slots__ = ("__wrapped__",)
+            __wrapped__: Any
+            __deprecation_config__ = property(reads.append)
+            __hash__ = None  # type: ignore[assignment]
+
+            def __eq__(self, other: object) -> bool:
+                reads.append(other)
+                return True
+
+        inner = col.depr_target_mode_whole_executes_original_body
+        outer, tracer = Tracer(), Tracer()
+        outer.__wrapped__, tracer.__wrapped__ = tracer, inner
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(outer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, reads) == ((vars(inner)["__deprecation_config__"],), [])
+        assert skipped == {"pkg.trace": "inner deprecation not audited"}
+
+    def test_slot_wins_over_stale_dictionary_entry(self) -> None:
+        """Read the deadline that callers of a tracer see, not a leftover copy in its dictionary.
+
+        ``functools.update_wrapper`` copies the traced function's schedule into the dictionary of a tracer that keeps
+        its own schedule in an inherited slot. Attribute access returns the slot, so the audit checks that one.
+        """
+
+        class Tracer:
+            __slots__ = ("__deprecation_config__",)
+            __deprecation_config__: DeprecationConfig
+
+        class Extended(Tracer):
+            """Gain an instance dictionary beside the inherited slot."""
+
+        current = DeprecationConfig(remove_in="1.0")
+        tracer = Extended()
+        tracer.__deprecation_config__ = current
+        vars(tracer)["__deprecation_config__"] = DeprecationConfig(remove_in="9.0")
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((current,), {})
+
+    def test_cached_empty_values_are_no_gap(self) -> None:
+        """Accept that a lazy tracer already found no schedule and no link.
+
+        The tracer computes both values once and caches ``None``. Nothing is hidden any more, so the audit reports no
+        gap and still reads the schedule stored under the key used before v0.13.
+        """
+
+        class Tracer:
+            __deprecation_config__ = cached_property(lambda self: None)
+            __wrapped__ = cached_property(lambda self: None)
+
+        tracer, legacy = Tracer(), DeprecationConfig(remove_in="2.0")
+        vars(tracer).update(__deprecation_config__=None, __wrapped__=None, __deprecated__=legacy)
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((legacy,), {})
+
+    @pytest.mark.parametrize("namespace", [None, pytest.param(property(vars), id="property")])
+    def test_hidden_dictionary_is_a_gap_and_keeps_slot_link(self, namespace: object) -> None:
+        """Follow a slot even when the class hides the instance dictionary that may hold a schedule.
+
+        A tracer blocks access to its dictionary but declares the link to the traced function as a slot. The audit
+        cannot rule out a schedule in the dictionary and says so, and still checks the deadline below the link.
+        """
+        tracer_type = type("Tracer", (), {"__slots__": ("__wrapped__",), "__dict__": namespace})
+        inner = col.depr_target_mode_whole_executes_original_body
+        tracer = tracer_type()
+        tracer.__wrapped__ = inner
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
+
+        assert layers == (vars(inner)["__deprecation_config__"],)
+        assert skipped == {"pkg.trace": "inner deprecation not audited"}
+
+    @pytest.mark.parametrize(
+        "wrapped",
+        [
+            pytest.param(col.depr_target_mode_whole_executes_original_body, id="function"),
+            pytest.param(lru_cache(targets_module.base_sum_kwargs), id="lru-cache"),
+            pytest.param(str.upper, id="method-descriptor"),
+            pytest.param(classmethod(callable), id="classmethod"),
+            pytest.param(staticmethod(callable), id="staticmethod"),
+            pytest.param(partialmethod(callable), id="partialmethod"),
+            pytest.param(singledispatchmethod(callable), id="singledispatchmethod"),
+        ],
+    )
+    def test_class_level_wrapped_link_is_no_gap(self, wrapped: Any) -> None:  # noqa: ANN401
+        """Leave an instance alone when only its class records what it was made from.
+
+        ``functools.wraps`` on a class stores the wrapped callable as a class attribute. The instance itself wraps
+        nothing, so no deadline is hidden and a strict audit stays green.
+        """
+
+        @wraps(wrapped, updated=())
+        class Tracer:
+            pass
+
+        with _collect_skipped_modules() as skipped:
+            layers = _inner_schedules(Tracer(), DeprecationConfig(), "pkg.trace")
+
+        assert (layers, skipped) == ((), {})
+
     def test_stored_dictionary_lookup_stays_inert(self) -> None:
         """Read a wrapped object's stored metadata without invoking its dictionary hooks.
 
@@ -1091,49 +1254,197 @@ class TestCollectSkippedModules:
 
         assert ([row.function for row in rows], skipped) == (expected, {})
 
+    @pytest.mark.parametrize("rename_first", [pytest.param(True, id="inner"), pytest.param(False, id="outer")])
     @pytest.mark.parametrize(
-        ("mode", "expected", "reason"),
+        ("mode", "members", "is_gap"),
         [
-            pytest.param("redirect", ["Catalog", "Catalog.run"], "", id="renamed-fallback"),
-            pytest.param("skip", ["Catalog"], "", id="disabled-redirect"),
-            pytest.param(
-                "dynamic", ["Catalog"], "a dynamic skip_if may expose additional source members", id="dynamic-rename"
-            ),
+            pytest.param("active", [], True, id="active"),
+            pytest.param("dynamic", [], True, id="dynamic"),
+            pytest.param("disabled", ["Catalog.run"], False, id="disabled"),
         ],
     )
-    def test_proxy_fallback_follows_inner_rename(self, mode: str, expected: list[str], reason: str) -> None:
-        """Report a redirected method under the name served by the replacement.
+    def test_rename_beside_replacement_is_a_gap(
+        self, rename_first: bool, mode: str, members: list[str], is_gap: bool
+    ) -> None:
+        """Report a gap when a stacked proxy renames attributes of a catalog that another layer replaced.
 
-        Only the warn-only key survives a catalog replacement. The inner proxy redirects that key to the
-        retired method unless a condition disables the redirect. Scanning must never call the condition.
+        The replacement still serves the retired ``run`` from the old catalog, and a second deprecation redirects
+        attribute names. Which name reaches which method depends on the whole stack, so strict CI must fail instead of
+        passing over the method or naming one that nobody can call. The condition must stay unevaluated.
         """
 
         class Legacy:
-            run = None
-            old_run = staticmethod(col.decorated_sum)
+            run = staticmethod(col.decorated_sum)
+            start = None
 
         class Replacement:
-            pass
+            start = None
 
         condition = MagicMock(return_value=False)
-        inner = deprecated_class(
-            attrs_mapping={"run": "old_run"},
-            skip_if=condition if mode == "dynamic" else mode == "skip",
+        replace = deprecated_class(target=Replacement, attrs_mapping={"run": None}, deprecated_in="1", remove_in="2.3")
+        rename = deprecated_class(
+            attrs_mapping={"run": "start"},
+            skip_if=condition if mode == "dynamic" else mode == "disabled",
             deprecated_in="1.3",
-            remove_in="2.3",
-        )(Legacy)
-        outer = deprecated_class(target=Replacement, attrs_mapping={"run": None}, deprecated_in="2.3", remove_in="3.3")(
-            inner
+            remove_in="3.3",
         )
         module = types.ModuleType(__name__)
-        vars(module).update(Catalog=outer, Other=outer)
+        vars(module)["Catalog"] = replace(rename(Legacy)) if rename_first else rename(replace(Legacy))
         condition.reset_mock()
         with _collect_skipped_modules() as skipped:
             rows = find_deprecation_wrappers(module)
 
         condition.assert_not_called()
-        assert [row.function for row in rows] == expected
-        assert skipped == ({f"{__name__}.Catalog": reason} if reason else {})
+        assert [row.function for row in rows] == ["Catalog", *members]
+        reason = "a stacked proxy renames attributes of a replaced source"
+        assert skipped == ({f"{__name__}.Catalog": reason} if is_gap else {})
+
+    def test_own_attribute_of_the_proxy_hides_the_source_member(self) -> None:
+        """Leave out a source method that the proxy's own attribute of the same name hides.
+
+        A decorator library has a retired method called ``wrapped``, and its replacement serves no such name. The proxy
+        answers ``wrapped`` with the original class, so no caller reaches the method and CI must not ask to remove it.
+        """
+
+        class Legacy:
+            wrapped = run = staticmethod(col.decorated_sum)
+
+        class Replacement:
+            pass
+
+        proxy = deprecated_class(
+            target=Replacement, attrs_mapping={"wrapped": None, "run": None}, deprecated_in="1.3", remove_in="2.3"
+        )(Legacy)
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = proxy
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert vars(module)["Catalog"].wrapped is Legacy
+        assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.run"], {})
+
+    def test_dynamic_condition_without_hidden_member_is_no_gap(self) -> None:
+        """Pass strict mode when both outcomes of a condition expose the same deprecated methods.
+
+        A feature flag switches between a catalog and its replacement, which still serves the only retired method. The
+        report already lists that method, so the unread flag leaves nothing unaudited.
+        """
+
+        class Legacy:
+            run = staticmethod(col.decorated_sum)
+
+            def start(self) -> None:
+                """Stand in for a current method."""
+
+        class Replacement:
+            pass
+
+        condition = MagicMock(return_value=False)
+        proxy = deprecated_class(
+            target=Replacement, attrs_mapping={"run": None}, skip_if=condition, deprecated_in="1.3", remove_in="2.3"
+        )(Legacy)
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = proxy
+        condition.reset_mock()
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        condition.assert_not_called()
+        assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.run"], {})
+
+    @pytest.mark.parametrize("skip", [pytest.param(False, id="in-place"), pytest.param(True, id="skipped-replacement")])
+    def test_source_member_named_like_proxy_attribute_stays_reported(self, skip: bool) -> None:
+        """Report a retired method that instances still reach although the proxy owns its name.
+
+        A catalog keeps a retired ``wrapped`` method. On the proxy, ``Catalog.wrapped`` answers the original class, but
+        ``Catalog()`` still builds the original class, whose instances reach the retired method, so CI keeps asking to
+        remove it.
+        """
+
+        class Legacy:
+            wrapped = staticmethod(col.decorated_sum)
+
+        # Both routes build the original class: in place, or with a replacement the condition skips.
+        proxy = deprecated_class(
+            target=object if skip else None, skip_if=skip, deprecated_in="1.1", remove_in="3.1", stream=None
+        )(Legacy)
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = proxy
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert (proxy.wrapped, proxy().wrapped) == (Legacy, col.decorated_sum)
+        assert ([row.function for row in rows], skipped) == (["Catalog", "Catalog.wrapped"], {})
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_failing_metaclass_hook_is_a_gap(self, nested: bool) -> None:
+        """Report a class whose metaclass refuses the static member lookup and keep auditing the rest.
+
+        A lazily configured registry raises its own error type when its namespace is read. One such class must not end
+        the audit of the package around it.
+        """
+
+        class Meta(type):
+            def __getattribute__(cls, name: str) -> Any:  # noqa: ANN401
+                if name == "__dict__":
+                    raise ValueError("registry is not configured")
+                return super().__getattribute__(name)
+
+        class Registry(metaclass=Meta):
+            __qualname__ = "Catalog.Registry" if nested else "Registry"
+
+        class Catalog:
+            Registry: Any
+            run = staticmethod(col.decorated_sum)
+
+        Catalog.__qualname__ = "Catalog"
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = Catalog
+        if nested:
+            Catalog.Registry = Registry
+        else:
+            vars(module)["Registry"] = Registry
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [row.function for row in rows] == ["Catalog.run"]
+        subject = f"{__name__}.Catalog.Registry" if nested else f"{__name__}.Registry"
+        assert skipped == {subject: "cannot inspect class members: ValueError('registry is not configured')"}
+
+    def test_failing_replacement_hook_is_a_gap(self) -> None:
+        """Report a proxy whose replacement refuses the static lookup and keep auditing the rest.
+
+        The replacement registry goes offline after the deprecation was declared and raises its own error type when its
+        namespace is read. The other deprecations of the package must still be listed.
+        """
+        online = [True]
+
+        class Meta(type):
+            def __getattribute__(cls, name: str) -> Any:  # noqa: ANN401
+                if name == "__dict__" and not online[0]:
+                    raise ValueError("offline")
+                return super().__getattribute__(name)
+
+        class Legacy:
+            run = staticmethod(col.decorated_sum)
+
+        class Replacement(metaclass=Meta):
+            pass
+
+        class Other:
+            run = staticmethod(col.decorated_sum)
+
+        proxy = deprecated_class(target=Replacement, attrs_mapping={"run": None}, deprecated_in="1.3", remove_in="2.3")(
+            Legacy
+        )
+        online[0] = False
+        module = types.ModuleType(__name__)
+        vars(module).update(Catalog=proxy, Other=Other)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [row.function for row in rows] == ["Catalog", "Other.run"]
+        assert skipped == {f"{__name__}.Catalog": "cannot inspect replacement members: ValueError('offline')"}
 
     def test_proxy_cycle_reports_unreachable_source(self) -> None:
         """Stop at a repeated proxy and record the missing source.
@@ -1335,6 +1646,125 @@ class TestCollectSkippedModules:
 
         assert ([row.function for row in rows], reads, skipped) == (["Catalog.Product.old"], [], {})
 
+    def test_metaclass_member_is_found_without_listing_hook(self) -> None:
+        """Keep a retired helper that a metaclass offers on each of its classes.
+
+        A registry metaclass lists its own helpers next to the class members. Discovery does not run that listing,
+        so it reads the stored helpers of the metaclass, and the class's own binding wins for a shared name.
+        """
+        listings: list[str] = []
+
+        class Registry(type):
+            lookup = staticmethod(col.decorated_sum)
+            shared = staticmethod(col.decorated_sum)
+
+            def __dir__(cls) -> list[str]:
+                listings.append(cls.__name__)
+                return ["lookup", "shared"]
+
+        class Catalog(metaclass=Registry):
+            shared = None
+
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = Catalog
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], listings, skipped) == (["Catalog.lookup"], [], {})
+
+    @pytest.mark.parametrize("holder", ["class", "metaclass", "module"])
+    def test_dead_weak_reference_does_not_stop_scan(self, holder: str) -> None:
+        """Audit a catalog although a session it once pointed to is gone.
+
+        A registry keeps a weak proxy of the active session. After the session ends, every look at the proxy raises
+        ``ReferenceError``. The proxy can hide no deprecation, so the retired method beside it is still reported.
+        """
+
+        class Registry(type):
+            def __dir__(cls) -> list[str]:
+                return []
+
+        class Catalog(metaclass=Registry):
+            old = col.decorated_sum
+
+        module = types.ModuleType(__name__)
+        session = {"user"}
+        setattr({"class": Catalog, "metaclass": Registry, "module": module}[holder], "active", weakref.proxy(session))
+        del session
+        gc.collect()
+        vars(module)["Catalog"] = Catalog
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], skipped) == (["Catalog.old"], {})
+
+    @pytest.mark.parametrize("holder", ["module", "unserved-member"])
+    def test_lazy_object_behind_unread_weak_proxy_stays_asleep(self, holder: str) -> None:
+        """Audit a catalog that keeps a weak proxy of an optional backend it never loaded.
+
+        The backend loads itself on its first attribute lookup, which fails on this machine. The scan reads neither a
+        private module name nor a member the replacement took over, so it must not wake the backend there. The retired
+        method beside it is still reported, without a gap.
+        """
+
+        class Backend:
+            def __getattribute__(self, name: str) -> Any:  # noqa: ANN401
+                raise ImportError(name)
+
+        class Replacement:
+            pass
+
+        class Catalog:
+            run = col.decorated_sum
+
+        backend = Backend()
+        module = types.ModuleType(__name__)
+        if holder == "module":
+            vars(module).update(_backend=weakref.proxy(backend), Catalog=Catalog)
+        else:
+            type.__setattr__(Catalog, "backend", weakref.proxy(backend))
+            vars(module)["Catalog"] = deprecated_class(
+                target=Replacement, attrs_mapping={"run": None}, deprecated_in="1", remove_in="2.3"
+            )(Catalog)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ("Catalog.run" in [row.function for row in rows], skipped) == (True, {})
+
+    @pytest.mark.parametrize("holder", ["class", "module"])
+    def test_weak_proxy_is_not_read_before_earlier_names(self, holder: str) -> None:
+        """Audit a catalog whose weakly held plugin loads only after its configuration.
+
+        Both objects load themselves on their first attribute lookup, and the plugin needs the driver that the
+        configuration registers. The scan reads names in order, so it must not read the plugin ahead of its turn to
+        learn whether the weak proxy is still alive.
+        """
+        registry: dict[str, str] = {}
+
+        class Config:
+            def __getattribute__(self, name: str) -> Any:  # noqa: ANN401
+                registry["driver"] = "sqlite"
+                return object.__getattribute__(self, name)
+
+        class Plugin:
+            def __getattribute__(self, name: str) -> Any:  # noqa: ANN401
+                if "driver" not in registry:
+                    raise ImportError("driver")
+                return object.__getattribute__(self, name)
+
+        class Catalog:
+            run = col.decorated_sum
+
+        plugin = Plugin()
+        module = types.ModuleType(__name__)
+        vars(module)["Catalog"] = Catalog
+        for name, value in (("config", Config()), ("plugin", weakref.proxy(plugin))):
+            setattr({"class": Catalog, "module": module}[holder], name, value)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert ([row.function for row in rows], skipped) == (["Catalog.run"], {})
+
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.
 
@@ -1352,11 +1782,12 @@ class TestCollectSkippedModules:
         ("operation", "blocked"),
         [
             pytest.param("iterdir", "extra", id="path-listing"),
-            pytest.param("is_dir", "extra", id="path-stat"),
-            pytest.param("is_dir", "denied", id="child-stat"),
+            pytest.param("stat", "extra", id="path-stat"),
+            pytest.param("stat", "denied", id="child-stat"),
+            pytest.param("stat", "plugins/access", id="entry-stat"),
             pytest.param("iterdir", "denied", id="child-listing"),
-            pytest.param("is_file", "denied/api.py", id="module-stat"),
-            pytest.param("is_file", "extra/plugins.py", id="shadow-probe"),
+            pytest.param("stat", "denied/api.py", id="module-stat"),
+            pytest.param("stat", "extra/plugins.py", id="shadow-probe"),
         ],
     )
     def test_unreadable_path_preserves_sibling_gaps_and_regular_modules(
@@ -1365,12 +1796,14 @@ class TestCollectSkippedModules:
         """Report a filesystem error and keep auditing readable directories and regular modules.
 
         A plugin distribution extends a package path. One location or child refuses inspection, but a separate
-        namespace child still needs a gap and a regular module still exports an expired function.
+        namespace child still needs a gap and a regular module still exports an expired function. The check uses
+        ``stat``, because the ``pathlib`` predicates hide an access error since Python 3.14.
         """
         package = probe_package(
             {
                 "__init__.py": "",
                 "plugins/api.py": "",
+                "plugins/access": "",
                 "regular.py": f"from deprecate import deprecated\n@{_EXPIRED}\ndef old(): pass\n",
             }
         )
@@ -1486,6 +1919,185 @@ class TestCollectSkippedModules:
 
         expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if reported else {}
         assert skipped == expected
+
+    @pytest.mark.parametrize("has_module", [True, False])
+    def test_namespace_child_follows_directory_links(
+        self, probe_package: Callable[..., Path], has_module: bool
+    ) -> None:
+        """Report a namespace child whose only module sits behind a directory link.
+
+        A plugin folder without an initializer links to a checkout kept elsewhere, which links back to the folder.
+        Import follows the link, so the module is reachable and unaudited. The way back must not loop forever, and
+        a linked folder without any module stays quiet.
+        """
+        package = probe_package({"__init__.py": ""})
+        plugins, checkout = package / "plugins", package.parent / "checkout"
+        plugins.mkdir()
+        checkout.mkdir()
+        (checkout / ("api.py" if has_module else "data.txt")).touch()
+        try:
+            (plugins / "linked").symlink_to(checkout, target_is_directory=True)
+            (checkout / "back").symlink_to(plugins, target_is_directory=True)
+        except OSError:
+            pytest.skip("the platform does not allow symbolic links")
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module=_PKG, recursive=True)
+
+        expected = {f"{_PKG}.plugins": "namespace child has Python files but no __init__.py"} if has_module else {}
+        assert skipped == expected
+
+    def test_interrupted_path_listing_keeps_found_namespace_gap(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Keep the namespace gap of one path entry when listing a later entry fails with an unexpected error.
+
+        A deployment's file access hook raises ``ImportError`` while the scan lists a plugin directory on the package
+        path. The namespace folder already found on the first entry must still be reported next to the stopped walk.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        extra = tmp_path / "extra"
+        extra.mkdir()
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].append(str(extra))
+        listing = Path.iterdir
+
+        def _iterdir(path: Path) -> Iterator[Path]:
+            if path == extra:
+                raise ImportError("listing hook failed")
+            return listing(path)
+
+        monkeypatch.setattr(Path, "iterdir", _iterdir)
+        with (
+            _collect_skipped_modules() as skipped,
+            pytest.warns(UserWarning, match=rf"audit: submodule walk of {_PKG} stopped early"),
+        ):
+            find_deprecation_wrappers(module)
+
+        assert skipped.get(f"{_PKG}.plugins") == _NAMESPACE_CHILD
+
+    def test_interrupted_shadow_probe_keeps_earlier_failed_probe(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Keep a refused shadow probe of one path entry when probing a later entry fails with an unexpected error.
+
+        A namespace child is checked against two plugin directories: one refuses inspection, and a file access hook
+        raises ``RuntimeError`` on the next, which ends the audit. The refused directory must still be reported.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        refusing, hooked = tmp_path / "refusing", tmp_path / "hooked"
+        refusing.mkdir()
+        hooked.mkdir()
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].extend([str(refusing), str(hooked)])
+        status = Path.stat
+
+        def _stat(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:  # noqa: ANN401
+            if path == refusing / "plugins.py":
+                raise PermissionError("denied")
+            if path == hooked / "plugins.py":
+                raise RuntimeError("stat hook failed")
+            return status(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        with _collect_skipped_modules() as skipped, pytest.raises(RuntimeError, match="stat hook failed"):
+            find_deprecation_wrappers(module)
+
+        assert f"{_PKG}.*: {refusing}" in skipped
+
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
+    def test_limited_folder_is_reported_without_probing_other_paths(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Report a folder that hit the listing limit by its path, without checking other path entries.
+
+        A split install keeps a deep data folder beside the package, and a file access hook would raise
+        ``ImportError`` if the scan checked another path entry for a module of the folder's name. The limit gap
+        needs no such check, so the hook never runs and the walk goes on to the regular submodules.
+        """
+        package = probe_package({"__init__.py": "", "plugins/one/two/data.txt": ""})
+        hooked = tmp_path / "hooked"
+        hooked.mkdir()
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].append(str(hooked))
+        status = Path.stat
+
+        def _stat(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:  # noqa: ANN401
+            if path == hooked / "plugins.py":
+                raise ImportError("stat hook failed")
+            return status(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {f"{_PKG}.plugins: {package / 'plugins'}": _NAMESPACE_LIMIT}
+
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 1)
+    def test_found_module_keeps_gap_beside_directory_limit_of_split_child(
+        self, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Report the found Python files of a split namespace child next to the listing limit of another part.
+
+        A namespace child is split across two path entries. One part holds only deep data folders and stops at the
+        listing limit; the other holds a module. The limit gap names its folder, so the module's gap under the child
+        name is kept although the limited part comes first on the path.
+        """
+        package = probe_package({"__init__.py": "", "plugins/one/two/data.txt": ""})
+        extra = tmp_path / "extra"
+        (extra / "plugins").mkdir(parents=True)
+        (extra / "plugins" / "api.py").write_text("", encoding="utf-8")
+        module = importlib.import_module(package.name)
+        vars(module)["__path__"].append(str(extra))
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module)
+
+        assert skipped == {
+            f"{_PKG}.plugins": _NAMESPACE_CHILD,
+            f"{_PKG}.plugins: {package / 'plugins'}": _NAMESPACE_LIMIT,
+        }
+
+    @patch("deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES", 3)
+    @patch.object(Path, "iterdir", autospec=True, side_effect=Path.iterdir)
+    def test_sibling_links_stop_at_directory_limit(
+        self, listing: MagicMock, probe_package: Callable[..., Path], tmp_path: Path
+    ) -> None:
+        """Report a child whose linked directories exceed the listing limit.
+
+        Two aliases per level give seven paths to check across just three physical directories. An ordinary
+        three-directory tree in the same package fits exactly and must stay quiet.
+        """
+        package = probe_package({"__init__.py": "", "plugins/data.txt": "", "regular/one/two/data.txt": ""})
+        plugins, middle, leaf = package / "plugins", tmp_path / "middle", tmp_path / "leaf"
+        middle.mkdir()
+        leaf.mkdir()
+        try:
+            (plugins / "first").symlink_to(middle, target_is_directory=True)
+            (plugins / "second").symlink_to(middle, target_is_directory=True)
+            (middle / "first").symlink_to(leaf, target_is_directory=True)
+            (middle / "second").symlink_to(leaf, target_is_directory=True)
+        except OSError:
+            pytest.skip("the platform does not allow symbolic links")
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module=_PKG, recursive=True)
+
+        assert skipped == {f"{_PKG}.plugins: {plugins}": _NAMESPACE_LIMIT}
+        assert sum(call.args[0].is_relative_to(plugins) for call in listing.call_args_list) == 3
+
+    def test_link_back_to_namespace_child_keeps_exclusion(self, probe_package: Callable[..., Path]) -> None:
+        """Honour an exclusion although a link leads back to the excluded folder's parent.
+
+        A plugin folder links to itself. Its only module is excluded, and reading the folder again through the link
+        would find the same module under a second name that no exclusion mentions.
+        """
+        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        try:
+            (package / "plugins" / "back").symlink_to(package / "plugins", target_is_directory=True)
+        except OSError:
+            pytest.skip("the platform does not allow symbolic links")
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(module=_PKG, recursive=True, exclude=[f"{_PKG}.plugins.api"])
+
+        assert skipped == {}
 
     def test_bytecode_package_is_scanned_without_namespace_gap(
         self, tmp_path: Path, make_package: Callable[[str, dict[str, str]], None]

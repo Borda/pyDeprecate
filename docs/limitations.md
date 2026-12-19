@@ -57,7 +57,19 @@ Recurse through the replacement's own name instead. See [the cycle error](troubl
 
 ### Item writes never warn
 
-`proxy["key"] = value` and `del proxy["key"]` pass through silently, like attribute writes, and they honour `skip_if`. With `read_only=True` they raise `AttributeError` unless `skip_if` is active. See [deprecated_instance](usage/classes.md).
+`proxy["key"] = value` and `del proxy["key"]` pass through silently, like attribute writes outside `attrs_mapping`, and they honour `skip_if`. With `read_only=True` they raise `AttributeError` unless `skip_if` is active. See [deprecated_instance](usage/classes.md).
+
+### An outer proxy warns before an inner proxy refuses a mapped write
+
+A write or deletion of an `attrs_mapping` name warns before it runs, so when a read-only or fatal inner proxy refuses it, the outer layer has already spent that name's budget; set `num_warns=-1` on the outer layer to report every attempt.
+
+### A read-only replacement refuses every deletion
+
+`del proxy.name` raises `AttributeError` when a `read_only=True` proxy serves the replacement, even if only the retired object still has the name. While `skip_if` switches that proxy off, its guard is off too and the deletion goes through. The proxy does not look behind a read-only layer. To remove the retired value, delete it on the original object.
+
+### A `weakref.proxy` hides a proxy layer
+
+When the replacement is a `weakref.proxy` around another deprecated proxy, the outer layer sees an ordinary object. For an `attrs_mapping` name set to `None`, an `AttributeError` that a read or a deletion raises then counts as a missing name. After such a read, reads and writes use the retired object; such a deletion removes the retired object's copy, whatever the reason for the refusal. Once a write has found the name, it asks the inner `skip_if` a second time, so a flag that changes in between decides which object is written. The outer layer does not keep the inner proxy alive either: if it disappears before a `with` block ends, the block fails with `ReferenceError` and the resource it entered may stay held. Pass the inner proxy itself as the replacement.
 
 ### `read_only` covers only the standard mutators
 
@@ -199,6 +211,10 @@ A generator or async generator runs in its consumer's context. While it is suspe
 
     If the generator is closed from another task (`aclose()` elsewhere, garbage collection), the scope stays open in the consumer's context. See [The global switch](usage/functions.md#the-global-switch).
 
+### Overlapping manual entries need a constant `skip_if`
+
+A `with` or `async with` block always leaves the object it entered, even when a callable `skip_if` changes inside it. Only code that calls `__enter__` and `__exit__` itself, or through a helper such as `contextlib.ExitStack`, can be ambiguous: if the condition changes while **several such entries overlap**, the proxy cannot tell which one is ending. Use a `with` statement there, or keep the condition unchanged until the last entry ends. The same applies to overlapping `with` blocks on a host that refuses frame inspection, for example through an audit hook.
+
 ## Static checkers
 
 ### Only a literal `warnings.deprecated` is visible to type checkers
@@ -238,6 +254,16 @@ See [scanning from Python without importing](audit/index.md#scanning-from-python
 The full audit imports the package, so its <u>module-level code runs</u> and its runtime dependencies must be installed in the scanning environment. The import-mode remote pre-commit hooks therefore only suit packages without such dependencies; use a `repo: local` hook otherwise.
 
 See [Audit Tools](audit/index.md) and [the CLI reference](audit/cli.md).
+
+### A rename stacked on a replaced class is a gap
+
+The full audit also lists the deprecated methods that callers still reach on the original class behind a `deprecated_class` proxy. When proxies are stacked, and one layer replaces the class while *another* redirects attribute names with `attrs_mapping`, the audit does not work out which name reaches which method. If the original class has deprecated methods, the audit reports this gap instead, and `--strict` fails:
+
+```text
+pydeprecate gap: module not audited: mypackage.Catalog: a stacked proxy renames attributes of a replaced source
+```
+
+Declare the replacement and the renames in **one** `deprecated_class`, which the audit can read. This works when the replacement has every name the renames lead to; otherwise check the deadlines of the original class's methods yourself. The deadlines of the proxies themselves are always checked.
 
 ### CLI `--static` covers `expiry` and `policy` only, and only what the source spells
 
