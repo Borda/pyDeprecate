@@ -4,10 +4,12 @@ import os
 import sys
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
-from deprecate._gaps import _GapKind
+from deprecate._gaps import _NAMESPACE_LIMIT, _GapKind
 from deprecate._static.discovery import _locate_static, _StaticSource
 from deprecate._static.rows import _read_static
 from tests.unittests.static._helpers import (
@@ -83,6 +85,39 @@ class TestDiscovery:
         _, gaps = _read_package(pkg)
         expected = f"{modules}: submodules of {pkg / blocked} not listed"
         assert any(expected in item.detail for item in gaps)
+
+    @pytest.mark.parametrize(
+        ("target", "replacement", "reason"),
+        [
+            pytest.param(
+                "deprecate.audit._scan._MAX_NAMESPACE_DIRECTORIES",
+                {"new": 1},
+                _NAMESPACE_LIMIT,
+                id="directory-limit",
+            ),
+            pytest.param(
+                "deprecate.audit._scan._holds_module",
+                {"side_effect": OSError("disk gone")},
+                "cannot inspect namespace: OSError('disk gone')",
+                id="inspection-error",
+            ),
+        ],
+    )
+    def test_unchecked_namespace_child_is_a_gap(
+        self, tmp_path: Path, target: str, replacement: dict[str, Any], reason: str
+    ) -> None:
+        """A namespace child folder the search cannot finish is a ``module not audited`` gap, as in an import scan.
+
+        A data folder too deep to search within the directory limit, or one that fails while it is inspected, may
+        still hold Python files the walk never reaches. The import scan reports it and fails ``--strict``; the static
+        scan only raised an ``audit: skipped`` warning, so the same package passed a strict static gate.
+
+        """
+        pkg = _write(tmp_path, {"__init__.py": "", "data/deep/notes.txt": ""})
+        with patch(target, **replacement):
+            _, gaps = _read_package(pkg)
+        expected = f"{_PKG}.data: {pkg / 'data'}: {reason}"
+        assert [item.detail for item in gaps if item.kind is _GapKind.MODULE_NOT_AUDITED] == [expected]
 
     def test_module_without_source_is_a_gap(self, tmp_path: Path) -> None:
         """A compiled extension module with no ``.py`` beside it is reported, since its wrappers cannot be read.

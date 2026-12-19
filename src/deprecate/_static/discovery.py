@@ -11,7 +11,7 @@ from typing import NamedTuple, Optional, Union
 
 from deprecate._gaps import _NAMESPACE_CHILD, _FoundGap, _GapKind, _nested_files_gap
 from deprecate._static.model import _display
-from deprecate.audit._scan import _is_excluded, _is_regular_child, _namespace_omissions
+from deprecate.audit._scan import _collect_skipped_modules, _is_excluded, _is_regular_child, _namespace_omissions
 
 
 def _plain_dir_modules(directory: Path, exclude: Sequence[str]) -> Iterator[Path]:
@@ -163,13 +163,20 @@ def _walk_package(
         yield name, pkg_dir / "__init__.py" if (pkg_dir / "__init__.py").is_file() else None
     if not recursive:
         return
-    # The package listing below records an unreadable directory with its location.
-    with suppress(OSError):
+    # A child folder the search stops in or fails on is reported by the search itself; collecting it keeps it a gap
+    # here instead of a bare warning.
+    with suppress(OSError), _collect_skipped_modules() as unchecked:
         for missing in _namespace_omissions(directory=pkg_dir, package=name, exclude=exclude):
             # import prefers a regular module or package found in any path entry over a namespace directory
             child_name = missing.rpartition(".")[2]
             if not any(_is_regular_child(directory=other, name=child_name) for other in portions):
                 gaps.append(_FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{missing}: {_NAMESPACE_CHILD}"))
+    # The package listing below records an unreadable package directory itself, in its own words.
+    unchecked.pop(f"{name}.*: {pkg_dir}", None)
+    gaps.extend(
+        _FoundGap(kind=_GapKind.MODULE_NOT_AUDITED, detail=f"{subject}: {reason}")
+        for subject, reason in unchecked.items()
+    )
     for sub, is_package in _package_entries(pkg_dir, name, gaps, claimed=claimed):
         modname = f"{name}.{sub}"
         if _is_excluded(modname, exclude):

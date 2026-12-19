@@ -318,7 +318,7 @@ Each gap is reported as one unwrapped stderr line starting with `pydeprecate gap
 
 Import and static checks report gaps for Python children skipped at namespace boundaries and distinct unchecked inner function deprecations. **The outer schedule is still checked.** See [audit limitations](../limitations.md#audit-tooling) for workarounds.
 
-The import scan's namespace check lists up to **1,000 directories per child**. Separate paths to the same directory count separately because `--exclude` matches dotted names. If more listings are needed, the scan reports a gap. Scan smaller directories separately or exclude redundant links.
+The namespace check of both scans lists up to **1,000 directories per child**. Separate paths to the same directory count separately because `--exclude` matches dotted names. If more listings are needed, the scan reports a gap. Scan smaller directories separately or exclude redundant links.
 
 #### JSON report
 
