@@ -466,17 +466,30 @@ def validate_deprecation_expiry(
     )
 
 
-def _safe_parse_version(version: str) -> Optional["Version"]:
-    """Best-effort version parser for report status evaluation: ``None`` for an empty or unparsable string.
+def _is_unset_version(version: object) -> bool:
+    """Return whether a declared version is absent: ``None`` or an empty string, never a falsy value such as ``0``.
+
+    Examples:
+        >>> _is_unset_version(None), _is_unset_version(""), _is_unset_version(0), _is_unset_version("1.0")
+        (True, True, False, False)
+
+    """
+    return version is None or version == ""
+
+
+def _safe_parse_version(version: object) -> Optional["Version"]:
+    """Best-effort version parser for report status evaluation: ``None`` for an empty, unparsable or non-string value.
 
     Examples:
         >>> _safe_parse_version("") is None
         True
         >>> _safe_parse_version("not a version") is None
         True
+        >>> _safe_parse_version(3) is None
+        True
 
     """
-    if not version:
+    if not isinstance(version, str) or not version:
         return None
     try:
         return _parse_version(version)
@@ -484,18 +497,24 @@ def _safe_parse_version(version: str) -> Optional["Version"]:
         return None
 
 
-def _format_version(version: Optional[str], *, missing: str = "—") -> str:
+def _format_version(version: object, *, missing: str = "—") -> str:
     """Format version values with a stable ``v`` prefix for report output.
+
+    A value that is not a string is shown as written, without the prefix, since it names no release.
 
     Examples:
         >>> _format_version("1.2.0"), _format_version("v1.2.0")
         ('v1.2.0', 'v1.2.0')
         >>> _format_version(None), _format_version("", missing="n/a")
         ('—', 'n/a')
+        >>> _format_version(3), _format_version(False)
+        ('3', 'False')
 
     """
-    if not version:
+    if _is_unset_version(version):
         return missing
+    if not isinstance(version, str):
+        return repr(version)
     # Strip a single left-anchored leading ``v``/``V`` (``lstrip`` would remove *all* leading v's).
     return f"v{re.sub(r'^[vV]', '', version)}"
 
@@ -505,7 +524,7 @@ def _get_deprecation_status(info: DeprecationWrapperInfo, current_version: Optio
     if current_version is None:
         return (
             DeprecationStatus.NO_REMOVAL_TARGET
-            if not info.deprecated_info.remove_in
+            if _is_unset_version(info.deprecated_info.remove_in)
             else DeprecationStatus.STATUS_UNKNOWN
         )
 
@@ -514,7 +533,7 @@ def _get_deprecation_status(info: DeprecationWrapperInfo, current_version: Optio
         return DeprecationStatus.SCHEDULED_DEPRECATION
 
     remove_in = info.deprecated_info.remove_in
-    if not remove_in:
+    if _is_unset_version(remove_in):
         return DeprecationStatus.NO_REMOVAL_TARGET
 
     remove_version = _safe_parse_version(remove_in)

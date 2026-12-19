@@ -18,6 +18,7 @@ from deprecate.audit._lifecycle import (
     _format_version,
     _get_deprecation_status,
     _get_package_version,
+    _is_unset_version,
     _parse_version,
     _safe_parse_version,
 )
@@ -156,7 +157,10 @@ def _matrix_columns(wrappers: Sequence[DeprecationWrapperInfo]) -> tuple[list[st
     """
     # many wrappers share the same few releases: parse each distinct raw string once, not once per occurrence
     raw_versions = {
-        raw for info in wrappers for raw in (info.deprecated_info.deprecated_in, info.deprecated_info.remove_in) if raw
+        raw
+        for info in wrappers
+        for raw in (info.deprecated_info.deprecated_in, info.deprecated_info.remove_in)
+        if not _is_unset_version(raw)
     }
     spellings: dict[Union[Version, str], set[str]] = {}
     for raw in raw_versions:
@@ -164,7 +168,8 @@ def _matrix_columns(wrappers: Sequence[DeprecationWrapperInfo]) -> tuple[list[st
         spellings.setdefault(parsed if parsed is not None else _format_version(raw), set()).add(raw)
     # the first item tells parsed releases from unparsed text, so a Version is never compared with a str
     keys = sorted(spellings, key=lambda key: (isinstance(key, str), key))
-    headers = [_format_version(min(spellings[key], key=lambda raw: (len(raw), raw))) for key in keys]
+    # a version declared as a number or a boolean has no length of its own, so spellings are measured as text
+    headers = [_format_version(min(spellings[key], key=lambda raw: (len(str(raw)), str(raw)))) for key in keys]
     col_idx = {raw: idx for idx, key in enumerate(keys) for raw in spellings[key]}
     return headers, col_idx
 
@@ -174,9 +179,9 @@ def _format_matrix_row(info: DeprecationWrapperInfo, col_idx: dict[str, int], n_
     markers: list[str] = [" "] * n_versions
     dep_in = info.deprecated_info.deprecated_in
     rem_in = info.deprecated_info.remove_in
-    if dep_in and dep_in in col_idx:
+    if not _is_unset_version(dep_in) and dep_in in col_idx:
         markers[col_idx[dep_in]] = "D"
-    if rem_in and rem_in in col_idx:
+    if not _is_unset_version(rem_in) and rem_in in col_idx:
         i = col_idx[rem_in]
         markers[i] = "R" if markers[i] == " " else "D/R"
     cells = (

@@ -781,7 +781,7 @@ Compact-table status labels, matching `DeprecationStatus`, and what triggers eac
 | `🕒 Scheduled Deprecation`  | The current version is below `deprecated_in`.                                            |
 | `ℹ️ No Removal Target`      | `remove_in` is not set.                                                                  |
 | `⚪ Status Unknown`         | `remove_in` is set but no current version is available.                                  |
-| `⚪ Invalid Removal Target` | `remove_in` cannot be parsed as a version.                                               |
+| `⚪ Invalid Removal Target` | `remove_in` is not a string, such as `3` or `False`, or cannot be parsed as a version.   |
 | `📢 Deprecation Active`     | The current version is below `remove_in`, in a different base release.                   |
 | `⏰ Removal Imminent`       | The current version is a dev, alpha or beta pre-release of the `remove_in` base release. |
 | `🔔 Remove Before Release`  | The current version is a release candidate (`rc`) of the `remove_in` base release.       |

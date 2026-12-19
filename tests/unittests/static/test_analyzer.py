@@ -58,6 +58,32 @@ class TestNamespaceWriteScope:
         assert any("`old` may be rebound" in item.detail for item in gaps)
 
 
+class TestStringSettingGap:
+    """A version setting the source does not give as a string names why, in the gap it leaves."""
+
+    @pytest.mark.parametrize(
+        ("value", "reason"),
+        [
+            pytest.param("3", "`remove_in` is `3`, not a string", id="int"),
+            pytest.param("False", "`remove_in` is `False`, not a string", id="false"),
+            pytest.param("REMOVAL", "`remove_in` is `REMOVAL`, not a literal", id="unbound-name"),
+        ],
+    )
+    def test_reason_names_why_version_is_unread(self, tmp_path: Path, value: str, reason: str) -> None:
+        """A number or a boolean is reported as not a string; only an expression is reported as not a literal.
+
+        ``remove_in=3`` is a literal, so the gap that called it "not a literal" pointed the author at the wrong fix:
+        the version must be written as a string such as ``"3.0"``, not moved out of a variable.
+
+        """
+        source = f"{_DEP}@deprecated(deprecated_in='1.0', remove_in={value})\ndef old(): pass\n"
+        pkg = _write(tmp_path, {"__init__.py": source})
+        wrappers, _ = _read_package(pkg)
+        # the reason is stored after the ``path:line:`` of the setting
+        details = [str(getattr(info, "unresolved", {}).get("remove_in")) for info in wrappers]
+        assert [detail.endswith(f": {reason}") for detail in details] == [True], details
+
+
 class TestInstanceProxyInput:
     """A proxy over a deprecated function keeps that function's schedule as an inner layer in both audit modes."""
 

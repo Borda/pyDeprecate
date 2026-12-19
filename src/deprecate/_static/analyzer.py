@@ -1237,10 +1237,11 @@ class _ModuleAnalyzer:
             literal = event.value if event is not None and event.kind == "assign" else node
         if isinstance(literal, ast.Constant) and literal.value is None:
             return _SettingValue(default)  # ``None`` leaves the setting unset, as the runtime reads a falsy version
-        # a string literal settles the setting; anything else is reported as not a literal
+        # a string literal settles the setting; another literal is not a string, and anything else not a literal
         if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
             return _SettingValue(literal.value)
-        return _SettingValue(default, f"`{name}` is `{ast.unparse(node)}`, not a literal")
+        kind = "not a string" if isinstance(literal, ast.Constant) else "not a literal"
+        return _SettingValue(default, f"`{name}` is `{ast.unparse(node)}`, {kind}")
 
     def _mapping(self, args: _FactoryCallArgs, name: str, shadow: Mapping[str, list]) -> _SettingValue:
         """Read a mapping setting: ``None`` or a dict literal (inline or a same-file name bound once to one)."""

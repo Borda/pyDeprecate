@@ -10,10 +10,10 @@ import pytest
 
 import tests.collections.misconfigured as clean_module
 from deprecate._types import DeprecationConfig
-from deprecate.audit import DeprecationWrapperInfo, TableStyle
+from deprecate.audit import DeprecationStatus, DeprecationWrapperInfo, TableStyle
 from deprecate.audit._report import _format_report_target, _render_deprecation_table
 from deprecate.proxy import deprecated_class
-from tests._helpers import _requires_packaging
+from tests._helpers import _PACKAGING_AVAILABLE, _requires_packaging
 from tests.collections.api_current.core import (
     CallableAdder,
     NewCls,
@@ -24,6 +24,11 @@ from tests.collections.api_current.core import (
     partial_new_cls_target,
     partial_target,
 )
+
+# Optional dependency: ``packaging`` ships with the ``[audit]`` extra. Guard the import at module level so
+# collection never fails; the tests that use ``Version`` are gated by ``@_requires_packaging``.
+if _PACKAGING_AVAILABLE:
+    from packaging.version import Version
 
 
 class TestFormatReportProxyTarget:
@@ -190,6 +195,45 @@ class TestMatrixVersionColumns:
             ["D", "", "R"],  # plain: ``1.0`` is the spelling that heads the shared column
             ["D", "", "R"],  # prefixed: ``v1.0`` joins the ``1.0`` column
         ]
+
+
+#: Versions declared as a number or a boolean: none is a string, and the falsy ones once read as "no target".
+_NON_STRING_VERSIONS = [
+    pytest.param(3, id="int"),
+    pytest.param(0, id="zero"),
+    pytest.param(False, id="false"),
+]
+
+
+class TestNonStringVersions:
+    """A ``remove_in`` that is not a string is shown as written and flagged invalid, never as a missing target."""
+
+    @_requires_packaging
+    @pytest.mark.parametrize("remove_in", _NON_STRING_VERSIONS)
+    def test_compact_row_flags_invalid_target(self, remove_in: Any) -> None:  # noqa: ANN401
+        """The compact table shows the value without a ``v`` prefix and the invalid-target status.
+
+        A wrapper declared with ``remove_in=3`` stopped ``pydeprecate status`` with an internal ``TypeError`` and left
+        the JSON report without a table, while ``remove_in=0`` or ``False`` passed as "No Removal Target", hiding a
+        removal date the author did set.
+
+        """
+        row = _matrix_row("old", "1.0", remove_in)
+        table = _render_deprecation_table([row], "2.0", Version("2.0"), TableStyle.COMPACT)
+        assert table.splitlines()[-1].endswith(f"| {remove_in!r} | {DeprecationStatus.INVALID_REMOVAL_TARGET.value} |")
+
+    @_requires_packaging
+    @pytest.mark.parametrize("remove_in", _NON_STRING_VERSIONS)
+    def test_matrix_gives_value_its_own_column(self, remove_in: Any) -> None:  # noqa: ANN401
+        """The matrix table renders, with the value heading a column of its own that holds the ``R`` marker.
+
+        Sorting the spellings of a column measured each one with ``len``, which an ``int`` does not have, so the
+        matrix table crashed the same way, and a falsy value got no column at all.
+
+        """
+        rows = [_matrix_row("old", "1.0", remove_in)]
+        assert _matrix_header(rows) == ["v1.0", repr(remove_in)]
+        assert _matrix_cells(rows) == [["D", "R"]]
 
 
 def test_format_proxy_target_does_not_evaluate_skip() -> None:
