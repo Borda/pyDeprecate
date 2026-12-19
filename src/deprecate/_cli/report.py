@@ -15,7 +15,15 @@ from deprecate import __about__
 from deprecate._cli._pkg import _safe_module_name
 from deprecate._cli.findings import _LEVEL_RANK, _GateReason, _Level, _level
 from deprecate._cli.suppress import _Suppressor
-from deprecate._gaps import _FoundGap, _GapKind, _nested_files_gap
+from deprecate._gaps import (
+    _INNER_DEPRECATION,
+    _NAMESPACE_CHILD,
+    _NAMESPACE_LIMIT,
+    _STACKED_RENAME,
+    _FoundGap,
+    _GapKind,
+    _nested_files_gap,
+)
 from deprecate.audit import DeprecationWrapperInfo, TableStyle
 from deprecate.audit._findings import _Finding, _Rule
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
@@ -26,7 +34,7 @@ def _is_package_available(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
-#: Gap kind -> one-sentence remedy, the same for every occurrence.
+#: Default remedy for each gap kind.
 _GAP_HINTS: dict[_GapKind, str] = {
     _GapKind.MODULE_NOT_AUDITED: (
         "install the scanned package's runtime dependencies in the environment that runs the scan"
@@ -57,6 +65,24 @@ class _Gap(NamedTuple):
     subject: Optional[tuple[str, str]] = None
     #: Rules skipped for this subject, or ``None`` when the gap kind supplies the rules.
     rules: Optional[frozenset[str]] = None
+
+    @property
+    def hint(self) -> str:
+        """Give a specific remedy for discovery limits that installing dependencies cannot resolve."""
+        reason = self.detail.rpartition(": ")[2]
+        if reason == _INNER_DEPRECATION:
+            return "inspect each inner decorator's removal deadline separately"
+        if reason == _NAMESPACE_CHILD:
+            return "scan each directory that holds modules separately or add an __init__.py to each package level"
+        if reason == _NAMESPACE_LIMIT:
+            return "scan smaller directories separately or exclude redundant directory links"
+        if reason == _STACKED_RENAME:
+            # A combined proxy validates each redirect against the replacement.
+            return (
+                "declare both in one `deprecated_class` when the replacement has every redirect target,"
+                " otherwise check the original class separately"
+            )
+        return _GAP_HINTS[self.kind]
 
 
 class _SuppressedFinding(NamedTuple):
@@ -560,6 +586,7 @@ def _report_location(finding: _Finding, root: Path) -> Optional[dict[str, Any]]:
 
 def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root: Path) -> dict[str, Any]:
     """Return the report record of one finding at the level it has in this run, located relative to *root*."""
+    # Keep the finding even if a decorator supplied a non-string version that schema 1 cannot represent.
     return {
         "id": finding.id,
         "rule": finding.rule.value,
@@ -573,8 +600,9 @@ def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root:
             "api_type": finding.api_type,
             "label": finding.label,
         },
-        "deprecated_in": finding.deprecated_in,
-        "remove_in": finding.remove_in,
+        # the type itself, since ``isinstance`` would read a ``__class__`` the audited package defines
+        "deprecated_in": finding.deprecated_in if issubclass(type(finding.deprecated_in), str) else None,
+        "remove_in": finding.remove_in if issubclass(type(finding.remove_in), str) else None,
         "location": _report_location(finding, root),
         "path": path,
     }
@@ -663,8 +691,7 @@ def _build_report(record: _RunRecord, exit_code: int) -> dict[str, Any]:
         "exit_code": exit_code,
         "table": _render_recorded_table(record),
         "gaps": [
-            {"kind": gap.kind.value, "detail": gap.detail, "hint": _GAP_HINTS[gap.kind], "path": gap.path}
-            for gap in record.gaps
+            {"kind": gap.kind.value, "detail": gap.detail, "hint": gap.hint, "path": gap.path} for gap in record.gaps
         ],
         "findings": findings,
         "suppressed": suppressed,

@@ -304,7 +304,7 @@ Every CLI subcommand accepts the matching `--no-include-members` flag.
 
 !!! warning "Recursive scans execute imports"
 
-    Recursive scans import every submodule, so <u>module-level side effects run</u>. Any import exception, not just `ImportError`, skips the submodule. Module-level `sys.exit()` also skips it.
+    Recursive import scans load discovered submodules, so <u>module-level side effects run</u>. Any import exception, not just `ImportError`, skips the submodule. Module-level `sys.exit()` also skips it.
 
     The scan emits `UserWarning: audit: skipped <module>: <exception>` and continues. One broken submodule cannot abort the whole CI gate.
 
