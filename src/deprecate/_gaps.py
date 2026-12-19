@@ -14,8 +14,6 @@ from typing import Optional
 
 # Shared discovery reasons keep the remedy consistent for imported and source-only scans.
 _INNER_DEPRECATION = "inner deprecation not audited"
-_NAMESPACE_CHILD = "namespace child has Python files but no __init__.py"
-_NAMESPACE_LIMIT = "namespace search stopped at the directory limit"
 _STACKED_RENAME = "a stacked proxy renames attributes of a replaced source"
 
 
