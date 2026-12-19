@@ -16,6 +16,7 @@ from tests.unittests.static._helpers import probe_package as probe_package
 _HEADER = _DEP + "from deprecate import deprecated_class, deprecated_instance\n"
 _WIDGET_CLASS = f"class _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n"
 _SCHEDULE = "deprecated_in='1', remove_in='9'"
+_EXPIRED_GETITEM = f"    @{_EXPIRED}\n    def __getitem__(self, key): pass\n"
 
 
 class TestProxyMembers:
@@ -127,6 +128,65 @@ class TestProxyMembers:
         assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in expected]
         assert not gaps
 
+    @pytest.mark.parametrize(
+        ("getitem", "target", "mapping", "expected", "gapped"),
+        [
+            pytest.param(_EXPIRED_GETITEM, "0", "{'__getitem__': None}", ["Widget"], True, id="protocol-dunder"),
+            pytest.param(
+                _EXPIRED_GETITEM,
+                "0",
+                "{'__getitem__': None, 'old': None}",
+                ["Widget", "Widget.old"],
+                True,
+                id="beside-ordinary-key",
+            ),
+            pytest.param(
+                _EXPIRED_GETITEM, "{}", "{'__getitem__': None}", ["Widget"], False, id="replacement-defines-dunder"
+            ),
+            pytest.param(
+                f"    def __getitem__(self, key): pass\n    @{_EXPIRED}\n    def gone(self): pass\n",
+                "0",
+                "{'__getitem__': None, 'old': None}",
+                ["Widget", "Widget.old"],
+                False,
+                id="dunder-without-schedule",
+            ),
+        ],
+    )
+    def test_protocol_dunder_fallback_key_is_gap(
+        self,
+        probe_package: Callable[..., Path],
+        getitem: str,
+        target: str,
+        mapping: str,
+        expected: list[str],
+        gapped: bool,
+    ) -> None:
+        """Name a warn-only protocol dunder by a gap instead of a row, keeping an ordinary warn-only key listed.
+
+        A retired generic class is subscriptable through ``__class_getitem__`` and keeps an expired ``__getitem__``.
+        Its proxy forwards to a literal replacement that has no ``__getitem__`` and marks that key warn-only. The
+        proxy type built at runtime carries its own ``__getitem__`` forward, so the source method never serves as a
+        fallback and the import scan lists no row for it; the static scan listed ``Widget.__getitem__`` and failed a
+        strict run on a method no caller reaches. The source alone cannot tell which protocol forwards the runtime
+        type carries, so the key becomes a gap. A replacement that defines the dunder itself serves it and needs none,
+        and a ``__getitem__`` with no schedule leaves nothing to audit, so the expired ``gone`` the replacement hides
+        for good raises no gap either.
+
+        """
+        source = (
+            _HEADER
+            + _WIDGET_CLASS
+            + "    def __class_getitem__(cls, item): return cls\n"
+            + getitem
+            + f"Widget = deprecated_instance(_Widget, target={target}, attrs_mapping={mapping}, {_SCHEDULE})\n"
+        )
+        static, gaps = _read_package(probe_package({"__init__.py": source}))
+        assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in expected]
+        assert [(gap.kind, gap.subject) for gap in gaps] == (
+            [(_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))] if gapped else []
+        )
+
 
 class TestClassMembers:
     """Members of the classes a module defines, read from the source or named by a gap when the source cannot tell."""
@@ -163,40 +223,75 @@ class TestClassMembers:
         )
 
     @pytest.mark.parametrize(
-        ("source", "live", "static", "gapped"),
+        ("files", "live", "static", "gapped"),
         [
             pytest.param(
-                f"class Outer:\n    class _Inner:\n        @{_EXPIRED}\n        def old(self): pass\n"
-                f"    Inner = deprecated_class({_SCHEDULE})(_Inner)\n",
-                ["Outer.Inner", "Outer.Inner.old"],
-                ["Outer.Inner"],
+                {
+                    "__init__.py": _HEADER
+                    + f"class Outer:\n    class _Inner:\n        @{_EXPIRED}\n        def old(self): pass\n"
+                    f"    Inner = deprecated_class({_SCHEDULE})(_Inner)\n"
+                },
+                [f"{_PKG}:Outer.Inner", f"{_PKG}:Outer.Inner.old"],
+                [f"{_PKG}:Outer.Inner"],
                 True,
                 id="nested-source",
             ),
             pytest.param(
-                f"class Impl:\n    @{_EXPIRED}\n    def old(self): pass\n"
-                f"class Outer:\n    Inner = deprecated_class({_SCHEDULE})(Impl)\n",
-                ["Impl.old", "Outer.Inner"],
-                ["Impl.old", "Outer.Inner"],
+                {
+                    "__init__.py": _HEADER + f"class Impl:\n    @{_EXPIRED}\n    def old(self): pass\n"
+                    f"class Outer:\n    Inner = deprecated_class({_SCHEDULE})(Impl)\n"
+                },
+                [f"{_PKG}:Impl.old", f"{_PKG}:Outer.Inner"],
+                [f"{_PKG}:Impl.old", f"{_PKG}:Outer.Inner"],
                 False,
                 id="source-bound-at-module-level",
+            ),
+            pytest.param(
+                {
+                    "core.py": _HEADER
+                    + f"class _Base:\n    class _Inner:\n        @{_EXPIRED}\n        def old(self): pass\n"
+                    f"    Inner = deprecated_class({_SCHEDULE})(_Inner)\n",
+                    "__init__.py": f"from {_PKG}.core import _Base\nclass Outer(_Base): pass\n",
+                },
+                [f"{_PKG}:Outer.Inner", f"{_PKG}:Outer.Inner.old"],
+                [f"{_PKG}:Outer.Inner"],
+                True,
+                id="nested-source-inherited-from-other-module",
+            ),
+            pytest.param(
+                {
+                    "core.py": _DEP + f"class Impl:\n    @{_EXPIRED}\n    def old(self): pass\n",
+                    "__init__.py": _HEADER
+                    + f"from {_PKG}.core import Impl\n"
+                    + f"class Outer:\n    Inner = deprecated_class({_SCHEDULE})(Impl)\n",
+                },
+                [f"{_PKG}:Outer.Inner", f"{_PKG}.core:Impl.old"],
+                [f"{_PKG}:Outer.Inner", f"{_PKG}.core:Impl.old"],
+                False,
+                id="source-bound-in-other-module",
             ),
         ],
     )
     def test_nested_class_proxy_members_are_gap(
-        self, probe_package: Callable[..., Path], source: str, live: list[str], static: list[str], gapped: bool
+        self,
+        probe_package: Callable[..., Path],
+        files: dict[str, str],
+        live: list[str],
+        static: list[str],
+        gapped: bool,
     ) -> None:
         """Name a nested class proxy whose source members the static scan does not list, unless a module binding does.
 
         A settings class keeps a retired inner class behind a future-dated proxy, and the inner class has an expired
         method. The import scan lists ``Outer.Inner.old`` one level down; the static scan lists only the proxy, so a
-        strict run passed with the expired method unseen. When the source class is also a public module-level class,
-        its own binding already lists the method and no gap is due.
+        strict run passed with the expired method unseen. The same holds when the public class inherits the proxy from
+        a private base in another module of the package. When the source class is also a public module-level class,
+        here or in another module, its own binding already lists the method and no gap is due.
 
         """
-        rows, gaps = _read_package(probe_package({"__init__.py": _HEADER + source}))
-        assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in live]
-        assert _rows(rows) == [f"{_PKG}:{name}" for name in static]
+        rows, gaps = _read_package(probe_package(files))
+        assert _rows(find_deprecation_wrappers(_PKG)) == live
+        assert _rows(rows) == static
         assert [(gap.kind, gap.subject) for gap in gaps] == (
             [(_GapKind.STATIC_UNRESOLVED, (_PKG, "Outer.Inner"))] if gapped else []
         )

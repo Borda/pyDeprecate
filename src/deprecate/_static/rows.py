@@ -18,10 +18,14 @@ from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._scan import _is_excluded
 from deprecate.proxy import _DeprecatedProxy
+from deprecate.proxy.core import _PROTOCOL_FORWARDS
 from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
 
 #: Marks a name the proxy class does not define, as :func:`inspect.getattr_static` reports it.
 _MISSING = object()
+
+#: Why a warn-only protocol dunder is not listed: the proxy type built at runtime may carry its own forward for it.
+_PROTOCOL_FALLBACK = "a warn-only protocol dunder may be answered by the proxy type instead of the source"
 
 
 def _row(
@@ -273,21 +277,24 @@ def _nested_proxy_hides(
     wrapper: _SourceWrapper,
     module_classes: Mapping[_PlainClass, str],
     exclude: Sequence[str],
+    nested: Collection[_PlainClass] = (),
 ) -> bool:
     """Tell whether a class proxy bound in a class body may serve source members that no row lists.
 
-    The import scan lists them one level down; static mode names the proxy by a gap instead. A source class from another
-    module, one a module-level binding already scans, one excluded on purpose, or one the proxy replaces for good hides
-    nothing here.
+    The import scan lists them one level down; static mode names the proxy by a gap instead. *nested* holds the classes
+    nested in the scanned class or its bases, so a proxy inherited from a base in another module still counts. A source
+    class from another module that is not nested there, one a module-level binding already scans, one excluded on
+    purpose, or one the proxy replaces for good hides nothing here.
 
     """
     if not wrapper.proxy:
         return False
     wrapped, only, reason = _proxy_source(reader=reader, wrapper=wrapper)
-    # only a class of this module that no module-level binding scans and no pattern excludes is left unread
+    # only a class of this module, or one nested in the scanned class or its bases, that no module-level binding scans
+    # and no pattern excludes is left unread
     if (
         not isinstance(wrapped, _PlainClass)
-        or wrapped.module != module
+        or (wrapped.module != module and wrapped not in nested)  # another module's class not nested in the class
         or wrapped in module_classes
         or _is_excluded(modname=wrapped.module, exclude=exclude)
     ):
@@ -373,8 +380,20 @@ def _member_rows(
         return []
     unaudited: list[str] = []
     members = reader.class_members(info=value, unaudited=unaudited)
+    # the classes nested in this class or its bases, read before *only* narrows the members
+    nested = [member for member in members.values() if isinstance(member, _PlainClass)]
     if only is not None:
-        members = {key: member for key, member in members.items() if key in only}
+        # the proxy type built at runtime may answer a warn-only protocol dunder itself, which the source does not show
+        forwarded = only & members.keys() & _PROTOCOL_FORWARDS.keys()
+        if forwarded:
+            reader.gaps.append(
+                _FoundGap(
+                    kind=_GapKind.STATIC_UNRESOLVED,
+                    detail=f"{module}.{name}: {_PROTOCOL_FALLBACK}",
+                    subject=(module, name),
+                )
+            )
+        members = {key: member for key, member in members.items() if key in only and key not in forwarded}
     for base in dict.fromkeys(unaudited):
         reader.gaps.append(
             _FoundGap(
@@ -391,7 +410,9 @@ def _member_rows(
         if isinstance(member, _SourceWrapper):
             rows.append(_row(module=module, function=qualified, wrapper=member, reader=reader))
             # the import scan lists a nested class proxy's source members one level down, which are not read here
-            if module_classes is not None and _nested_proxy_hides(reader, module, member, module_classes, exclude):
+            if module_classes is not None and _nested_proxy_hides(
+                reader, module, member, module_classes, exclude, nested=nested
+            ):
                 reader.gaps.append(
                     _FoundGap(
                         kind=_GapKind.STATIC_UNRESOLVED,
