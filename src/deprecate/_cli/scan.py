@@ -448,14 +448,46 @@ def _root_exit_as_scan_error(path: str) -> Iterator[None]:
     """Turn a ``sys.exit()`` from the scanned package's module-level code into a :class:`_ScanError` (exit 3).
 
     Both the version auto-detection and the scan import the package; neither may let the package's own exit code become
-    the CLI's, which for ``sys.exit(0)`` would pass a gate that audited nothing.
+    the CLI's, which for ``sys.exit(0)`` would pass a gate that audited nothing. The scan also reads the members of the
+    imported package, and a member's own hook, such as a ``__getattr__``, can exit too; the message names which of the
+    two stopped the run.
 
     """
     try:
         yield
     except SystemExit as err:
         # as `_scan_directory` reports per module; a submodule's exit is a gap inside the scan, never this
-        raise _ScanError(f"importing {path!r} ran module-level code that exited ({err.code!r})") from err
+        if _exited_in_module_code(err):
+            raise _ScanError(f"importing {path!r} ran module-level code that exited ({err.code!r})") from err
+        raise _ScanError(f"scanning {path!r} stopped: reading a member raised SystemExit({err.code!r})") from err
+
+
+def _exited_in_module_code(err: SystemExit) -> bool:
+    """Return whether *err* was raised while module-level code ran, as opposed to a hook the scan called on a member.
+
+    Module-level code runs in a frame whose code object is named ``<module>``; the CLI's own frames and a member's
+    ``__getattr__`` or descriptor are functions, so only an import leaves such a frame in the traceback.
+
+    Examples:
+        >>> def _exit_of(run):
+        ...     try:
+        ...         run()
+        ...     except SystemExit as err:
+        ...         return err
+        >>> def _getattr_hook():
+        ...     raise SystemExit(0)
+        >>> _exited_in_module_code(_exit_of(lambda: exec("raise SystemExit(0)")))
+        True
+        >>> _exited_in_module_code(_exit_of(_getattr_hook))
+        False
+
+    """
+    tb = err.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_name == "<module>":
+            return True
+        tb = tb.tb_next
+    return False
 
 
 def _scan_directory(

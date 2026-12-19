@@ -760,10 +760,10 @@ With `--static`, these are also usage errors:
 
 Exit `3` means the audit itself did not run. Neither error writes a `--report-json` file.
 
-| Diagnostic                       | Meaning                                                                                                                                         |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pydeprecate: scan error: …`     | The scanned package cannot be imported because its module-level code raises or exits. This never occurs with `--static`, which imports nothing. |
-| `pydeprecate: internal error: …` | There is a bug in the CLI. The diagnostic includes the issue tracker to report it to.                                                           |
+| Diagnostic                       | Meaning                                                                                                                                                                                                                                                                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pydeprecate: scan error: …`     | The scanned package cannot be imported because its module-level code raises or exits, or a member's own hook, such as `__getattr__`, exits while the scan reads it. Make that hook raise `AttributeError` for names it does not handle. This never occurs with `--static`, which imports nothing. |
+| `pydeprecate: internal error: …` | There is a bug in the CLI. The diagnostic includes the issue tracker to report it to.                                                                                                                                                                                                             |
 
 **Submodule failures.** A *submodule* that fails is a `module not audited` gap unless explicitly requested. When explicitly requested, the run exits `3` even when a parent scan covers it.
 
