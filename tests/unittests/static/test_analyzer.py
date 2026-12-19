@@ -18,6 +18,10 @@ _SUPPRESS = "from contextlib import suppress\ndef fail(): raise ValueError\n"
 
 _SERVICE = f"{_DEP}class Service:\n    @{_EXPIRED}\n    def old(self): pass\n"
 
+_PRIVATE_WRAPPER = f"{_DEP}@{_EXPIRED}\ndef _old(): pass\n"
+
+_HELPER = f"{_DEP}class Helper:\n    @{_EXPIRED}\n    def old(self): pass\n"
+
 
 def _compare_with_import_scan(pkg: Path, imported: list[str], gapped: bool) -> None:
     """Check the static read of *pkg* against the import scan: the same rows, or none and one rebind gap of ``old``."""
@@ -91,6 +95,19 @@ class TestNamespaceWriteScope:
                 id="guarded-walrus-in-default",
             ),
             pytest.param("((old := None) for _ in (0,))", ["old"], True, id="unconsumed-generator"),
+            pytest.param("list((lambda: (old := None))() for _ in (0,))", ["old"], False, id="lambda-local-walrus"),
+            pytest.param(
+                "_held = old\nold = None\nitems = setattr(sys.modules[__name__], 'old', _held)",
+                ["old"],
+                True,
+                id="assigned-namespace-write-of-wrapper",
+            ),
+            pytest.param(
+                "_held = old\nold = None\ndef helper(arg=setattr(sys.modules[__name__], 'old', _held)): pass",
+                ["old"],
+                True,
+                id="namespace-write-of-wrapper-in-default",
+            ),
             pytest.param(f"2 < 1 < {_REBIND_OLD}", ["old"], True, id="later-comparator"),
             pytest.param(
                 f"def helper(arg=1 > 2 > {_REBIND_OLD}): pass", ["old"], True, id="later-comparator-in-default"
@@ -148,20 +165,30 @@ class TestSkippedWithStatement:
 class TestPackageAttributeBinding:
     """A package's own binding of a name replaces the submodule attribute an earlier import set."""
 
-    def test_later_binding_replaces_child_module(self, probe_package: Callable[..., Path]) -> None:
+    @pytest.mark.parametrize(
+        "reimport",
+        [
+            pytest.param("", id="single-import"),
+            pytest.param(f"import {_PKG}.impl\n", id="cached-reimport"),
+            pytest.param(f"import {_PKG}.impl.sub\n", id="cached-parent-of-new-child"),
+        ],
+    )
+    def test_later_binding_replaces_child_module(self, probe_package: Callable[..., Path], reimport: str) -> None:
         """Read a dotted path through the package attribute the initializer bound after importing the submodule.
 
         A package initializer imports its ``impl`` submodule and then replaces the package attribute ``impl`` with a
         holder class whose nested ``_Widget`` has an expired method. The public proxy wraps ``pkg.impl._Widget``, which
-        at runtime is the holder's class, so the static read must audit that method like the import scan does.
+        at runtime is the holder's class, so the static read must audit that method like the import scan does. Importing
+        ``impl`` again, or a new child of it, finds ``impl`` already loaded and leaves the holder in place.
         """
         pkg = probe_package(
             {
                 "__init__.py": f"from deprecate import deprecated, deprecated_class\nimport {_PKG}.impl\n"
                 f"class _Holder:\n    class _Widget:\n        @{_EXPIRED}\n        def old(self): pass\n"
-                "impl = _Holder\n"
+                f"impl = _Holder\n{reimport}"
                 f"Widget = deprecated_class(deprecated_in='1.0', remove_in='3.0')({_PKG}.impl._Widget)\n",
-                "impl.py": "class _Widget:\n    def old(self): pass\n",
+                "impl/__init__.py": "class _Widget:\n    def old(self): pass\n",
+                "impl/sub.py": "",
             }
         )
         wrappers, gaps = _read_package(pkg)
@@ -250,13 +277,15 @@ class TestStringSettingGap:
             pytest.param("3", "`remove_in` is `3`, not a string", id="int"),
             pytest.param("False", "`remove_in` is `False`, not a string", id="false"),
             pytest.param("REMOVAL", "`remove_in` is `REMOVAL`, not a literal", id="unbound-name"),
+            pytest.param("[]", "`remove_in` is `[]`, not a string", id="empty-list"),
+            pytest.param("('3', '0')", "`remove_in` is `('3', '0')`, not a string", id="tuple"),
         ],
     )
     def test_reason_names_why_version_is_unread(self, tmp_path: Path, value: str, reason: str) -> None:
-        """A number or a boolean is reported as not a string; only an expression is reported as not a literal.
+        """A number, a boolean or a container is reported as not a string; only an expression is not a literal.
 
-        ``remove_in=3`` is a literal, so the gap that called it "not a literal" pointed the author at the wrong fix:
-        the version must be written as a string such as ``"3.0"``, not moved out of a variable.
+        ``remove_in=3`` or ``remove_in=[]`` is a literal, so the gap that called it "not a literal" pointed the author
+        at the wrong fix: the version must be written as a string such as ``"3.0"``, not moved out of a variable.
 
         """
         source = f"{_DEP}@deprecated(deprecated_in='1.0', remove_in={value})\ndef old(): pass\n"
@@ -333,6 +362,35 @@ class TestImportedClassAlias:
         assert (wrappers[0].api_type, wrappers[0].deprecated_info.remove_in) == ("class method", "2.0")
         assert gaps == []
         assert _rows(find_deprecation_wrappers(_PKG)) == _rows(wrappers)
+
+    @pytest.mark.parametrize(
+        ("statement", "name", "sibling"),
+        [
+            pytest.param(
+                "class Service:\n    from .sibling import _old", "_old", _PRIVATE_WRAPPER, id="class-local-function"
+            ),
+            pytest.param("from .sibling import Helper\nclass Service:", "Helper", _HELPER, id="module-import-class"),
+            pytest.param("class Service:\n    from .sibling import Helper", "Helper", _HELPER, id="class-local-class"),
+        ],
+    )
+    def test_alias_of_imported_name_matches_import_scan(
+        self, probe_package: Callable[..., Path], statement: str, name: str, sibling: str
+    ) -> None:
+        """A class body that imports a name and aliases it bare lists exactly the rows the import scan lists.
+
+        A service class imports a private deprecated function or a helper class with an expired method from a sibling
+        module, either at module level or inside its own body, and re-exposes it under a public name. An imported
+        function is a class attribute twice over, under its import name and under the alias; an imported class stays
+        the sibling's class, so its method is listed once, under the sibling module, and never as a nested member.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"{statement}\n    old = {name}\n",
+                "sibling.py": sibling,
+            }
+        )
+        wrappers, gaps = _read_package(pkg)
+        assert (_rows(wrappers), gaps) == (_rows(find_deprecation_wrappers(_PKG)), [])
 
     @pytest.mark.parametrize(
         "statement",

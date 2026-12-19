@@ -73,6 +73,13 @@ class TestWrittenNames:
                 id="computed-key-in-class-body",
             ),
             pytest.param("def helper(arg=(old := None)): pass", ["helper", "old"], False, id="walrus-in-default-value"),
+            pytest.param("items = ((lambda: (old := None))() for _ in (0,))", ["items"], False, id="walrus-in-lambda"),
+            pytest.param(
+                "items = ((lambda arg=(old := None): arg)() for _ in (0,))",
+                ["items", "old"],
+                False,
+                id="walrus-in-lambda-default",
+            ),
         ],
     )
     def test_executed_writes_only(self, source: str, names: list[str], computed: bool) -> None:

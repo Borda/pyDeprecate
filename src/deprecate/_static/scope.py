@@ -356,13 +356,18 @@ def _executed_nodes(
 
 
 def _namespace_writes(
-    nodes: Iterable[tuple[ast.AST, bool, bool]], *, uncertain: Optional[set[str]] = None, module: Optional[str] = None
+    nodes: Iterable[tuple[ast.AST, bool, bool]],
+    *,
+    uncertain: Optional[set[str]] = None,
+    module: Optional[str] = None,
+    values: Optional[list[tuple[str, ast.expr]]] = None,
 ) -> Optional[set[str]]:
     """Return literal keys written into the module namespace, or ``None`` for a computed key.
 
     A ``sys.modules`` entry surely names this module only under ``__name__`` or under *module*, its own name when the
     caller knows it. Another literal name is a different module, whose writes are skipped once *module* is known; any
-    other entry may or may not be this module, so its write is uncertain.
+    other entry may or may not be this module, so its write is uncertain. When supplied, *values* collects each literal
+    key a ``setattr`` call writes with the expression it stores there.
 
     """
     found: set[str] = set()
@@ -389,6 +394,9 @@ def _namespace_writes(
         found.add(key.value)
         if (conditional or own is None) and uncertain is not None:
             uncertain.add(key.value)
+        # the stored value of ``setattr(<namespace>, key, value)``, which may publish a wrapper under the key
+        if values is not None and isinstance(node, ast.Call) and len(node.args) == 3:
+            values.append((key.value, node.args[2]))
     return found
 
 
@@ -448,17 +456,20 @@ def _written_names(
     uncertain: Optional[set[str]] = None,
     module: Optional[str] = None,
     walrus: Optional[list[ast.NamedExpr]] = None,
+    stored: Optional[list[tuple[str, ast.expr]]] = None,
 ) -> tuple[list[str], bool]:
     r"""Return the names *stmt* binds, literal namespace keys included, and whether it also writes a computed key.
 
-    When supplied, *uncertain* collects conditional namespace writes and assignment expressions, and *walrus* the
-    assignment expressions that bind a module name. *module* is the module's own name, which tells its ``sys.modules``
-    entry from another module's (see :func:`_namespace_writes`).
+    When supplied, *uncertain* collects conditional namespace writes and assignment expressions, *walrus* the
+    assignment expressions that bind a module name, and *stored* each literal key a ``setattr`` call writes with the
+    value it stores. *module* is the module's own name, which tells its ``sys.modules`` entry from another module's
+    (see :func:`_namespace_writes`).
     A namespace write under a computed key (``globals()[key] = ...``, ``globals().update(...)``) may bind any module
     name, so the caller treats every name that holds a wrapper as possibly rebound. Only code that runs with *stmt*
     counts: the body of a function or lambda it defines runs when the function is called, so it writes nothing yet,
     while a decorator, a default, an eager annotation or a class body runs with the definition. A generator's body runs
-    only when something consumes the generator, so an assignment expression there is uncertain.
+    only when something consumes the generator, so an assignment expression there is uncertain, unless it sits in the
+    body of a lambda, whose own scope it binds.
 
     Examples:
         >>> _written_names(ast.parse("if flag: globals()['old'] = None").body[0])
@@ -473,16 +484,17 @@ def _written_names(
     """
     # only code that runs with the statement counts: an uncalled function body writes nothing yet
     executed = list(_executed_nodes(tree=stmt, deferred=deferred))
-    keys = _namespace_writes(executed, uncertain=uncertain, module=module)
+    keys = _namespace_writes(executed, uncertain=uncertain, module=module, values=stored)
     # walrus targets the statement's own run reaches, in a default or a decorator too
     reached = [node for node, module_scope, _ in executed if module_scope and isinstance(node, ast.NamedExpr)]
-    # walrus targets in the body of a generator the statement builds, bound only if something consumes it
+    # walrus targets in the body of a generator the statement builds, bound only if something consumes it; one in a
+    # lambda body there binds in the lambda's own scope
     lazy = [
         inner
         for node, module_scope, _ in executed
         if module_scope and isinstance(node, ast.GeneratorExp)
         for part in (node.elt, *node.generators[0].ifs, *node.generators[1:])
-        for inner in ast.walk(part)
+        for inner in _outside_lambda_bodies(part)
         if isinstance(inner, ast.NamedExpr)
     ]
     if uncertain is not None:
@@ -494,6 +506,28 @@ def _written_names(
         [*_scope_events(body=[stmt]), *(node.target.id for node in [*reached, *lazy]), *sorted(keys or ())]
     )
     return list(names), keys is None
+
+
+def _outside_lambda_bodies(node: ast.AST) -> Iterator[ast.AST]:
+    """Yield *node* and every node below it, except those in a lambda body, which bind in the lambda's own scope.
+
+    A lambda's defaults still run in the enclosing scope, so they are kept.
+
+    Examples:
+        >>> tree = ast.parse("(lambda arg=(kept := 1): (skipped := arg))", mode="eval")
+        >>> [node.target.id for node in _outside_lambda_bodies(tree) if isinstance(node, ast.NamedExpr)]
+        ['kept']
+
+    """
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        stack.extend(
+            child
+            for child in ast.iter_child_nodes(current)
+            if not (isinstance(current, ast.Lambda) and child is current.body)
+        )
 
 
 def _is_namespace(node: ast.expr, *, module_scope: bool = True) -> bool:

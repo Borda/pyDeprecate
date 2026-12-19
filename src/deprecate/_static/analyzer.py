@@ -80,6 +80,9 @@ _CLASS_PRESERVING_DECORATORS = frozenset(
     }
 )
 
+#: Literal nodes that can never hold a version string: a constant and the list, tuple, set and dict displays.
+_NON_STRING_LITERALS = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)
+
 
 def _base_expression(base: ast.expr) -> tuple[ast.expr, ast.expr]:
     """Unwrap generic subscripts and find the root name of a base expression.
@@ -285,7 +288,8 @@ class _ModuleAnalyzer:
             self._import_from(stmt)
         elif isinstance(stmt, ast.Import):
             for alias in stmt.names:
-                self.imported_modules[alias.name] = self.position
+                # only the first load installs the submodule attribute; importing a cached module leaves it alone
+                self.imported_modules.setdefault(alias.name, self.position)
                 self._set(name=alias.asname or alias.name.split(".")[0], value=self._import_value(stmt, alias))
         elif isinstance(stmt, (ast.With, ast.AsyncWith, ast.If)):
             self._block(stmt)
@@ -339,14 +343,23 @@ class _ModuleAnalyzer:
         # names the statement stores, literal namespace keys included, and whether it also writes a computed key
         uncertain: set[str] = set()
         walrus: list[ast.NamedExpr] = []
+        stored: list[tuple[str, ast.expr]] = []
         written = stmt if part is None else ast.Expr(value=part)
         names, computed = _written_names(
-            stmt=written, deferred=self.deferred, uncertain=uncertain, module=self.parsed.name, walrus=walrus
+            stmt=written,
+            deferred=self.deferred,
+            uncertain=uncertain,
+            module=self.parsed.name,
+            walrus=walrus,
+            stored=stored,
         )
         if computed:
             names += [name for name in self.bindings if name not in names and self._may_hold_wrapper(name=name)]
-        # targets of an assignment expression whose value may be a wrapper the opaque binding would hide
-        published = {node.target.id for node in walrus if self._may_be_wrapper(value=node.value)}
+        # targets of an assignment expression or keys of a ``setattr`` whose value may be a wrapper the opaque binding
+        # would hide
+        published = {node.target.id for node in walrus if self._may_be_wrapper(value=node.value)} | {
+            key for key, value in stored if self._may_be_wrapper(value=value)
+        }
         unsettled = computed or isinstance(stmt, _CONDITIONAL_STATEMENTS)
         for name in names:
             conditional = unsettled or name in uncertain
@@ -473,8 +486,9 @@ class _ModuleAnalyzer:
             loaded = [
                 at for module, at in self.imported_modules.items() if module == child or module.startswith(f"{child}.")
             ]
-            # this package's own binding of the name after the import replaces the submodule attribute the import set
-            if loaded and owner.module == self.parsed.name and self.positions.get(node.attr, -1) > max(loaded):
+            # this package's own binding of the name after the first load replaces the submodule attribute that load
+            # set; a later import of the submodule or of a child of it finds it cached and does not set it again
+            if loaded and owner.module == self.parsed.name and self.positions.get(node.attr, -1) > min(loaded):
                 return self.bindings[node.attr]
             if loaded:
                 return _ModuleRef(module=child)
@@ -873,7 +887,7 @@ class _ModuleAnalyzer:
             self._class_import(info, stmt)
 
     def _class_import(self, info: _PlainClass, stmt: ast.stmt) -> None:
-        """Keep what a class-local import binds, so a dotted alias of it is followed as a module-level one would be."""
+        """Keep what a class-local import binds, so an alias of it is followed as a module-level one would be."""
         if not isinstance(stmt, (ast.Import, ast.ImportFrom)):
             return
         for alias in stmt.names:
@@ -882,7 +896,13 @@ class _ModuleAnalyzer:
             if value is None and isinstance(stmt, ast.ImportFrom):
                 origin = _absolute_import(self.parsed.name, self.parsed.is_package, stmt)
                 value = _ImportRef(module=origin, name=alias.name)
-            self.class_imports[(id(info), alias.asname or alias.name.split(".")[0])] = value
+            name = alias.asname or alias.name.split(".")[0]
+            self.class_imports[(id(info), name)] = value
+            # an imported wrapper is a class attribute the import scan lists as a member, so the slot keeps it
+            slot = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), stmt)
+            member = self._class_alias(info=info, source=slot, target=name)
+            if isinstance(member, _SourceWrapper):
+                info.members[name] = member
 
     def _class_alias(
         self, info: _PlainClass, source: Union[ast.Name, ast.Attribute], target: str
@@ -890,20 +910,26 @@ class _ModuleAnalyzer:
         """Resolve a class or module binding and classify it under the exposed member name."""
         members: Mapping[str, _Value] = info.members
         # A class local hides the module import even when the class binds it to an opaque value.
-        if isinstance(source, ast.Attribute):
-            root = _base_expression(base=source)[1]
-            if isinstance(root, ast.Name) and root.id in info.members and info.members[root.id] is None:
-                imported = (id(info), root.id)
-                if imported not in self.class_imports:
-                    return None
-                # a class-local import is followed like a module-level one, and reported when it cannot be
-                members = {**info.members, root.id: self.class_imports[imported]}
+        root = _base_expression(base=source)[1]
+        if isinstance(root, ast.Name) and root.id in info.members and info.members[root.id] is None:
+            imported = (id(info), root.id)
+            if imported not in self.class_imports:
+                return None
+            # a class-local import, bare or dotted, is followed like a module-level one, and reported when it cannot be
+            members = {**info.members, root.id: self.class_imports[imported]}
         member = self._factory_input(obj=source, members=members)
         if isinstance(member, _ModuleRef):
             return member
-        # a class local, or the nested class of a base that this class republishes, keeps its own members
+        # a class local other than an import, or the nested class of a base that this class republishes, keeps its own
+        # members; an imported class stays the other module's, as it does when imported at module level
         if isinstance(member, _PlainClass) and (
-            (isinstance(source, ast.Name) and source.id in info.members) or self._is_inherited(info=info, nested=member)
+            # a bare name of a class defined in this class body
+            (
+                isinstance(source, ast.Name)
+                and source.id in info.members
+                and (id(info), source.id) not in self.class_imports
+            )
+            or self._is_inherited(info=info, nested=member)
         ):
             return member
         if isinstance(member, _ImportRef) and self.resolve is not None and self.resolve(member)[1]:
@@ -1346,10 +1372,11 @@ class _ModuleAnalyzer:
             literal = event.value if event is not None and event.kind == "assign" else node
         if isinstance(literal, ast.Constant) and literal.value is None:
             return _SettingValue(default)  # ``None`` leaves the setting unset, as the runtime reads a falsy version
-        # a string literal settles the setting; another literal is not a string, and anything else not a literal
+        # a string literal settles the setting; another constant or a container display is not a string, and anything
+        # else not a literal
         if isinstance(literal, ast.Constant) and isinstance(literal.value, str):
             return _SettingValue(literal.value)
-        kind = "not a string" if isinstance(literal, ast.Constant) else "not a literal"
+        kind = "not a string" if isinstance(literal, _NON_STRING_LITERALS) else "not a literal"
         return _SettingValue(default, f"`{name}` is `{ast.unparse(node)}`, {kind}")
 
     def _mapping(self, args: _FactoryCallArgs, name: str, shadow: Mapping[str, list]) -> _SettingValue:
