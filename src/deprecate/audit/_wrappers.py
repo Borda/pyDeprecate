@@ -12,7 +12,7 @@ import inspect
 import os
 import types
 import warnings
-from dataclasses import dataclass, field, is_dataclass
+from dataclasses import dataclass, field, is_dataclass, replace
 from enum import Enum
 from functools import cached_property, wraps
 from typing import Any, Callable, Optional, Union
@@ -171,6 +171,9 @@ class DeprecationWrapperInfo:
     source_line: Optional[int] = field(default=None, repr=False, compare=False)
     # Policy uses the wrapped API shape even when the report labels it as a class member.
     _policy_api_types: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    # Each distinct schedule of a deeper stacked layer, outermost first; the expiry and grace-window gates check these
+    # after ``deprecated_info`` (see :func:`_schedule_layers`).
+    _inner_schedules: tuple[DeprecationConfig, ...] = field(default=(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Derive ``empty_deprecated_in`` from ``deprecated_info`` and keep ``api_type`` a plain string."""
@@ -667,6 +670,32 @@ def _format_subject(info: DeprecationWrapperInfo) -> str:
 
     """
     return f"{_subject_noun(info)} `{_format_report_symbol(info)}`"
+
+
+def _schedule_layers(info: DeprecationWrapperInfo) -> list[tuple[DeprecationWrapperInfo, str]]:
+    """Return the wrapper's own schedule, then each inner schedule of a stacked layer, with the subject naming it.
+
+    An inner view is *info* with only ``deprecated_in`` and ``remove_in`` taken from that layer, so the schedule gates
+    judge it under the wrapper's own identity (and finding id) while every other setting stays the outer one.
+
+    Examples:
+        >>> inner = DeprecationConfig(deprecated_in="1.0", remove_in="2.0")
+        >>> info = DeprecationWrapperInfo(
+        ...     module="pkg",
+        ...     function="old",
+        ...     deprecated_info=DeprecationConfig(deprecated_in="3.0", remove_in="4.0"),
+        ...     _inner_schedules=(inner,),
+        ... )
+        >>> [(view.deprecated_info.remove_in, subject) for view, subject in _schedule_layers(info)]
+        [('4.0', 'Callable `pkg.old`'), ('2.0', 'Callable `pkg.old` (inner deprecation)')]
+
+    """
+    subject = _format_subject(info)
+    layers = [(info, subject)]
+    for config in info._inner_schedules:
+        schedule = replace(info.deprecated_info, deprecated_in=config.deprecated_in, remove_in=config.remove_in)
+        layers.append((replace(info, deprecated_info=schedule), f"{subject} (inner deprecation)"))
+    return layers
 
 
 #: Class-member ``api_type`` labels per member kind, as ``(plain, with args_mapping)``; a constructor is keyed by

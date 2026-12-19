@@ -215,6 +215,27 @@ class TestCliInvocation:
         assert "ran module-level code that exited (0)" in result.stderr
         assert not report.exists()
 
+    def test_member_exiting_while_read_names_the_member_read(self, tmp_path: Path) -> None:
+        """A class member whose ``__getattr__`` calls ``sys.exit()`` stops the scan with a message about reading it.
+
+        A lazy client object that exits when an attribute it cannot load is asked for imports fine, so the run blamed
+        the package's module-level code for an exit that the scan's own read of the member caused.
+
+        """
+        content = (
+            "class _LazyClient:\n"
+            "    def __getattr__(self, name):\n"
+            "        raise SystemExit('lazy loader gave up')\n\n\n"
+            "class Basket:\n"
+            "    client = _LazyClient()\n"
+        )
+        pkg = _make_pkg(tmp_path, name="lazypkg", content=content)
+        result = _run_cli("check", str(pkg), cwd=tmp_path)
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert "pydeprecate: scan error: scanning" in result.stderr
+        assert "reading a member raised SystemExit('lazy loader gave up')" in result.stderr
+        assert "module-level code" not in result.stderr
+
     def test_submodule_exiting_on_import_is_a_gap(self, tmp_path: Path) -> None:
         """A submodule that calls ``sys.exit()`` on import is a ``module not audited`` gap, not a failed run.
 

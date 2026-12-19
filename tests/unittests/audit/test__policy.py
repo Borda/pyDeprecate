@@ -1059,6 +1059,96 @@ class TestUnparsableVersionCallback:
         on_unparsable.assert_not_called()
 
 
+class TestInnerSchedules:
+    """The grace-window rule judges every schedule of a stacked wrapper; guidance is judged on the outer layer only."""
+
+    @_requires_packaging
+    @pytest.mark.parametrize(
+        ("start", "end", "expected_skips", "warning"),
+        [
+            pytest.param("one", "1.1", ["deprecated_in"], "unparsable `deprecated_in`", id="invalid-start"),
+            pytest.param("1.0", "two", ["remove_in"], "unparsable `remove_in`", id="invalid-end"),
+            pytest.param("1.0", 3, ["remove_in"], "unparsable `remove_in`", id="number-as-end"),
+            pytest.param("1.0", 0, ["remove_in"], "unparsable `remove_in`", id="zero-as-end"),
+            pytest.param(0, "1.1", ["deprecated_in"], "unparsable `deprecated_in`", id="zero-as-start"),
+            pytest.param("1.0", "1!1.1", ["epoch"], "PEP 440 epoch change", id="forward-epoch"),
+            pytest.param("1.0", "1.1", [], "", id="both-too-short"),
+            pytest.param("1.0", "1.3", [], "", id="inner-clears"),
+        ],
+    )
+    def test_short_outer_window_preserves_inner_skips(
+        self,
+        start: str,
+        end: Any,  # noqa: ANN401
+        expected_skips: list[str],
+        warning: str,
+    ) -> None:
+        """Report only the outer violation while recording each skipped inner check.
+
+        A team accepts a short window for a new deprecation. Strict CI still needs to flag an older schedule
+        whose grace period cannot be measured.
+        """
+        info = DeprecationWrapperInfo(
+            module="pkg",
+            function="old",
+            deprecated_info=DeprecationConfig(deprecated_in="2.0", remove_in="2.1"),
+            _inner_schedules=(DeprecationConfig(deprecated_in=start, remove_in=end),),
+        )
+        skipped: list[tuple[str, str, str]] = []
+
+        def _record_skip(layer: DeprecationWrapperInfo, field: str) -> None:
+            config = layer.deprecated_info
+            skipped.append((config.deprecated_in, config.remove_in, field))
+
+        with warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always")
+            findings = _policy_findings([info], _build_policy_spec("0.3", False), on_unparsable=_record_skip)
+
+        assert [(f.id, f.deprecated_in, f.remove_in) for f in findings] == [("min-grace:pkg:old", "2.0", "2.1")]
+        assert skipped == [(start, end, field) for field in expected_skips]
+        assert len(warned) == len(expected_skips)
+        assert all("inner deprecation" in str(w.message) and warning in str(w.message) for w in warned)
+
+    @_requires_packaging
+    @pytest.mark.parametrize(
+        ("inner", "expected"),
+        [
+            pytest.param(
+                (("1.0", "1.1"),),
+                [("min-grace:pkg:old", "1.0", "1.1", "[min-grace] Callable `pkg.old` (inner deprecation) is")],
+                id="inner-window-too-short",
+            ),
+            pytest.param((("1.0", "1.3"),), [], id="inner-window-clears"),
+            pytest.param(
+                (("1.0", "1.3"), ("0.9", "0.10")),
+                [("min-grace:pkg:old", "0.9", "0.10", "[min-grace] Callable `pkg.old` (inner deprecation) is")],
+                id="deepest-window-too-short",
+            ),
+            pytest.param((), [], id="single-layer"),
+        ],
+    )
+    def test_grace_window_checked_per_layer(
+        self, inner: tuple[tuple[str, str], ...], expected: list[tuple[str, str, str, str]]
+    ) -> None:
+        """Flag a stacked wrapper whose inner layer gives callers too short a warning window.
+
+        A library stacked a well-scheduled deprecation over an older one that promised removal one minor release later.
+        Callers still see the older layer's warning, so the project policy must judge that window too, once per wrapper.
+        """
+        info = DeprecationWrapperInfo(
+            module="pkg",
+            function="old",
+            deprecated_info=DeprecationConfig(deprecated_in="2.0", remove_in="3.0", target=str),
+            _inner_schedules=tuple(DeprecationConfig(deprecated_in=start, remove_in=end) for start, end in inner),
+        )
+
+        findings = _policy_findings([info], _build_policy_spec("0.3", True))
+
+        assert [
+            (f.id, f.deprecated_in, f.remove_in, f.message.partition(" deprecated in")[0]) for f in findings
+        ] == expected
+
+
 def _reject_version_parse(_version_string: str) -> NoReturn:
     """Stand in for ``_parse_version`` on an install that lacks the optional ``packaging`` library."""
     raise ImportError(

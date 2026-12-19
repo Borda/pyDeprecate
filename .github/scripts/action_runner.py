@@ -487,7 +487,7 @@ def read_report(report_file: Path) -> dict[str, Any] | None:
 
 
 def annotate_gaps(gaps: list[dict[str, Any]], budget: AnnotationBudget | None = None) -> None:
-    """Raise one warning annotation per kind of gap: its count, the CLI's hint and the first few details.
+    """Raise one warning annotation per kind of gap: its count and, for each CLI hint, the first few details.
 
     A gap is a part of the audit that did not run although the gate passed; without an annotation the green step would
     hide it. Kind, hint and detail are the CLI's own words, so this runner keeps no copy of them. Every kind is raised,
@@ -499,10 +499,22 @@ def annotate_gaps(gaps: list[dict[str, Any]], budget: AnnotationBudget | None = 
     for gap in gaps:
         by_kind.setdefault(str(gap.get("kind")), []).append(gap)
     for kind, group in by_kind.items():
-        details = [str(gap.get("detail", "")).splitlines()[0] for gap in group[:GAP_DETAILS_SHOWN] if gap.get("detail")]
-        more = len(group) - len(details)
-        lines = [f"{kind} ({len(group)}): {group[0].get('hint', '')}", *details]
-        if details and more > 0:
+        # gaps of one kind can need different remedies, so each hint stays next to the details it settles
+        by_hint: dict[str, list[str]] = {}
+        for gap in group:
+            first_line = next(iter(str(gap.get("detail") or "").splitlines()), "")
+            by_hint.setdefault(str(gap.get("hint", "")), []).append(first_line)
+        lines = [f"{kind} ({len(group)})"]
+        more = len(group)
+        for hint, all_details in by_hint.items():
+            details = [detail for detail in all_details[:GAP_DETAILS_SHOWN] if detail]
+            more -= len(details)
+            # a single hint completes the title line
+            if len(by_hint) == 1:
+                lines = [f"{lines[0]}: {hint}", *details]
+            else:
+                lines += [f"{hint}:", *details]
+        if 0 < more < len(group):
             lines.append(f"... and {more} more in the log above")
         annotate("warning", "\n".join(lines), budget)
 

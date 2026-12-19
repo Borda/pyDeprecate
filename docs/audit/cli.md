@@ -316,6 +316,8 @@ Each gap is reported as one unwrapped stderr line starting with `pydeprecate gap
 | `other copy audited`        | The scanned package's import name was already taken by a copy from another directory, so that copy was audited. It may be the CLI's own `deprecate`, or an editable install of another checkout. Run the scan in the checkout's own environment. |
 | `not statically resolvable` | A `--static` run could not read a wrapper, or a setting one of its rules needs, from the source alone. See [Static mode](#static-mode).                                                                                                          |
 
+The namespace check lists up to **1,000 directories per child**. Separate paths to the same directory count separately because `--exclude` matches dotted names. If more listings are needed, the scan reports a gap. Scan smaller directories separately or exclude redundant links.
+
 #### JSON report
 
 For tooling, `--report-json FILE` records the same run as JSON — every subcommand takes it. The file has layout version (`schema`) 1; since v0.16 it also holds one record per finding:
@@ -385,6 +387,8 @@ It survives moved code, a version bump and reworded messages. It changes only wh
 | A wrapper has several public names                                                                                       | It is reported under the one named like the wrapper (`__name__`), so adding an alias does not rename its id.      |
 | Its `__name__` is private (`old = deprecated(...)(_impl)`), or it is a proxy (`deprecated_class`, `deprecated_instance`) | It is reported under the first public name in alphabetical order. A new alias that sorts earlier would rename it. |
 | A subpackage is scanned instead of its package with `--no-recursive`                                                     | A re-export can be reported under another module.                                                                 |
+
+For recursive import scans, a public re-export can supply the name when the defining module was scanned but has no public binding. An excluded definition stays excluded.
 
 The rule slugs are `invalid-args`, `misconfigured-target`, `inner-order-property`, `identity-mapping`, `no-effect`, `positional-only-mapping`, `chain`, `expired`, `min-grace` and `message-required`.
 
@@ -756,10 +760,10 @@ With `--static`, these are also usage errors:
 
 Exit `3` means the audit itself did not run. Neither error writes a `--report-json` file.
 
-| Diagnostic                       | Meaning                                                                                                                                         |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pydeprecate: scan error: …`     | The scanned package cannot be imported because its module-level code raises or exits. This never occurs with `--static`, which imports nothing. |
-| `pydeprecate: internal error: …` | There is a bug in the CLI. The diagnostic includes the issue tracker to report it to.                                                           |
+| Diagnostic                       | Meaning                                                                                                                                                                                                                                                                                           |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pydeprecate: scan error: …`     | The scanned package cannot be imported because its module-level code raises or exits, or a member's own hook, such as `__getattr__`, exits while the scan reads it. Make that hook raise `AttributeError` for names it does not handle. This never occurs with `--static`, which imports nothing. |
+| `pydeprecate: internal error: …` | There is a bug in the CLI. The diagnostic includes the issue tracker to report it to.                                                                                                                                                                                                             |
 
 **Submodule failures.** A *submodule* that fails is a `module not audited` gap unless explicitly requested. When explicitly requested, the run exits `3` even when a parent scan covers it.
 

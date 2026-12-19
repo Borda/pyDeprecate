@@ -2666,10 +2666,10 @@ The audit did not run. Exit `3` represents a scan or internal error, rather than
 
 **Q:** `pydeprecate check src/mypackage` (or the GitHub Action) fails with exit code `3` and `pydeprecate: scan error: …` or `pydeprecate: internal error: …`. What does it mean?
 
-| Error          | Cause and action                                                                                                                                                    |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Scan error     | The scanned package's `__init__` or named module raised during import, or its module-level code called `sys.exit()`. Install its runtime dependencies as for tests. |
-| Internal error | A pyDeprecate bug occurred. The message names the exception and issue tracker for reporting it.                                                                     |
+| Error          | Cause and action                                                                                                                                                                                                                                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Scan error     | The scanned package's `__init__` or named module raised during import, or its module-level code called `sys.exit()`. Install its runtime dependencies as for tests. `reading a member raised SystemExit(...)` means a member's own hook, such as `__getattr__`, exited while the scan read it: make that hook raise `AttributeError` for names it does not handle. |
+| Internal error | A pyDeprecate bug occurred. The message names the exception and issue tracker for reporting it.                                                                                                                                                                                                                                                                    |
 
 **A failed submodule is a gap.** A submodule import failure produces `pydeprecate gap: module not audited`. It preserves the exit code unless strict mode is enabled.
 
