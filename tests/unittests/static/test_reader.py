@@ -183,6 +183,14 @@ class TestBindingIdentity:
             pytest.param("old = None\ndel globals()['old']\n", ["old"], id="namespace-key-deleted"),
             pytest.param("import sys\nold = None\ndel sys.modules[__name__].old\n", ["old"], id="module-attr-deleted"),
             pytest.param("import sys\nold = None\ndelattr(sys.modules[__name__], 'old')\n", ["old"], id="delattr"),
+            pytest.param(
+                "import sys\nold = None\ndiscarded = delattr(sys.modules[__name__], 'old')\n",
+                ["old"],
+                id="delattr-in-assignment",
+            ),
+            pytest.param(
+                "import sys\nold = None\nold = delattr(sys.modules[__name__], 'old')\n", [], id="delattr-then-rebound"
+            ),
             pytest.param("old = None\ndel old\nfrom .settings import *\n", [], id="restored-by-star"),
         ],
     )
@@ -193,8 +201,9 @@ class TestBindingIdentity:
 
         A facade defines a compatibility function before importing public names from a helper. Only a name still
         present in the helper can replace the function, even when the reader cannot identify its value. The helper
-        may drop the name with a plain ``del`` or through its module namespace, or restore it from a settings module
-        it star-imports afterwards; importing the package shows the same rows.
+        may drop the name with a plain ``del`` or through its module namespace, also inside the value of an assignment
+        (whose own target is bound only after that value ran), or restore it from a settings module it star-imports
+        afterwards; importing the package shows the same rows.
         """
         pkg = probe_package(
             {
@@ -217,9 +226,21 @@ class TestBindingIdentity:
                 "sys.modules and delattr(sys.modules[__name__], 'old')\n", "helper", id="short-circuit-delattr"
             ),
             pytest.param(
+                "discarded = sys.modules and delattr(sys.modules[__name__], 'old')\n",
+                "helper",
+                id="short-circuit-delattr-in-assignment",
+            ),
+            pytest.param(
                 "del old\n[setattr(sys.modules[__name__], 'old', None) for x in ()]\n", "helper", id="skipped-write"
             ),
             pytest.param("if __debug__:\n    del old\n", "relay", id="relayed-conditional-deletion"),
+            pytest.param("key = __name__\ndelattr(sys.modules[key], 'old')\n", "helper", id="unknown-owner-delattr"),
+            pytest.param("key = __name__\ndel sys.modules[key].old\n", "helper", id="unknown-owner-del"),
+            pytest.param(
+                "from .settings import old\nkey = __name__\ndelattr(sys.modules[key], 'old')\n",
+                "helper",
+                id="unknown-owner-imported",
+            ),
         ],
     )
     def test_conditional_export_leaves_star_import_unresolved(
@@ -229,14 +250,17 @@ class TestBindingIdentity:
 
         A helper drops a temporary name in debug builds or restores it only while processing items. The facade's
         expired wrapper survives whenever the name stays absent, even though the helper never held a wrapper; the
-        facade may star-import the helper directly or through a relay module that star-imports it. Importing the
-        package shows that wrapper, so the source read must report the gap rather than drop the row silently.
+        facade may star-import the helper directly or through a relay module that star-imports it. A deletion through
+        a ``sys.modules`` entry the source does not name may hit the helper or another module, so it is uncertain as
+        well. Importing the package shows that wrapper, so the source read must report the gap rather than drop the
+        row silently.
         """
         pkg = probe_package(
             {
                 "__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .{hop} import *\n",
                 "helper.py": f"import sys\nold = None\n{change}",
                 "relay.py": "from .helper import *\n",
+                "settings.py": "old = None\n",
             },
         )
         rows, gaps = _read_package(pkg)
@@ -268,19 +292,59 @@ class TestBindingIdentity:
         assert gaps == []
         assert [row.function for row in find_deprecation_wrappers(_PKG)] == expected
 
-    def test_conditionally_deleted_factory_leaves_use_unresolved(self, probe_package: Callable[..., Path]) -> None:
-        """A configured decorator a helper may delete before its star import leaves the decorated function unresolved.
+    @pytest.mark.parametrize(
+        "cleanup",
+        [
+            pytest.param(f"delattr(sys.modules['{_PKG}.other'], 'old')\n", id="foreign-delattr"),
+            pytest.param(f"del sys.modules['{_PKG}.other'].old\n", id="foreign-del"),
+        ],
+    )
+    def test_foreign_module_deletion_keeps_star_export(self, probe_package: Callable[..., Path], cleanup: str) -> None:
+        """A helper deleting a name from another module still exports its own wrapper under that name.
+
+        A helper defines an expired function and then removes a stale attribute of the same name from a sibling module
+        through that sibling's ``sys.modules`` entry. Its own function stays bound, so a facade star-importing the
+        helper re-exports it; a scan of the facade alone lists that wrapper, as importing the package does, with no gap.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": "from .helper import *\n",
+                "helper.py": f"import sys\n{_DEP}from . import other as _other\n@{_EXPIRED}\ndef old(): pass\n"
+                f"{cleanup}",
+                "other.py": "old = None\n",
+            }
+        )
+        rows, gaps = _read_package(pkg, recursive=False)
+        assert _rows(rows) == [f"{_PKG}:old"]
+        assert gaps == []
+        assert _rows(find_deprecation_wrappers(_PKG, recursive=False)) == _rows(rows)
+
+    @pytest.mark.parametrize(
+        "helper",
+        [
+            pytest.param("legacy = None\nif __debug__:\n    del legacy\n", id="conditional-deletion"),
+            pytest.param("if False:\n    legacy = None\n", id="conditional-binding"),
+            pytest.param(
+                f"{_DEP}if False:\n    legacy = deprecated(deprecated_in='1.0', remove_in='3.0')\n",
+                id="conditional-factory-binding",
+            ),
+        ],
+    )
+    def test_conditionally_deleted_factory_leaves_use_unresolved(
+        self, probe_package: Callable[..., Path], helper: str
+    ) -> None:
+        """A configured decorator a helper may not export at its star import leaves the decorated function unresolved.
 
         A facade configures a shared removal schedule and then star-imports a helper that drops the same name in debug
-        builds. Whether the facade still holds the configured decorator depends on that guard, so the package function
-        decorated with it is reported as a gap rather than read with a schedule or dropped silently; importing the
-        package lists it.
+        builds, or binds it only under a guard that never holds. Whether the facade still holds the configured
+        decorator depends on that guard, so the package function decorated with it is reported as a gap rather than
+        read with a schedule or dropped silently; importing the package lists it.
         """
         pkg = probe_package(
             {
                 "__init__.py": "from .facade import legacy\n@legacy\ndef old(): pass\n",
                 "facade.py": f"{_DEP}legacy = {_EXPIRED}\nfrom .helper import *\n",
-                "helper.py": "legacy = None\nif __debug__:\n    del legacy\n",
+                "helper.py": helper,
             }
         )
         rows, gaps = _read_package(pkg)

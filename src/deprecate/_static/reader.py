@@ -32,6 +32,7 @@ from deprecate._static.scope import (
     _globals_rebinds,
     _is_memberless_module,
     _is_namespace,
+    _module_entry,
     _module_level_nodes,
     _PyDeprecateNames,
     _scope_events,
@@ -40,6 +41,11 @@ from deprecate._static.scope import (
 )
 from deprecate._static.targets import _TargetClassifier
 from deprecate.audit._version import _absolute_import, _literal_all, _module_source_file
+
+#: Statements that bind their targets after evaluating a value, which may delete a global first.
+_ASSIGNMENTS: tuple[type, ...] = (ast.Assign, ast.AnnAssign, ast.AugAssign)
+#: Statements whose value always runs, so a deletion in it is certain unless an operator may skip it.
+_VALUE_STATEMENTS: tuple[type, ...] = (ast.Expr, *_ASSIGNMENTS)
 
 
 class _TreeReader:
@@ -243,12 +249,15 @@ class _TreeReader:
         # Import can load a listed child module even when the initializer never binds its name.
         if exports is not None:
             return sorted(exports)
-        deleted, uncertain = _star_deletions(parsed.tree)
+        deleted, uncertain, unplaced = _star_deletions(tree=parsed.tree, module=origin)
         # A conditional deletion can leave the importer's own wrapper live even when the exporter held none. A name it
         # leaves unbound (a later star import restores the others) is possibly absent, so only an importer holding a
         # wrapper under it reports a gap, at its star import.
         facts.possibly_absent.update(
-            name for name in uncertain if name in facts.bindings and facts.bindings[name] is None
+            name
+            for name in uncertain
+            # the analysis holds no value after a deletion it places, but keeps the earlier value of an unplaced one
+            if name in facts.bindings and (facts.bindings[name] is None or name in unplaced)
         )
         return [name for name in facts.bindings if _is_public(name) and name not in deleted]
 
@@ -278,11 +287,15 @@ class _TreeReader:
             # skip a star import that binds the name to nothing at all
             if found is None and (star is None or name not in star.bindings):
                 continue
-            # a star import whose origin may delete the name copies nothing then, keeping a factory bound before it
-            if found is None and self._star_may_delete(origin=origin, name=name):
+            # a star import whose origin may delete the name, or never bind it, copies nothing then, keeping a factory
+            # bound before it
+            if found is None and (
+                (star is not None and name in star.possibly_absent)  # the origin binds the name only under a guard
+                or self._star_may_delete(origin=origin, name=name)  # or a block of it may delete the name
+            ):
                 earlier = self._configured_in(table=table, name=name, seen=seen, stars=index)
                 if earlier is not None:
-                    return f"may be deleted in `{origin}` before its star import, so its factory is not settled"
+                    return f"may be deleted or unbound in `{origin}` at its star import, so its factory is not settled"
             return found  # this star import binds the name, to a configured factory or to something else
         if name in table.configured:
             return table.configured[name]
@@ -296,12 +309,14 @@ class _TreeReader:
         if exports is not None:
             return isinstance(exports, set) and name in exports
         # Isolated factory lookups must skip the same deletions as a full star import.
-        return _is_public(name) and (parsed is None or name not in _star_deletions(parsed.tree)[0])
+        return _is_public(name) and (parsed is None or name not in _star_deletions(tree=parsed.tree, module=origin)[0])
 
     def _star_may_delete(self, origin: str, name: str) -> bool:
         """Check whether *origin* has no export list and a block of it may delete *name* before a star import."""
         parsed = self.parse(origin)
-        return parsed is not None and _literal_all(parsed.tree) is None and name in _star_deletions(parsed.tree)[1]
+        if parsed is None or _literal_all(parsed.tree) is not None:
+            return False
+        return name in _star_deletions(tree=parsed.tree, module=origin)[1]
 
     def imported_target(
         self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()
@@ -641,10 +656,16 @@ class _TreeReader:
         return resolved if isinstance(resolved, _PlainClass) else None
 
 
-def _star_deletions(tree: ast.Module) -> tuple[set[str], set[str]]:
-    """Separate names deleted outright from names a block may delete before a star import."""
+def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], set[str], set[str]]:
+    """Separate names deleted outright from names a block may delete before a star import of *module*.
+
+    The third set holds the names deleted through a ``sys.modules`` entry the source does not settle, which may be
+    *module* or another one; the analysis keeps their earlier value, so they count as uncertain whatever it holds.
+
+    """
     deleted: set[str] = set()
     uncertain: set[str] = set()
+    unplaced: set[str] = set()
     deferred = _deferred_annotations(tree)
     for stmt in tree.body:
         # A later write restores a name even if the analyzer cannot identify its value.
@@ -659,28 +680,41 @@ def _star_deletions(tree: ast.Module) -> tuple[set[str], set[str]]:
             uncertain.update(deleted & guarded)
             uncertain.difference_update(set(names) - guarded)
             deleted.difference_update(guarded, names)
-        # Only a direct del or delattr statement is certain. Ignore deletions local to a class or function.
-        if not isinstance(stmt, (*_CONDITIONAL_STATEMENTS, ast.With, ast.AsyncWith, ast.Delete, ast.Expr)):
+        # Only a direct del, delattr or assignment statement is certain. Ignore deletions local to a class or function.
+        if not isinstance(stmt, (*_CONDITIONAL_STATEMENTS, ast.With, ast.AsyncWith, ast.Delete, *_VALUE_STATEMENTS)):
             continue
+        # an assignment binds its targets only after its value ran, so a deletion there of one of them is undone
+        rebound = set(_scope_events(body=[stmt])) if isinstance(stmt, _ASSIGNMENTS) else set()
         for node, module_scope, conditional in _executed_nodes(stmt, deferred=deferred):
-            name = _deleted_global(node, module_scope=module_scope)
-            if name is None:
+            deletion = _deleted_global(node, module_scope=module_scope, module=module)
+            if deletion is None or deletion[0] in rebound:
                 continue
-            # a ``del`` statement always runs; a ``delattr`` call statement runs unless an operator may skip it
-            certain = isinstance(stmt, ast.Delete) or (isinstance(stmt, ast.Expr) and not conditional)
+            name, own = deletion
+            # A ``del`` statement always runs, a ``delattr`` call statement or assignment value unless an operator may
+            # skip it; either way the name surely goes only when the namespace it is deleted from is this module's.
+            certain = own and (
+                # a ``del`` statement, or a call statement or assignment whose deletion no operator may skip
+                isinstance(stmt, ast.Delete) or (isinstance(stmt, _VALUE_STATEMENTS) and not conditional)
+            )
             (deleted if certain else uncertain).add(name)
-    return deleted, uncertain
+            if not own:
+                unplaced.add(name)
+    return deleted, uncertain, unplaced
 
 
-def _deleted_global(node: ast.AST, *, module_scope: bool) -> Optional[str]:
-    """Return the module global a deletion removes: a module-level name, or a literal key of the module namespace.
+def _deleted_global(node: ast.AST, *, module_scope: bool, module: Optional[str] = None) -> Optional[tuple[str, bool]]:
+    """Return the module global a deletion removes, and whether it surely removes it from this module.
+
+    The global is a module-level name, or a literal key of a module namespace. A literal ``sys.modules`` entry of
+    another module than *module* deletes nothing here; an entry the source does not settle may name either module.
 
     Examples:
         >>> sources = ["del old", "del globals()['old']", "del sys.modules[__name__].old", "del cache['old']"]
         >>> [_deleted_global(ast.parse(src).body[0].targets[0], module_scope=True) for src in sources]
-        ['old', 'old', 'old', None]
-        >>> _deleted_global(ast.parse("delattr(sys.modules[__name__], 'old')").body[0].value, module_scope=True)
-        'old'
+        [('old', True), ('old', True), ('old', True), None]
+        >>> calls = [f"delattr(sys.modules[{entry}], 'old')" for entry in ("__name__", "'pkg'", "'other'", "key")]
+        >>> [_deleted_global(ast.parse(src).body[0].value, module_scope=True, module="pkg") for src in calls]
+        [('old', True), ('old', True), None, ('old', False)]
 
     """
     # ``delattr(sys.modules[__name__], 'name')`` removes the same global as ``del name``
@@ -688,18 +722,22 @@ def _deleted_global(node: ast.AST, *, module_scope: bool) -> Optional[str]:
         namespace = len(node.args) == 2 and _is_namespace(node.args[0], module_scope=module_scope)
         if _dotted(node.func) != "delattr" or not namespace:
             return None
-        key = node.args[1]
+        owner, key = node.args
     elif not isinstance(getattr(node, "ctx", None), ast.Del):
         return None
     elif isinstance(node, ast.Name):
-        return node.id if module_scope else None
+        return (node.id, True) if module_scope else None
     # ``del globals()['name']`` and ``del sys.modules[__name__].name`` do as well
     elif isinstance(node, (ast.Subscript, ast.Attribute)) and _is_namespace(node.value, module_scope=module_scope):
+        owner = node.value
         key = node.slice if isinstance(node, ast.Subscript) else ast.Constant(value=node.attr)
     else:
         return None
-    # only a string literal names one global
-    return key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
+    own = _module_entry(owner=owner, module=module)
+    # only a string literal names one global, and another module's literal entry deletes none of this module's
+    if own is False or not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+        return None
+    return key.value, own is True
 
 
 def _is_public(name: str) -> bool:
