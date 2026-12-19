@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Optional
 
 # Shared discovery reasons keep the remedy consistent for imported and source-only scans.
+# Nothing in this module reads them, but they are not dead code: ``deprecate.audit._scan`` reports a gap with one of
+# these strings and ``deprecate._cli.report`` matches the same string exactly to pick the hint, so both sides must
+# import a single definition. Removing one breaks both imports.
 _INNER_DEPRECATION = "inner deprecation not audited"
+_NAMESPACE_CHILD = "namespace child has Python files but no __init__.py"
+_NAMESPACE_LIMIT = "namespace search stopped at the directory limit"
 _STACKED_RENAME = "a stacked proxy renames attributes of a replaced source"
 
 
