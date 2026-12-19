@@ -27,9 +27,11 @@ from deprecate._static.model import (
 from deprecate._static.scope import (
     _deferred_annotations,
     _direct_aliases,
+    _dotted,
     _executed_nodes,
     _globals_rebinds,
     _is_memberless_module,
+    _is_namespace,
     _module_level_nodes,
     _PyDeprecateNames,
     _scope_events,
@@ -61,8 +63,8 @@ class _TreeReader:
         self._tables: dict[str, Optional[_ModuleFacts]] = {}
         self._aliases: dict[str, _PyDeprecateNames] = {}
         self._scopes: dict[str, _ModuleScope] = {}
-        #: Per module: the origins of its module-level star imports, and its module-level import statements.
-        self._star_origins: dict[str, list[str]] = {}
+        #: Per module: its module-level star imports with their origins, and its module-level import statements.
+        self._star_imports: dict[str, list[tuple[str, ast.ImportFrom]]] = {}
         self._imports: dict[str, list[tuple[Union[ast.Import, ast.ImportFrom], bool]]] = {}
         self._in_progress: set[str] = set()
 
@@ -228,6 +230,13 @@ class _TreeReader:
         parsed = self.parse(module=origin)
         if facts is None or parsed is None:
             return []  # the source failure already has a module gap
+        # A name copied from a module where it is possibly absent may be absent here too.
+        for name, value in facts.bindings.items():
+            if not isinstance(value, _ImportRef):
+                continue
+            source = self._facts.get(value.module)
+            if source is not None and value.name in source.possibly_absent:
+                facts.possibly_absent.add(name)
         exports = _literal_all(tree=parsed.tree)
         if isinstance(exports, str):
             return exports
@@ -235,11 +244,12 @@ class _TreeReader:
         if exports is not None:
             return sorted(exports)
         deleted, uncertain = _star_deletions(parsed.tree)
-        # A conditional deletion can leave the importer's own wrapper live even when the exporter held none.
-        for name in sorted(uncertain):
-            if _is_public(name) and name in facts.bindings and facts.bindings[name] is None:
-                detail = f"{origin}: `{name}` may be deleted, so its star export is not settled"
-                self.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))
+        # A conditional deletion can leave the importer's own wrapper live even when the exporter held none. A name it
+        # leaves unbound (a later star import restores the others) is possibly absent, so only an importer holding a
+        # wrapper under it reports a gap, at its star import.
+        facts.possibly_absent.update(
+            name for name in uncertain if name in facts.bindings and facts.bindings[name] is None
+        )
         return [name for name in facts.bindings if _is_public(name) and name not in deleted]
 
     def configured(self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()) -> _Lookup:
@@ -254,15 +264,26 @@ class _TreeReader:
         table = self.table(module)
         if table is None:
             return None
+        return self._configured_in(table=table, name=name, seen=seen, stars=len(table.star_sources))
+
+    def _configured_in(self, table: _ModuleFacts, name: str, seen: frozenset[tuple[str, str]], stars: int) -> _Lookup:
+        """Look *name* up through the first *stars* star imports of *table*, the latest first, then its own binding."""
         local = table.positions.get(name, -1)
-        for origin, position in reversed(table.star_sources):
+        for index in reversed(range(stars)):
+            origin, position = table.star_sources[index]
             if position < local or not self._star_lists(origin, name):
                 continue
             found = self.configured(origin, name, seen)
             star = self.table(origin)
-            # stop at the latest star import that binds the name, whether to a configured factory or to anything else
-            if found is not None or (star is not None and name in star.bindings):
-                return found  # this star import binds the name, to a configured factory or to something else
+            # skip a star import that binds the name to nothing at all
+            if found is None and (star is None or name not in star.bindings):
+                continue
+            # a star import whose origin may delete the name copies nothing then, keeping a factory bound before it
+            if found is None and self._star_may_delete(origin=origin, name=name):
+                earlier = self._configured_in(table=table, name=name, seen=seen, stars=index)
+                if earlier is not None:
+                    return f"may be deleted in `{origin}` before its star import, so its factory is not settled"
+            return found  # this star import binds the name, to a configured factory or to something else
         if name in table.configured:
             return table.configured[name]
         value = table.bindings.get(name)
@@ -276,6 +297,11 @@ class _TreeReader:
             return isinstance(exports, set) and name in exports
         # Isolated factory lookups must skip the same deletions as a full star import.
         return _is_public(name) and (parsed is None or name not in _star_deletions(parsed.tree)[0])
+
+    def _star_may_delete(self, origin: str, name: str) -> bool:
+        """Check whether *origin* has no export list and a block of it may delete *name* before a star import."""
+        parsed = self.parse(origin)
+        return parsed is not None and _literal_all(parsed.tree) is None and name in _star_deletions(parsed.tree)[1]
 
     def imported_target(
         self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()
@@ -329,9 +355,35 @@ class _TreeReader:
             return None
         # A facade imported here sees only attributes already installed by the initializer.
         before = self._imports_before(package=parsed, module=importer, binding=first)
-        if before is None:
+        # an import order the source leaves open, or a star import that may rebind the name around it, settles nothing
+        if before is None or self._star_rebinds(
+            package=parsed, name=name, importer=importer, binding=first, before=before
+        ):
             return None
         return _ModuleRef(module=f"{package}.{name}") if before else _ImportRef(module=package, name=name)
+
+    def _star_rebinds(
+        self, package: _ParsedModule, name: str, importer: str, binding: Union[ast.stmt, ast.expr], before: bool
+    ) -> bool:
+        """Check whether a star import the analysis follows gives *importer* another value of *name* than it reads.
+
+        The package's final value holds the copy of the latest such star import after the single binding, else the
+        binding itself. A facade imported before the binding (*before*) may instead read an earlier star import's copy;
+        one imported after it reads the binding, which a later star import replaces only after the facade may be loaded.
+
+        """
+        for origin, star in self._module_star_imports(package=package):
+            # the importer's own star export runs only after it was loaded
+            if origin == importer or not self._star_copies(origin=origin, name=name):
+                continue
+            # an earlier star import matters only to a facade loaded before the binding replaces its copy
+            if (star.lineno, star.col_offset) < (binding.lineno, binding.col_offset):
+                if before:
+                    return True
+            # a later one matters to a facade loaded after the binding but possibly before that star import runs
+            elif not before and self._imports_before(package, importer, star) is not False:
+                return True
+        return False
 
     def _submodule(self, package: _ParsedModule, name: str) -> Optional[_ModuleRef]:
         """Return the submodule a name the package does not bind falls back to, unless the package may supply it.
@@ -361,7 +413,7 @@ class _TreeReader:
         skipped.
 
         """
-        for origin in self._module_star_origins(package=package):
+        for origin, _ in self._module_star_imports(package=package):
             if not self.in_tree(module=origin):
                 return True
             if importer is None or origin == importer:
@@ -377,19 +429,29 @@ class _TreeReader:
                 return True
         return False
 
-    def _module_star_origins(self, package: _ParsedModule) -> list[str]:
-        """Return the modules *package* star-imports at module level, pyDeprecate's own exports aside, read once."""
-        if package.name not in self._star_origins:
+    def _star_copies(self, origin: str, name: str) -> bool:
+        """Check whether the analysis copies *name* at a star import of the in-tree *origin*, by syntax alone."""
+        hop = self.parse(module=origin) if self.in_tree(module=origin) else None
+        if hop is None:  # a star import the analysis does not follow copies no name into the package's final value
+            return False
+        # a name the export list holds, or else a public name the origin binds and does not delete outright
+        return self._star_lists(origin=origin, name=name) and (
+            _literal_all(hop.tree) is not None or name in self._scope(parsed=hop).events
+        )
+
+    def _module_star_imports(self, package: _ParsedModule) -> list[tuple[str, ast.ImportFrom]]:
+        """Return the module-level star imports of *package* with their origins, pyDeprecate's own aside, read once."""
+        if package.name not in self._star_imports:
             module_level = _module_level_nodes(tree=package.tree)
-            origins: list[str] = []
+            stars: list[tuple[str, ast.ImportFrom]] = []
             for node in ast.walk(package.tree):
                 # a star import that runs at module level
                 if isinstance(node, ast.ImportFrom) and id(node) in module_level and node.names[0].name == "*":
                     origin = _absolute_import(module=package.name, is_package=True, node=node)
                     if origin not in _DEPRECATE_MODULES:
-                        origins.append(origin)
-            self._star_origins[package.name] = origins
-        return self._star_origins[package.name]
+                        stars.append((origin, node))
+            self._star_imports[package.name] = stars
+        return self._star_imports[package.name]
 
     def _module_imports(self, package: _ParsedModule) -> list[tuple[Union[ast.Import, ast.ImportFrom], bool]]:
         """Return *package*'s module-level import statements, each with whether it is a direct statement of the body."""
@@ -597,13 +659,47 @@ def _star_deletions(tree: ast.Module) -> tuple[set[str], set[str]]:
             uncertain.update(deleted & guarded)
             uncertain.difference_update(set(names) - guarded)
             deleted.difference_update(guarded, names)
-        # Only a direct del is certain. Ignore deletions local to a class or function.
-        if not isinstance(stmt, (*_CONDITIONAL_STATEMENTS, ast.With, ast.AsyncWith, ast.Delete)):
+        # Only a direct del or delattr statement is certain. Ignore deletions local to a class or function.
+        if not isinstance(stmt, (*_CONDITIONAL_STATEMENTS, ast.With, ast.AsyncWith, ast.Delete, ast.Expr)):
             continue
-        for node, module_scope, _ in _executed_nodes(stmt, deferred=deferred):
-            if module_scope and isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
-                (deleted if isinstance(stmt, ast.Delete) else uncertain).add(node.id)
+        for node, module_scope, conditional in _executed_nodes(stmt, deferred=deferred):
+            name = _deleted_global(node, module_scope=module_scope)
+            if name is None:
+                continue
+            # a ``del`` statement always runs; a ``delattr`` call statement runs unless an operator may skip it
+            certain = isinstance(stmt, ast.Delete) or (isinstance(stmt, ast.Expr) and not conditional)
+            (deleted if certain else uncertain).add(name)
     return deleted, uncertain
+
+
+def _deleted_global(node: ast.AST, *, module_scope: bool) -> Optional[str]:
+    """Return the module global a deletion removes: a module-level name, or a literal key of the module namespace.
+
+    Examples:
+        >>> sources = ["del old", "del globals()['old']", "del sys.modules[__name__].old", "del cache['old']"]
+        >>> [_deleted_global(ast.parse(src).body[0].targets[0], module_scope=True) for src in sources]
+        ['old', 'old', 'old', None]
+        >>> _deleted_global(ast.parse("delattr(sys.modules[__name__], 'old')").body[0].value, module_scope=True)
+        'old'
+
+    """
+    # ``delattr(sys.modules[__name__], 'name')`` removes the same global as ``del name``
+    if isinstance(node, ast.Call):
+        namespace = len(node.args) == 2 and _is_namespace(node.args[0], module_scope=module_scope)
+        if _dotted(node.func) != "delattr" or not namespace:
+            return None
+        key = node.args[1]
+    elif not isinstance(getattr(node, "ctx", None), ast.Del):
+        return None
+    elif isinstance(node, ast.Name):
+        return node.id if module_scope else None
+    # ``del globals()['name']`` and ``del sys.modules[__name__].name`` do as well
+    elif isinstance(node, (ast.Subscript, ast.Attribute)) and _is_namespace(node.value, module_scope=module_scope):
+        key = node.slice if isinstance(node, ast.Subscript) else ast.Constant(value=node.attr)
+    else:
+        return None
+    # only a string literal names one global
+    return key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
 
 
 def _is_public(name: str) -> bool:
