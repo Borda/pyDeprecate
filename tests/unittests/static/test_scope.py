@@ -72,6 +72,7 @@ class TestWrittenNames:
                 True,
                 id="computed-key-in-class-body",
             ),
+            pytest.param("def helper(arg=(old := None)): pass", ["helper", "old"], False, id="walrus-in-default-value"),
         ],
     )
     def test_executed_writes_only(self, source: str, names: list[str], computed: bool) -> None:
@@ -93,18 +94,49 @@ class TestWrittenNames:
             pytest.param(f"[y for x in () for y in ({_REBIND_OLD} or ())]", True, id="later-iterable"),
             pytest.param(f"[x for x in ({_REBIND_OLD} or ())]", False, id="first-iterable"),
             pytest.param(f"False and [x for x in ({_REBIND_OLD} or ())]", True, id="guarded-first-iterable"),
+            pytest.param("((old := None) for x in (0,))", True, id="generator-body"),
+            pytest.param("(x for x in (old := (0,)))", False, id="generator-first-iterable"),
+            pytest.param(f"2 < 1 < {_REBIND_OLD}", True, id="later-comparator"),
+            pytest.param(f"1 < {_REBIND_OLD}", False, id="first-comparator"),
+            pytest.param(f"{_REBIND_OLD} < 1 < 2", False, id="compared-left-operand"),
+            pytest.param("def helper(arg=(old := None)): pass", False, id="walrus-in-default"),
+            pytest.param("def helper(arg=flag and (old := None)): pass", True, id="guarded-walrus-in-default"),
         ],
     )
-    def test_comprehension_marks_skippable_writes(self, expression: str, conditional: bool) -> None:
-        """Only the first iterable always runs when a comprehension executes.
+    def test_marks_skippable_writes(self, expression: str, conditional: bool) -> None:
+        """Only the first iterable always runs when a comprehension executes, and a short circuit skips later operands.
 
         A module replaces an old export while collecting items. An empty input skips list and set elements, dict keys
-        and values, filters and later iterables. A short circuit can skip even the first iterable.
+        and values, filters and later iterables. A generator runs its body only when something consumes it. A short
+        circuit can skip even the first iterable, and a chained comparison stops at its first false link before
+        evaluating the remaining comparators. A walrus in a default value binds when the definition runs.
         """
         uncertain: set[str] = set()
         names, computed = _written_names(ast.parse(expression).body[0], uncertain=uncertain)
         assert "old" in names
         assert not computed
+        assert uncertain == ({"old"} if conditional else set())
+
+    @pytest.mark.parametrize(
+        ("owner", "written", "conditional"),
+        [
+            pytest.param("sys.modules[__name__]", True, False, id="current-module"),
+            pytest.param("sys.modules['pkg']", True, False, id="own-literal-name"),
+            pytest.param("sys.modules['pkg.other']", False, False, id="other-module"),
+            pytest.param("sys.modules[name]", True, True, id="computed-entry"),
+        ],
+    )
+    def test_module_entry_owner(self, owner: str, written: bool, conditional: bool) -> None:
+        """A ``sys.modules`` entry rebinds this module's name only when the entry is surely this module.
+
+        A package records a flag on a sibling module through ``sys.modules`` while one of its own names keeps a
+        deprecation wrapper. The write lands on the sibling, so it must not count as rebinding the package's name; an
+        entry the source does not name literally may or may not be the package itself.
+        """
+        uncertain: set[str] = set()
+        stmt = ast.parse(f"setattr({owner}, 'old', None)").body[0]
+        names, computed = _written_names(stmt, uncertain=uncertain, module="pkg")
+        assert ("old" in names, computed) == (written, False)
         assert uncertain == ({"old"} if conditional else set())
 
     def test_empty_comprehension_reports_possible_rebind(self, tmp_path: Path) -> None:

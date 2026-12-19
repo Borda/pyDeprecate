@@ -345,60 +345,120 @@ def _executed_nodes(
                 or (isinstance(node, ast.comprehension) and field_name != "iter")
             )
             children = value if isinstance(value, list) else (value,)
+            # Boolean operations and chained comparisons can short-circuit after their first operand.
+            short_circuit = isinstance(node, ast.BoolOp) or (
+                isinstance(node, ast.Compare) and field_name == "comparators"
+            )
             for index, child in enumerate(children):
                 if isinstance(child, ast.AST):
-                    # Boolean operations can short-circuit after their first operand.
-                    may_skip = guarded or (index > 0 and (skippable or isinstance(node, ast.BoolOp)))
+                    may_skip = guarded or (index > 0 and (skippable or short_circuit))
                     stack.append((child, child_module_scope, may_skip))
 
 
 def _namespace_writes(
-    nodes: Iterable[tuple[ast.AST, bool, bool]], *, uncertain: Optional[set[str]] = None
+    nodes: Iterable[tuple[ast.AST, bool, bool]], *, uncertain: Optional[set[str]] = None, module: Optional[str] = None
 ) -> Optional[set[str]]:
-    """Return literal keys written into the module namespace, or ``None`` for a computed key."""
+    """Return literal keys written into the module namespace, or ``None`` for a computed key.
+
+    A ``sys.modules`` entry surely names this module only under ``__name__`` or under *module*, its own name when the
+    caller knows it. Another literal name is a different module, whose writes are skipped once *module* is known; any
+    other entry may or may not be this module, so its write is uncertain.
+
+    """
     found: set[str] = set()
     for node, module_scope, conditional in nodes:
         # A walrus binds in the enclosing scope, unlike a comprehension's local loop target.
         if module_scope and conditional and uncertain is not None and isinstance(node, ast.NamedExpr):
             uncertain.add(node.target.id)
-        # Treat both sys.modules[__name__].NAME and globals()["NAME"] as writes to the same namespace.
-        if (
-            isinstance(node, (ast.Subscript, ast.Attribute))
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-            and _is_namespace(node.value, module_scope=module_scope)
-        ):
-            key = node.slice if isinstance(node, ast.Subscript) else ast.Constant(value=node.attr)
         # ``globals().update(...)`` and kin change a namespace with no literal key, so any name may be rebound
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _DICT_MUTATORS:
-            if _is_namespace(node.func.value, module_scope=module_scope):
-                return None
-            continue
-        # ``setattr(<namespace>, key, value)`` and ``delattr(<namespace>, key)``: the second argument is the key
-        elif isinstance(node, ast.Call) and _dotted(node.func) in ("setattr", "delattr") and len(node.args) >= 2:
-            if not _is_namespace(node.args[0], module_scope=module_scope):
-                continue
-            key = node.args[1]
-        else:
-            continue
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _DICT_MUTATORS
+            and _is_namespace(node.func.value, module_scope=module_scope)
+        ):
+            return None
+        write = _namespace_write(node, module_scope=module_scope)
+        own = _module_entry(owner=write[0], module=module) if write is not None else False
+        if write is None or own is False:
+            continue  # no namespace write, or one into another module's literal entry
+        key = write[1]
         # a key that is not a string literal may name any global
         if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
             return None
         found.add(key.value)
-        if conditional and uncertain is not None:
+        if (conditional or own is None) and uncertain is not None:
             uncertain.add(key.value)
     return found
 
 
+def _namespace_write(node: ast.AST, *, module_scope: bool) -> Optional[tuple[ast.expr, ast.expr]]:
+    """Return the namespace and key a store, delete, ``setattr`` or ``delattr`` writes into, else ``None``.
+
+    Examples:
+        >>> owner, key = _namespace_write(ast.parse("globals()['old'] = 1").body[0].targets[0], module_scope=True)
+        >>> ast.unparse(owner), ast.unparse(key)
+        ('globals()', "'old'")
+
+    """
+    # Treat both sys.modules[__name__].NAME and globals()["NAME"] as writes to the same namespace.
+    if (
+        isinstance(node, (ast.Subscript, ast.Attribute))
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+        and _is_namespace(node.value, module_scope=module_scope)
+    ):
+        return node.value, (node.slice if isinstance(node, ast.Subscript) else ast.Constant(value=node.attr))
+    # ``setattr(<namespace>, key, value)`` and ``delattr(<namespace>, key)``: the second argument is the key
+    if (
+        isinstance(node, ast.Call)
+        and _dotted(node.func) in ("setattr", "delattr")
+        and len(node.args) >= 2
+        and _is_namespace(node.args[0], module_scope=module_scope)
+    ):
+        return node.args[0], node.args[1]
+    return None
+
+
+def _module_entry(owner: ast.expr, module: Optional[str]) -> Optional[bool]:
+    """Tell whether a namespace *owner* is this module (``True``), another one (``False``), or may be either (``None``).
+
+    ``globals()``, ``vars()`` and ``sys.modules[__name__]`` are this module, as is the ``sys.modules`` entry under its
+    own name *module*; another literal entry is a different module once *module* is known.
+
+    Examples:
+        >>> [
+        ...     _module_entry(owner=ast.parse(source, mode="eval").body, module="pkg")
+        ...     for source in ("globals()", "sys.modules['pkg']", "sys.modules['other']", "sys.modules[key]")
+        ... ]
+        [True, True, False, None]
+
+    """
+    entry = owner.slice if isinstance(owner, ast.Subscript) else None
+    if entry is None or _dotted(entry) == "__name__":
+        return True
+    if module is not None and isinstance(entry, ast.Constant):
+        return entry.value == module
+    return None
+
+
 def _written_names(
-    stmt: ast.stmt, *, deferred: bool = False, uncertain: Optional[set[str]] = None
+    stmt: ast.stmt,
+    *,
+    deferred: bool = False,
+    uncertain: Optional[set[str]] = None,
+    module: Optional[str] = None,
+    walrus: Optional[list[ast.NamedExpr]] = None,
 ) -> tuple[list[str], bool]:
     r"""Return the names *stmt* binds, literal namespace keys included, and whether it also writes a computed key.
 
-    When supplied, *uncertain* collects conditional namespace writes and assignment expressions.
+    When supplied, *uncertain* collects conditional namespace writes and assignment expressions, and *walrus* the
+    assignment expressions that bind a module name. *module* is the module's own name, which tells its ``sys.modules``
+    entry from another module's (see :func:`_namespace_writes`).
     A namespace write under a computed key (``globals()[key] = ...``, ``globals().update(...)``) may bind any module
     name, so the caller treats every name that holds a wrapper as possibly rebound. Only code that runs with *stmt*
     counts: the body of a function or lambda it defines runs when the function is called, so it writes nothing yet,
-    while a decorator, a default, an eager annotation or a class body runs with the definition.
+    while a decorator, a default, an eager annotation or a class body runs with the definition. A generator's body runs
+    only when something consumes the generator, so an assignment expression there is uncertain.
 
     Examples:
         >>> _written_names(ast.parse("if flag: globals()['old'] = None").body[0])
@@ -407,12 +467,32 @@ def _written_names(
         (['hook'], False)
         >>> _written_names(ast.parse("for key in keys: globals()[key] = None").body[0])
         (['key'], True)
+        >>> _written_names(ast.parse("def hook(arg=(old := None)): pass").body[0])
+        (['hook', 'old'], False)
 
     """
     # only code that runs with the statement counts: an uncalled function body writes nothing yet
-    keys = _namespace_writes(_executed_nodes(tree=stmt, deferred=deferred), uncertain=uncertain)
-    # the plain stores first, then each literal namespace key once, in a stable order
-    names = dict.fromkeys([*_scope_events(body=[stmt]), *sorted(keys or ())])
+    executed = list(_executed_nodes(tree=stmt, deferred=deferred))
+    keys = _namespace_writes(executed, uncertain=uncertain, module=module)
+    # walrus targets the statement's own run reaches, in a default or a decorator too
+    reached = [node for node, module_scope, _ in executed if module_scope and isinstance(node, ast.NamedExpr)]
+    # walrus targets in the body of a generator the statement builds, bound only if something consumes it
+    lazy = [
+        inner
+        for node, module_scope, _ in executed
+        if module_scope and isinstance(node, ast.GeneratorExp)
+        for part in (node.elt, *node.generators[0].ifs, *node.generators[1:])
+        for inner in ast.walk(part)
+        if isinstance(inner, ast.NamedExpr)
+    ]
+    if uncertain is not None:
+        uncertain.update(node.target.id for node in lazy)
+    if walrus is not None:
+        walrus.extend([*reached, *lazy])
+    # the plain stores first, then walrus targets the scope inventory skips, then each literal namespace key once
+    names = dict.fromkeys(
+        [*_scope_events(body=[stmt]), *(node.target.id for node in [*reached, *lazy]), *sorted(keys or ())]
+    )
     return list(names), keys is None
 
 

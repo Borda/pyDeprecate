@@ -14,6 +14,22 @@ _OLD_WRAPPER = f"import sys\n{_DEP}@{_EXPIRED}\ndef old(): pass\n"
 
 _REBIND_OLD = "setattr(sys.modules[__name__], 'old', None)"
 
+_SUPPRESS = "from contextlib import suppress\ndef fail(): raise ValueError\n"
+
+_SERVICE = f"{_DEP}class Service:\n    @{_EXPIRED}\n    def old(self): pass\n"
+
+
+def _compare_with_import_scan(pkg: Path, imported: list[str], gapped: bool) -> None:
+    """Check the static read of *pkg* against the import scan: the same rows, or none and one rebind gap of ``old``."""
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in imported]
+    wrappers, gaps = _read_package(pkg)
+    if gapped:
+        assert wrappers == []
+        assert [gap.kind for gap in gaps] == [_GapKind.STATIC_UNRESOLVED]
+        assert "`old` may be rebound" in gaps[0].detail
+    else:
+        assert (_rows(wrappers), gaps) == ([f"{_PKG}:{name}" for name in imported], [])
+
 
 class TestNamespaceWriteScope:
     """Only a namespace write that runs when the statement runs unsettles a wrapper the module holds."""
@@ -56,6 +72,173 @@ class TestNamespaceWriteScope:
         wrappers, gaps = _read_package(pkg)
         assert wrappers == []
         assert any("`old` may be rebound" in item.detail for item in gaps)
+
+    @pytest.mark.parametrize(
+        ("statement", "imported", "gapped"),
+        [
+            pytest.param("items = [(old := x) for x in (None,)]", [], False, id="assigned-comprehension"),
+            pytest.param("items = [(old := x) for x in ()]", ["old"], True, id="assigned-empty-comprehension"),
+            pytest.param(f"items = {_REBIND_OLD}", [], False, id="assigned-namespace-write"),
+            pytest.param("id((old := None))", [], False, id="call-argument"),
+            pytest.param(
+                "_held = old\nold = None\nitems = [(old := _held) for _ in (1,)]", ["old"], True, id="published-wrapper"
+            ),
+            pytest.param("def helper(arg=(old := None)): pass", [], False, id="walrus-in-default"),
+            pytest.param(
+                "enabled = False\ndef helper(arg=enabled and (old := None)): pass",
+                ["old"],
+                True,
+                id="guarded-walrus-in-default",
+            ),
+            pytest.param("((old := None) for _ in (0,))", ["old"], True, id="unconsumed-generator"),
+            pytest.param(f"2 < 1 < {_REBIND_OLD}", ["old"], True, id="later-comparator"),
+            pytest.param(
+                f"def helper(arg=1 > 2 > {_REBIND_OLD}): pass", ["old"], True, id="later-comparator-in-default"
+            ),
+            pytest.param(
+                f"from . import other\ndef helper(arg=setattr(sys.modules['{_PKG}.other'], 'old', None)): pass",
+                ["old"],
+                False,
+                id="other-module-entry",
+            ),
+        ],
+    )
+    def test_execution_time_write_matches_import_scan(
+        self, probe_package: Callable[..., Path], statement: str, imported: list[str], gapped: bool
+    ) -> None:
+        """A write that runs with a statement replaces the wrapper as importing does, and an uncertain one is a gap.
+
+        A package keeps an expired ``old`` and then runs a statement that may rebind it on the way: a walrus inside an
+        assigned comprehension, a call argument or a default value, a namespace write on an assignment's right-hand
+        side, a chained comparison, a generator nobody consumes, or a write into another module's ``sys.modules``
+        entry. Where importing settles the outcome the static read must list the same rows; where the source alone
+        cannot settle it, the read must leave a gap rather than drop or keep the wrapper silently.
+        """
+        pkg = probe_package({"__init__.py": f"{_OLD_WRAPPER}{statement}\n", "other.py": ""})
+        _compare_with_import_scan(pkg, imported, gapped)
+
+
+class TestSkippedWithStatement:
+    """A statement that a suppressed error may skip leaves a gap only when it could replace or publish a wrapper."""
+
+    @pytest.mark.parametrize(
+        ("write", "gapped"),
+        [
+            pytest.param("globals()['count'] = 1", False, id="namespace-literal"),
+            pytest.param("count = 1", False, id="plain-literal"),
+            pytest.param("count = _old", True, id="published-alias"),
+        ],
+    )
+    def test_gap_only_for_possible_wrapper(self, probe_package: Callable[..., Path], write: str, gapped: bool) -> None:
+        """A skipped literal write publishes no deprecation, while a skipped alias of a wrapper might.
+
+        A package calls a setup helper inside ``with suppress(ValueError)`` and then sets a counter or re-exports a
+        private deprecated function. When the helper raises, neither line runs. A literal counter holds no wrapper
+        either way, so a strict audit must not fail on it; the alias would publish an expired wrapper, so it stays a
+        gap.
+        """
+        block = f"with suppress(ValueError):\n    fail()\n    {write}\n"
+        pkg = probe_package({"__init__.py": f"{_DEP}{_SUPPRESS}@{_EXPIRED}\ndef _old(): pass\n{block}"})
+        assert _rows(find_deprecation_wrappers(_PKG)) == []
+        wrappers, gaps = _read_package(pkg)
+        assert wrappers == []
+        assert ["`count` may be rebound" in gap.detail for gap in gaps] == ([True] if gapped else [])
+
+
+class TestPackageAttributeBinding:
+    """A package's own binding of a name replaces the submodule attribute an earlier import set."""
+
+    def test_later_binding_replaces_child_module(self, probe_package: Callable[..., Path]) -> None:
+        """Read a dotted path through the package attribute the initializer bound after importing the submodule.
+
+        A package initializer imports its ``impl`` submodule and then replaces the package attribute ``impl`` with a
+        holder class whose nested ``_Widget`` has an expired method. The public proxy wraps ``pkg.impl._Widget``, which
+        at runtime is the holder's class, so the static read must audit that method like the import scan does.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"from deprecate import deprecated, deprecated_class\nimport {_PKG}.impl\n"
+                f"class _Holder:\n    class _Widget:\n        @{_EXPIRED}\n        def old(self): pass\n"
+                "impl = _Holder\n"
+                f"Widget = deprecated_class(deprecated_in='1.0', remove_in='3.0')({_PKG}.impl._Widget)\n",
+                "impl.py": "class _Widget:\n    def old(self): pass\n",
+            }
+        )
+        wrappers, gaps = _read_package(pkg)
+        assert gaps == []
+        assert _rows(wrappers) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
+
+
+class TestChainedStarImport:
+    """A name a module may not bind stays possibly absent through every star import that copies it."""
+
+    @pytest.mark.parametrize(
+        ("impl", "imported", "gapped"),
+        [
+            pytest.param("if False:\n    old = None\n", ["old"], True, id="possibly-absent"),
+            pytest.param("old = None\n", [], False, id="definite"),
+        ],
+    )
+    def test_second_hop_keeps_absence(
+        self, probe_package: Callable[..., Path], impl: str, imported: list[str], gapped: bool
+    ) -> None:
+        """A facade star-imports a bridge that star-imports an implementation binding ``old`` only under a guard.
+
+        The facade defines an expired ``old`` before the star import. When the guard never runs neither star import
+        copies ``old``, so the wrapper stays live; the static read must report that it cannot tell, as it does for a
+        direct star import, while a definite binding replaces the wrapper without a gap.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .bridge import *\n",
+                "bridge.py": "from .impl import *\n",
+                "impl.py": impl,
+            }
+        )
+        _compare_with_import_scan(pkg, imported, gapped)
+
+
+class TestClassPreservingDecorator:
+    """A standard decorator known to return the class it receives keeps the class's members readable."""
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(
+                "from enum import Enum, unique\n@unique\nclass Color(Enum):\n    RED = 1\nDEFAULT = Color.RED\n",
+                id="enum-unique",
+            ),
+            pytest.param(
+                "import functools\nclass Base: pass\n@functools.total_ordering\nclass Version(Base):\n"
+                "    def __lt__(self, other): return True\n    def __eq__(self, other): return True\n",
+                id="total-ordering",
+            ),
+            pytest.param(
+                "from typing import Protocol, runtime_checkable\n@runtime_checkable\nclass Sized(Protocol):\n"
+                "    def size(self) -> int: ...\nLIMIT = Sized.size\n",
+                id="runtime-checkable",
+            ),
+        ],
+    )
+    def test_clean_class_has_no_gap(self, tmp_path: Path, source: str) -> None:
+        """A clean enum, ordered value class or runtime protocol leaves a strict audit with nothing to report.
+
+        These decorators add behaviour and return the very class they receive, so neither the class nor an attribute
+        read from it can hide a deprecation the source does not show.
+        """
+        assert _read_package(_write(tmp_path, {"__init__.py": source})) == ([], [])
+
+    def test_member_under_unique_keeps_row(self, probe_package: Callable[..., Path]) -> None:
+        """An expired method of a ``@unique`` enum is audited like the import scan audits it.
+
+        A package keeps a deprecated helper method on an enum it marks ``@unique``. The decorator returns the same
+        enum, so the method's row must be listed rather than hidden behind a class-replacement gap.
+        """
+        source = f"{_DEP}from enum import Enum, unique\n@unique\nclass Color(Enum):\n    RED = 1\n"
+        pkg = probe_package({"__init__.py": f"{source}    @{_EXPIRED}\n    def old(self): pass\n"})
+        wrappers, gaps = _read_package(pkg)
+        assert gaps == []
+        assert _rows(wrappers) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Color.old"]
 
 
 class TestStringSettingGap:
@@ -128,6 +311,7 @@ class TestImportedClassAlias:
             pytest.param("from .sibling import _old\nclass Service:", "_old", id="bare"),
             pytest.param("from . import sibling\nclass Service:", "sibling._old", id="qualified"),
             pytest.param("from . import sibling\nclass Service:\n    tools = sibling", "tools._old", id="class-alias"),
+            pytest.param("class Service:\n    from . import sibling", "sibling._old", id="class-local-import"),
         ],
     )
     def test_alias_of_imported_wrapper_keeps_row(
@@ -177,6 +361,57 @@ class TestImportedClassAlias:
         assert gap.kind is _GapKind.STATIC_UNRESOLVED
         assert "sibling._old" in gap.detail
         assert "member `old`" in gap.detail
+
+    @pytest.mark.parametrize(
+        ("files", "source"),
+        [
+            pytest.param(
+                {"__init__.py": "from .sibling import instance\n", "sibling.py": f"{_SERVICE}instance = Service()\n"},
+                "instance.old",
+                id="imported-instance",
+            ),
+            pytest.param({"__init__.py": f"{_SERVICE}instance = Service()\n"}, "instance.old", id="local-instance"),
+            pytest.param(
+                {
+                    "__init__.py": "from . import sibling\n",
+                    "sibling.py": "from .impl import Service\ninstance = Service()\n",
+                    "impl.py": _SERVICE,
+                },
+                "sibling.instance.old",
+                id="class-imported-by-sibling",
+            ),
+        ],
+    )
+    def test_instance_method_copy_reports_gap(
+        self, probe_package: Callable[..., Path], files: dict[str, str], source: str
+    ) -> None:
+        """A method copied off an instance whose class has an expired method of that name is a gap, not a silent skip.
+
+        A service class re-exposes a bound method of a shared instance. The instance's type is not something the
+        static read infers, but a class of the instance's module serves a deprecated method under the copied name,
+        so the import scan's ``Api.old`` row may be hidden and a strict audit must hear about it.
+        """
+        pkg = probe_package({**files, "__init__.py": f"{files['__init__.py']}class Api:\n    old = {source}\n"})
+        assert f"{_PKG}:Api.old" in _rows(find_deprecation_wrappers(_PKG))
+        wrappers, gaps = _read_package(pkg)
+        assert f"{_PKG}:Api.old" not in _rows(wrappers)
+        assert [gap.kind for gap in gaps] == [_GapKind.STATIC_UNRESOLVED]
+        assert f"`{source}` is not resolved, so member `old` is not audited" in gaps[0].detail
+
+    def test_constant_attribute_copy_has_no_gap(self, tmp_path: Path) -> None:
+        """An attribute copied off an imported settings object holds no deprecation and needs no gap.
+
+        A service class reads a default from a shared namespace object. No class of that module has a deprecated
+        member of the same name, so a strict audit stays clean.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": "from .sibling import CONFIG\nclass Api:\n    old = CONFIG.old\n",
+                "sibling.py": "import types\nCONFIG = types.SimpleNamespace(old=1)\n",
+            },
+        )
+        assert _read_package(pkg) == ([], [])
 
     @pytest.mark.parametrize(
         ("setup", "value"),
