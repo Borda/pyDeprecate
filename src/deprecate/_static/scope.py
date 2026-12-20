@@ -207,14 +207,7 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
         # a lambda's defaults run in this scope when it is built; its body runs later, in its own scope
         return [*node.args.defaults, *(default for default in node.args.kw_defaults if default)]
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        rest: list[ast.AST] = [node.value] if node.value is not None else []
-        for target in targets:
-            if not isinstance(target, ast.Name):
-                rest.append(target)
-            elif node.value is not None:
-                events[target.id].append(_NameBinding("assign", node.value))
-        return rest
+        return _assignment_events(node, events)
     if isinstance(node, ast.comprehension):
         # A comprehension's loop variable is local, even when it reuses a deleted module name.
         return [node.iter, *node.ifs]
@@ -228,18 +221,57 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
     return []
 
 
+def _assignment_events(node: Union[ast.Assign, ast.AnnAssign], events: dict[str, list[_NameBinding]]) -> list[ast.AST]:
+    """Record the plain names an assignment binds to its value and return its parts still to visit.
+
+    An annotation counts as well: an eager one runs with the statement, as in :func:`_definition_parts`.
+
+    Examples:
+        >>> events = {"x": []}
+        >>> [ast.unparse(part) for part in _assignment_events(ast.parse("x: (flag := int) = 1").body[0], events)]
+        ['1', '(flag := int)']
+        >>> [event.kind for event in events["x"]]
+        ['assign']
+
+    """
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    rest: list[ast.AST] = [node.value] if node.value is not None else []
+    if isinstance(node, ast.AnnAssign):
+        rest.append(node.annotation)
+    for target in targets:
+        if not isinstance(target, ast.Name):
+            rest.append(target)
+        elif node.value is not None:
+            events[target.id].append(_NameBinding("assign", node.value))
+    return rest
+
+
 def _definition_parts(node: Union[ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef]) -> list[ast.AST]:
     r"""Return the parts of a definition that run in the enclosing scope, so a walrus there binds a name in it.
 
+    A function's parameter and return annotations count as well: an eager annotation runs with the definition, and a
+    postponed one cannot hold a walrus, as the compiler rejects it, so it binds nothing either way.
+
     Examples:
-        >>> parts = _definition_parts(ast.parse("@deco\ndef f(a=(flag := 1), *, b=None): pass").body[0])
+        >>> parts = _definition_parts(ast.parse("@deco\ndef f(a=(flag := 1), *, b: int = None) -> str: pass").body[0])
         >>> [ast.unparse(part) for part in parts]
-        ['deco', '(flag := 1)', 'None']
+        ['deco', '(flag := 1)', 'None', 'int', 'str']
 
     """
     if isinstance(node, ast.ClassDef):
         return [*node.decorator_list, *node.bases, *(keyword.value for keyword in node.keywords)]
-    return [*node.decorator_list, *node.args.defaults, *(default for default in node.args.kw_defaults if default)]
+    arguments = node.args
+    # every parameter, positional-only, keyword-only and the ``*`` and ``**`` catch-alls included
+    parameters = [*arguments.posonlyargs, *arguments.args, arguments.vararg, *arguments.kwonlyargs, arguments.kwarg]
+    annotations = [parameter.annotation for parameter in parameters if parameter is not None and parameter.annotation]
+    # decorators, then defaults, then parameter and return annotations, the order the definition evaluates them in
+    return [
+        *node.decorator_list,
+        *arguments.defaults,
+        *(default for default in arguments.kw_defaults if default),
+        *annotations,
+        *([node.returns] if node.returns is not None else []),
+    ]
 
 
 def _import_events(node: Union[ast.Import, ast.ImportFrom], events: dict[str, list[_NameBinding]]) -> None:

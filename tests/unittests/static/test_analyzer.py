@@ -1,7 +1,8 @@
 """Unit tests for the static module analyzer."""
 
+import sys
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 import pytest
 
@@ -37,6 +38,9 @@ _IMPORT_OTHER = "import sys\nfrom . import other\nold = None\n"
 #: A class decorator that swaps the class it receives for one serving an expired ``old`` method.
 _SWAPPING_DECORATOR = f"{_DEP}def swap(cls):\n    class Replaced:\n        @{_EXPIRED}\n        def old(self): pass\n"
 _SWAPPING_DECORATOR += "    return Replaced\n"
+
+#: Skips a case whose annotation must run when the function is defined; since Python 3.14 annotations are deferred.
+_EAGER_ANNOTATIONS = pytest.mark.skipif(sys.version_info >= (3, 14), reason="annotations are deferred")
 
 
 def _compare_with_import_scan(pkg: Path, imported: list[str], gapped: bool) -> None:
@@ -829,6 +833,16 @@ class TestTrackedNamespaceChange:
                 True,
                 id="unsettled-entry-target",
             ),
+            pytest.param(f"old = [{_DELETE_OLD}][0] = 1", ["old"], True, id="deletion-in-later-target"),
+            pytest.param(f"[{_DELETE_OLD}][0] = old = 1", [], False, id="deletion-in-earlier-target"),
+            pytest.param(f"x = {_DELETE_OLD} or {_REBIND_OLD}", [], True, id="setattr-restores-in-value"),
+            pytest.param(f"{_DELETE_OLD} or {_REBIND_OLD}", [], True, id="statement-setattr-restores"),
+            pytest.param(
+                f"key = 'old'\nx = {_DELETE_OLD} or setattr(sys.modules[__name__], key, None)",
+                [],
+                True,
+                id="computed-key-restores-in-value",
+            ),
         ],
     )
     def test_deletion_in_assigned_value_matches_import_scan(
@@ -842,7 +856,9 @@ class TestTrackedNamespaceChange:
         importing the package drops the facade's row; an unrelated target leaves the deletion in force. A walrus that
         binds ``old`` in the same statement runs before or after the deletion, and a target under a computed key or in
         a ``sys.modules`` entry the source does not settle may or may not be ``old``, so the read must either match the
-        import scan or say that ``old`` is not settled, and never list a row the import scan lacks.
+        import scan or say that ``old`` is not settled, and never list a row the import scan lacks. The same holds when
+        the deletion sits in another target, which runs after ``old`` binds when it comes later and before when it
+        comes earlier, and when the value restores ``old`` through ``setattr`` right after deleting it.
         """
         files = {"__init__.py": _STAR_FACADE, "helper.py": f"import sys\nold = None\n{change}\n", "other.py": ""}
         pkg = probe_package(files)
@@ -891,6 +907,23 @@ class TestTrackedNamespaceChange:
             pytest.param("def _f(fn=lambda arg=(FLAG := False): arg): pass", True, id="lambda-default"),
             pytest.param("def _f(fn=lambda *, arg=(FLAG := False): arg): pass", True, id="lambda-keyword-default"),
             pytest.param("def _f(fn=lambda: (FLAG := False)): pass", False, id="lambda-body"),
+            pytest.param(
+                "def _f(arg: (FLAG := False)): pass", True, id="parameter-annotation", marks=_EAGER_ANNOTATIONS
+            ),
+            pytest.param(
+                "def _f(arg: (FLAG := False), /): pass", True, id="positional-annotation", marks=_EAGER_ANNOTATIONS
+            ),
+            pytest.param(
+                "def _f(*, arg: (FLAG := False)): pass", True, id="keyword-annotation", marks=_EAGER_ANNOTATIONS
+            ),
+            pytest.param(
+                "def _f(*args: (FLAG := False)): pass", True, id="vararg-annotation", marks=_EAGER_ANNOTATIONS
+            ),
+            pytest.param(
+                "def _f(**kwargs: (FLAG := False)): pass", True, id="kwarg-annotation", marks=_EAGER_ANNOTATIONS
+            ),
+            pytest.param("def _f() -> (FLAG := False): pass", True, id="return-annotation", marks=_EAGER_ANNOTATIONS),
+            pytest.param("_slot: (FLAG := False) = 1", True, id="variable-annotation", marks=_EAGER_ANNOTATIONS),
         ],
     )
     def test_definition_time_flag_unsettles_class_branch(
@@ -902,7 +935,8 @@ class TestTrackedNamespaceChange:
         the default of a lambda that is itself a function default. A subclass overrides an expired inherited method
         only under ``if FLAG``, so at runtime it inherits the expired method; the source read must list that row or
         report a gap rather than drop it silently. A walrus in a lambda body binds the lambda's own local, so the flag
-        keeps its literal and the read stays exact, with no gap.
+        keeps its literal and the read stays exact, with no gap. Without postponed annotations, a walrus in a parameter,
+        return or variable annotation runs at definition time too, so it rebinds the flag like a default does.
         """
         source = (
             f"{_DEP}FLAG = True\n{rebinding}\n"
@@ -952,6 +986,70 @@ class TestCallFormWrapping:
         assert any("`wrap`" in detail for detail in details) is gapped
         # a case that needs no gap stays exact, with no gap of any other kind either
         assert gapped or details == []
+
+    @pytest.mark.parametrize(
+        ("files", "callee"),
+        [
+            pytest.param(
+                {
+                    "__init__.py": (
+                        f"from typing import cast\n{_PRIVATE_WRAPPER}class Api:\n"
+                        "    cast = wrap\n    old = cast(_old)\n"
+                    )
+                },
+                "cast",
+                id="class-local-shadows-stdlib-name",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": (
+                        f"import typing\n{_PRIVATE_WRAPPER}class Api:\n"
+                        "    from . import shim as typing\n    old = typing.cast(_old)\n"
+                    ),
+                    "shim.py": "def cast(target): return target\n",
+                },
+                "typing.cast",
+                id="class-import-shadows-stdlib-module",
+            ),
+            pytest.param(
+                {"__init__.py": f"import functools\n{_PRIVATE_WRAPPER}class Api:\n    old = functools.partial(_old)\n"},
+                None,
+                id="unshadowed-stdlib-callee",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    from . import sibling\n    old = wrap(sibling._old)\n",
+                    "sibling.py": _PRIVATE_WRAPPER,
+                },
+                "wrap",
+                id="class-import-module-argument",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    from .sibling import _old\n    old = wrap(_old)\n",
+                    "sibling.py": _PRIVATE_WRAPPER,
+                },
+                "wrap",
+                id="class-import-name-argument",
+            ),
+        ],
+    )
+    def test_class_local_binding_matches_import_scan_or_gap(
+        self, probe_package: Callable[..., Path], files: dict[str, str], callee: Optional[str]
+    ) -> None:
+        """A call in a class body reads its callee and arguments through the class's own bindings first.
+
+        A package publishes an expired private function as a class attribute through a call. The class rebinds the
+        callee's name, so a standard-library spelling such as ``cast`` or ``typing.cast`` runs a home-grown helper
+        that returns its argument, or the argument comes from a module or a name the class body imports itself.
+        Importing the package lists the published wrapper, so the source read must list it or name the call in a gap.
+        A standard-library callee the class leaves alone builds a new object and stays exact, with no gap.
+        """
+        pkg = probe_package({**files, "__init__.py": f"def wrap(target): return target\n{files['__init__.py']}"})
+        details = _assert_rows_or_gap(pkg, dynamic=False)
+        assert any(f"`{callee}`" in detail for detail in details) is (callee is not None)
+        # a case that needs no gap stays exact, with no gap of any other kind either
+        assert callee is not None or details == []
 
 
 class TestConditionalStarImport:

@@ -26,6 +26,7 @@ from deprecate._static.model import (
 )
 from deprecate._static.scope import (
     _deferred_annotations,
+    _deletes_namespace_key,
     _direct_aliases,
     _dotted,
     _executed_nodes,
@@ -34,6 +35,7 @@ from deprecate._static.scope import (
     _is_namespace,
     _module_entry,
     _module_level_nodes,
+    _namespace_writes,
     _PyDeprecateNames,
     _scope_events,
     _single,
@@ -712,9 +714,11 @@ def _value_rebinds(stmt: ast.stmt, module: Optional[str]) -> tuple[set[str], Opt
     """Return the names a value statement surely binds after its value ran, and those it may bind around a deletion.
 
     An assignment binds its targets, plain names or literal keys of this module's namespace, only once its value has
-    run, so they undo a deletion there. A name the value binds itself, through an assignment expression, may be bound
-    before or after a deletion in the same value, as may a target in a ``sys.modules`` entry the source does not
-    settle; the second set is ``None`` when a target under a computed key may bind any name.
+    run, so they undo a deletion there. Targets bind left to right, so one up to the last target that itself deletes
+    from a module namespace may be bound before that deletion. A name the value binds itself, through an assignment
+    expression or a ``setattr`` on this module's namespace, may be bound before or after a deletion in the same value,
+    as may a target in a ``sys.modules`` entry the source does not settle; the second set is ``None`` when a target or
+    a value store under a computed key may bind any name.
 
     Examples:
         >>> stmt = ast.parse("globals()['old'] = x = (new := 1) or delattr(ns, 'old')").body[0]
@@ -723,6 +727,12 @@ def _value_rebinds(stmt: ast.stmt, module: Optional[str]) -> tuple[set[str], Opt
         >>> stmt = ast.parse("sys.modules[key].old = delattr(sys.modules[__name__], 'old')").body[0]
         >>> [sorted(names) for names in _value_rebinds(stmt, module="pkg")]
         [[], ['old']]
+        >>> stmt = ast.parse("x = delattr(globals(), 'old') or setattr(globals(), 'old', None)").body[0]
+        >>> [sorted(names) for names in _value_rebinds(stmt, module="pkg")]
+        [['x'], ['old']]
+        >>> stmt = ast.parse("old = [delattr(globals(), 'old')][0] = new = 1").body[0]
+        >>> [sorted(names) for names in _value_rebinds(stmt, module="pkg")]
+        [['new'], ['old']]
 
     """
     if not isinstance(stmt, (ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign)) or stmt.value is None:
@@ -732,17 +742,48 @@ def _value_rebinds(stmt: ast.stmt, module: Optional[str]) -> tuple[set[str], Opt
         targets = list(stmt.targets)
     elif not isinstance(stmt, ast.Expr):
         targets = [stmt.target]
+    # the targets up to the last one that deletes from a module namespace, which bind before that deletion may run
+    split = max((index + 1 for index, target in enumerate(targets) if _deletes_in(target, module=module)), default=0)
     unsure: set[str] = set()
-    # the targets' plain names and literal namespace keys, with keys of an unsettled ``sys.modules`` entry in *unsure*
-    bound, computed = _written_names(
-        stmt=ast.Expr(value=ast.Tuple(elts=targets, ctx=ast.Load())), uncertain=unsure, module=module
-    )
+    # the later targets' plain names and literal namespace keys, keys of an unsettled ``sys.modules`` entry in *unsure*
+    bound, computed = _written_names(stmt=_as_statement(targets[split:]), uncertain=unsure, module=module)
     surely = set(bound) - unsure
-    if computed:
+    early, early_computed = _written_names(stmt=_as_statement(targets[:split]), module=module)
+    # names the value stores into this module's namespace, which may restore a name it also deletes
+    restored = _namespace_writes(
+        [
+            (node, module_scope, conditional)
+            for node, module_scope, conditional in _executed_nodes(stmt.value, deferred=False)
+            # a deletion is no store, so it restores nothing
+            if not _deletes_namespace_key(node, module_scope=module_scope, module=module)
+        ],
+        module=module,
+    )
+    if computed or early_computed or restored is None:
         return surely, None
     # names the value binds itself, assignment expressions included, which may run before or after its deletion
-    unsure.update(_scope_events(body=[ast.Expr(value=stmt.value)]))
+    unsure.update(early, restored, _scope_events(body=[ast.Expr(value=stmt.value)]))
     return surely, unsure
+
+
+def _as_statement(targets: list[ast.expr]) -> ast.stmt:
+    """Wrap assignment *targets* in an expression statement, so the statement walk reads the names they store."""
+    return ast.Expr(value=ast.Tuple(elts=targets, ctx=ast.Load()))
+
+
+def _deletes_in(node: ast.AST, module: Optional[str]) -> bool:
+    """Tell whether *node*, or code it runs at once, deletes a key from this module's namespace or may.
+
+    Examples:
+        >>> [_deletes_in(ast.parse(src).body[0], module="pkg") for src in ("[delattr(globals(), 'x')][0] = 1", "a = 1")]
+        [True, False]
+
+    """
+    # any deletion from a module namespace among the nodes that run with *node*, lambda and function bodies excluded
+    return any(
+        _deletes_namespace_key(inner, module_scope=module_scope, module=module)
+        for inner, module_scope, _ in _executed_nodes(node, deferred=False)
+    )
 
 
 def _deleted_global(node: ast.AST, *, module_scope: bool, module: Optional[str] = None) -> Optional[tuple[str, bool]]:

@@ -543,16 +543,14 @@ class _ModuleAnalyzer:
             return False
         qualified = self._qualified(node=call.func)
         root = _dotted(node=call.func)
-        # a builtin neither the module nor the class body rebinds
-        builtin = (
-            root is not None
-            and hasattr(builtins, root)
-            and root not in self.bindings
-            and (members is None or root not in members)
-        )
-        # a builtin, or a callee the module's imports place in a memberless module
-        if builtin or (
-            qualified is not None and "." in qualified and _is_memberless_module(qualified.rpartition(".")[0])
+        # a class-body binding of the callee's first name hides both the builtin and the module's import of it
+        local = members is not None and (root or "").split(".")[0] in members
+        builtin = root is not None and hasattr(builtins, root) and root not in self.bindings
+        # a builtin, or a callee the module's imports place in a memberless module, unless the class body rebinds it
+        if not local and (
+            builtin
+            # a dotted callee resolved through the module's imports into the standard library or a typing backport
+            or (qualified is not None and "." in qualified and _is_memberless_module(qualified.rpartition(".")[0]))
         ):
             return False
         arguments = [*call.args, *(keyword.value for keyword in call.keywords)]
@@ -1023,10 +1021,12 @@ class _ModuleAnalyzer:
             return  # a bare annotation binds no member
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
         names = [target.id for target in targets if isinstance(target, ast.Name)]
-        # an unrecognized call over a value that may be a wrapper, read with class locals first and before any target
-        # rebinds one of its arguments
         call = value if isinstance(value, ast.Call) else None
-        passed = call is not None and self._passes_wrapper(call=call, members=info.members)
+        # an unrecognized call over a value that may be a wrapper, read with class locals and class-local imports first
+        # and before any target rebinds one of its arguments
+        passed = call is not None and self._passes_wrapper(
+            call=call, members=self._class_locals(info=info, reads=[*call.args, *(kw.value for kw in call.keywords)])
+        )
         for name in names:
             info.conditional_members.discard(name)
             if isinstance(value, (ast.Name, ast.Attribute)):
@@ -1060,16 +1060,18 @@ class _ModuleAnalyzer:
         self, info: _PlainClass, source: Union[ast.Name, ast.Attribute], target: str
     ) -> Union[_SourceWrapper, _PlainClass, _ModuleRef, None]:
         """Resolve a class or module binding and classify it under the exposed member name."""
-        members: Mapping[str, _Value] = info.members
         # A class local hides the module import even when the class binds it to an opaque value.
         root = _base_expression(base=source)[1]
-        if isinstance(root, ast.Name) and root.id in info.members and info.members[root.id] is None:
-            imported = (id(info), root.id)
-            if imported not in self.class_imports:
-                return None
-            # a class-local import, bare or dotted, is followed like a module-level one, and reported when it cannot be
-            members = {**info.members, root.id: self.class_imports[imported]}
-        member = self._factory_input(obj=source, members=members)
+        # a name the class body binds to an opaque value other than through an import it keeps
+        if (
+            isinstance(root, ast.Name)
+            and root.id in info.members
+            and info.members[root.id] is None
+            and (id(info), root.id) not in self.class_imports
+        ):
+            return None
+        # a class-local import, bare or dotted, is followed like a module-level one, and reported when it cannot be
+        member = self._factory_input(obj=source, members=self._class_locals(info=info, reads=[source]))
         if isinstance(member, _ModuleRef):
             return member
         # a class local other than an import, or the nested class of a base that this class republishes, keeps its own
@@ -1107,6 +1109,26 @@ class _ModuleAnalyzer:
             api_type=_member_api_type(target, descriptor)(bool(member.config.args_mapping)),
             policy_api_types=member.policy_api_types or (member.api_type,),
         )
+
+    def _class_locals(self, info: _PlainClass, reads: Sequence[ast.expr]) -> Mapping[str, _Value]:
+        """Return the class body's bindings, with each class-local import that one of *reads* starts from.
+
+        A class-local import leaves its name opaque among the members, and :meth:`_class_import` keeps what it bound
+        apart, so a read rooted at that name, bare or dotted, is followed as a read of a module-level import would be.
+
+        """
+        imported: dict[str, _Value] = {}
+        for read in reads:
+            root = _base_expression(base=read.value if isinstance(read, ast.Starred) else read)[1]
+            # a name the class body binds to an opaque value through an import whose binding is kept
+            if (
+                isinstance(root, ast.Name)
+                and root.id in info.members
+                and info.members[root.id] is None
+                and (id(info), root.id) in self.class_imports
+            ):
+                imported[root.id] = self.class_imports[(id(info), root.id)]
+        return {**info.members, **imported} if imported else info.members
 
     def _unresolved_member(self, source: ast.Attribute, member: _Value) -> bool:
         """Check whether an unread sibling attribute could expose a wrapper as a method."""
