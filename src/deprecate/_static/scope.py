@@ -23,9 +23,6 @@ from deprecate._static.consts import (
     _module_exports,
 )
 
-#: The dict methods that remove keys, so one called on a module namespace may delete any global.
-_DELETING_METHODS = frozenset({"pop", "popitem", "clear", "__delitem__"})
-
 
 def _dotted(node: ast.expr) -> Optional[str]:
     """Return ``a.b.c`` for a name or attribute chain, else ``None``.
@@ -585,89 +582,41 @@ def _generator_bodies(executed: Iterable[tuple[ast.AST, bool, bool]]) -> Iterato
                     yield inner, module_scope, True
 
 
-def _dynamic_namespace(tree: ast.Module, *, deferred: bool, module: Optional[str] = None) -> bool:
-    """Tell whether the module's own run changes its namespace in a way the statement walk does not follow exactly.
+#: Builtins whose call reads or changes a namespace by name: ``globals()``, ``setattr(module, ...)`` and kin.
+_NAMESPACE_CALLS = frozenset({"globals", "vars", "locals", "setattr", "delattr"})
 
-    Only code the import runs counts: module level, class bodies, decorators, defaults and generator bodies, never the
-    body of a function that is not called. Three shapes count: a deletion from a module namespace under a key that is
-    not a string literal or through a dict method (``del globals()[key]``, ``globals().pop(...)``); a deletion from a
-    module namespace run by a ``def`` or ``class`` statement (a decorator, a default or a class body), which the
-    star-export inventory does not place; and any namespace write or deletion in the body of a generator expression,
-    which runs only if something consumes it. A plain ``del``, a literal-key write, ``setattr`` or ``delattr``
-    statement, a write under a computed key (each name holding a wrapper is reported on its own) and a read of
-    ``globals()`` do not count. Once *module*, the module's own name, is known, a change through the literal
-    ``sys.modules`` entry of another module does not count either, as it leaves this namespace alone.
+
+def _dynamic_namespace(tree: ast.Module) -> bool:
+    """Tell whether code the import runs may change a namespace in ways a plain statement walk does not show.
+
+    One syntactic trigger, read outside function bodies only (a body that is never called changes nothing): a call of
+    ``globals``, ``vars``, ``locals``, ``setattr`` or ``delattr``, or a read of ``__dict__`` or ``sys.modules``.
+    Module level, class bodies, decorators, defaults, lambdas and generator bodies all count.
 
     Examples:
-        >>> sources = ["globals().pop('old')", "del old", "class C: delattr(sys.modules[__name__], 'old')", "globals()"]
-        >>> [_dynamic_namespace(ast.parse(source), deferred=False) for source in sources]
-        [True, False, True, False]
-        >>> sources = [f"def f(a=delattr(sys.modules[{entry}], 'x')): pass" for entry in ("'other'", "key")]
-        >>> [_dynamic_namespace(ast.parse(source), deferred=False, module="pkg") for source in sources]
-        [False, True]
-
-    """
-    executed = list(_executed_nodes(tree, deferred=deferred))
-    # a deletion under a computed key or through a dict method, anywhere the import runs
-    if any(
-        _deletes_namespace_key(node, module_scope=scope, computed_only=True, module=module)
-        for node, scope, _ in executed
-    ):
-        return True
-    # any namespace write or deletion in a generator body other than into another module's literal entry; the
-    # generator's own scope has no ``vars()`` of the module
-    if any(
-        _namespace_writes([(node, False, True)], module=module) != set() for node, _, _ in _generator_bodies(executed)
-    ):
-        return True
-    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    # a deletion from a module namespace that a definition's decorator, default or class body runs
-    return any(
-        _deletes_namespace_key(inner, module_scope=inner_scope, module=module)
-        for node, _, _ in executed
-        if isinstance(node, definitions)
-        for inner, inner_scope, _ in _executed_nodes(node, deferred=deferred)
-    )
-
-
-def _deletes_namespace_key(
-    node: ast.AST, *, module_scope: bool, computed_only: bool = False, module: Optional[str] = None
-) -> bool:
-    """Tell whether *node* deletes a key from a module namespace (``del globals()[...]``, ``delattr``, ``pop``).
-
-    With *computed_only*, a deletion under a string-literal key, which names one global, does not count. With *module*,
-    the module's own name, a deletion through another module's literal ``sys.modules`` entry does not count.
-
-    Examples:
-        >>> sources = ("delattr(globals(), 'old')", "setattr(globals(), 'old', 1)", "vars().pop()")
-        >>> [_deletes_namespace_key(ast.parse(source).body[0].value, module_scope=True) for source in sources]
+        >>> sources = ["globals().pop('old')", "del old", "class C: delattr(sys.modules[__name__], 'old')"]
+        >>> [_dynamic_namespace(ast.parse(source)) for source in sources]
         [True, False, True]
-        >>> call = ast.parse("delattr(sys.modules['other'], key)").body[0].value
-        >>> [_deletes_namespace_key(call, module_scope=True, module=name) for name in ("pkg", None)]
+        >>> [_dynamic_namespace(ast.parse(source)) for source in ("def f(): globals()", "def f(a=vars()): pass")]
         [False, True]
 
     """
-    # a dict method that removes keys, called on a module namespace, may delete any global
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in _DELETING_METHODS
-        and _is_namespace(node.func.value, module_scope=module_scope)
-        and _module_entry(owner=node.func.value, module=module) is not False
-    ):
-        return True
-    write = _namespace_write(node, module_scope=module_scope)
-    # another module's literal entry, once this module's name is known, deletes nothing here
-    if write is not None and _module_entry(owner=write[0], module=module) is False:
-        return False
-    # a ``del`` of a namespace item or attribute, or a ``delattr`` call on a namespace
-    deletion = write is not None and (
-        isinstance(getattr(node, "ctx", None), ast.Del)
-        or (isinstance(node, ast.Call) and _dotted(node.func) == "delattr")
-    )
-    if not deletion or not computed_only or write is None:
-        return deletion
-    return not (isinstance(write[1], ast.Constant) and isinstance(write[1].value, str))
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        # a namespace builtin called by its bare name, or an attribute that exposes a namespace
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _NAMESPACE_CALLS) or (
+            isinstance(node, ast.Attribute) and (node.attr == "__dict__" or _dotted(node) == "sys.modules")
+        ):
+            return True
+        for field_name, value in ast.iter_fields(node):
+            # a function body runs only when called; its decorators, defaults and annotations run with the definition
+            if field_name == "body" and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            stack.extend(
+                child for child in (value if isinstance(value, list) else [value]) if isinstance(child, ast.AST)
+            )
+    return False
 
 
 def _outside_lambda_bodies(node: ast.AST) -> Iterator[ast.AST]:

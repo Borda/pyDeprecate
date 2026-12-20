@@ -275,7 +275,9 @@ The following settings are reported as a `not statically resolvable` gap rather 
 - A setting held in a name bound more than once is a gap.
 - A setting splatted from anything but a module-level dict literal is a gap.
 - A wrapper passed to a call the scan does not know, as in `old = wrap(old)`, is a gap, since the call may return it.
-- A module that deletes globals under a computed key or through `globals().pop(...)`, deletes one from a decorator, a default or a class body, or writes or deletes one inside a generator, gets one gap for the whole module.
+- A module whose import-time code (anything outside a function body) calls `globals`, `vars`, `locals`, `setattr` or `delattr`, or reads `__dict__` or `sys.modules`, gets one gap for the whole module, and a star import of that module is a gap that leaves its names unread.
+- A class body that imports from the scanned package is one gap on the class; the members it imports are not followed.
+- A call the scan does not know anywhere in an assigned value, as in `old = wrap(old) if flag else old`, and `old = instance.old` where a class of that module deprecates `old`, are gaps.
 
 A gap does not fail the run unless `--strict` is enabled; strict mode exits with status `1` for a recorded gap. Static mode cannot see:
 

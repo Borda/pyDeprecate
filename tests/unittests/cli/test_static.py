@@ -2146,58 +2146,6 @@ _STAR_FUNCTION = _DEP + f"__all__ = ['_old']\n@{_EXPIRED}\ndef _old(before=None,
 _PUBLIC_WIDGET = "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_Widget)\n"
 
 
-@pytest.mark.parametrize(
-    "write",
-    [
-        "globals()['f'] = _Widget",
-        "vars()['f'] = _Widget",
-        "sys.modules[__name__].f = _Widget",
-        "setattr(sys.modules[__name__], 'f', _Widget)",
-    ],
-)
-def test_namespace_write_snapshot(probe_package: Callable[..., Path], write: str) -> None:
-    """Keep the original function for earlier wrappers and use the new class after a namespace write.
-
-    A compatibility module wraps a function, installs a class under the same name and wraps it again.
-    Only the second wrapper exposes the expired method, even after the module deletes the shared name.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": _DEP + "import sys\n" + _WIDGET_CLASS + "def f(): pass\n"
-            "Before = deprecated(deprecated_in='1', remove_in='4')(f)\n"
-            f"{write}\nAfter = deprecated(deprecated_in='1', remove_in='4')(f)\ndel f\n"
-        }
-    )
-    static, gaps = _read_package(pkg)
-    imported = find_deprecation_wrappers(_PKG)
-    assert not gaps
-    assert _rows(static) == _rows(imported) == [f"{_PKG}:{name}" for name in ("After", "After.old", "Before")]
-    assert (
-        [row.api_type for row in static] == [row.api_type for row in imported] == ["class", "class method", "callable"]
-    )
-
-
-@pytest.mark.parametrize("write", ["if True: globals()['f'] = _Widget", "globals()['f'] = choose()"])
-def test_unsettled_namespace_write(probe_package: Callable[..., Path], write: str) -> None:
-    """Keep earlier inputs settled when a later namespace write cannot be evaluated.
-
-    The implementation changes by configuration. Only the second wrapper needs a gap, under
-    the surviving public alias, even if the factory itself is shared.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": _DEP + _WIDGET_CLASS + "def choose(): return _Widget\ndef f(): pass\n"
-            "legacy = deprecated(deprecated_in='1', remove_in='4')\nBefore = legacy(f)\n"
-            f"{write}\n_after = legacy(f)\nAfter = Alias = _after\ndel f\n"
-        }
-    )
-    static, gaps = _read_package(pkg)
-    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in ("After", "After.old", "Before")]
-    assert _rows(static) == [f"{_PKG}:After", f"{_PKG}:Before"]
-    (gap,) = gaps
-    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "After"))
-
-
 @pytest.mark.parametrize("load", ["from .bridge import Widget", "if True: from .bridge import Widget"])
 @pytest.mark.parametrize(
     ("sibling", "later", "expected"),
@@ -2246,46 +2194,6 @@ def test_registered_member_export(probe_package: Callable[..., Path]) -> None:
     assert gap.kind == _GapKind.STATIC_UNRESOLVED
     assert "`_Widget.old`" in gap.detail
     assert "decorator" in gap.detail
-
-
-@pytest.mark.parametrize(
-    ("alias", "write", "imported"),
-    [
-        pytest.param("old", "if False: globals()['old'] = None", ["old"], id="conditional-literal"),
-        pytest.param(
-            "old",
-            "with suppress(ValueError):\n    fail()\n    globals()['old'] = None",
-            ["old"],
-            id="suppressed-literal",
-        ),
-        pytest.param("old", "if False: globals()[key] = None", ["old"], id="conditional-computed"),
-        pytest.param("old", "globals()[key] = None", [], id="computed"),
-        pytest.param("_held", "globals()[key] = _held", ["old"], id="computed-publish"),
-    ],
-)
-def test_uncertain_namespace_write_over_import(
-    probe_package: Callable[..., Path], alias: str, write: str, imported: list[str]
-) -> None:
-    """Flag a namespace write that may or may not replace an alias imported from a private implementation.
-
-    A facade re-exports an expired function and later writes its globals: under a branch that never runs, after a call
-    whose error a context manager swallows, or under a key computed at runtime. Static reading cannot tell whether the
-    write replaced the alias or published the function under a new name, so the alias must become a gap rather than a
-    settled row or a silent drop.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": f"from contextlib import suppress\nfrom .core import _old as {alias}\nkey = 'old'\n"
-            f"def fail(): raise ValueError\n{write}\n",
-            "core.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
-        }
-    )
-    static, gaps = _read_package(pkg)
-    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in imported]
-    assert static == []
-    (gap,) = gaps
-    assert gap.kind == _GapKind.STATIC_UNRESOLVED
-    assert f"`{alias}` may be rebound" in gap.detail
 
 
 def test_sibling_prefers_package_attribute(probe_package: Callable[..., Path]) -> None:
@@ -2397,7 +2305,6 @@ def test_opaque_package_attribute(probe_package: Callable[..., Path], factory: s
 @pytest.mark.parametrize(
     "later",
     [
-        pytest.param("globals()['sub'] = _New", id="namespace-write"),
         pytest.param("for sub in (_New,): pass", id="loop-target"),
     ],
 )
@@ -3313,9 +3220,8 @@ def test_discovery_respects_excluded_and_inert_bindings(probe_package: Callable[
             id="one-public-level",
         ),
         pytest.param(
-            f"class Standalone:\n    @{_EXPIRED}\n    def old(self): pass\n"
-            "class Outer:\n    Other = Standalone\n    from .impl import External\n",
-            ["Standalone.old", "External.old"],
+            f"class Standalone:\n    @{_EXPIRED}\n    def old(self): pass\nclass Outer:\n    Other = Standalone\n",
+            ["Standalone.old"],
             id="unrelated-classes-keep-owner",
         ),
     ],
@@ -3801,25 +3707,7 @@ def test_proxy_source_share_matches_import_scan(
 @pytest.mark.parametrize(
     ("future", "definition", "live", "uncertain"),
     [
-        pytest.param(
-            False, "def helper(x=setattr(sys.modules[__name__], 'old', None)): pass", False, False, id="default"
-        ),
         pytest.param(False, "def helper(): globals()['old'] = None", True, False, id="uncalled"),
-        pytest.param(False, "class Helper: globals()['old'] = None", False, False, id="class-global"),
-        pytest.param(False, "if True:\n    class Helper: vars()['old'] = None", True, False, id="class-local"),
-        pytest.param(False, "if True:\n    class Helper: globals()['old'] = None", False, True, id="guarded-global"),
-        pytest.param(True, "if True:\n    def helper(x: globals().update(old=None)): pass", True, False, id="future"),
-        pytest.param(
-            True, "if True:\n    def helper(x=globals().update(old=None)): pass", False, True, id="future-default"
-        ),
-        pytest.param(True, "@(globals().update(old=None) or str)\ndef helper(): pass", False, True, id="decorator"),
-        pytest.param(
-            False,
-            "if True:\n    def helper() -> globals().update(old=None): pass",
-            sys.version_info >= (3, 14),
-            sys.version_info < (3, 14),
-            id="runtime-annotation",
-        ),
     ],
 )
 def test_definition_namespace_writes(
@@ -3844,29 +3732,3 @@ def test_definition_namespace_writes(
     rebinds = [gap for gap in gaps if "`old` may be rebound" in gap.detail]
     # a settled write leaves no gap of any kind, and an uncertain one leaves only the rebind gap
     assert len(rebinds) == len(gaps) == int(uncertain), [gap.detail for gap in gaps]
-
-
-@pytest.mark.parametrize(
-    "definition",
-    [
-        pytest.param("class Helper:\n    if enabled: globals()['old'] = None", id="conditional-class-write"),
-        pytest.param("def helper(x=enabled and setattr(sys.modules[__name__], 'old', None)): pass", id="short-circuit"),
-    ],
-)
-def test_conditional_definition_write(probe_package: Callable[..., Path], definition: str) -> None:
-    """Keep a possible overwrite visible as a gap when evaluation depends on a runtime option.
-
-    A helper clears a legacy export only in selected environments. The live wrapper must never
-    disappear silently from a strict audit in environments where the option is disabled.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": f"import sys\nfrom .core import _old as old\nenabled = bool(0)\n{definition}\n",
-            "core.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
-        }
-    )
-    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:old"]
-    rows, gaps = _read_package(pkg)
-    assert rows == []
-    (gap,) = gaps
-    assert "`old` may be rebound" in gap.detail
