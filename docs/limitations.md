@@ -274,12 +274,15 @@ The following settings are reported as a `not statically resolvable` gap rather 
 - A setting computed at runtime is a gap.
 - A setting held in a name bound more than once is a gap.
 - A setting splatted from anything but a module-level dict literal is a gap.
+- A wrapper passed to a call the scan does not know, as in `old = wrap(old)`, is a gap, since the call may return it.
+- A module that deletes globals under a computed key or through `globals().pop(...)`, or changes its namespace from a decorator, a default, a class body or a generator, gets one gap for the whole module.
 
 A gap does not fail the run unless `--strict` is enabled; strict mode exits with status `1` for a recorded gap. Static mode cannot see:
 
 - It cannot resolve wrappers built in loops, in `if` blocks or through `getattr`, `importlib` or `exec`; a loop or branch use of `deprecated` prints an `unrecognized use` gap. A computed `globals()` or `setattr(sys.modules[...])` write leaves every wrapper of that module unresolved.
 - It cannot see a proxy built from the private `_DeprecatedProxy` directly.
 - It cannot see a deprecated object or configured decorator imported from outside the scanned package.
+- A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named `dataclass` that replaces the class, a class attribute that copies a bound method through an alias of an imported instance, and members a nested class inherits under its own `@deprecated_class`. An empty nested class under a replacement proxy can give a gap the import scan does not need.
 
 It reads a `target` imported from outside the package as a replacement, even when it holds `None` or a `TargetMode` member. Members inherited from a base class outside the package are a gap. Its `--report-json` table names a replacement by its source text.
 
