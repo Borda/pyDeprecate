@@ -190,14 +190,22 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
     """Record the bindings *node* itself makes in its scope and return the child nodes still to visit.
 
     A ``def``, ``class`` or lambda opens a scope of its own, so only the parts of a ``def`` or ``class`` that run in
-    this scope are visited (see :func:`_definition_parts`). A plain ``name = value`` records its value; a star import
-    binds names the reader cannot list here; any other store or delete (loop target, ``with ... as``, walrus, augmented
-    assignment) binds opaquely.
+    this scope are visited (see :func:`_definition_parts`), and only the defaults of a lambda, never its body. A plain
+    ``name = value`` records its value; a star import binds names the reader cannot list here; any other store or delete
+    (loop target, ``with ... as``, walrus, augmented assignment) binds opaquely.
+
+    Examples:
+        >>> source = "def f(fn=lambda a=(flag := 1), *, b=(other := 2): (local := a)): pass"
+        >>> sorted(_scope_events(ast.parse(source).body))
+        ['f', 'flag', 'other']
 
     """
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         events[node.name].append(_NameBinding("class" if isinstance(node, ast.ClassDef) else "def", node))
         return _definition_parts(node)
+    if isinstance(node, ast.Lambda):
+        # a lambda's defaults run in this scope when it is built; its body runs later, in its own scope
+        return [*node.args.defaults, *(default for default in node.args.kw_defaults if default)]
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         rest: list[ast.AST] = [node.value] if node.value is not None else []
@@ -215,7 +223,7 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
     # a name stored or deleted anywhere else (loop target, ``with ... as``, walrus, ``del``) binds it opaquely
     elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
         events[node.id].append(_NameBinding("other"))
-    elif not isinstance(node, ast.Lambda):
+    else:
         return list(ast.iter_child_nodes(node))
     return []
 

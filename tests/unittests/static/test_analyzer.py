@@ -757,20 +757,67 @@ class TestTrackedNamespaceChange:
         assert _rows(find_deprecation_wrappers(_PKG)) == []
         assert _read_package(pkg) == ([], [])
 
-    def test_definition_time_flag_unsettles_class_branch(self, probe_package: Callable[..., Path]) -> None:
+    @pytest.mark.parametrize(
+        ("source", "gapped"),
+        [
+            pytest.param(
+                f"import sys\n{_PRIVATE_WRAPPER}key = __name__\nsetattr(sys.modules[key], 'old', _old)\n",
+                True,
+                id="computed-entry-setattr",
+            ),
+            pytest.param(
+                f"{_OLD_WRAPPER}key = __name__\ndelattr(sys.modules[key], 'old')\n", True, id="computed-entry-delattr"
+            ),
+            pytest.param(
+                f"import sys\n{_PRIVATE_WRAPPER}setattr(sys.modules['{_PKG}'], 'old', _old)\n",
+                True,
+                id="own-name-entry-setattr",
+            ),
+            pytest.param(f"{_OLD_WRAPPER}delattr(sys.modules['{_PKG}'], 'old')\n", False, id="own-name-entry-delattr"),
+        ],
+    )
+    def test_module_entry_write_matches_import_scan_or_gap(
+        self, probe_package: Callable[..., Path], source: str, gapped: bool
+    ) -> None:
+        """A ``setattr`` or ``delattr`` on a ``sys.modules`` entry other than ``__name__`` is followed or reported.
+
+        A package reaches its own module through ``sys.modules[key]`` with ``key = __name__``, or through its literal
+        name, and then publishes a private expired function as ``old`` or deletes its expired ``old``. Importing the
+        package lists the published wrapper and drops the deleted one, so the source read must never keep the deleted
+        row, and must list the published one or name ``old`` in a gap; a plain deletion from the literal entry stays
+        exact, with no gap.
+        """
+        pkg = probe_package({"__init__.py": source})
+        details = _assert_rows_or_gap(pkg, dynamic=False)
+        assert any("`old`" in detail for detail in details) is gapped
+
+    @pytest.mark.parametrize(
+        ("rebinding", "gapped"),
+        [
+            pytest.param("def _f(arg=(FLAG := False)): pass", True, id="def-default"),
+            pytest.param("def _f(fn=lambda arg=(FLAG := False): arg): pass", True, id="lambda-default"),
+            pytest.param("def _f(fn=lambda *, arg=(FLAG := False): arg): pass", True, id="lambda-keyword-default"),
+            pytest.param("def _f(fn=lambda: (FLAG := False)): pass", False, id="lambda-body"),
+        ],
+    )
+    def test_definition_time_flag_unsettles_class_branch(
+        self, probe_package: Callable[..., Path], rebinding: str, gapped: bool
+    ) -> None:
         """A flag rebound by a walrus in a default value no longer picks a class branch from its earlier literal.
 
-        A package sets ``FLAG = True`` and then rebinds it to ``False`` through a walrus in a function default. A
-        subclass overrides an expired inherited method only under ``if FLAG``, so at runtime it inherits the expired
-        method; the source read must list that row or report a gap rather than drop it silently.
+        A package sets ``FLAG = True`` and then rebinds it to ``False`` through a walrus in a function default, or in
+        the default of a lambda that is itself a function default. A subclass overrides an expired inherited method
+        only under ``if FLAG``, so at runtime it inherits the expired method; the source read must list that row or
+        report a gap rather than drop it silently. A walrus in a lambda body binds the lambda's own local, so the flag
+        keeps its literal and the read stays exact, with no gap.
         """
         source = (
-            f"{_DEP}FLAG = True\ndef _f(arg=(FLAG := False)): pass\n"
+            f"{_DEP}FLAG = True\n{rebinding}\n"
             f"class Base:\n    @{_EXPIRED}\n    def old(self): pass\n"
             "class Sub(Base):\n    if FLAG:\n        def old(self): pass\n"
         )
         pkg = probe_package({"__init__.py": source})
-        _assert_rows_or_gap(pkg, dynamic=False)
+        assert bool(_assert_rows_or_gap(pkg, dynamic=False)) is gapped
 
 
 class TestCallFormWrapping:
@@ -784,19 +831,34 @@ class TestCallFormWrapping:
             pytest.param(f"{_SERVICE}Api = wrap(Service)\n", True, id="class-argument"),
             pytest.param(f"{_PRIVATE_WRAPPER}count = wrap(1)\n", False, id="literal-argument"),
             pytest.param(f"{_PRIVATE_WRAPPER}old = {_EXPIRED}(wrap)\n", False, id="factory-call"),
+            pytest.param(f"{_PRIVATE_WRAPPER}class Api:\n    old = wrap(_old)\n", True, id="class-body-module-wrapper"),
+            pytest.param(f"{_SERVICE}    old = wrap(old)\n", True, id="class-body-member-wrapper"),
+            pytest.param(
+                f"{_PRIVATE_WRAPPER}class Api:\n    count = wrap(1)\n", False, id="class-body-literal-argument"
+            ),
+            pytest.param(f"{_SERVICE}    label = repr(old)\n", False, id="class-body-builtin-call"),
+            pytest.param(f"{_SERVICE}    new = {_EXPIRED}(wrap)\n", False, id="class-body-factory-call"),
+            pytest.param(
+                f"{_PRIVATE_WRAPPER}class Api:\n    _old = 1\n    old = wrap(_old)\n",
+                False,
+                id="class-local-shadows-wrapper",
+            ),
         ],
     )
     def test_matches_import_scan_or_gap(self, probe_package: Callable[..., Path], source: str, gapped: bool) -> None:
         """A helper that may return the wrapper or class it receives leaves its result under a gap.
 
         A package passes a private expired function or a class with an expired method to a home-grown ``wrap`` helper
-        that returns its argument, and publishes the result. Importing the package lists the published wrapper, so the
-        source read must list it or name the call in a gap; a literal argument or a recognized factory call stays
-        exactly as before, with no gap.
+        that returns its argument, and publishes the result at module level or as a class attribute, including over
+        the expired method it wraps. Importing the package lists the published wrapper, so the source read must list
+        it or name the call in a gap; a literal argument, a builtin or a recognized factory call stays exactly as
+        before, with no gap.
         """
         pkg = probe_package({"__init__.py": f"def wrap(target): return target\n{source}"})
         details = _assert_rows_or_gap(pkg, dynamic=False)
         assert any("`wrap`" in detail for detail in details) is gapped
+        # a case that needs no gap stays exact, with no gap of any other kind either
+        assert gapped or details == []
 
 
 class TestConditionalStarImport:

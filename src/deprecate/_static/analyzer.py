@@ -50,6 +50,7 @@ from deprecate._static.scope import (
     _is_memberless_module,
     _is_namespace,
     _NameBinding,
+    _namespace_write,
     _PyDeprecateNames,
     _scope_events,
     _single,
@@ -286,13 +287,9 @@ class _ModuleAnalyzer:
             self._rebind_opaque(stmt)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             self._assign(stmt)
-        # a bare call statement, such as ``deprecated_module(...)``, which acts on the module itself
+        # a bare call statement, such as ``deprecated_module(...)`` or ``setattr(...)``, which may act on the module
         elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
-            call = stmt.value
-            # the callee and the arguments run before the call acts, so their writes land first
-            evaluated = ast.Tuple(elts=[call.func, *call.args, *(kw.value for kw in call.keywords)], ctx=ast.Load())
-            self._rebind_opaque(stmt, part=evaluated)
-            self._module_call(call)
+            self._call_statement(stmt=stmt, call=stmt.value)
         elif isinstance(stmt, ast.ImportFrom):
             self._import_from(stmt)
         elif isinstance(stmt, ast.Import):
@@ -404,11 +401,17 @@ class _ModuleAnalyzer:
         """Return the gap line for a star import of *origin* whose names cannot be listed, for *reason*."""
         return f"{self.parsed.name}: `from {origin} import *`: `{origin}` {reason}; its names are not audited"
 
-    def _may_be_wrapper(self, value: ast.expr) -> bool:
-        """Tell whether reading *value*, a name or an attribute, may give a wrapper or a class that serves one."""
+    def _may_be_wrapper(self, value: ast.expr, members: Optional[Mapping[str, _Value]] = None) -> bool:
+        """Tell whether reading *value*, a name or an attribute, may give a wrapper or a class that serves one.
+
+        With *members*, a class body's bindings, a name the class binds hides the module-level one.
+
+        """
         if isinstance(value, ast.Name):
+            if members is not None and value.id in members:
+                return isinstance(members[value.id], (_SourceWrapper, _PlainClass))
             return self._may_hold_wrapper(name=value.id)
-        bound = self._factory_input(obj=value, members=None) if isinstance(value, ast.Attribute) else None
+        bound = self._factory_input(obj=value, members=members) if isinstance(value, ast.Attribute) else None
         return isinstance(bound, (_SourceWrapper, _PlainClass, _ImportRef))
 
     def _may_hold_wrapper(self, name: str) -> bool:
@@ -510,32 +513,46 @@ class _ModuleAnalyzer:
             return wrapper
         # an unrecognized call may return the wrapper or class it receives, as the same callee used as a decorator may
         if isinstance(value, ast.Call) and self._passes_wrapper(call=value):
-            self.lookup_gaps.append(
-                f"{self.where}:{value.lineno}: `{ast.unparse(value.func)}` receives a deprecation wrapper or a"
-                " class that may serve one and may return it; its result is not audited"
-            )
+            self._unaudited_call(call=value)
             return None
         return self.plain
 
-    def _passes_wrapper(self, call: ast.Call) -> bool:
+    def _unaudited_call(self, call: ast.Call) -> None:
+        """Record the gap for an unrecognized *call* whose result may be the wrapper or class it receives."""
+        self.lookup_gaps.append(
+            f"{self.where}:{call.lineno}: `{ast.unparse(call.func)}` receives a deprecation wrapper or a"
+            " class that may serve one and may return it; its result is not audited"
+        )
+
+    def _passes_wrapper(self, call: ast.Call, members: Optional[Mapping[str, _Value]] = None) -> bool:
         """Tell whether an unrecognized *call* receives a value that may be a wrapper or a class that serves one.
 
         A pyDeprecate factory keeps its own rules, and a builtin or a callee from the standard library or a typing
         backport (``TypeVar``, ``NewType``) is left out, as it builds a new object rather than a deprecation wrapper.
+        With *members*, a class body's bindings, the call's names are read there first, then at module level.
 
         """
         if self.aliases.kind(call.func) is not None:
             return False
         qualified = self._qualified(node=call.func)
         root = _dotted(node=call.func)
-        # a builtin the module does not rebind, or a callee its imports place in a memberless module
-        if (root is not None and hasattr(builtins, root) and root not in self.bindings) or (
+        # a builtin neither the module nor the class body rebinds
+        builtin = (
+            root is not None
+            and hasattr(builtins, root)
+            and root not in self.bindings
+            and (members is None or root not in members)
+        )
+        # a builtin, or a callee the module's imports place in a memberless module
+        if builtin or (
             qualified is not None and "." in qualified and _is_memberless_module(qualified.rpartition(".")[0])
         ):
             return False
         arguments = [*call.args, *(keyword.value for keyword in call.keywords)]
         return any(
-            self._may_be_wrapper(value=argument.value if isinstance(argument, ast.Starred) else argument)
+            self._may_be_wrapper(
+                value=argument.value if isinstance(argument, ast.Starred) else argument, members=members
+            )
             for argument in arguments
         )
 
@@ -720,6 +737,40 @@ class _ModuleAnalyzer:
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
             # a name the origin may not bind stays possibly absent here, for a module that star-imports this one
             self._set(name=name, value=_ImportRef(module=origin, name=name), conditional=absent)
+
+    def _call_statement(self, stmt: ast.Expr, call: ast.Call) -> None:
+        """Record what a bare call statement *stmt*, running *call*, binds or deprecates in this module.
+
+        A ``setattr`` or ``delattr`` on a module entry the reader does not place exactly binds its key opaquely, with a
+        published wrapper under a gap; the whole statement goes through that handling once, the call's write included.
+
+        """
+        if self._unplaced_write(call):
+            self._rebind_opaque(stmt)
+            return
+        # the callee and the arguments run before the call acts, so their writes land first
+        evaluated = ast.Tuple(elts=[call.func, *call.args, *(kw.value for kw in call.keywords)], ctx=ast.Load())
+        self._rebind_opaque(stmt, part=evaluated)
+        self._module_call(call)
+
+    def _unplaced_write(self, call: ast.Call) -> bool:
+        """Tell whether *call* is a ``setattr`` or ``delattr`` on a module namespace not read as this module's own.
+
+        Only ``sys.modules[__name__]`` under a literal string key is followed exactly (see :meth:`_module_call`). Any
+        other entry, such as ``sys.modules[key]`` or this module's literal name, may or may not be this module, so the
+        caller binds its key opaquely; a literal entry of another module writes nothing here.
+
+        """
+        # a shadowed ``setattr`` or ``delattr`` is an ordinary call
+        if _dotted(node=call.func) in self.bindings:
+            return False
+        write = _namespace_write(node=call, module_scope=True)
+        if write is None:
+            return False
+        owner, key = write
+        # this module's own ``sys.modules[__name__]`` entry under a literal string key, which the call reads exactly
+        exact = self._current_module(node=owner) and isinstance(key, ast.Constant) and isinstance(key.value, str)
+        return not exact
 
     def _module_call(self, call: ast.Call) -> None:
         """Record explicit module writes and the first deprecation of this module."""
@@ -945,20 +996,40 @@ class _ModuleAnalyzer:
             info.conditional_members.discard(stmt.name)
             info.members[stmt.name] = self._class(node=stmt, outer=info, shadow=body_scope)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    info.conditional_members.discard(target.id)
-                    if isinstance(stmt.value, (ast.Name, ast.Attribute)):
-                        info.members[target.id] = self._class_alias(info=info, source=stmt.value, target=target.id)
-                    else:
-                        # any other value is a member wrapper only when it builds one, reading class locals first
-                        info.members[target.id] = self._wrapper_expr(
-                            value=stmt.value, attr=target.id, shadow=body_scope, members=info.members
-                        )
+            self._class_assign(info=info, stmt=stmt, body_scope=body_scope)
         else:
             self._opaque_members(info, stmt)
             self._class_import(info, stmt)
+
+    def _class_assign(
+        self, info: _PlainClass, stmt: Union[ast.Assign, ast.AnnAssign], body_scope: Mapping[str, list]
+    ) -> None:
+        """Bind the members a class-body assignment names: an alias, a built wrapper, or no wrapper.
+
+        As at module level (:meth:`_assigned_value`), an unrecognized call that receives a possible wrapper or class may
+        return it, so its result is not audited and the call is named in a gap; its arguments are read before any
+        target rebinds one of them, such as ``old = wrap(old)`` over an existing deprecated member.
+
+        """
+        value = stmt.value
+        if value is None:
+            return  # a bare annotation binds no member
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        names = [target.id for target in targets if isinstance(target, ast.Name)]
+        # an unrecognized call over a value that may be a wrapper, read with class locals first and before any target
+        # rebinds one of its arguments
+        call = value if isinstance(value, ast.Call) else None
+        passed = call is not None and self._passes_wrapper(call=call, members=info.members)
+        for name in names:
+            info.conditional_members.discard(name)
+            if isinstance(value, (ast.Name, ast.Attribute)):
+                info.members[name] = self._class_alias(info=info, source=value, target=name)
+            else:
+                # any other value is a member wrapper only when it builds one, reading class locals first
+                info.members[name] = self._wrapper_expr(value=value, attr=name, shadow=body_scope, members=info.members)
+        # a factory call builds its wrapper itself; any other such call leaves its result unaudited, once per statement
+        if call is not None and passed and all(info.members[name] is None for name in names):
+            self._unaudited_call(call=call)
 
     def _class_import(self, info: _PlainClass, stmt: ast.stmt) -> None:
         """Keep what a class-local import binds, so an alias of it is followed as a module-level one would be."""
