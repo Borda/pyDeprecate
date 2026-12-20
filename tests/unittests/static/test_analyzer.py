@@ -1018,6 +1018,45 @@ class TestCallFormWrapping:
             ),
             pytest.param(
                 {
+                    "__init__.py": (
+                        f"import functools\n{_PRIVATE_WRAPPER}class Api:\n"
+                        "    import functools\n    old = functools.partial(_old)\n"
+                    )
+                },
+                None,
+                id="class-import-same-stdlib-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": (
+                        f"{_PRIVATE_WRAPPER}class Api:\n    from functools import partial\n    old = partial(_old)\n"
+                    )
+                },
+                None,
+                id="class-import-stdlib-name",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": (
+                        f"{_PRIVATE_WRAPPER}class Api:\n    from .shim import partial\n    old = partial(_old)\n"
+                    ),
+                    "shim.py": "def partial(target): return target\n",
+                },
+                "partial",
+                id="class-import-project-name",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": (
+                        f"import functools\n{_PRIVATE_WRAPPER}class _Shim:\n    partial = staticmethod(wrap)\n"
+                        "class Api:\n    import functools\n    functools = _Shim\n    old = functools.partial(_old)\n"
+                    )
+                },
+                "functools.partial",
+                id="class-import-rebound-to-project",
+            ),
+            pytest.param(
+                {
                     "__init__.py": "class Api:\n    from . import sibling\n    old = wrap(sibling._old)\n",
                     "sibling.py": _PRIVATE_WRAPPER,
                 },
@@ -1032,6 +1071,60 @@ class TestCallFormWrapping:
                 "wrap",
                 id="class-import-name-argument",
             ),
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    from . import sibling\n    sibling = wrap(sibling._old)\n",
+                    "sibling.py": _PRIVATE_WRAPPER,
+                },
+                "wrap",
+                id="class-import-rebound-by-call",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    from . import sibling\n    sibling = sibling._old\n",
+                    "sibling.py": _PRIVATE_WRAPPER,
+                },
+                None,
+                id="class-import-rebound-by-alias",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    from . import sibling\n    sibling = alias = sibling._old\n",
+                    "sibling.py": _PRIVATE_WRAPPER,
+                },
+                None,
+                id="class-import-rebound-by-chained-alias",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": (
+                        "class _Plain:\n    _old = None\nclass Api:\n    from . import sibling\n"
+                        "    @(lambda func: _Plain)\n    def sibling(self): pass\n    alias = sibling._old\n"
+                    ),
+                    "sibling.py": _PRIVATE_WRAPPER,
+                },
+                None,
+                id="class-import-rebound-by-def",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": (
+                        "class Api:\n    from . import sibling\n    slot: (sibling := None) = sibling._old\n"
+                    ),
+                    "sibling.py": _PRIVATE_WRAPPER,
+                },
+                None,
+                id="class-import-rebound-in-annotation",
+                marks=_EAGER_ANNOTATIONS,
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    from .sibling import Helper\n    api = wrap(Helper)\n",
+                    "sibling.py": _HELPER,
+                },
+                "wrap",
+                id="class-import-class-argument",
+            ),
         ],
     )
     def test_class_local_binding_matches_import_scan_or_gap(
@@ -1041,9 +1134,11 @@ class TestCallFormWrapping:
 
         A package publishes an expired private function as a class attribute through a call. The class rebinds the
         callee's name, so a standard-library spelling such as ``cast`` or ``typing.cast`` runs a home-grown helper
-        that returns its argument, or the argument comes from a module or a name the class body imports itself.
-        Importing the package lists the published wrapper, so the source read must list it or name the call in a gap.
-        A standard-library callee the class leaves alone builds a new object and stays exact, with no gap.
+        that returns its argument, or the argument comes from a module, a name or a class the class body imports
+        itself, including a statement that reads the imported module and then rebinds its name. Importing the package
+        lists the published wrapper, so the source read must list it or name the call in a gap. A standard-library
+        callee the class leaves alone, or imports again from the standard library, builds a new object and stays exact,
+        with no gap; once a later assignment or definition replaces such an import, the class stops reading through it.
         """
         pkg = probe_package({**files, "__init__.py": f"def wrap(target): return target\n{files['__init__.py']}"})
         details = _assert_rows_or_gap(pkg, dynamic=False)
