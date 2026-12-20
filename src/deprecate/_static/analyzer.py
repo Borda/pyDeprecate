@@ -3,7 +3,7 @@
 import ast
 import builtins
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
 from typing import Callable, Optional, Union
@@ -343,7 +343,8 @@ class _ModuleAnalyzer:
         still hold its wrapper at runtime, or may not; the wrapper is left out of the checks and the line says so. A
         namespace write under a computed key may rebind any name, so it unsettles every name that holds a wrapper. An
         assignment expression may also publish a wrapper it reads under its target. An in-tree star import there may
-        copy any name it lists, or any name at all when its list cannot be read. With *part*, only the writes of that
+        copy any name it lists, or any name at all when its list cannot be read, and a listed name its origin binds to a
+        wrapper or a class is reported even when nothing held one here before. With *part*, only the writes of that
         expression of *stmt* apply, such as the right-hand side that runs before an assignment binds its targets. With
         *skipped*, an earlier error may skip *stmt*, so a name it binds first stays possibly absent; the caller has
         already reported the names that matter.
@@ -365,14 +366,16 @@ class _ModuleAnalyzer:
         if computed:
             names += [name for name in self.bindings if name not in names and self._may_hold_wrapper(name=name)]
         # the names an in-tree star import in the statement may copy, each a write that may or may not happen
-        copied = self._reached_star_names(written=written)
+        copied, introduced = self._reached_star_names(written=written)
         uncertain.update(copied)
         names += [name for name in copied if name not in names]
-        # targets of an assignment expression or keys of a ``setattr`` whose value may be a wrapper the opaque binding
-        # would hide
-        published = {node.target.id for node in walrus if self._may_be_wrapper(value=node.value)} | {
-            key for key, value in stored if self._may_be_wrapper(value=value)
-        }
+        # targets of an assignment expression, keys of a ``setattr`` and names a star import copies, whose value may be
+        # a wrapper the opaque binding would hide
+        published = (
+            {node.target.id for node in walrus if self._may_be_wrapper(value=node.value)}
+            | {key for key, value in stored if self._may_be_wrapper(value=value)}
+            | introduced
+        )
         unsettled = computed or isinstance(stmt, _CONDITIONAL_STATEMENTS)
         for name in names:
             conditional = unsettled or name in uncertain
@@ -380,11 +383,17 @@ class _ModuleAnalyzer:
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
             self._set(name, None, conditional=conditional or skipped)
 
-    def _reached_star_names(self, written: ast.AST) -> list[str]:
-        """List the names the in-tree star imports in *written* may copy, every wrapper name for an unread list."""
+    def _reached_star_names(self, written: ast.AST) -> tuple[list[str], set[str]]:
+        """List the names the in-tree star imports in *written* may copy, every wrapper name for an unread list.
+
+        Also returns the copied names whose origin binds a wrapper, a class or an in-tree module, which the import may
+        bring in where nothing held one before (``from .helper import *`` exporting a private ``_old``).
+
+        """
         copied: list[str] = []
+        introduced: set[str] = set()
         if self.star_names is None:
-            return copied  # an isolated table lists no star-imported names
+            return copied, introduced  # an isolated table lists no star-imported names
         for node, _, _ in _executed_nodes(written, deferred=self.deferred):
             if not isinstance(node, ast.ImportFrom) or node.names[0].name != "*":
                 continue
@@ -394,8 +403,10 @@ class _ModuleAnalyzer:
                 self.lookup_gaps.append(self._unread_star_gap(origin=origin, reason=names))
                 # an unread list may copy any name, so every name that holds a wrapper may be replaced
                 names = [name for name in self.bindings if self._may_hold_wrapper(name=name)]
+            else:
+                introduced.update(name for name in names if self._may_serve(value=_ImportRef(module=origin, name=name)))
             copied += names
-        return copied
+        return copied, introduced
 
     def _unread_star_gap(self, origin: str, reason: str) -> str:
         """Return the gap line for a star import of *origin* whose names cannot be listed, for *reason*."""
@@ -421,7 +432,10 @@ class _ModuleAnalyzer:
         wrapper that the opaque binding would hide.
 
         """
-        value = self.bindings.get(name)
+        return self._may_serve(value=self.bindings.get(name))
+
+    def _may_serve(self, value: _Value) -> bool:
+        """Tell whether *value*, an import followed to its source, is a wrapper, a class or an in-tree module."""
         if isinstance(value, _ImportRef) and self.resolve is not None:
             value, cycle = self.resolve(value)
             if cycle:
@@ -538,25 +552,33 @@ class _ModuleAnalyzer:
         Only positions whose result can become the value are read: both branches of a conditional expression, the
         operands of ``and`` and ``or``, a subscripted, starred or walrus value, the element of a comprehension or a
         generator, and the arguments of any call. A call inside a container display builds that container, and a
-        lambda body runs only when called, so neither counts.
+        lambda body runs only when called, so neither counts; only a list, tuple or dict display that is indexed at
+        once (``[wrap(old)][0]``) has its elements read, as the index may select one of them.
 
         """
-        pending = [value]
+        # each node to read, with how many indexing steps apply to its result, so a display it holds may be selected
+        pending: list[tuple[ast.expr, int]] = [(value, 0)]
         while pending:
-            node = pending.pop()
+            node, selected = pending.pop()
             if isinstance(node, ast.Call):
                 if self._passes_wrapper(call=node, members=members):
                     return node
-                pending.extend(arg.value if isinstance(arg, ast.Starred) else arg for arg in node.args)
-                pending.extend(keyword.value for keyword in node.keywords)
+                pending.extend((arg.value if isinstance(arg, ast.Starred) else arg, 0) for arg in node.args)
+                pending.extend((keyword.value, 0) for keyword in node.keywords)
             elif isinstance(node, ast.IfExp):
-                pending.extend((node.body, node.orelse))
+                pending.extend(((node.body, selected), (node.orelse, selected)))
             elif isinstance(node, ast.BoolOp):
-                pending.extend(node.values)
-            elif isinstance(node, (ast.Subscript, ast.Starred, ast.NamedExpr)):
-                pending.append(node.value)
+                pending.extend((operand, selected) for operand in node.values)
+            elif isinstance(node, ast.Subscript):
+                pending.append((node.value, selected + 1))
+            elif isinstance(node, (ast.Starred, ast.NamedExpr)):
+                pending.append((node.value, selected))
             elif isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
-                pending.append(node.elt)
+                pending.append((node.elt, max(selected - 1, 0)))
+            elif selected and isinstance(node, (ast.List, ast.Tuple, ast.Dict)):
+                # a dict display is indexed by key, so only its values can be selected
+                elements = node.values if isinstance(node, ast.Dict) else node.elts
+                pending.extend((element, selected - 1) for element in elements)
         return None
 
     def _unaudited_call(self, call: ast.Call) -> None:
@@ -1028,6 +1050,7 @@ class _ModuleAnalyzer:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             info.conditional_members.discard(stmt.name)
             self._member_def(info, stmt, body_scope, accessors)
+            self._definition_writes(info=info, stmt=stmt, published={stmt.name})
             return
         if isinstance(stmt, ast.If) and (branch := self._class_branch(info=info, stmt=stmt)) is not None:
             for inner in branch:
@@ -1038,10 +1061,14 @@ class _ModuleAnalyzer:
             accessors.pop(name, None)
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
             self._class_assign(info=info, stmt=stmt, body_scope=body_scope)
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            self._definition_writes(info=info, stmt=stmt, published={t.id for t in targets if isinstance(t, ast.Name)})
             return
         if isinstance(stmt, ast.ClassDef):
             info.conditional_members.discard(stmt.name)
-            info.members[stmt.name] = self._class(node=stmt, outer=info, shadow=body_scope)
+            defined = self._class(node=stmt, outer=info, shadow=body_scope)
+            self._definition_writes(info=info, stmt=stmt, published={stmt.name})
+            info.members[stmt.name] = defined
         else:
             self._opaque_members(info, stmt)
             self._class_import(info, stmt)
@@ -1195,12 +1222,32 @@ class _ModuleAnalyzer:
             and any(isinstance(node, (ast.Call, ast.Raise)) for inner in stmt.body for node in ast.walk(inner))
         )
         for name in _scope_events([stmt]):
-            # a wrapper, or a class or module a later read may reach one through
-            if conditional and isinstance(info.members.get(name), (_SourceWrapper, _PlainClass, _ModuleRef)):
-                self.lookup_gaps.append(self._rebound_gap(stmt, name))
-            elif conditional and info.bases and name not in info.members:
-                info.conditional_members.add(name)
-            info.members[name] = None
+            self._opaque_member(info=info, stmt=stmt, name=name, conditional=conditional)
+
+    def _definition_writes(self, info: _PlainClass, stmt: ast.stmt, published: Collection[str]) -> None:
+        """Bind each other member *stmt* writes while it runs to no wrapper, as it may replace a nested class.
+
+        A default value, a decorator, an eager annotation or a base of a ``def`` or ``class``, and the value of an
+        assignment, run in the class body when the statement does, so an assignment expression there replaces the member
+        it names before the import scan reads the class; an unpacking target does too. *published* holds the names the
+        statement itself binds, which the caller records. A write that may be skipped, such as ``flag and (Inner :=
+        None)``, leaves a deprecated member under a gap.
+
+        """
+        uncertain: set[str] = set()
+        _written_names(stmt=stmt, deferred=self.deferred, uncertain=uncertain)
+        for name in _scope_events([stmt]):
+            if name not in published:
+                self._opaque_member(info=info, stmt=stmt, name=name, conditional=name in uncertain)
+
+    def _opaque_member(self, info: _PlainClass, stmt: ast.stmt, name: str, *, conditional: bool) -> None:
+        """Bind member *name* to no wrapper, with a gap for a deprecated one a *conditional* write replaces."""
+        # a wrapper, or a class or module a later read may reach one through
+        if conditional and isinstance(info.members.get(name), (_SourceWrapper, _PlainClass, _ModuleRef)):
+            self.lookup_gaps.append(self._rebound_gap(stmt, name))
+        elif conditional and info.bases and name not in info.members:
+            info.conditional_members.add(name)
+        info.members[name] = None
 
     def _member_def(
         self,
