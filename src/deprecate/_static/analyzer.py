@@ -43,6 +43,7 @@ from deprecate._static.model import (
 from deprecate._static.scope import (
     _deferred_annotations,
     _dotted,
+    _dynamic_namespace,
     _escaped_names,
     _executed_nodes,
     _is_dataclass,
@@ -82,6 +83,11 @@ _CLASS_PRESERVING_DECORATORS = frozenset(
 
 #: Literal nodes that can never hold a version string: a constant and the list, tuple, set and dict displays.
 _NON_STRING_LITERALS = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)
+
+#: The one gap a module gets, after its name, when it changes its namespace in a way the reader does not follow exactly.
+_DYNAMIC_NAMESPACE_GAP = (
+    "dynamic namespace changes are not fully analysed, so its rows and star exports may be incomplete"
+)
 
 
 def _base_expression(base: ast.expr) -> tuple[ast.expr, ast.expr]:
@@ -228,6 +234,9 @@ class _ModuleAnalyzer:
         """Walk the module body in order, so the last binding of a name wins as at runtime."""
         for stmt in self.parsed.tree.body:
             self._statement(stmt)
+        # one coarse gap for the whole module when it changes its namespace in a way the walk above does not follow
+        if self.star_names is not None and _dynamic_namespace(tree=self.parsed.tree, deferred=self.deferred):
+            self.lookup_gaps.append(f"{self.parsed.name}: {_DYNAMIC_NAMESPACE_GAP}")
         unrecognized = self._unrecognized()
         return _ModuleFacts(
             bindings=self.bindings,
@@ -325,19 +334,22 @@ class _ModuleAnalyzer:
                 if isinstance(inner, ast.Raise):
                     break
                 if may_interrupt:
-                    self._rebind_opaque(inner)
+                    self._rebind_opaque(inner, skipped=True)
                     continue
                 may_interrupt = _may_interrupt_execution(inner, deferred=self.deferred)
             self._statement(inner)
 
-    def _rebind_opaque(self, stmt: ast.stmt, *, part: Optional[ast.expr] = None) -> None:
+    def _rebind_opaque(self, stmt: ast.stmt, *, part: Optional[ast.expr] = None, skipped: bool = False) -> None:
         """Bind every name *stmt* assigns to an opaque value, reporting a wrapper a conditional statement may replace.
 
         Whether an ``if``, ``try`` or loop body runs is not settled by the source, so a deprecated name it rebinds may
         still hold its wrapper at runtime, or may not; the wrapper is left out of the checks and the line says so. A
         namespace write under a computed key may rebind any name, so it unsettles every name that holds a wrapper. An
-        assignment expression may also publish a wrapper it reads under its target. With *part*, only the writes of that
-        expression of *stmt* apply, such as the right-hand side that runs before an assignment binds its targets.
+        assignment expression may also publish a wrapper it reads under its target. An in-tree star import there may
+        copy any name it lists, or any name at all when its list cannot be read. With *part*, only the writes of that
+        expression of *stmt* apply, such as the right-hand side that runs before an assignment binds its targets. With
+        *skipped*, an earlier error may skip *stmt*, so a name it binds first stays possibly absent; the caller has
+        already reported the names that matter.
 
         """
         # names the statement stores, literal namespace keys included, and whether it also writes a computed key
@@ -355,6 +367,10 @@ class _ModuleAnalyzer:
         )
         if computed:
             names += [name for name in self.bindings if name not in names and self._may_hold_wrapper(name=name)]
+        # the names an in-tree star import in the statement may copy, each a write that may or may not happen
+        copied = self._reached_star_names(written=written)
+        uncertain.update(copied)
+        names += [name for name in copied if name not in names]
         # targets of an assignment expression or keys of a ``setattr`` whose value may be a wrapper the opaque binding
         # would hide
         published = {node.target.id for node in walrus if self._may_be_wrapper(value=node.value)} | {
@@ -365,7 +381,28 @@ class _ModuleAnalyzer:
             conditional = unsettled or name in uncertain
             if (conditional and self._may_hold_wrapper(name=name)) or name in published:
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
-            self._set(name, None, conditional=conditional)
+            self._set(name, None, conditional=conditional or skipped)
+
+    def _reached_star_names(self, written: ast.AST) -> list[str]:
+        """List the names the in-tree star imports in *written* may copy, every wrapper name for an unread list."""
+        copied: list[str] = []
+        if self.star_names is None:
+            return copied  # an isolated table lists no star-imported names
+        for node, _, _ in _executed_nodes(written, deferred=self.deferred):
+            if not isinstance(node, ast.ImportFrom) or node.names[0].name != "*":
+                continue
+            origin = _absolute_import(self.parsed.name, self.parsed.is_package, node)
+            names = self.star_names(origin) if self.in_tree(origin) else []
+            if isinstance(names, str):
+                self.lookup_gaps.append(self._unread_star_gap(origin=origin, reason=names))
+                # an unread list may copy any name, so every name that holds a wrapper may be replaced
+                names = [name for name in self.bindings if self._may_hold_wrapper(name=name)]
+            copied += names
+        return copied
+
+    def _unread_star_gap(self, origin: str, reason: str) -> str:
+        """Return the gap line for a star import of *origin* whose names cannot be listed, for *reason*."""
+        return f"{self.parsed.name}: `from {origin} import *`: `{origin}` {reason}; its names are not audited"
 
     def _may_be_wrapper(self, value: ast.expr) -> bool:
         """Tell whether reading *value*, a name or an attribute, may give a wrapper or a class that serves one."""
@@ -468,7 +505,39 @@ class _ModuleAnalyzer:
             return self._binding(node=value)
         if self._current_module(node=value):
             return _ModuleRef(module=self.parsed.name)
-        return self._wrapper_expr(value, attr=None, shadow={}) or self.plain
+        wrapper = self._wrapper_expr(value, attr=None, shadow={})
+        if wrapper is not None:
+            return wrapper
+        # an unrecognized call may return the wrapper or class it receives, as the same callee used as a decorator may
+        if isinstance(value, ast.Call) and self._passes_wrapper(call=value):
+            self.lookup_gaps.append(
+                f"{self.where}:{value.lineno}: `{ast.unparse(value.func)}` receives a deprecation wrapper or a"
+                " class that may serve one and may return it; its result is not audited"
+            )
+            return None
+        return self.plain
+
+    def _passes_wrapper(self, call: ast.Call) -> bool:
+        """Tell whether an unrecognized *call* receives a value that may be a wrapper or a class that serves one.
+
+        A pyDeprecate factory keeps its own rules, and a builtin or a callee from the standard library or a typing
+        backport (``TypeVar``, ``NewType``) is left out, as it builds a new object rather than a deprecation wrapper.
+
+        """
+        if self.aliases.kind(call.func) is not None:
+            return False
+        qualified = self._qualified(node=call.func)
+        root = _dotted(node=call.func)
+        # a builtin the module does not rebind, or a callee its imports place in a memberless module
+        if (root is not None and hasattr(builtins, root) and root not in self.bindings) or (
+            qualified is not None and "." in qualified and _is_memberless_module(qualified.rpartition(".")[0])
+        ):
+            return False
+        arguments = [*call.args, *(keyword.value for keyword in call.keywords)]
+        return any(
+            self._may_be_wrapper(value=argument.value if isinstance(argument, ast.Starred) else argument)
+            for argument in arguments
+        )
 
     def _binding(self, node: ast.expr, members: Optional[Mapping[str, _Value]] = None) -> _Value:
         """Read a factory input or alias before assignment, respecting class locals and module imports."""
@@ -511,8 +580,8 @@ class _ModuleAnalyzer:
         """Resolve a class attribute through the same inheritance order used for member discovery."""
         member = owner.members.get(node.attr)
         if owner.may_be_replaced:
-            if isinstance(member, (_PlainClass, _SourceWrapper)) or owner.bases:
-                self._unfollowed(node=node, reason="may be replaced by a class decorator and is not audited")
+            # the replacement class may serve the member even when the original body lacks it
+            self._unfollowed(node=node, reason="may be replaced by a class decorator and is not audited")
             return None
         # A conditional local binding may still expose an inherited method through a public alias.
         inherited = node.attr not in owner.members or node.attr in owner.conditional_members
@@ -641,9 +710,7 @@ class _ModuleAnalyzer:
             return
         names = self.star_names(origin)
         if isinstance(names, str):
-            self.lookup_gaps.append(
-                f"{self.parsed.name}: `from {origin} import *`: `{origin}` {names}; its names are not audited"
-            )
+            self.lookup_gaps.append(self._unread_star_gap(origin=origin, reason=names))
             return
         # A conditional export can leave a wrapper in the importing module untouched.
         facts = self.known_modules.get(origin)
@@ -662,6 +729,13 @@ class _ModuleAnalyzer:
             # a literal string key set on this module's own entry binds that global
             if self._current_module(node=owner) and isinstance(key, ast.Constant) and isinstance(key.value, str):
                 self._set(name=key.value, value=self._assigned_value(value=value))
+            return
+        # a two-argument call of the unshadowed ``delattr`` builtin
+        if _dotted(node=call.func) == "delattr" and "delattr" not in self.bindings and len(call.args) == 2:
+            owner, key = call.args
+            # a literal string key deleted from this module's own entry unbinds that global, as ``del`` does
+            if self._current_module(node=owner) and isinstance(key, ast.Constant) and isinstance(key.value, str):
+                self._set(name=key.value, value=None)
             return
         if self.aliases.kind(call.func) is not _Factory.MODULE:
             return

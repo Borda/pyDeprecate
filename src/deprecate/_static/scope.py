@@ -23,6 +23,9 @@ from deprecate._static.consts import (
     _module_exports,
 )
 
+#: The dict methods that remove keys, so one called on a module namespace may delete any global.
+_DELETING_METHODS = frozenset({"pop", "popitem", "clear", "__delitem__"})
+
 
 def _dotted(node: ast.expr) -> Optional[str]:
     """Return ``a.b.c`` for a name or attribute chain, else ``None``.
@@ -186,14 +189,15 @@ class _NameBinding(NamedTuple):
 def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[ast.AST]:
     """Record the bindings *node* itself makes in its scope and return the child nodes still to visit.
 
-    A ``def``, ``class`` or lambda opens a scope of its own, so none of its children is visited. A plain ``name =
-    value`` records its value; a star import binds names the reader cannot list here; any other store or delete (loop
-    target, ``with ... as``, walrus, augmented assignment) binds opaquely.
+    A ``def``, ``class`` or lambda opens a scope of its own, so only the parts of a ``def`` or ``class`` that run in
+    this scope are visited (see :func:`_definition_parts`). A plain ``name = value`` records its value; a star import
+    binds names the reader cannot list here; any other store or delete (loop target, ``with ... as``, walrus, augmented
+    assignment) binds opaquely.
 
     """
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         events[node.name].append(_NameBinding("class" if isinstance(node, ast.ClassDef) else "def", node))
-        return []
+        return _definition_parts(node)
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         rest: list[ast.AST] = [node.value] if node.value is not None else []
@@ -214,6 +218,20 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
     elif not isinstance(node, ast.Lambda):
         return list(ast.iter_child_nodes(node))
     return []
+
+
+def _definition_parts(node: Union[ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef]) -> list[ast.AST]:
+    r"""Return the parts of a definition that run in the enclosing scope, so a walrus there binds a name in it.
+
+    Examples:
+        >>> parts = _definition_parts(ast.parse("@deco\ndef f(a=(flag := 1), *, b=None): pass").body[0])
+        >>> [ast.unparse(part) for part in parts]
+        ['deco', '(flag := 1)', 'None']
+
+    """
+    if isinstance(node, ast.ClassDef):
+        return [*node.decorator_list, *node.bases, *(keyword.value for keyword in node.keywords)]
+    return [*node.decorator_list, *node.args.defaults, *(default for default in node.args.kw_defaults if default)]
 
 
 def _import_events(node: Union[ast.Import, ast.ImportFrom], events: dict[str, list[_NameBinding]]) -> None:
@@ -487,16 +505,15 @@ def _written_names(
     keys = _namespace_writes(executed, uncertain=uncertain, module=module, values=stored)
     # walrus targets the statement's own run reaches, in a default or a decorator too
     reached = [node for node, module_scope, _ in executed if module_scope and isinstance(node, ast.NamedExpr)]
-    # walrus targets in the body of a generator the statement builds, bound only if something consumes it; one in a
-    # lambda body there binds in the lambda's own scope
-    lazy = [
-        inner
-        for node, module_scope, _ in executed
-        if module_scope and isinstance(node, ast.GeneratorExp)
-        for part in (node.elt, *node.generators[0].ifs, *node.generators[1:])
-        for inner in _outside_lambda_bodies(part)
-        if isinstance(inner, ast.NamedExpr)
-    ]
+    # every node in the body of a generator the statement builds, which runs only if something consumes it
+    generator_body = list(_generator_bodies(executed))
+    # walrus targets there bind only on consumption; one in a lambda body there binds in the lambda's own scope
+    lazy = [inner for inner, module_scope, _ in generator_body if module_scope and isinstance(inner, ast.NamedExpr)]
+    # namespace writes there are conditional as well; the generator's own scope has no ``vars()`` of the module
+    lazy_keys = _namespace_writes(
+        [(inner, False, True) for inner, _, _ in generator_body], uncertain=uncertain, module=module, values=stored
+    )
+    keys = None if keys is None or lazy_keys is None else keys | lazy_keys
     if uncertain is not None:
         uncertain.update(node.target.id for node in lazy)
     if walrus is not None:
@@ -506,6 +523,94 @@ def _written_names(
         [*_scope_events(body=[stmt]), *(node.target.id for node in [*reached, *lazy]), *sorted(keys or ())]
     )
     return list(names), keys is None
+
+
+def _generator_bodies(executed: Iterable[tuple[ast.AST, bool, bool]]) -> Iterator[tuple[ast.AST, bool, bool]]:
+    """Yield each node in the lazy body of a generator expression among *executed*, outside lambda bodies.
+
+    The result expression, the first clause's filters and every later clause run only when something consumes the
+    generator, so :func:`_executed_nodes` leaves them out. Each node keeps the module-scope flag of its generator.
+
+    Examples:
+        >>> tree = ast.parse("list(setattr(ns, 'old', 1) for _ in items)")
+        >>> lazy = _generator_bodies(_executed_nodes(tree, deferred=False))
+        >>> [ast.unparse(node) for node, _, _ in lazy if isinstance(node, ast.Call)]
+        ["setattr(ns, 'old', 1)"]
+
+    """
+    for node, module_scope, _ in executed:
+        if isinstance(node, ast.GeneratorExp):
+            for part in (node.elt, *node.generators[0].ifs, *node.generators[1:]):
+                for inner in _outside_lambda_bodies(part):
+                    yield inner, module_scope, True
+
+
+def _dynamic_namespace(tree: ast.Module, *, deferred: bool) -> bool:
+    """Tell whether the module's own run changes its namespace in a way the statement walk does not follow exactly.
+
+    Only code the import runs counts: module level, class bodies, decorators, defaults and generator bodies, never the
+    body of a function that is not called. Three shapes count: a deletion from a module namespace under a key that is
+    not a string literal or through a dict method (``del globals()[key]``, ``globals().pop(...)``); a deletion from a
+    module namespace run by a ``def`` or ``class`` statement (a decorator, a default or a class body), which the
+    star-export inventory does not place; and any namespace write or deletion in the body of a generator expression,
+    which runs only if something consumes it. A plain ``del``, a literal-key write, ``setattr`` or ``delattr``
+    statement, a write under a computed key (each name holding a wrapper is reported on its own) and a read of
+    ``globals()`` do not count.
+
+    Examples:
+        >>> sources = ["globals().pop('old')", "del old", "class C: delattr(sys.modules[__name__], 'old')", "globals()"]
+        >>> [_dynamic_namespace(ast.parse(source), deferred=False) for source in sources]
+        [True, False, True, False]
+
+    """
+    executed = list(_executed_nodes(tree, deferred=deferred))
+    # a deletion under a computed key or through a dict method, anywhere the import runs
+    if any(_deletes_namespace_key(node, module_scope=scope, computed_only=True) for node, scope, _ in executed):
+        return True
+    # any namespace write or deletion in a generator body; the generator's own scope has no ``vars()`` of the module
+    if any(
+        _namespace_write(node, module_scope=False) is not None or _namespace_writes([(node, False, True)]) is None
+        for node, _, _ in _generator_bodies(executed)
+    ):
+        return True
+    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    # a deletion from a module namespace that a definition's decorator, default or class body runs
+    return any(
+        _deletes_namespace_key(inner, module_scope=inner_scope)
+        for node, _, _ in executed
+        if isinstance(node, definitions)
+        for inner, inner_scope, _ in _executed_nodes(node, deferred=deferred)
+    )
+
+
+def _deletes_namespace_key(node: ast.AST, *, module_scope: bool, computed_only: bool = False) -> bool:
+    """Tell whether *node* deletes a key from a module namespace (``del globals()[...]``, ``delattr``, ``pop``).
+
+    With *computed_only*, a deletion under a string-literal key, which names one global, does not count.
+
+    Examples:
+        >>> sources = ("delattr(globals(), 'old')", "setattr(globals(), 'old', 1)", "vars().pop()")
+        >>> [_deletes_namespace_key(ast.parse(source).body[0].value, module_scope=True) for source in sources]
+        [True, False, True]
+
+    """
+    # a dict method that removes keys, called on a module namespace, may delete any global
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _DELETING_METHODS
+        and _is_namespace(node.func.value, module_scope=module_scope)
+    ):
+        return True
+    write = _namespace_write(node, module_scope=module_scope)
+    # a ``del`` of a namespace item or attribute, or a ``delattr`` call on a namespace
+    deletion = write is not None and (
+        isinstance(getattr(node, "ctx", None), ast.Del)
+        or (isinstance(node, ast.Call) and _dotted(node.func) == "delattr")
+    )
+    if not deletion or not computed_only or write is None:
+        return deletion
+    return not (isinstance(write[1], ast.Constant) and isinstance(write[1].value, str))
 
 
 def _outside_lambda_bodies(node: ast.AST) -> Iterator[ast.AST]:

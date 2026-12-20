@@ -671,7 +671,7 @@ def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], 
         # A later write restores a name even if the analyzer cannot identify its value.
         if deleted or uncertain:
             guarded: set[str] = set()
-            names, computed = _written_names(stmt, deferred=deferred, uncertain=guarded)
+            names, computed = _written_names(stmt, deferred=deferred, uncertain=guarded, module=module)
             # A computed write or another star import could restore any deleted name.
             if computed or (isinstance(stmt, ast.ImportFrom) and stmt.names[0].name == "*"):
                 guarded.update(deleted)
