@@ -28,6 +28,12 @@ _DYNAMIC_NAMESPACE = "dynamic namespace changes are not fully analysed"
 #: A facade keeping an expired ``old`` and then star-importing every public name of its ``helper`` module.
 _STAR_FACADE = f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n"
 
+#: A call deleting ``old`` from the calling module's own namespace.
+_DELETE_OLD = "delattr(sys.modules[__name__], 'old')"
+
+#: The start of a helper that binds ``old`` and imports its sibling ``other``, so ``sys.modules`` holds that sibling.
+_IMPORT_OTHER = "import sys\nfrom . import other\nold = None\n"
+
 #: A class decorator that swaps the class it receives for one serving an expired ``old`` method.
 _SWAPPING_DECORATOR = f"{_DEP}def swap(cls):\n    class Replaced:\n        @{_EXPIRED}\n        def old(self): pass\n"
 _SWAPPING_DECORATOR += "    return Replaced\n"
@@ -147,6 +153,29 @@ class TestNamespaceWriteScope:
 
 class TestSkippedWithStatement:
     """A statement that a suppressed error may skip leaves a gap only when it could replace or publish a wrapper."""
+
+    @pytest.mark.parametrize(
+        "block",
+        [
+            pytest.param("with suppress(ValueError):\n    fail()\n    helper = None\n", id="skipped-with"),
+            pytest.param("if not fail:\n    helper = None\n", id="guarded-if"),
+        ],
+    )
+    def test_read_through_rebound_module_is_followed_or_gap(
+        self, probe_package: Callable[..., Path], block: str
+    ) -> None:
+        """A module name that a skipped or guarded statement may rebind no longer hides a wrapper read through it.
+
+        A package imports its ``helper`` submodule, may set ``helper = None`` in a block that a suppressed error skips
+        or whose condition is false, and then re-exports ``helper.Helper.old``, an expired method. Importing the
+        package keeps the module, so ``old`` is listed; the source read cannot settle what ``helper`` holds, so it must
+        list the row or name ``helper`` in a gap rather than drop the row silently.
+        """
+        source = f"from . import helper\n{_SUPPRESS}{block}old = helper.Helper.old\n"
+        pkg = probe_package({"__init__.py": source, "helper.py": _HELPER})
+        assert f"{_PKG}:old" in _rows(find_deprecation_wrappers(_PKG))
+        details = _assert_rows_or_gap(pkg, dynamic=False)
+        assert any("`helper`" in detail for detail in details)
 
     @pytest.mark.parametrize(
         ("write", "gapped"),
@@ -636,6 +665,14 @@ class TestDynamicNamespaceGap:
                 "import sys\nold = None\nlist(delattr(sys.modules[__name__], 'old') for _ in (0,))\n",
                 id="deletion-in-generator",
             ),
+            pytest.param(
+                "import sys\nold = None\nkey = __name__\ndef _f(arg=delattr(sys.modules[key], 'old')): pass\n",
+                id="unknown-entry-deletion-in-default",
+            ),
+            pytest.param(
+                f"import sys\nold = None\ndef _f(arg=delattr(sys.modules['{_PKG}.helper'], 'old')): pass\n",
+                id="own-name-entry-deletion-in-default",
+            ),
         ],
     )
     def test_untracked_change_in_helper_is_gap(self, probe_package: Callable[..., Path], helper: str) -> None:
@@ -643,8 +680,9 @@ class TestDynamicNamespaceGap:
 
         A facade keeps an expired ``old`` and star-imports a helper that first binds ``old`` and then drops it again
         through ``globals().pop``, a computed key, or a ``delattr`` run by a default value, a decorator, a class body or
-        a consumed generator. Importing the package keeps the facade's wrapper; the source read does not follow these
-        changes, so it must report one module gap rather than lose the row silently.
+        a consumed generator. A default value that deletes through a ``sys.modules`` entry the source does not settle,
+        or through the helper's own literal entry, counts too. Importing the package keeps the facade's wrapper; the
+        source read does not follow these changes, so it must report one module gap rather than lose the row silently.
         """
         pkg = probe_package({"__init__.py": _STAR_FACADE, "helper.py": helper})
         _assert_rows_or_gap(pkg, dynamic=True)
@@ -700,17 +738,35 @@ class TestDynamicNamespaceGap:
             pytest.param("import sys\nold = None\ndelattr(sys.modules[__name__], 'old')\n", id="literal-delattr"),
             pytest.param("old = None\n_names = sorted(globals())\n", id="globals-read"),
             pytest.param("old = None\nglobals().update({'other': 1})\n", id="namespace-update"),
+            pytest.param(
+                f"{_IMPORT_OTHER}def _f(arg=delattr(sys.modules['{_PKG}.other'], 'flag')): pass\n",
+                id="foreign-deletion-in-default",
+            ),
+            pytest.param(
+                f"{_IMPORT_OTHER}key = 'flag'\ndelattr(sys.modules['{_PKG}.other'], key)\n",
+                id="foreign-computed-deletion",
+            ),
+            pytest.param(
+                f"{_IMPORT_OTHER}list(delattr(sys.modules['{_PKG}.other'], 'flag') for _ in (0,))\n",
+                id="foreign-deletion-in-generator",
+            ),
+            pytest.param(
+                f"{_IMPORT_OTHER}list(setattr(sys.modules['{_PKG}.other'], 'flag', 2) for _ in (0,))\n",
+                id="foreign-write-in-generator",
+            ),
         ],
     )
     def test_tracked_change_has_no_dynamic_gap(self, probe_package: Callable[..., Path], helper: str) -> None:
-        """A namespace change the reader follows exactly, or one that deletes nothing, adds no module gap.
+        """A namespace change the reader follows exactly, or one that deletes nothing here, adds no module gap.
 
         A helper deletes or rewrites a name with a plain statement, a literal namespace key, a literal ``setattr`` or
-        ``delattr`` on its own module entry, only reads ``globals()``, or adds names through ``globals().update``. None
-        of these can drop a name unseen, so a facade star-importing the helper must not fail a strict audit on a coarse
-        module gap.
+        ``delattr`` on its own module entry, only reads ``globals()``, or adds names through ``globals().update``. Or it
+        deletes or writes a name of a sibling module through that module's literal ``sys.modules`` entry, in a default
+        value, under a computed key or in a consumed generator, which leaves the helper's own namespace alone. None of
+        these can drop a name of the helper unseen, so a facade star-importing it must not fail a strict audit on a
+        coarse module gap.
         """
-        pkg = probe_package({"__init__.py": _STAR_FACADE, "helper.py": helper})
+        pkg = probe_package({"__init__.py": _STAR_FACADE, "helper.py": helper, "other.py": "flag = 1\n"})
         _assert_rows_or_gap(pkg, dynamic=False)
 
 
@@ -756,6 +812,43 @@ class TestTrackedNamespaceChange:
         pkg = probe_package({"__init__.py": f"{_OLD_WRAPPER}delattr(sys.modules[__name__], 'old')\n"})
         assert _rows(find_deprecation_wrappers(_PKG)) == []
         assert _read_package(pkg) == ([], [])
+
+    @pytest.mark.parametrize(
+        ("change", "imported", "gapped"),
+        [
+            pytest.param(f"globals()['old'] = {_DELETE_OLD}", [], False, id="namespace-item-target"),
+            pytest.param(f"sys.modules[__name__].old = {_DELETE_OLD}", [], False, id="namespace-attribute-target"),
+            pytest.param(f"discarded = {_DELETE_OLD}", ["old"], False, id="unrelated-target"),
+            pytest.param(f"x = (old := None) or {_DELETE_OLD}", ["old"], True, id="walrus-before-deletion"),
+            pytest.param(f"x = {_DELETE_OLD} or (old := None)", [], True, id="walrus-after-deletion"),
+            pytest.param(f"{_DELETE_OLD} or (old := None)", [], True, id="statement-walrus-after-deletion"),
+            pytest.param(f"key = 'other'\nglobals()[key] = {_DELETE_OLD}", ["old"], True, id="computed-key-target"),
+            pytest.param(
+                f"from . import other\nkey = other.__name__\nsys.modules[key].old = {_DELETE_OLD}",
+                ["old"],
+                True,
+                id="unsettled-entry-target",
+            ),
+        ],
+    )
+    def test_deletion_in_assigned_value_matches_import_scan(
+        self, probe_package: Callable[..., Path], change: str, imported: list[str], gapped: bool
+    ) -> None:
+        """A helper deleting ``old`` inside a statement that also binds names is followed or names ``old`` in a gap.
+
+        A facade keeps an expired ``old`` and star-imports a helper that binds ``old`` and then deletes it with a
+        ``delattr`` inside a statement. When the deletion is the value of an assignment to ``globals()['old']`` or to
+        ``sys.modules[__name__].old``, the target binds after the value ran, so the helper exports ``old`` again and
+        importing the package drops the facade's row; an unrelated target leaves the deletion in force. A walrus that
+        binds ``old`` in the same statement runs before or after the deletion, and a target under a computed key or in
+        a ``sys.modules`` entry the source does not settle may or may not be ``old``, so the read must either match the
+        import scan or say that ``old`` is not settled, and never list a row the import scan lacks.
+        """
+        files = {"__init__.py": _STAR_FACADE, "helper.py": f"import sys\nold = None\n{change}\n", "other.py": ""}
+        pkg = probe_package(files)
+        assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in imported]
+        details = _assert_rows_or_gap(pkg, dynamic=False)
+        assert any("`old`" in detail for detail in details) is gapped
 
     @pytest.mark.parametrize(
         ("source", "gapped"),

@@ -660,7 +660,8 @@ def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], 
     """Separate names deleted outright from names a block may delete before a star import of *module*.
 
     The third set holds the names deleted through a ``sys.modules`` entry the source does not settle, which may be
-    *module* or another one; the analysis keeps their earlier value, so they count as uncertain whatever it holds.
+    *module* or another one, or by a statement whose other writes may bind them again; the analysis keeps their earlier
+    value, so they count as uncertain whatever it holds.
 
     """
     deleted: set[str] = set()
@@ -683,23 +684,65 @@ def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], 
         # Only a direct del, delattr or assignment statement is certain. Ignore deletions local to a class or function.
         if not isinstance(stmt, (*_CONDITIONAL_STATEMENTS, ast.With, ast.AsyncWith, ast.Delete, *_VALUE_STATEMENTS)):
             continue
-        # an assignment binds its targets only after its value ran, so a deletion there of one of them is undone
-        rebound = set(_scope_events(body=[stmt])) if isinstance(stmt, _ASSIGNMENTS) else set()
+        # the names the statement's targets bind after its value ran, and those it may bind before or after a deletion
+        rebound, may_rebind = _value_rebinds(stmt, module=module)
         for node, module_scope, conditional in _executed_nodes(stmt, deferred=deferred):
             deletion = _deleted_global(node, module_scope=module_scope, module=module)
             if deletion is None or deletion[0] in rebound:
                 continue
             name, own = deletion
+            # another write of the statement may bind the name again, so the analysis keeps whatever it held before
+            restorable = may_rebind is None or name in may_rebind
             # A ``del`` statement always runs, a ``delattr`` call statement or assignment value unless an operator may
-            # skip it; either way the name surely goes only when the namespace it is deleted from is this module's.
-            certain = own and (
+            # skip it; either way the name surely goes only when the namespace it is deleted from is this module's,
+            # and no other write of the statement may bind it again.
+            certain = (
+                own
+                and not restorable
                 # a ``del`` statement, or a call statement or assignment whose deletion no operator may skip
-                isinstance(stmt, ast.Delete) or (isinstance(stmt, _VALUE_STATEMENTS) and not conditional)
+                and (isinstance(stmt, ast.Delete) or (isinstance(stmt, _VALUE_STATEMENTS) and not conditional))
             )
             (deleted if certain else uncertain).add(name)
-            if not own:
+            if not own or restorable:
                 unplaced.add(name)
     return deleted, uncertain, unplaced
+
+
+def _value_rebinds(stmt: ast.stmt, module: Optional[str]) -> tuple[set[str], Optional[set[str]]]:
+    """Return the names a value statement surely binds after its value ran, and those it may bind around a deletion.
+
+    An assignment binds its targets, plain names or literal keys of this module's namespace, only once its value has
+    run, so they undo a deletion there. A name the value binds itself, through an assignment expression, may be bound
+    before or after a deletion in the same value, as may a target in a ``sys.modules`` entry the source does not
+    settle; the second set is ``None`` when a target under a computed key may bind any name.
+
+    Examples:
+        >>> stmt = ast.parse("globals()['old'] = x = (new := 1) or delattr(ns, 'old')").body[0]
+        >>> [sorted(names) for names in _value_rebinds(stmt, module=None)]
+        [['old', 'x'], ['new']]
+        >>> stmt = ast.parse("sys.modules[key].old = delattr(sys.modules[__name__], 'old')").body[0]
+        >>> [sorted(names) for names in _value_rebinds(stmt, module="pkg")]
+        [[], ['old']]
+
+    """
+    if not isinstance(stmt, (ast.Expr, ast.Assign, ast.AnnAssign, ast.AugAssign)) or stmt.value is None:
+        return set(), set()  # a ``del`` or another statement, or a bare annotation, which binds nothing
+    targets: list[ast.expr] = []  # a bare expression statement binds no target
+    if isinstance(stmt, ast.Assign):
+        targets = list(stmt.targets)
+    elif not isinstance(stmt, ast.Expr):
+        targets = [stmt.target]
+    unsure: set[str] = set()
+    # the targets' plain names and literal namespace keys, with keys of an unsettled ``sys.modules`` entry in *unsure*
+    bound, computed = _written_names(
+        stmt=ast.Expr(value=ast.Tuple(elts=targets, ctx=ast.Load())), uncertain=unsure, module=module
+    )
+    surely = set(bound) - unsure
+    if computed:
+        return surely, None
+    # names the value binds itself, assignment expressions included, which may run before or after its deletion
+    unsure.update(_scope_events(body=[ast.Expr(value=stmt.value)]))
+    return surely, unsure
 
 
 def _deleted_global(node: ast.AST, *, module_scope: bool, module: Optional[str] = None) -> Optional[tuple[str, bool]]:

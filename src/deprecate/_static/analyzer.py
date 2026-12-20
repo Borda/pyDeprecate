@@ -236,7 +236,9 @@ class _ModuleAnalyzer:
         for stmt in self.parsed.tree.body:
             self._statement(stmt)
         # one coarse gap for the whole module when it changes its namespace in a way the walk above does not follow
-        if self.star_names is not None and _dynamic_namespace(tree=self.parsed.tree, deferred=self.deferred):
+        if self.star_names is not None and _dynamic_namespace(
+            tree=self.parsed.tree, deferred=self.deferred, module=self.parsed.name
+        ):
             self.lookup_gaps.append(f"{self.parsed.name}: {_DYNAMIC_NAMESPACE_GAP}")
         unrecognized = self._unrecognized()
         return _ModuleFacts(
@@ -415,13 +417,18 @@ class _ModuleAnalyzer:
         return isinstance(bound, (_SourceWrapper, _PlainClass, _ImportRef))
 
     def _may_hold_wrapper(self, name: str) -> bool:
-        """Check the previous binding, including imported aliases, before a conditional write hides it."""
+        """Check the previous binding, including imported aliases, before a conditional write hides it.
+
+        A class or an in-tree module counts as well, since a later read through it (``helper.Service.old``) may reach a
+        wrapper that the opaque binding would hide.
+
+        """
         value = self.bindings.get(name)
         if isinstance(value, _ImportRef) and self.resolve is not None:
             value, cycle = self.resolve(value)
             if cycle:
                 return True
-        return isinstance(value, (_SourceWrapper, _PlainClass))
+        return isinstance(value, (_SourceWrapper, _PlainClass, _ModuleRef))
 
     def _rebound_gap(self, stmt: ast.stmt, name: str) -> str:
         """Return the gap line for a deprecated *name* the conditional statement *stmt* may rebind."""
