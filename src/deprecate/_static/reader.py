@@ -663,13 +663,19 @@ def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], 
 
     The third set holds the names deleted through a ``sys.modules`` entry the source does not settle, which may be
     *module* or another one, or by a statement whose other writes may bind them again; the analysis keeps their earlier
-    value, so they count as uncertain whatever it holds.
+    value, so they count as uncertain whatever it holds. So does a ``delattr`` call in a module that binds its own
+    ``delattr``, and a deletion through ``sys.modules[__name__]`` in a module that rebinds ``__name__``.
 
     """
     deleted: set[str] = set()
     uncertain: set[str] = set()
     unplaced: set[str] = set()
     deferred = _deferred_annotations(tree)
+    bound = _scope_events(body=tree.body)
+    # a module that binds ``delattr`` may call its own function rather than the builtin, which deletes nothing
+    shadowed = "delattr" in bound
+    # a module that rebinds ``__name__`` reaches another entry through ``sys.modules[__name__]``
+    name_settled = "__name__" not in bound
     for stmt in tree.body:
         # A later write restores a name even if the analyzer cannot identify its value.
         if deleted or uncertain:
@@ -689,10 +695,12 @@ def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], 
         # the names the statement's targets bind after its value ran, and those it may bind before or after a deletion
         rebound, may_rebind = _value_rebinds(stmt, module=module)
         for node, module_scope, conditional in _executed_nodes(stmt, deferred=deferred):
-            deletion = _deleted_global(node, module_scope=module_scope, module=module)
+            deletion = _deleted_global(node, module_scope=module_scope, module=module, name_settled=name_settled)
             if deletion is None or deletion[0] in rebound:
                 continue
             name, own = deletion
+            # a ``delattr`` call that may reach the module's own function surely deletes nothing
+            own = own and not (shadowed and isinstance(node, ast.Call))
             # another write of the statement may bind the name again, so the analysis keeps whatever it held before
             restorable = may_rebind is None or name in may_rebind
             # A ``del`` statement always runs, a ``delattr`` call statement or assignment value unless an operator may
@@ -786,11 +794,14 @@ def _deletes_in(node: ast.AST, module: Optional[str]) -> bool:
     )
 
 
-def _deleted_global(node: ast.AST, *, module_scope: bool, module: Optional[str] = None) -> Optional[tuple[str, bool]]:
+def _deleted_global(
+    node: ast.AST, *, module_scope: bool, module: Optional[str] = None, name_settled: bool = True
+) -> Optional[tuple[str, bool]]:
     """Return the module global a deletion removes, and whether it surely removes it from this module.
 
     The global is a module-level name, or a literal key of a module namespace. A literal ``sys.modules`` entry of
-    another module than *module* deletes nothing here; an entry the source does not settle may name either module.
+    another module than *module* deletes nothing here; an entry the source does not settle may name either module, as
+    may ``sys.modules[__name__]`` unless *name_settled* says the module never rebinds ``__name__``.
 
     Examples:
         >>> sources = ["del old", "del globals()['old']", "del sys.modules[__name__].old", "del cache['old']"]
@@ -818,6 +829,10 @@ def _deleted_global(node: ast.AST, *, module_scope: bool, module: Optional[str] 
     else:
         return None
     own = _module_entry(owner=owner, module=module)
+    # after a rebinding of ``__name__``, its ``sys.modules`` entry, or that entry's ``__dict__``, may be another module
+    entry = owner.value if isinstance(owner, ast.Attribute) and owner.attr == "__dict__" else owner
+    if own and not name_settled and isinstance(entry, ast.Subscript) and _dotted(entry.slice) == "__name__":
+        own = None
     # only a string literal names one global, and another module's literal entry deletes none of this module's
     if own is False or not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
         return None
