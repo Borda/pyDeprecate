@@ -958,6 +958,7 @@ class _ModuleAnalyzer:
                 # Even a class replacement can serve the original methods when skipped.
                 if outer is None:
                     wrapper.wrapped = self._class_body(node=node, decorators=node.decorator_list[index + 1 :])
+                wrapper.nested_name = node.name if outer is not None else None
                 return wrapper
         info = self._class_body(node=node, decorators=node.decorator_list)
         if outer is not None:
@@ -1059,6 +1060,12 @@ class _ModuleAnalyzer:
         written = _scope_events([stmt])
         for name in written:
             accessors.pop(name, None)
+        if isinstance(stmt, ast.Delete) and all(isinstance(target, ast.Name) for target in stmt.targets):
+            # the class's own binding is gone, so an inherited member of that name shows through again
+            for name in written:
+                info.conditional_members.discard(name)
+                info.members.pop(name, None)
+            return
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
             self._class_assign(info=info, stmt=stmt, body_scope=body_scope)
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
@@ -1107,18 +1114,26 @@ class _ModuleAnalyzer:
             self._unaudited_call(call=passed)
 
     def _class_import(self, info: _PlainClass, stmt: ast.stmt) -> None:
-        """Report a class-body import from the scanned tree once per class: the members it binds are not followed."""
-        if not isinstance(stmt, (ast.Import, ast.ImportFrom)) or id(info) in self.importing_classes:
+        """Report a class-body import from the scanned tree once per class: the members it binds are not followed.
+
+        The import may sit inside a block of the class body, such as ``if`` or ``try``, which runs with the class too.
+
+        """
+        if id(info) in self.importing_classes:
             return
-        if isinstance(stmt, ast.ImportFrom):
-            origins = [_absolute_import(self.parsed.name, self.parsed.is_package, stmt)]
-        else:
-            origins = [alias.name for alias in stmt.names]
-        if not any(self.in_tree(origin) for origin in origins):
-            return  # a name from outside the scanned tree is opaque here as at module level
+        origins: list[tuple[int, str]] = []
+        for node, _, _ in _executed_nodes(stmt, deferred=self.deferred):
+            if isinstance(node, ast.ImportFrom):
+                origins.append((node.lineno, _absolute_import(self.parsed.name, self.parsed.is_package, node)))
+            elif isinstance(node, ast.Import):
+                origins.extend((node.lineno, alias.name) for alias in node.names)
+        # a name from outside the scanned tree is opaque here as at module level
+        line = next((lineno for lineno, origin in origins if self.in_tree(origin)), None)
+        if line is None:
+            return
         self.importing_classes.add(id(info))
         self.lookup_gaps.append(
-            f"{self.where}:{stmt.lineno}: class `{info.own_name}` imports names in its class body, which are not"
+            f"{self.where}:{line}: class `{info.own_name}` imports names in its class body, which are not"
             " followed, so its members may be incomplete; they are not audited"
         )
 

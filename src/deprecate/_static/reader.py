@@ -661,7 +661,7 @@ def _deleted_names(tree: ast.Module) -> tuple[set[str], set[str]]:
     uncertain: set[str] = set()
     for stmt in tree.body:
         if isinstance(stmt, ast.Delete):
-            deleted.update(target.id for target in stmt.targets if isinstance(target, ast.Name))
+            deleted.update(_del_names(stmt))
             continue
         if isinstance(stmt, ast.ImportFrom) and stmt.names[0].name == "*":
             uncertain.update(deleted)  # the star import may bind a deleted name again
@@ -670,13 +670,29 @@ def _deleted_names(tree: ast.Module) -> tuple[set[str], set[str]]:
         deleted.difference_update(_scope_events(body=[stmt]))
         # a ``del`` nested in a block or a statement runs only when that part of it does
         uncertain.update(
-            target.id
+            name
             for node, module_scope, _ in _executed_nodes(stmt, deferred=False)
             if module_scope and isinstance(node, ast.Delete)
-            for target in node.targets
-            if isinstance(target, ast.Name)
+            for name in _del_names(node)
         )
     return deleted, uncertain
+
+
+def _del_names(stmt: ast.Delete) -> list[str]:
+    """Return the plain names *stmt* deletes, also from a tuple or list target such as ``del (first, second)``.
+
+    Examples:
+        >>> _del_names(ast.parse("del a, (b, [c]), d.e, f[g]").body[0])
+        ['a', 'b', 'c']
+
+    """
+    # only a name in ``Del`` context is unbound: the object and key of ``f[g]`` are merely read
+    return [
+        node.id
+        for target in stmt.targets
+        for node in ast.walk(target)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del)
+    ]
 
 
 def _is_public(name: str) -> bool:

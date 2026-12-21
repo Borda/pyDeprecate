@@ -1246,3 +1246,65 @@ class TestCoarseGaps:
         details = _assert_rows_or_gap(pkg, dynamic=False)
         # an exact read leaves no gap at all; otherwise the named gap explains the missing row
         assert (details == []) if gap is None else any(gap in detail for detail in details)
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    if True:\n        from .impl import _old as old\n",
+                    "impl.py": _PRIVATE_WRAPPER,
+                },
+                id="class-import-in-if",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    try:\n        from .impl import _old as old\n"
+                    "    except ImportError:\n        old = None\n",
+                    "impl.py": _PRIVATE_WRAPPER,
+                },
+                id="class-import-in-try",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_DEP}class Outer:\n    class _Base:\n        @{_EXPIRED}\n"
+                    "        def old(self): pass\n    class Inner(_Base):\n        old = None\n        del old\n",
+                },
+                id="deleted-override-of-inherited",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n",
+                    "helper.py": "old = None\ndel (old,)\n",
+                },
+                id="tuple-deletion-in-star-source",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n",
+                    "helper.py": "old = None\nif True:\n    del [old]\n",
+                },
+                id="conditional-list-deletion-in-star-source",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from deprecate import TargetMode, deprecated, deprecated_class\n"
+                    "class Outer:\n    @deprecated_class(deprecated_in='1', remove_in='2')\n    class Inner:\n"
+                    f"        @{_EXPIRED}\n        def old(self): pass\nInner = Outer.Inner\n",
+                },
+                id="nested-proxy-also-exported",
+            ),
+        ],
+    )
+    def test_uncommon_shape_matches_import_scan(
+        self, probe_package: Callable[..., Path], files: dict[str, str]
+    ) -> None:
+        """An unusual but legal shape gives the import scan's rows, or fewer with a gap saying why.
+
+        A library writes its compatibility names in ways the source read does not follow step by step: an import inside
+        an ``if`` or ``try`` of a class body, a ``del`` that uncovers an inherited method, a ``del`` of a tuple or list
+        in a star-imported helper, or a nested class proxy exported a second time at module level. A strict static audit
+        must not pass by silently missing a row the import scan reports, nor fail on a row it does not have.
+        """
+        pkg = probe_package(files)
+        _assert_rows_or_gap(pkg, dynamic=False)
