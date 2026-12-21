@@ -11,12 +11,13 @@ import traceback
 import warnings
 from collections.abc import Iterator
 from dataclasses import replace
+from functools import wraps
 from typing import Any, Callable, Optional, Union, cast
 from unittest import mock
 
 import pytest
 
-from deprecate import TargetMode, assert_no_warnings, deprecated, void
+from deprecate import DeprecatedError, TargetMode, assert_no_warnings, deprecated, void
 from deprecate._dispatch import (
     _build_call_facts,
     _build_call_plan,
@@ -31,6 +32,7 @@ from deprecate._dispatch import (
     _prepare_target_call,
     _raise_target_signature_error,
     _reorder_kwargs_for_surplus,
+    _skips_call_plan,
     _split_positional_only_kwargs,
     _target_signature_facts,
     _update_kwargs_with_args,
@@ -40,7 +42,7 @@ from deprecate._dispatch import (
 from deprecate._types import DeprecationConfig, _CallFacts, _CallPlan, _DeprecatedCallable, _WrapperState
 from deprecate.messaging import deprecation_warning
 from deprecate.utils import _signature_facts
-from tests._helpers import captured_warnings
+from tests._helpers import _Collector, captured_warnings
 from tests.collections.api_current.core import (
     KeywordCallTarget,
     NewCls,
@@ -60,7 +62,9 @@ from tests.collections.api_current.core import (
     source_with_forward_defaults,
     var_positional_target,
 )
+from tests.collections.api_current.forwarding import keyword_overflow_target
 from tests.collections.api_deprecated.core import (
+    _DEPRS_CASE_STD_ARGS,
     dep_async_cycle_fn_a,
     dep_async_cycle_fn_b,
     dep_async_gen_cycle_fn_a,
@@ -98,6 +102,7 @@ from tests.collections.api_deprecated.forwarding import (
     deprecated_positional_only_two_params_source,
     deprecated_positional_only_with_args_mapping_source,
     fn_shared_default,
+    keyword_overflow_source,
     make_deprecated_positional_only_num_warns_one,
 )
 from tests.collections.api_deprecated.regressions import depr_scale_partial_every_call
@@ -113,7 +118,8 @@ class TestUpdateKwargsWithArgs:
         def my_func(a: int, b: int) -> None:
             pass
 
-        result = _update_kwargs_with_args((), {"a": 1}, _build_call_facts(my_func, TargetMode.NOTIFY, None))
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        result = _update_kwargs_with_args((), {"a": 1}, facts, source_name="my_func")
         assert result == {"a": 1}
 
     def test_maps_positional_to_param_names(self) -> None:
@@ -122,7 +128,8 @@ class TestUpdateKwargsWithArgs:
         def my_func(a: int, b: str, c: float = 3.0) -> None:
             pass
 
-        result = _update_kwargs_with_args((1, "hello"), {}, _build_call_facts(my_func, TargetMode.NOTIFY, None))
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        result = _update_kwargs_with_args((1, "hello"), {}, facts, source_name="my_func")
         assert result == {"a": 1, "b": "hello"}
 
     def test_merges_with_existing_kwargs(self) -> None:
@@ -131,7 +138,8 @@ class TestUpdateKwargsWithArgs:
         def my_func(a: int, b: int, c: int = 0) -> None:
             pass
 
-        result = _update_kwargs_with_args((10,), {"c": 99}, _build_call_facts(my_func, TargetMode.NOTIFY, None))
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        result = _update_kwargs_with_args((10,), {"c": 99}, facts, source_name="my_func")
         assert result == {"a": 10, "c": 99}
 
     def test_stops_at_var_positional(self) -> None:
@@ -140,8 +148,23 @@ class TestUpdateKwargsWithArgs:
         def my_func(a: int, *args: int) -> None:
             pass
 
-        result = _update_kwargs_with_args((1, 2, 3), {}, _build_call_facts(my_func, TargetMode.NOTIFY, None))
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        result = _update_kwargs_with_args((1, 2, 3), {}, facts, source_name="my_func")
         assert result == {"a": 1}
+
+    def test_duplicate_names_source(self) -> None:
+        """A value given both positionally and by keyword raises a ``TypeError`` naming the called function.
+
+        A caller writes ``my_func(1, a=2)`` against a deprecated wrapper. Python names the function in its own
+        message, so the wrapper's error must too, or the traceback hides which call was wrong.
+        """
+
+        def my_func(a: int, b: int = 0) -> None:
+            pass
+
+        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
+        with pytest.raises(TypeError, match=r"^my_func\(\) got multiple values for argument 'a'$"):
+            _update_kwargs_with_args((1,), {"a": 2}, facts, source_name="my_func")
 
 
 def test_call_plan_rejects_surplus_positionals() -> None:
@@ -1057,6 +1080,568 @@ def _make_context(
         is_stacked=is_stacked,
         forward_defaults=forward_defaults,
     )
+
+
+@pytest.mark.parametrize("seed", [pytest.param([], id="empty"), pytest.param(["prior"], id="prefilled")])
+@pytest.mark.parametrize(("budget", "count"), [pytest.param(1, 1, id="once"), pytest.param(-1, 2, id="unlimited")])
+def test_collector_receives_budgeted_messages(seed: list[str], budget: int, count: int) -> None:
+    """A callable container receives warnings even when empty.
+
+    An application accumulates notices in a list for later display. Existing entries must have no bearing on the
+    wrapper's warning budget.
+    """
+    collector = _Collector(seed)
+    wrapped = deprecated(target=TargetMode.NOTIFY, stream=collector, num_warns=budget, **_DEPRS_CASE_STD_ARGS)(
+        double_value
+    )
+    assert (wrapped(3), wrapped(4)) == (6, 8)
+    assert len(collector) == len(seed) + count
+    assert "`double_value` was deprecated" in collector[-1]
+
+
+def test_empty_collector_keeps_fatal_mode() -> None:
+    """A fatal call raises without consuming the stream.
+
+    A user may opt into errors while a warning collector is still empty. Fatal mode bypasses normal warning delivery.
+    """
+    collector = _Collector()
+    wrapped = deprecated(stream=collector, as_exception=True, **_DEPRS_CASE_STD_ARGS)(double_value)
+    with pytest.raises(DeprecatedError, match="double_value"):
+        wrapped(4)
+    assert collector == []
+
+
+def test_empty_collector_keeps_collision_notice() -> None:
+    """Report a collision even after the deprecation budget is exhausted.
+
+    Applications may clear the collector between calls. A collision still needs its separate user warning when the
+    per-argument notice has already been sent.
+    """
+    collector = _Collector()
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"factor": "scale"}, stream=collector, **_DEPRS_CASE_STD_ARGS
+    )(compute_power)
+    assert wrapped(2, factor=3) == 8
+    collector.clear()
+    with pytest.warns(UserWarning, match="`factor` is ignored"):
+        assert wrapped(2, factor=3, scale=4) == 16
+    assert collector == []
+
+
+def test_empty_collector_keeps_misconfiguration_notice() -> None:
+    """Deliver the one-time configuration notice with an empty warning stream.
+
+    An invalid wrapper can have a spent deprecation budget before the first call. Its separate user warning is
+    still due and must fire only once.
+    """
+    cfg = DeprecationConfig(target=TargetMode.NOTIFY, misconfigured=True, **_DEPRS_CASE_STD_ARGS)
+    ctx = replace(_make_context(double_value, cfg, TargetMode.NOTIFY), stream=_Collector(), num_warns=0)
+    assert not _skips_call_plan(ctx=ctx, args=(3,), kwargs={})
+    with captured_warnings() as caught:
+        _build_call_plan(ctx=ctx, args=(3,), kwargs={})
+        _build_call_plan(ctx=ctx, args=(3,), kwargs={})
+    assert [record.category for record in caught] == [UserWarning]
+    assert "invalid deprecation configuration" in str(caught[0].message)
+    assert _skips_call_plan(ctx=ctx, args=(3,), kwargs={})
+
+
+#: ``@deprecated`` arguments renaming the legacy ``factor`` to ``scale`` in place, shared by the duplicate cases.
+_REMAP_FACTOR_ARGS: dict[str, Any] = {
+    "target": TargetMode.ARGS_REMAP,
+    "args_mapping": {"factor": "scale"},
+    **_DEPRS_CASE_STD_ARGS,
+}
+
+
+def _remap_function(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a plain function renaming ``factor`` to ``scale`` in place; ``calls`` records each run of its body."""
+
+    @deprecated(stream=stream, **_REMAP_FACTOR_ARGS)
+    def power(base: float, factor: float = 1, scale: float = 1) -> float:
+        calls.append("power")
+        return base**scale
+
+    return power
+
+
+def _forward_function(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a stub forwarding to a replacement that takes ``scale``; ``calls`` records each run of the replacement."""
+
+    def new_power(base: float, scale: float = 1) -> float:
+        calls.append("new_power")
+        return base**scale
+
+    @deprecated(target=new_power, args_mapping={"factor": "scale"}, stream=stream, **_DEPRS_CASE_STD_ARGS)
+    def power(base: float, factor: float = 1, scale: float = 1) -> float:
+        return void(base, factor, scale)
+
+    return power
+
+
+def _remap_method(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a method renaming ``factor`` in place and return it bound, so the receiver fills the first slot."""
+
+    class _Meter:
+        @deprecated(stream=stream, **_REMAP_FACTOR_ARGS)
+        def power(self, base: float, factor: float = 1, scale: float = 1) -> float:
+            calls.append("power")
+            return base**scale
+
+    return _Meter().power
+
+
+def _remap_coroutine(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a coroutine function renaming ``factor`` in place; the call plan runs when the coroutine is awaited."""
+
+    @deprecated(stream=stream, **_REMAP_FACTOR_ARGS)
+    async def power(base: float, factor: float = 1, scale: float = 1) -> float:
+        calls.append("power")
+        return base**scale
+
+    return power
+
+
+def _remap_generator(calls: list[str], stream: Callable[[str], None]) -> Callable[..., Any]:
+    """Wrap a generator function renaming ``factor`` in place; the call plan runs on the first ``next()``."""
+
+    @deprecated(stream=stream, **_REMAP_FACTOR_ARGS)
+    def power(base: float, factor: float = 1, scale: float = 1) -> Iterator[float]:
+        calls.append("power")
+        yield base**scale
+
+    return power
+
+
+def _call(wrapped: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:  # noqa: ANN401
+    """Call ``wrapped`` and return its result."""
+    return wrapped(*args, **kwargs)
+
+
+def _await(wrapped: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:  # noqa: ANN401
+    """Call ``wrapped`` and run the returned coroutine to completion."""
+    return asyncio.run(wrapped(*args, **kwargs))
+
+
+def _first_item(wrapped: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:  # noqa: ANN401
+    """Call ``wrapped`` and return the first item of the returned generator."""
+    return next(wrapped(*args, **kwargs))
+
+
+@pytest.mark.parametrize(
+    ("build", "drive", "args", "kwargs", "duplicate"),
+    [
+        pytest.param(_remap_function, _call, (2,), {"base": 3, "factor": 4}, "base", id="remap-keyword"),
+        pytest.param(_forward_function, _call, (2,), {"base": 3, "factor": 4}, "base", id="forward-keyword"),
+        pytest.param(_remap_function, _call, (2, 3), {"factor": 4}, "factor", id="remap-old-name-positional"),
+        pytest.param(_remap_method, _call, (2,), {"base": 3, "factor": 4}, "base", id="method-receiver"),
+        pytest.param(_remap_coroutine, _await, (2,), {"base": 3, "factor": 4}, "base", id="async"),
+        pytest.param(_remap_generator, _first_item, (2,), {"base": 3, "factor": 4}, "base", id="generator"),
+    ],
+)
+def test_duplicate_binding_prevents_invocation(
+    build: Callable[[list[str], Callable[[str], None]], Callable[..., Any]],
+    drive: Callable[[Callable[..., Any], tuple[Any, ...], dict[str, Any]], Any],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    duplicate: str,
+) -> None:
+    """Reject a repeated argument before any warning, budget or body runs, then serve the next valid call.
+
+    A caller passes a value positionally and again by keyword in an options dictionary, next to the deprecated
+    ``factor`` or as ``factor`` itself. The wrapper must raise Python's own ``TypeError``, naming the function, before
+    it warns, spends the single warning or runs the source or the replacement, whatever the form of the function or
+    the slot the duplicate hits; the corrected call then still gets its one warning.
+    """
+    calls: list[str] = []
+    collector = _Collector()
+    wrapped = build(calls, collector)
+    with pytest.raises(TypeError, match=rf"^power\(\) got multiple values for argument '{duplicate}'$"):
+        drive(wrapped, args, kwargs)
+    state = wrapped._state  # type: ignore[attr-defined]
+    assert (calls, collector, state.warned_calls, state.warned_args) == ([], [], 0, {})
+    assert drive(wrapped, (2,), {"factor": 3}) == 8
+    assert (len(calls), len(collector)) == (1, 1)
+
+
+def test_keyword_overflow_clash_names_source() -> None:
+    """A renamed keyword landing on a name the caller also passed raises a ``TypeError`` naming the source.
+
+    The legacy function keeps a positional-only ``x`` and takes extra options, so a caller's ``x=`` stays an option,
+    while the deprecated ``a`` is renamed to the replacement's ``x``. Two values for ``x`` must raise the way
+    Python does, with the called function named in the message.
+    """
+    wrapped = deprecated(target=keyword_overflow_target, args_mapping={"a": "x"}, stream=None, **_DEPRS_CASE_STD_ARGS)(
+        keyword_overflow_source
+    )
+    with pytest.raises(TypeError, match=r"^keyword_overflow_source\(\) got multiple values for keyword argument 'x'$"):
+        wrapped(a=1, x=99)
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"), [pytest.param({}, 7, id="renamed"), pytest.param({"new": 5}, 5, id="injected")]
+)
+def test_rename_to_positional_only_slot(extra: dict[str, int], expected: int) -> None:
+    """Restore defaults before a positional-only destination and preserve same-named keyword overflow.
+
+    An old option moves to the second positional-only slot. The first slot must revert to its default and a
+    keyword named like the second slot must stay in the extra options.
+    """
+
+    def options(
+        old: int = 1, new: int = 2, /, *items: int, **kwargs: int
+    ) -> tuple[int, int, tuple[int, ...], dict[str, int]]:
+        return old, new, items, kwargs
+
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, args_extra=extra, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    assert wrapped(7, old=10, new=11) == (1, expected, (), {"old": 10, "new": 11})
+
+
+def test_remapping_rejects_positional_only_keyword() -> None:
+    """Reject a caller keyword masquerading as a positional-only value.
+
+    A legacy option triggers a rewrite of a variadic function. That rewrite must not allow an unrelated
+    positional-only keyword to reach the body when the function accepts no extra keywords.
+    """
+    calls: list[int] = []
+
+    def options(x: int = 1, /, *items: int, old: int = 0, new: int = 0) -> None:
+        calls.append(x)
+
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    with pytest.raises(TypeError, match="positional-only arguments passed as keyword"):
+        wrapped(**{"x": 99, "old": 3})
+    assert calls == []
+
+
+@pytest.mark.parametrize("tail", [pytest.param((), id="defaults"), pytest.param((1, 2), id="surplus")])
+def test_keyword_overflow_preserves_option_order(tail: tuple[int, ...]) -> None:
+    """Preserve the order of options surrounding a positional-only name.
+
+    A function uses keyword order as the order of transformations. Renaming a flag must not move an option
+    whose name also belongs to the positional prefix behind options the caller supplied later.
+    """
+
+    def options(
+        a: int = 0, /, *items: int, new: int = 0, **kwargs: int
+    ) -> tuple[int, tuple[int, ...], int, tuple[tuple[str, int], ...]]:
+        return a, items, new, tuple(kwargs.items())
+
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    assert wrapped(*tail, first=1, a=42, old=3, last=2) == options(*tail, first=1, a=42, new=3, last=2)
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        pytest.param({"gone": None, "old": "gone"}, id="dropped-first"),
+        pytest.param({"old": "gone", "gone": None}, id="renamed-first"),
+    ],
+)
+def test_dropped_keyword_holds_no_place(mapping: dict[str, Optional[str]]) -> None:
+    """Keep a renamed option at its own position when it takes over the name of a dropped one.
+
+    A pipeline applies its options in keyword order. One option is retired and a second one is renamed to the free
+    name, so the renamed option must run where the caller wrote it, not where the retired one stood.
+    """
+
+    def options(a: int = 0, /, *items: int, **kwargs: int) -> tuple[int, tuple[tuple[str, int], ...]]:
+        return a, tuple(kwargs.items())
+
+    wrapped = deprecated(target=TargetMode.ARGS_REMAP, args_mapping=mapping, stream=None, **_DEPRS_CASE_STD_ARGS)(
+        options
+    )
+    assert wrapped(a=42, gone=10, middle=20, old=30) == options(a=42, middle=20, gone=30)
+
+
+@pytest.mark.parametrize(
+    ("mapping", "args", "kwargs", "expected"),
+    [
+        pytest.param({"keep": ""}, (1,), {"keep": 10, "a": 2, "last": 3}, (1, 0, ("keep", "a", "last")), id="order"),
+        pytest.param({"a": ""}, (), {"a": 7, "last": 3}, (0, 0, ("a", "last")), id="positional-only-name"),
+        pytest.param({"a": "", "old": "b"}, (), {"a": 7, "old": 5}, (0, 5, ("a",)), id="beside-rename"),
+        pytest.param({"a": "b", "b": ""}, (5,), {}, (0, 5, ()), id="positional-value-under-kept-name"),
+        pytest.param({"a": "", "old": "a"}, (), {"old": 5, "last": 1, "a": 7}, (5, 0, ("last", "a")), id="both-names"),
+        pytest.param(
+            {"old": "a", "keep": ""}, (), {"old": 5, "keep": 7, "a": 9}, (5, 0, ("keep", "a")), id="after-used-rename"
+        ),
+    ],
+)
+def test_kept_keyword_stays_where_the_caller_wrote_it(
+    mapping: dict[str, Optional[str]], args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+) -> None:
+    """Leave a keyword mapped to an empty string among the extra options, at its own position.
+
+    A library announces that an option will go without renaming it yet, so the mapping keeps its name. Its options run
+    in keyword order, and one of them shares the name of a positional-only parameter, which a keyword never fills.
+    """
+
+    def options(a: int = 0, b: int = 0, /, *items: int, **kwargs: int) -> tuple[object, ...]:
+        return a, b, tuple(kwargs)
+
+    wrapped = deprecated(target=TargetMode.ARGS_REMAP, args_mapping=mapping, stream=None, **_DEPRS_CASE_STD_ARGS)(
+        options
+    )
+    assert wrapped(*args, **kwargs) == expected
+
+
+def _remap(mapping: dict[str, Optional[str]], *, skip_if: bool = False) -> Callable[..., Any]:
+    """Build a silent same-function remap, the one decorator the stacked cases below repeat."""
+    return deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping=mapping, stream=None, skip_if=skip_if, **_DEPRS_CASE_STD_ARGS
+    )
+
+
+class TestStackedRemapKeepsPositions:
+    """A remap over another remap hands positional arguments on unchanged, so no restored default looks supplied."""
+
+    @staticmethod
+    def _options(x: int = 0, *items: int, old: int = 0, new: int = 0) -> tuple[int, tuple[int, ...], int, int]:
+        return x, items, old, new
+
+    @pytest.mark.parametrize("opaque", [pytest.param(False, id="adjacent"), pytest.param(True, id="foreign-decorator")])
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [pytest.param((5,), (5, (), 0, 0), id="alone"), pytest.param((5, 8), (5, (8,), 0, 0), id="tail")],
+    )
+    def test_positional_value_stays(self, opaque: bool, args: tuple[int, ...], expected: tuple[object, ...]) -> None:
+        """Call a function whose options were renamed in two releases, passing the first one by position.
+
+        The inner release renamed ``old`` to ``x`` and the outer one ``x`` to ``new``. A caller still passes ``x`` by
+        position and ``old`` by name. A decorator of the application may sit between the two releases.
+        """
+        source: Any = _remap({"old": "x"})(self._options)
+        if opaque:
+            inner = source
+
+            @wraps(inner, updated=())
+            def source(*values: Any, **named: Any) -> Any:  # noqa: ANN401
+                return inner(*values, **named)
+
+        assert _remap({"x": "new"})(source)(*args, old=7) == expected
+
+    def test_skipped_inner_remap_changes_nothing(self) -> None:
+        """Drop an argument over an inner deprecation that is switched off.
+
+        The inner rename is disabled by its flag, so its mapping must not decide how the outer call is bound.
+        """
+        source = _remap({"old": "x"}, skip_if=True)(self._options)
+        assert _remap({"x": None})(source)(0, 9, old=7) == (0, (9,), 7, 0)
+
+    def test_three_releases_never_lose_a_value(self) -> None:
+        """Refuse a keyword rename onto a positional-only slot instead of dropping another value.
+
+        Three releases renamed one option after the other. Filling the slot would need the default of the slot before
+        it, which the inner releases would read as a supplied value, so Python's own error must surface.
+        """
+
+        def resize(
+            size: int = 100, width: int = 2, /, *items: int, legacy: int = 0, old: int = 0, mid: int = 0
+        ) -> tuple[int, int]:
+            return size, width
+
+        wrapped = _remap({"legacy": "width"})(_remap({"old": "mid"})(_remap({"mid": "size"})(resize)))
+        with pytest.raises(TypeError, match="positional-only"):
+            wrapped(legacy=9, old=7)
+        assert wrapped(3, 4, old=7) == (3, 4)
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs", "expected"),
+    [
+        pytest.param((5,), {"alias": 7}, (7, ()), id="position-and-keyword"),
+        pytest.param((5, 8), {"alias": 7}, (7, (8,)), id="with-tail"),
+        pytest.param((), {"old": 5, "alias": 7}, (7, ()), id="keywords"),
+        pytest.param((5,), {"alias": 7, "new": 9}, (9, ()), id="new-name-wins"),
+    ],
+)
+def test_later_alias_wins_over_position(
+    args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+) -> None:
+    """Pick the same value whether the first of two old names is passed by position or by name.
+
+    Two old options were merged into one. A caller passes both, which is a mistake the wrapper has always settled for
+    the later keyword. Spelling the first one by position must not change which value is used.
+    """
+
+    def options(old: int = 0, *items: int, alias: int = 0, new: int = 0) -> tuple[int, tuple[int, ...]]:
+        return new, items
+
+    assert _remap({"old": "new", "alias": "new"})(options)(*args, **kwargs) == expected
+
+
+def test_chained_rename_reaches_stacked_target() -> None:
+    """Fill the middle name of two renames when the replacement is deprecated and forwards to a function that needs it.
+
+    The first replacement collects any option, so its own signature does not show that the function behind it still
+    requires ``mid``. A caller passes both old names and the call must arrive complete.
+    """
+
+    def resize(mid: int, new: int) -> tuple[int, int]:
+        return mid, new
+
+    def stage(**options: int) -> None: ...
+
+    def legacy(**options: int) -> None: ...
+
+    inner = deprecated(resize, stream=None, **_DEPRS_CASE_STD_ARGS)(stage)
+    outer = deprecated(inner, args_mapping={"old": "mid", "mid": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS)(legacy)
+    assert outer(old=5, mid=7) == (7, 7)
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs", "expected"),
+    [
+        pytest.param((5, 7), {}, (7, 7, ()), id="positions"),
+        pytest.param((5, 7, 9), {}, (7, 7, (9,)), id="tail"),
+        pytest.param((5, 7, 9, 10), {}, (7, 7, (9, 10)), id="longer-tail"),
+        pytest.param((), {"old": 5, "mid": 7}, (7, 7, ()), id="keywords"),
+    ],
+)
+@pytest.mark.parametrize("positional_only", [pytest.param(False, id="plain"), pytest.param(True, id="positional-only")])
+def test_chained_rename_fills_declared_middle_name(
+    positional_only: bool, args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+) -> None:
+    """Keep the middle name of two renames filled when the replacement still declares it.
+
+    The replacement takes ``mid`` for older callers next to ``new``, and needs a value for both. Leaving ``mid`` out
+    would make the call fail, or move the values after it into the wrong parameters.
+    """
+
+    def plain(mid: int, new: int, *items: int) -> tuple[int, int, tuple[int, ...]]:
+        return mid, new, items
+
+    def strict(mid: int, new: int, /, *items: int) -> tuple[int, int, tuple[int, ...]]:
+        return mid, new, items
+
+    def resize(old: int, mid: int, *items: int) -> None: ...
+
+    target = strict if positional_only else plain
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # the positional-only notice of the decoration is tested elsewhere
+        wrapped = deprecated(target, args_mapping={"old": "mid", "mid": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS)(
+            resize
+        )
+    assert wrapped(*args, **kwargs) == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs", "expected"),
+    [
+        pytest.param((), {"alias": 5}, {"new": 5}, id="omitted-default"),
+        pytest.param((3,), {"alias": 5}, {"new": 5}, id="position-then-alias"),
+        pytest.param((), {"z": 1, "alias": 5}, {"new": 5, "z": 1}, id="other-option"),
+    ],
+)
+@pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
+def test_forwarded_default_never_beats_caller_alias(
+    variadic: bool, args: tuple[int, ...], kwargs: dict[str, int], expected: dict[str, int]
+) -> None:
+    """Forward to a replacement that renames its own options without losing the value the caller passed.
+
+    The replacement merged two old options into one and settles for the later keyword. The wrapper fills in the default
+    of the option that the caller left out, which must stay ahead of everything the caller wrote.
+    """
+
+    @_remap({"old": "new", "alias": "new"})
+    def configure(**options: int) -> dict[str, int]:
+        return options
+
+    def plain(old: int = 0, **options: int) -> None: ...
+
+    def var_positional(old: int = 0, *items: int, **options: int) -> None: ...
+
+    source = var_positional if variadic else plain
+    assert deprecated(configure, stream=None, **_DEPRS_CASE_STD_ARGS)(source)(*args, **kwargs) == expected
+
+
+@pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
+def test_forwarded_default_stays_ahead_of_split_off_keyword(variadic: bool) -> None:
+    """Keep the caller's value when a keyword shares its name with a positional-only parameter.
+
+    The extra ``size`` keyword travels apart from the parameter of that name, so the keywords are put back in order
+    before the call. The default of the omitted option must still not replace the value passed under its other name.
+    """
+
+    @_remap({"old": "new", "alias": "new"})
+    def configure(size: int = 0, /, **options: int) -> tuple[int, dict[str, int]]:
+        return size, options
+
+    def plain(size: int = 0, /, old: int = 0, **options: int) -> None: ...
+
+    def var_positional(size: int = 0, /, old: int = 0, *items: int, **options: int) -> None: ...
+
+    source = var_positional if variadic else plain
+    wrapped = deprecated(configure, stream=None, **_DEPRS_CASE_STD_ARGS)(source)
+    assert wrapped(3, alias=5, size=9) == (3, {"new": 5, "size": 9})
+
+
+@pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
+def test_ignored_old_name_stays_behind_declared_option(variadic: bool) -> None:
+    """Keep a declared option ahead of a renamed one in a forwarded call that has an ignored old name.
+
+    A caller passes an option under both names, the old one first. The replacement receives the options the source
+    declares first, in their declared order, with and without ``*args``.
+    """
+
+    def apply(**options: int) -> list[str]:
+        return list(options)
+
+    def plain(first: int = 0, **options: int) -> None: ...
+
+    def var_positional(*items: int, first: int = 0, **options: int) -> None: ...
+
+    source = var_positional if variadic else plain
+    wrapped = deprecated(apply, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS)(source)
+    assert wrapped(old=5, first=1, new=7) == ["first", "new"]
+
+
+@pytest.mark.parametrize("variadic", [pytest.param(False, id="plain"), pytest.param(True, id="var-positional")])
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({"first": 1, "new": 5, "last": 3}, ["first", "new", "last"], id="new-name-wins"),
+        pytest.param({"first": 1, "alias": 5, "last": 3}, ["first", "new", "last"], id="second-old-name"),
+        pytest.param({"first": 1, "last": 3}, ["first", "last", "new"], id="position-only"),
+    ],
+)
+def test_positional_alias_keeps_keyword_order(variadic: bool, kwargs: dict[str, int], expected: list[str]) -> None:
+    """Hand keywords on in the caller's order when an old option is also passed by position.
+
+    A pipeline applies its options in the order they were written. The old option arrives by position, so it has no
+    place among the keywords and must not move any of them, whether or not the function also takes ``*args``.
+    """
+
+    def plain(old: int = 0, **options: int) -> list[str]:
+        return list(options)
+
+    def var_positional(old: int = 0, *items: int, **options: int) -> list[str]:
+        return list(options)
+
+    source = var_positional if variadic else plain
+    assert _remap({"old": "new", "alias": "new"})(source)(7, **kwargs) == expected
+
+
+def test_required_renamed_slot_cannot_consume_tail() -> None:
+    """Refuse to slide variadic values into a vacated required slot.
+
+    A required old parameter has no default to restore after a rename. Reject the call so the first extra item
+    never silently replaces it.
+    """
+
+    def options(old: int, *items: int, new: int = 0) -> tuple[int, tuple[int, ...], int]:
+        return old, items, new
+
+    wrapped = deprecated(
+        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS
+    )(options)
+    with pytest.raises(TypeError, match="required positional argument: 'old'"):
+        wrapped(7, 9)
 
 
 # ---------------------------------------------------------------------------

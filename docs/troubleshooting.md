@@ -939,13 +939,13 @@ Both deprecated names forward to the same non-deprecated implementation with no 
 
 ### My `singledispatch` or `__signature__`-patched source receives keyword arguments
 
-`TargetMode.NOTIFY` forwards caller arguments unchanged. `TargetMode.ARGS_REMAP` also does so when no deprecated argument name is used. Positional dispatch therefore keeps working in these cases.
+`TargetMode.NOTIFY` forwards caller arguments unchanged. `TargetMode.ARGS_REMAP` also does so when no deprecated argument name is used and `args_extra` is unset. Positional dispatch therefore keeps working in these cases.
 
 **Q:** My deprecated `functools.singledispatch` source fails with `TypeError: ... requires at least 1 positional argument` or receives unexpected keywords. A source with `__signature__` differing from its real call shape can also reject calls the plain function accepts.
 
 Two cases still differ from calling the source directly:
 
-- **Deprecated names with `TargetMode.ARGS_REMAP`, or any `args_extra`.** Remapping rewrites the whole call into kwargs, whether the old name was passed by keyword or filled positionally. Setting `args_extra` rewrites every call this way. Positional dispatchers then receive keywords. Keep the dispatcher outside the rename: decorate a plain `def` accepting both names, then call the dispatcher positionally.
+- **Deprecated names with `TargetMode.ARGS_REMAP`, or any `args_extra`.** Rewriting can turn positional values into keywords. For a nonempty `*args` tail, the wrapper rebuilds the leading positional values after remapping and preserves the tail in order. Keep the dispatcher outside the rename: decorate a plain `def` accepting both names, then call the dispatcher positionally.
 - **A patched `__signature__` omits accepted positional parameters.** The wrapper checks positional argument count against `inspect.signature(source)`. Calls filling more slots than that signature lists raise `TypeError: ... takes N positional argument(s) but got M positional argument(s)`. This can reject calls the real source accepts. List every positional slot in `__signature__`, or give it a `*args` parameter.
 
 ### Why does a classmethod receiver keyword raise even when mapped to an empty string?
@@ -1454,8 +1454,9 @@ Synchronous data-use operations normally warn only after success. A `KeyError` f
 
     - `next(proxy)` warns before advancing the wrapped iterator, so failed warning delivery loses no item. An exhausting `next()` raising `StopIteration` still spends the budget.
     - `__anext__` and `__await__` warn when they obtain the underlying awaitable, before it runs. Later async failure or exhaustion still consumes the budget.
-    - If warning delivery raises after context entry acquires a resource, the proxy invokes that context's exit method before propagating the error.
+    - If warning delivery raises after context entry acquires a resource, the proxy invokes that context's exit method, then propagates the warning error. An exception raised by the exit method itself propagates instead.
     - Calling a proxy warns before the call, as `@deprecated` does. A deprecated constructor that raises therefore still reports the deprecation.
+    - Writing or deleting a name listed in `attrs_mapping` warns before the mutation, once the proxy's own `read_only` and fatal checks pass. A setter, deleter or inner proxy that then refuses it has already spent the budget.
     - With `as_exception=True`, the proxy raises `DeprecatedError` before invoking any of these operations: subscripts and iteration, unary and conversion operators, `next()`, `with` and `async with` entry, async iteration and `await`, in-place operators such as `+=`, and `attrs_mapping` attribute reads. A missing key therefore raises `DeprecatedError` instead of `KeyError`, and a `defaultdict` gains no entry.
 
 ### Can a `deprecated_instance` of a function be used as a class attribute (method)?
@@ -2375,7 +2376,7 @@ Two caveats remain:
 
 ### My expiry gate reports more expired wrappers after upgrading
 
-Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. Expired member wrappers — for example an `__init__` carrying deprecation metadata — are counted, so totals can rise when you upgrade from before v0.11 even though your code is unchanged. The newly reported entries are real expired deprecations that were previously invisible to the gate.
+Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. The development version also checks **one level of public nested classes**, including inherited methods. An expired method such as `Catalog.Product.lookup` can therefore start failing the gate even if your code is unchanged.
 
 **Q:** After upgrading pyDeprecate, `validate_deprecation_expiry` (and `pydeprecate expiry`) suddenly reports more expired wrappers than before — nothing in my code changed. Why?
 
@@ -2665,10 +2666,10 @@ The audit did not run. Exit `3` represents a scan or internal error, rather than
 
 **Q:** `pydeprecate check src/mypackage` (or the GitHub Action) fails with exit code `3` and `pydeprecate: scan error: …` or `pydeprecate: internal error: …`. What does it mean?
 
-| Error          | Cause and action                                                                                                                                                    |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Scan error     | The scanned package's `__init__` or named module raised during import, or its module-level code called `sys.exit()`. Install its runtime dependencies as for tests. |
-| Internal error | A pyDeprecate bug occurred. The message names the exception and issue tracker for reporting it.                                                                     |
+| Error          | Cause and action                                                                                                                                                                                                                                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Scan error     | The scanned package's `__init__` or named module raised during import, or its module-level code called `sys.exit()`. Install its runtime dependencies as for tests. `reading a member raised SystemExit(...)` means a member's own hook, such as `__getattr__`, exited while the scan read it: make that hook raise `AttributeError` for names it does not handle. |
+| Internal error | A pyDeprecate bug occurred. The message names the exception and issue tracker for reporting it.                                                                                                                                                                                                                                                                    |
 
 **A failed submodule is a gap.** A submodule import failure produces `pydeprecate gap: module not audited`. It preserves the exit code unless strict mode is enabled.
 
@@ -2704,6 +2705,12 @@ To accept a whole backlog:
 2. Pass that report to later runs with `--baseline`. Only newly added findings fail.
 
 Suppressed findings do not fail the gate. Every run prints their count, and reports list them. They remain visible until fixed.
+
+### Why does a strict expiry check fail before my removal deadline?
+
+A readable stack of `@deprecated` decorators creates no gap by itself. Expiry and `min-grace` each report the **first violation** they find under the public name. An unreadable layer can leave a gap that fails `--strict` even if every visible deadline is in the future.
+
+Static expiry can still report a known removal date when another date is computed. If a computed version or an unknown decorator prevents a full check, run without `--static`. An import scan can also leave a gap if reading a wrapped namespace would run custom code. Check for [namespace boundaries](limitations.md#audit-tooling) when a Python subdirectory lacks `__init__.py`.
 
 ### How do I make the CI gate fail when part of the audit did not run?
 

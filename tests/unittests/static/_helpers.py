@@ -32,11 +32,11 @@ def _write(root: Path, files: dict[str, str]) -> Path:
 
 
 def _read_package(
-    pkg: Path, *, recursive: bool = True, exclude: tuple[str, ...] = ()
+    pkg: Path, *, recursive: bool = True, exclude: tuple[str, ...] = (), include_members: bool = True
 ) -> tuple[list[DeprecationWrapperInfo], list[_FoundGap]]:
     """Read wrappers and ordered gaps of the package directory *pkg*."""
     source = _StaticSource("package", pkg.name, pkg, pkg.parent)
-    return _read_static(source, recursive=recursive, include_members=True, exclude=list(exclude))
+    return _read_static(source, recursive=recursive, include_members=include_members, exclude=list(exclude))
 
 
 def _read_module(name: str) -> tuple[list[DeprecationWrapperInfo], list[_FoundGap]]:
@@ -63,12 +63,12 @@ def _write_namespace_portion(root: Path, module: str) -> None:
 def _refusing(lister: Callable[..., Any], blocked: Path, error: Optional[PermissionError] = None) -> Callable[..., Any]:
     """Refuse listing *blocked*, optionally using a fixed error without host-specific filename formatting."""
 
-    def _list(path: Any, *args: Any) -> Any:  # noqa: ANN401
+    def _list(path: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         if Path(path) == blocked:
             if error is not None:
                 raise error
             raise PermissionError(13, "Permission denied", str(path))
-        return lister(path, *args)
+        return lister(path, *args, **kwargs)
 
     return _list
 

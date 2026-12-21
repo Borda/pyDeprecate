@@ -2,6 +2,7 @@
 
 import logging
 from collections import OrderedDict
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property, lru_cache, partial
@@ -801,6 +802,37 @@ def shape_remap_var_positional_rename_fills_slot(
     return new, values, others
 
 
+_TailResult = tuple[Optional[int], tuple[int, ...], Optional[int]]
+
+
+@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_INF_ARGS)
+def shape_move_prefix(old: Optional[int] = None, *items: int, new: Optional[int] = None) -> _TailResult:
+    """Expose the old slot, variadic tail and keyword-only replacement separately."""
+    return old, items, new
+
+
+@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_ARGS)
+async def shape_move_prefix_async(old: Optional[int] = None, *items: int, new: Optional[int] = None) -> _TailResult:
+    """Return the rewritten prefix and tail on await."""
+    return old, items, new
+
+
+@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_ARGS)
+def shape_move_prefix_generator(
+    old: Optional[int] = None, *items: int, new: Optional[int] = None
+) -> Iterator[_TailResult]:
+    """Yield the rewritten prefix and tail at first iteration."""
+    yield old, items, new
+
+
+@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_ARGS)
+async def shape_move_prefix_async_generator(
+    old: Optional[int] = None, *items: int, new: Optional[int] = None
+) -> AsyncIterator[_TailResult]:
+    """Yield the rewritten prefix and tail at first async iteration."""
+    yield old, items, new
+
+
 def make_pickle_settings_proxy() -> Any:  # noqa: ANN401
     """Wrap a fresh settings dict in a ``deprecated_instance`` proxy with the default one-warning budget.
 
@@ -918,6 +950,14 @@ def make_switching_entry_proxy(source: object, target: object) -> Any:  # noqa: 
             **_DEPRS_CASE_STD_ARGS,
         ),
     )
+
+
+def make_flag_switched_proxy(source: object, target: object, flag: dict[str, bool]) -> Any:  # noqa: ANN401
+    """Serve *source* while ``flag["skip"]`` is true and *target* otherwise, without emitting warnings.
+
+    The caller keeps *flag*, so a test can change which object the proxy serves while a block is open.
+    """
+    return make_warn_after_success_proxy(obj=source, target=target, skip_if=lambda: flag["skip"], stream=None)
 
 
 def make_skip_gated_target_proxy(source: object, target: object, skip_if: Callable[[], bool]) -> Any:  # noqa: ANN401

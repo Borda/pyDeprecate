@@ -305,6 +305,8 @@ print(my_sum(1, 2))
 
 Use `TargetMode.ARGS_REMAP` to rename or drop an argument within the same function. The decorator remaps the old argument name *before* the body runs, so your implementation only needs the new name. This is the right pattern when refactoring a signature without moving the function.
 
+An optional deprecated positional parameter before `*args` can move to a keyword-only parameter. Its original slot takes its default and the extra positional values stay in order. **The new name wins** if the caller supplies both names, normally with a `UserWarning`. Passing the same positional-or-keyword parameter twice raises `TypeError` before the source or replacement runs.
+
 Pass `target=TargetMode.ARGS_REMAP` explicitly alongside `args_mapping` for the recommended, self-documenting form.
 
 On `@deprecated`, omitting `target` also works: a bare `args_mapping` auto-resolves via the `TargetMode.AUTO` default. The strict `deprecated_callable()` form always requires the explicit `target`.
@@ -515,6 +517,8 @@ print(any_pow(2, 3))
 
 ### Lifecycle migration (ARGS_REMAP + NOTIFY)
 
+**Each rule reports its first violation.** Expiry and `min-grace` work from the outer schedule inward, using the public wrapper’s name. A readable stack creates no gap by itself. Static expiry can check a literal inner deadline even if another date is computed. See [audit limitations](../limitations.md#audit-tooling) for gaps.
+
 The most common real-world lifecycle has two stages:
 
 1. An argument is renamed in an early release (`ARGS_REMAP`).
@@ -596,6 +600,8 @@ print(any_pow(2))
 </details>
 
 Each adjacent pair is `ARGS_REMAP + ARGS_REMAP` (supported) and `ARGS_REMAP + NOTIFY` (supported), so no decoration-time warning fires. The three layers execute in turn at call time.
+
+**Pass a renamed argument by name in a stack with `*args`.** An outer rename moves only *keywords*: a value passed by position reaches the inner function in its old slot, because an inner deprecation cannot tell a restored default from a value the caller passed. A function with a single rename moves positional values too.
 
 **Unsupported pair breaks the whole chain.** A single unsupported adjacent pair anywhere in the stack emits `UserWarning` at decoration time for that pair. Chains with `NOTIFY + ARGS_REMAP` adjacent remain unsupported — the wrong-order warning still fires.
 

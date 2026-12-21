@@ -3,13 +3,13 @@
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass as dc_decorator
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
 from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.proxy.core import _DeprecatedProxy, _proxy_source_path
-from deprecate.proxy.resolve import _get_static_attr_owner
+from deprecate.proxy.resolve import _get_static_attr_owner, _served_source_names
 from tests._helpers import captured_warnings
 from tests.collections.api_current.core import AutoExpandDC, PositionalOnlyTarget
 from tests.collections.api_deprecated.core import (
@@ -372,3 +372,44 @@ class TestCircularProxyStacks:
         first, _ = _circular_proxy_pair()
 
         assert _proxy_source_path(first, "first") == "first"
+
+
+_DYNAMIC_SKIP = "a dynamic skip_if may expose additional source members"
+_UNKNOWN_FALLBACK = "cannot determine which warn-only attributes fall back to the source"
+_UNRESOLVED_TARGET = "an unresolved target may expose source members"
+
+
+class TestServedSourceNames:
+    """The tri-state rule telling which source members a class proxy may still serve."""
+
+    @pytest.mark.parametrize(
+        ("replaces", "skip_if", "keys", "lacks", "expected"),
+        [
+            pytest.param(True, True, {"old"}, {"old"}.__contains__, (None, None), id="always-skipped"),
+            pytest.param(False, False, set(), None, (None, None), id="no-replacement"),
+            pytest.param(False, None, None, None, (None, None), id="no-replacement-dynamic-skip"),
+            pytest.param(True, False, set(), None, (set(), None), id="replacement-without-fallback"),
+            pytest.param(
+                True, False, {"old", "copy"}, {"old"}.__contains__, ({"old"}, None), id="replacement-lacks-some-keys"
+            ),
+            pytest.param(None, False, {"old"}, None, (set(), _UNRESOLVED_TARGET), id="unresolved-target"),
+            pytest.param(True, False, None, None, (set(), _UNKNOWN_FALLBACK), id="unknown-fallback-keys"),
+            pytest.param(True, False, {"old"}, None, (set(), _UNKNOWN_FALLBACK), id="unchecked-replacement"),
+            pytest.param(True, None, {"old"}, {"old"}.__contains__, ({"old"}, _DYNAMIC_SKIP), id="dynamic-skip"),
+            pytest.param(None, None, None, None, (set(), _DYNAMIC_SKIP), id="dynamic-skip-wins-reason"),
+        ],
+    )
+    def test_serves_members_by_settled_inputs(
+        self,
+        replaces: Optional[bool],
+        skip_if: Optional[bool],
+        keys: Optional[set[str]],
+        lacks: Optional[Callable[[str], bool]],
+        expected: tuple[Optional[set[str]], Optional[str]],
+    ) -> None:
+        """Answer all, none or some source members, naming why the answer is not settled.
+
+        An import scan and a static read feed the same rule, so a proxy that always skips its replacement or has no
+        replacement serves every source member, and a replacement serves only the warn-only keys it lacks.
+        """
+        assert _served_source_names(replaces=replaces, skip_if=skip_if, fallback_keys=keys, lacks_key=lacks) == expected

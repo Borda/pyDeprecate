@@ -57,7 +57,19 @@ Recurse through the replacement's own name instead. See [the cycle error](troubl
 
 ### Item writes never warn
 
-`proxy["key"] = value` and `del proxy["key"]` pass through silently, like attribute writes, and they honour `skip_if`. With `read_only=True` they raise `AttributeError` unless `skip_if` is active. See [deprecated_instance](usage/classes.md).
+`proxy["key"] = value` and `del proxy["key"]` pass through silently, like attribute writes outside `attrs_mapping`, and they honour `skip_if`. With `read_only=True` they raise `AttributeError` unless `skip_if` is active. See [deprecated_instance](usage/classes.md).
+
+### An outer proxy warns before an inner proxy refuses a mapped write
+
+A write or deletion of an `attrs_mapping` name warns before it runs, so when a read-only or fatal inner proxy refuses it, the outer layer has already spent that name's budget; set `num_warns=-1` on the outer layer to report every attempt.
+
+### A read-only replacement refuses every deletion
+
+`del proxy.name` raises `AttributeError` when a `read_only=True` proxy serves the replacement, even if only the retired object still has the name. While `skip_if` switches that proxy off, its guard is off too and the deletion goes through. The proxy does not look behind a read-only layer. To remove the retired value, delete it on the original object.
+
+### A `weakref.proxy` hides a proxy layer
+
+When the replacement is a `weakref.proxy` around another deprecated proxy, the outer layer sees an ordinary object. For an `attrs_mapping` name set to `None`, an `AttributeError` that a read or a deletion raises then counts as a missing name. After such a read, reads and writes use the retired object; such a deletion removes the retired object's copy, whatever the reason for the refusal. Once a write has found the name, it asks the inner `skip_if` a second time, so a flag that changes in between decides which object is written. The outer layer does not keep the inner proxy alive either: if it disappears before a `with` block ends, the block fails with `ReferenceError` and the resource it entered may stay held. Pass the inner proxy itself as the replacement.
 
 ### `read_only` covers only the standard mutators
 
@@ -199,6 +211,10 @@ A generator or async generator runs in its consumer's context. While it is suspe
 
     If the generator is closed from another task (`aclose()` elsewhere, garbage collection), the scope stays open in the consumer's context. See [The global switch](usage/functions.md#the-global-switch).
 
+### Overlapping manual entries need a constant `skip_if`
+
+A `with` or `async with` block always leaves the object it entered, even when a callable `skip_if` changes inside it. Only code that calls `__enter__` and `__exit__` itself, or through a helper such as `contextlib.ExitStack`, can be ambiguous: if the condition changes while **several such entries overlap**, the proxy cannot tell which one is ending. Use a `with` statement there, or keep the condition unchanged until the last entry ends. The same applies to overlapping `with` blocks on a host that refuses frame inspection, for example through an audit hook.
+
 ## Static checkers
 
 ### Only a literal `warnings.deprecated` is visible to type checkers
@@ -208,6 +224,22 @@ PEP 702 tools recognise the decorator by name, so deprecations that pyDeprecate 
 Stack a literal `warnings.deprecated` (or `typing_extensions.deprecated`) on top as shown in [Static type checkers (PEP 702)](usage/functions.md#static-type-checkers-pep-702). For classes see [PEP 702 static checkers](usage/classes.md#pep-702-static-checkers).
 
 ## Audit tooling
+
+### Recursive scans stop at namespace boundaries
+
+A package can contain an importable Python subdirectory without an `__init__.py`. Import and static scans report a gap for skipped Python code there. Audit that directory separately, or add an initializer if it should be a regular package.
+
+<a id="check-nested-classes-and-inner-schedules-manually"></a>
+
+### Check deeper classes and inner schedules manually
+
+Import and static scans cover methods of module-level classes, including classes deprecated in place. They also cover **one level of public nested classes**, including inherited methods. If the nested class carries its own deprecation, only the import scan reads its methods; the static scan records a gap. For example, the scan checks `Catalog.Product.lookup`. Check methods one level deeper, such as `Catalog.Product.Price.convert`, separately.
+
+On a stack of `@deprecated` function decorators, expiry and `min-grace` each report the **first violation** among distinct schedules under the public wrapper’s finding id. Copying the same metadata adds no schedule. Static scans can leave gaps for computed dates or an unknown decorator between layers while still checking readable removal dates. Run without `--static` to resolve runtime values. An import scan also reports a gap if reading a wrapped namespace would invoke a custom `__dict__` hook. Gaps fail `--strict`.
+
+### Dynamic bindings can hide or misplace a finding
+
+Audits can miss or misreport a deadline when sibling modules import each other through the package. For two stacked `@deprecated_class` decorators, the static scan reports a gap and the import scan checks both deadlines. If a module may have copied a wrapper from its package before the package deletes or rebinds that name, the static scan reports a gap. Run the import scan on trusted code and check such definitions by hand.
 
 ### The Python static API shares the CLI `--static` blind spots
 
@@ -223,6 +255,16 @@ The full audit imports the package, so its <u>module-level code runs</u> and its
 
 See [Audit Tools](audit/index.md) and [the CLI reference](audit/cli.md).
 
+### A rename stacked on a replaced class is a gap
+
+The full audit also lists the deprecated methods that callers still reach on the original class behind a `deprecated_class` proxy. When proxies are stacked, and one layer replaces the class while *another* redirects attribute names with `attrs_mapping`, the audit does not work out which name reaches which method. If the original class has deprecated methods, the audit reports this gap instead, and `--strict` fails:
+
+```text
+pydeprecate gap: module not audited: mypackage.Catalog: a stacked proxy renames attributes of a replaced source
+```
+
+Declare the replacement and the renames in **one** `deprecated_class`, which the audit can read. This works when the replacement has every name the renames lead to; otherwise check the deadlines of the original class's methods yourself. The deadlines of the proxies themselves are always checked.
+
 ### CLI `--static` covers `expiry` and `policy` only, and only what the source spells
 
 `pydeprecate expiry --static` and `policy --static` read the source with `ast`. `check`, `chains`, `all` and `status` need the imported wrappers, so they have no static mode.
@@ -232,12 +274,17 @@ The following settings are reported as a `not statically resolvable` gap rather 
 - A setting computed at runtime is a gap.
 - A setting held in a name bound more than once is a gap.
 - A setting splatted from anything but a module-level dict literal is a gap.
+- A wrapper passed to a call the scan does not know, as in `old = wrap(old)`, is a gap, since the call may return it.
+- A module whose import-time code (anything outside a function body) calls `globals`, `vars`, `locals`, `setattr` or `delattr`, or reads `__dict__` or `sys.modules`, gets one gap for the whole module, and a star import of that module is a gap that leaves its names unread.
+- A class body that imports from the scanned package is one gap on the class; the members it imports are not followed.
+- A call the scan does not know anywhere in an assigned value, as in `old = wrap(old) if flag else old` or in a display indexed at once such as `old = [wrap(old)][0]`, and `old = instance.old` where a class of that module deprecates `old`, are gaps.
 
 A gap does not fail the run unless `--strict` is enabled; strict mode exits with status `1` for a recorded gap. Static mode cannot see:
 
 - It cannot resolve wrappers built in loops, in `if` blocks or through `getattr`, `importlib` or `exec`; a loop or branch use of `deprecated` prints an `unrecognized use` gap. A computed `globals()` or `setattr(sys.modules[...])` write leaves every wrapper of that module unresolved.
 - It cannot see a proxy built from the private `_DeprecatedProxy` directly.
 - It cannot see a deprecated object or configured decorator imported from outside the scanned package.
+- A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named `dataclass` that replaces the class, a class attribute that copies a bound method through an alias of an imported instance, and members a nested class inherits under its own `@deprecated_class`. An empty nested class under a replacement proxy can give a gap the import scan does not need.
 
 It reads a `target` imported from outside the package as a replacement, even when it holds `None` or a `TargetMode` member. Members inherited from a base class outside the package are a gap. Its `--report-json` table names a replacement by its source text.
 

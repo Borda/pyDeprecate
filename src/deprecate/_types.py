@@ -7,6 +7,7 @@ catch schema mismatches at analysis time rather than silently returning ``None``
 
 import copy
 import threading
+import types
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -517,6 +518,26 @@ class _CallFacts:
         object.__setattr__(self, "source_positional_limit", limit)
 
 
+@dataclass(eq=False)
+class _ContextEntry:
+    """One context a proxy entered and has not left yet, with the frame that entered it.
+
+    Compared by identity, so removing an entry never runs a user's ``__eq__`` and two threads cannot both claim it.
+
+    Attributes:
+        manager: The object whose ``__enter__`` or ``__aenter__`` succeeded.
+        position: Identity of the calling frame, its code object, the index of the entering instruction and ``True``
+            (the proxy is entering), or ``None`` when the host refuses frame inspection. The frame itself is not kept,
+            so no caller variables stay alive, and the code guards against a reused identity. A ``with`` statement
+            enters and leaves at different instructions, whereas a helper that merely calls what it is given does both
+            at the same one.
+
+    """
+
+    manager: Any
+    position: Optional[tuple[int, types.CodeType, int, bool]]
+
+
 @dataclass
 class _ProxyConfig:
     """Private mutable runtime state for :class:`~deprecate.proxy._DeprecatedProxy`.
@@ -548,6 +569,8 @@ class _ProxyConfig:
             ``state.warned_args``.  A copy of the config snapshots the counters (see :class:`_WrapperState`).
         facts: Call-time facts of the active constructor; only ``target_positional_only`` and
             ``target_positional_only_order`` are used, by the positional-only split of a remapped call.
+        entered: Contexts entered through the proxy and not left yet, oldest first; filled only for a callable
+            ``skip_if``, whose answer may change inside the block.  A copy or an unpickled config starts empty.
 
     """
 
@@ -561,6 +584,7 @@ class _ProxyConfig:
     skip_if: Union[bool, Callable[[], bool]] = False
     state: _WrapperState = field(default_factory=_WrapperState)
     facts: _CallFacts = field(default_factory=_CallFacts)
+    entered: list[_ContextEntry] = field(default_factory=list, init=False, repr=False, compare=False)
 
     def __deepcopy__(self, memo: dict[int, Any]) -> "_ProxyConfig":
         """Deep-copy the wrapped object and snapshot the warn budget; the frozen ``facts`` are shared."""
@@ -569,15 +593,16 @@ class _ProxyConfig:
     def __getstate__(self) -> dict[str, Any]:
         """Return the pickle state in the v0.14 layout, so a proxy pickled by this release also loads on v0.14.
 
-        The budget is written as flat ``warned`` / ``warned_args`` counters; neither ``state`` nor ``facts`` is
-        written, because 0.14 restores the config by updating its ``__dict__`` and cannot import either private class.
+        The budget is written as flat ``warned`` / ``warned_args`` counters; none of ``state``, ``facts`` and
+        ``entered`` is written, because 0.14 restores the config by updating its ``__dict__`` and cannot import their
+        private classes.
         Nothing is lost: a proxy reads only ``warned_calls`` and ``warned_args`` of its state (never
         ``warned_misconfigured``), :meth:`__setstate__` moves the flat counters back into a fresh
         :class:`_WrapperState`, and ``_reconstruct_proxy`` refills ``facts`` from the frozen metadata, which mirrors its
         positional-only split.
 
         """
-        payload = {key: value for key, value in self.__dict__.items() if key not in ("state", "facts")}
+        payload = {key: value for key, value in self.__dict__.items() if key not in ("state", "facts", "entered")}
         payload["warned"] = self.state.warned_calls
         payload["warned_args"] = dict(self.state.warned_args)
         return payload
@@ -597,6 +622,7 @@ class _ProxyConfig:
             )
         payload.pop("lock", None)
         payload.setdefault("facts", _CallFacts())
+        payload["entered"] = []
         self.__dict__.update(payload)
 
 
@@ -613,9 +639,7 @@ class _CallPlan:
             lookup) — this is the "migrated caller using the new arg name" fast path before any warning logic runs.
             Such a call needs no rename and no injected extras, so it is always :attr:`verbatim` too and the wrapper
             calls ``source(*args, **original_kwargs)``.
-        original_kwargs: A shallow copy of the wrapper's incoming ``kwargs`` (before positional args were converted to
-            keyword form).  Used by the var-positional branch when no argument-rename reason fired, so that the source
-            sees its original positional/keyword shape.
+        original_kwargs: The wrapper's incoming keyword arguments, preserved for calls that pass through unchanged.
         resolved_kwargs: Final kwargs after positional-to-keyword conversion, defaults injection, ``args_mapping``
             remap, and ``args_extra`` merge when the wrapper rewrites the call.  On a :attr:`verbatim` plan nothing is
             converted, so this holds the caller's keyword arguments unchanged.
@@ -626,9 +650,9 @@ class _CallPlan:
             injection, so the wrapper invokes ``source(*args, **original_kwargs)`` exactly as the caller made the
             call.  A ``functools.singledispatch`` source or one with a patched ``__signature__`` then keeps working.
             Decided by :func:`deprecate._dispatch._is_verbatim_call`; the warning and the budget are unaffected.
-        keyword_overflow: Caller keywords named like a POSITIONAL_ONLY source parameter of a source that declares
-            ``**kwargs`` (:attr:`_CallFacts.source_keyword_overflow`).  Held out of :attr:`resolved_kwargs` so the
-            positional split never moves them into that slot, and handed to the final call as keywords.  Empty on a
+        keyword_overflow: Caller keywords kept separate from positional-only source parameters during rewriting.
+            The final call receives them in caller order so Python can bind them to ``**kwargs`` or reject them
+            when a remap calls a source without ``**kwargs``. Empty on a
             :attr:`verbatim` plan, which passes every keyword through as made.
 
     """

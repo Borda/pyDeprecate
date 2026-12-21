@@ -1593,13 +1593,20 @@ class TestActionOutputSafety:
         assert "::warning title=pyDeprecate::nested files not audited (1): " in result.stdout
 
     @pytest.mark.subprocess
-    def test_clean_scan_raises_no_gap_warning(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            pytest.param("tests.collections.api_current", id="no-wrappers"),
+            pytest.param("tests.collections.chains", id="stacked-wrappers"),
+        ],
+    )
+    def test_clean_scan_raises_no_gap_warning(self, tmp_path: Path, path: str) -> None:
         """A scan that audited everything prints no gap line and raises no gap warning annotation.
 
-        The negative control of the gap warnings: a maintainer's clean run must not be decorated with gap warnings, or
-        the real ones would be lost among them. Its warning-level findings are annotated on their own lines.
+        A package with no deprecated bindings must stay quiet, so real warnings stand out. So must a package of stacked
+        wrappers: the scan reads every inner layer's schedule, so no part of it is left unaudited.
         """
-        result = _run_action(tmp_path, subcommand="check", path="tests.collections.chains")
+        result = _run_action(tmp_path, subcommand="check", path=path)
         assert result.returncode == 0, result.stdout + result.stderr
         assert "pydeprecate gap:" not in result.stderr
         assert "::warning title=pyDeprecate::" not in result.stdout
@@ -1736,6 +1743,21 @@ class TestActionOutputSafety:
                 "%0Apkg.mod1: ImportError()%0Apkg.mod2: ImportError()%0A... and 2 more in the log above"
             ),
             "::warning title=pyDeprecate::packaging missing (1): h%0Aline one",
+        ]
+
+    def test_gaps_of_one_kind_keep_each_hint_with_its_details(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """One annotation names every remedy next to the gaps it settles.
+
+        A run misses a plugin folder without an initializer and a module with a missing dependency. Both are modules
+        that were not audited, but installing packages does not help the folder, so each keeps its own hint.
+        """
+        failed = {"kind": "module not audited", "detail": "pkg.extra: ImportError()", "hint": "install deps"}
+        folder = {"kind": "module not audited", "detail": "pkg.plugins: no __init__.py", "hint": "scan the folder"}
+        action_runner.annotate_gaps([failed, folder, *[failed] * action_runner.GAP_DETAILS_SHOWN])
+        assert capsys.readouterr().out.splitlines() == [
+            "::warning title=pyDeprecate::module not audited (5)"
+            "%0Ainstall deps:%0Apkg.extra: ImportError()%0Apkg.extra: ImportError()%0Apkg.extra: ImportError()"
+            "%0Ascan the folder:%0Apkg.plugins: no __init__.py%0A... and 1 more in the log above"
         ]
 
     @pytest.mark.parametrize(

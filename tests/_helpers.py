@@ -32,6 +32,14 @@ def captured_warnings() -> Iterator[list[warnings.WarningMessage]]:
         yield caught
 
 
+class _Collector(list[str]):
+    """Warning stream that records each message, starting falsey until the first message arrives."""
+
+    def __call__(self, message: str) -> None:
+        """Record the message."""
+        self.append(message)
+
+
 def run_isolated_python(code: str) -> str:
     """Run *code* in a fresh isolated interpreter (``python -I``) and return its stripped stdout.
 

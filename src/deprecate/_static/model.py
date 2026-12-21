@@ -1,11 +1,12 @@
 """The values the static reader builds and passes around: wrappers, per-module facts and one read setting."""
 
 import ast
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Optional, Union
 
+from deprecate._gaps import _INNER_DEPRECATION
 from deprecate._static.consts import _DEPRECATE_MODULES, _Factory
 from deprecate._static.scope import _dotted, _globals_rebinds, _NameBinding, _scope_events, _single
 from deprecate._types import DeprecationConfig
@@ -130,6 +131,49 @@ class _SourceWrapper:
     #: First line of that definition, its first decorator included; ``None`` with no ``source_file`` and for a module.
     source_line: Optional[int] = None
     policy_api_types: tuple[str, ...] = ()
+    #: Retain the binding at decoration time. Further assignments can replace the original name.
+    wrapped: "_Value" = None
+    stacked: bool = False
+    #: The class statement's name, for a proxy a decorator built over a class nested in another class body.
+    nested_name: Optional[str] = None
+    unresolved_input: Optional[str] = None
+    #: Proxy routing facts. None means the source does not settle the corresponding choice.
+    skip_if: Optional[bool] = False
+    target_binding: "_Value" = None
+    target_type: Optional[type] = None
+    fallback_attrs: Optional[set[str]] = field(default_factory=set)
+
+
+def _inner_layers(
+    wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["_Value", bool]]
+) -> tuple[tuple[DeprecationConfig, ...], Optional[str]]:
+    """Return the readable inner deadlines and the reason any schedule remains incomplete.
+
+    A computed start leaves grace unknown, but expiry still needs the literal deadline.
+    A decorator may drop a link entirely. *resolve* follows in-tree import references.
+
+    Examples:
+        >>> outer = _SourceWrapper("pkg", False, "callable", DeprecationConfig(remove_in="4"))
+        >>> outer.wrapped = _SourceWrapper("pkg", False, "callable", DeprecationConfig(remove_in="2"))
+        >>> layers, reason = _inner_layers(outer, resolve=lambda value: (value, False))
+        >>> [config.remove_in for config in layers], reason
+        (['2'], None)
+
+    """
+    layers: list[DeprecationConfig] = []
+    reason = _INNER_DEPRECATION if wrapper.stacked else None
+    seen = {id(wrapper)}
+    value, _ = resolve(wrapper.wrapped)
+    while isinstance(value, _SourceWrapper) and id(value) not in seen:
+        seen.add(id(value))
+        if value.stacked or "remove_in" in value.unresolved:
+            reason = _INNER_DEPRECATION
+        elif "deprecated_in" in value.unresolved and reason is None:
+            reason = f"inner deprecation: {value.unresolved['deprecated_in']}"
+        if "remove_in" not in value.unresolved:
+            layers.append(value.config)
+        value, _ = resolve(value.wrapped)
+    return tuple(layers), reason
 
 
 #: A definition the source shows and the import scan places a wrapper at.
@@ -155,11 +199,19 @@ def _first_line(node: _Definition) -> int:
 
 @dataclass(eq=False)
 class _PlainClass:
-    """A plain class: its own member bindings (``None`` for a member that is not deprecated) and its bases."""
+    """A plain class with its bases, nested classes, wrappers, module aliases and other members (``None``)."""
 
     module: str
-    members: dict[str, Optional[_SourceWrapper]]
+    members: dict[str, Union[_SourceWrapper, "_PlainClass", "_ModuleRef", None]]
     bases: list[ast.expr]
+    is_dataclass: bool = False
+    own_name: str = ""
+    #: Bases captured at class definition, including bindings from the enclosing class body.
+    local_bases: dict[ast.expr, Union["_PlainClass", str]] = field(default_factory=dict)
+    #: Names whose first local assignment might leave an inherited member visible.
+    conditional_members: set[str] = field(default_factory=set)
+    #: An unknown class decorator can discard every member, even when another decorator is a dataclass.
+    may_be_replaced: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,7 +222,29 @@ class _ImportRef:
     name: str
 
 
-_Value = Union[_SourceWrapper, _PlainClass, _ImportRef, None]
+@dataclass(frozen=True)
+class _PlainFunction:
+    """Keep the original identity copied by a wrapper even across aliases and star re-exports."""
+
+    module: str
+    name: str
+
+
+@dataclass(frozen=True)
+class _PlainValue:
+    """Keep the origin of a bound name with no wrapper, distinct from a missing name during import resolution."""
+
+    module: str
+
+
+@dataclass(frozen=True)
+class _ModuleRef:
+    """An in-tree module that can supply a qualified factory input after re-export."""
+
+    module: str
+
+
+_Value = Union[_SourceWrapper, _PlainClass, _PlainFunction, _PlainValue, _ModuleRef, _ImportRef, None]
 
 
 @dataclass
@@ -182,10 +256,16 @@ class _ModuleFacts:
     gaps: list[str]
     #: Each in-tree ``from X import *`` as ``(X, statement position)``, in statement order.
     star_sources: list[tuple[str, int]]
+    #: A conditional first binding may leave the name absent from an implicit star export.
+    possibly_absent: set[str]
     #: Names bound to a configured factory, for importers that apply it as a decorator.
     configured: dict[str, tuple["_Factory", "_FactorySettings"]] = field(default_factory=dict)
     #: The statement position of each name's last module-level binding, so a star import binds in statement order.
     positions: dict[str, int] = field(default_factory=dict)
+    #: Every readable value a name was bound to, in statement order; a circular import may have copied any of them.
+    history: dict[str, list[_Value]] = field(default_factory=dict)
+    #: Names imported from the module's own package whose value at import time the source does not settle.
+    uncertain_imports: dict[str, _ImportRef] = field(default_factory=dict)
 
 
 class _ParsedModule(NamedTuple):
@@ -264,6 +344,8 @@ class _FactorySettings(NamedTuple):
     args_mapping: _SettingValue
     attrs_mapping: _SettingValue
     target: _SettingValue
+    target_binding: _Value
+    skip_if: Optional[bool]
 
 
 def _display(path: Path) -> str:
