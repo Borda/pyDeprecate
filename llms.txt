@@ -565,6 +565,10 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - The CLI additionally prints one `pydeprecate gap: module not audited: <module>: <exc>` line on stderr per skipped submodule, even when the audited package silences warnings. Every other unaudited part is a `pydeprecate gap: <kind>:` stderr line too.
     - Stacked `deprecated_class` proxies where one layer has a replacement `target` and another redirects names in `attrs_mapping` are a gap when the original class has deprecated methods. Declare both in one `deprecated_class` when the replacement has every redirect target; otherwise check the original class separately.
     - `pydeprecate all --output FILE` saves the appended table like `status --output`.
+- **Audit scope (development version)**: recursive import and static scans use a public re-export when the scanned defining module has no public binding. An excluded definition stays excluded. Import mode recovers concrete names omitted by `__dir__` and reports incomplete inspection as a gap.
+    - Classes deprecated in place and their methods have separate deadlines. Both modes check original methods still served by a proxy through warn-only fallback or `skip_if=True`. They scan one level of public nested classes (`Outer.Inner.method`), including inherited methods. When the nested class carries its own deprecation, the importing scan reports its methods and `--static` records a gap. The nested class’s own name takes precedence over aliases. Check deeper classes manually. `--no-include-members` skips member checks.
+    - In `deprecated(...)(obj)`, static mode resolves `obj` at the call in statement order. In-tree star imports use literal `__all__` (including private names) or public names if absent. Unresolved inputs produce one gap per selected wrapper. A name that a module imports from its own package while the package later deletes or rebinds it is a gap when it may hold a wrapper no other row covers. Expiry and `min-grace` each report the first violation under the public wrapper’s id. Readable stacks alone produce no gap. Computed dates or unknown decorators can leave static gaps, but expiry still checks readable deadlines. An inaccessible wrapped namespace can leave an import gap.
+    - Check recorded gaps for Python children lacking `__init__.py` and distinct inner `@deprecated` function layers. The outer schedule is still checked when its settings are readable. `--strict` fails on these gaps even before any deadline. Check dates manually only for layers a gap reports as not checked.
 - **`find_deprecation_wrappers(recursive=False)` includes re-exported wrappers (since v0.11)**: when scanning a package with `recursive=False`, wrappers defined in submodules but re-exported through `__init__.py` are reported, attributed to the `__init__` module, not the submodule.
 - **`validate_deprecation_policy(module, recursive=True, include_members=True, *, min_grace="0.3", message_required=True, exclude=None) -> list[str]`** lints *how* deprecations were scheduled, where `validate_deprecation_expiry` lints whether they were removed on time.
     - There are two rules. Disable `min_grace` by passing `None`, and `message_required` by passing `False`. Every returned message is prefixed with the rule's slug: `[min-grace]`, `[message-required]`.
@@ -724,7 +728,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
         - A value uses runtime computation or an f-string, or a name is bound twice.
         - A `**` expands an expression or a mutated dict.
         - A factory is used inside a function, inside `if`/`try`, or under a name also bound to something else.
-        - An `if`/`try`/loop in a class body may replace a class member.
+        - An `if`/`try`/loop in a class body, or a `:=` that may be skipped in a later member's default, decorator, annotation or base, may replace a class member.
         - A star import uses a computed `__all__`, or one changed in place or read (`__all__.append(...)`).
         - Members are inherited from a base class outside the package.
         - An attribute `target` is not a recognized `TargetMode` member.
@@ -732,6 +736,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
         The wrapper is left out only of the rule reading that setting. Gaps never change the exit code unless strict mode is on (`--strict` exits `1` on any gap).
     - `--static` on `check`, `chains`, `all` or `status`, a dotted module name, or a module without Python source exits `2`.
     - Gaps cover only forms the scan recognizes. A factory used inside a loop or `if` block prints an `unrecognized use` gap, and a computed `globals()` write leaves every wrapper of that module unresolved.
+    - A wrapper passed to an unknown call (`old = wrap(old)`), a star import inside `if`/`try`/a loop whose names may replace a wrapper or bring one in (an `if TYPE_CHECKING:` body is skipped), and a read through a class a decorator may replace are gaps. A module whose import-time code (anything outside a function body) calls `globals`, `vars`, `locals`, `setattr` or `delattr`, or reads `__dict__` or `sys.modules`, gets one module gap, and a star import of it is a gap that leaves its names unread. A class body that imports from the scanned package is one gap on the class; its members are not followed. An unknown call anywhere in an assigned value (`old = wrap(old) if flag else old`, or `old = [wrap(old)][0]` in a display indexed at once) and `old = instance.old` where a class of that module deprecates `old` are gaps.
     - Wrappers built through `getattr`, `importlib` or `exec`, and a deprecated object or configured decorator imported from outside the scanned package, are not seen and print no gap. A bare `target` name imported from outside the package is read as a replacement even when it holds `None` or a `TargetMode` member.
     - One imported from inside the package is read where it is bound. A clean static run is not proof of a complete audit.
     - A `deprecated_instance` `target` that is plain data (a literal, a display, or a class instance) is read as data. It needs an `attrs_mapping` or `message_template` to count as guidance, as at runtime. A call of a name imported from outside the package is read as a class instance.
@@ -907,7 +912,7 @@ The field `api_type` names the shape as on any row (`callable`, `class`, `class 
 
 Only symbols the scanned package defines itself are listed. There are no inherited class members, no `__new__`/`__init_subclass__` hooks the decorator installs, and no instances of a deprecated class. A class bound under a second name lists its PEP 702 member rows once, under the binding named like the class.
 
-When no binding is named like the class, use the first name scanned. Its pyDeprecate member rows still appear under each name. There are no imports from another top-level package.
+When no binding is named like the class, use the first name scanned. A module-level class’s direct pyDeprecate member rows still appear under each name. There are no imports from another top-level package.
 
 A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`/`expiry`/`policy`, never include PEP 702-only rows.
 
