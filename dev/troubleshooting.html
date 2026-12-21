@@ -436,7 +436,7 @@
         {
           "@type": "Question",
           "name": "My expiry gate reports more expired wrappers after upgrading",
-          "acceptedAnswer": { "@type": "Answer", "text": "Since v0.11, validate_deprecation_expiry includes deprecated class members by default (include_members=True), matching find_deprecation_wrappers and generate_deprecation_table. Expired member wrappers \u2014 for example an __init__ carrying deprecation metadata \u2014 are counted, so totals can rise when you upgrade from before v0.11 even though your code is unchanged. The newly reported entries are real expired deprecations that were previously invisible to the gate." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Since v0.11, validate_deprecation_expiry includes deprecated class members by default (include_members=True), matching find_deprecation_wrappers and generate_deprecation_table. The development version also checks one level of public nested classes, including inherited methods. An expired method such as Catalog.Product.lookup can therefore start failing the gate even if your code is unchanged." }
         },
 
         {
@@ -515,6 +515,12 @@
           "@type": "Question",
           "name": "How do I accept one known expired wrapper without excluding its module?",
           "acceptedAnswer": { "@type": "Answer", "text": "Accept just that finding with --ignore=\u0027expired:mypackage.module:old_fn\u0027. Alternatively, list the entry under ignore = [...] in [tool.pydeprecate] (since v0.16)." }
+        },
+
+        {
+          "@type": "Question",
+          "name": "Why does a strict expiry check fail before my removal deadline?",
+          "acceptedAnswer": { "@type": "Answer", "text": "A readable stack of @deprecated decorators creates no gap by itself. Expiry and min-grace each report the first violation they find under the public name. An unreadable layer can leave a gap that fails --strict even if every visible deadline is in the future." }
         },
 
         {
@@ -2753,6 +2759,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#why-does-a-strict-expiry-check-fail-before-my-removal-deadline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does a strict expiry check fail before my removal deadline?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#how-do-i-make-the-ci-gate-fail-when-part-of-the-audit-did-not-run" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3989,6 +4006,17 @@
     <span class="md-ellipsis">
       
         How do I accept one known expired wrapper without excluding its module?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#why-does-a-strict-expiry-check-fail-before-my-removal-deadline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does a strict expiry check fail before my removal deadline?
       
     </span>
   </a>
@@ -6097,7 +6125,7 @@
 </ul>
 <h2 id="audit-cli-and-github-action">Audit, CLI and GitHub Action<a class="headerlink" href="#audit-cli-and-github-action" title="Permanent link">🔗</a></h2>
 <h3 id="my-expiry-gate-reports-more-expired-wrappers-after-upgrading">My expiry gate reports more expired wrappers after upgrading<a class="headerlink" href="#my-expiry-gate-reports-more-expired-wrappers-after-upgrading" title="Permanent link">🔗</a></h3>
-<p>Since v0.11, <code>validate_deprecation_expiry</code> includes deprecated class members by default (<code>include_members=True</code>), matching <code>find_deprecation_wrappers</code> and <code>generate_deprecation_table</code>. Expired member wrappers — for example an <code>__init__</code> carrying deprecation metadata — are counted, so totals can rise when you upgrade from before v0.11 even though your code is unchanged. The newly reported entries are real expired deprecations that were previously invisible to the gate.</p>
+<p>Since v0.11, <code>validate_deprecation_expiry</code> includes deprecated class members by default (<code>include_members=True</code>), matching <code>find_deprecation_wrappers</code> and <code>generate_deprecation_table</code>. The development version also checks <strong>one level of public nested classes</strong>, including inherited methods. An expired method such as <code>Catalog.Product.lookup</code> can therefore start failing the gate even if your code is unchanged.</p>
 <p><strong>Q:</strong> After upgrading pyDeprecate, <code>validate_deprecation_expiry</code> (and <code>pydeprecate expiry</code>) suddenly reports more expired wrappers than before — nothing in my code changed. Why?</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-100-1" name="__codelineno-100-1" href="#__codelineno-100-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_deprecation_expiry</span>
 <a id="__codelineno-100-2" name="__codelineno-100-2" href="#__codelineno-100-2"></a>
@@ -6430,6 +6458,9 @@
 <li>Pass that report to later runs with <code>--baseline</code>. Only newly added findings fail.</li>
 </ol>
 <p>Suppressed findings do not fail the gate. Every run prints their count, and reports list them. They remain visible until fixed.</p>
+<h3 id="why-does-a-strict-expiry-check-fail-before-my-removal-deadline">Why does a strict expiry check fail before my removal deadline?<a class="headerlink" href="#why-does-a-strict-expiry-check-fail-before-my-removal-deadline" title="Permanent link">🔗</a></h3>
+<p>A readable stack of <code>@deprecated</code> decorators creates no gap by itself. Expiry and <code>min-grace</code> each report the <strong>first violation</strong> they find under the public name. An unreadable layer can leave a gap that fails <code>--strict</code> even if every visible deadline is in the future.</p>
+<p>Static expiry can still report a known removal date when another date is computed. If a computed version or an unknown decorator prevents a full check, run without <code>--static</code>. An import scan can also leave a gap if reading a wrapped namespace would run custom code. Check for <a href="limitations.html#audit-tooling">namespace boundaries</a> when a Python subdirectory lacks <code>__init__.py</code>.</p>
 <h3 id="how-do-i-make-the-ci-gate-fail-when-part-of-the-audit-did-not-run">How do I make the CI gate fail when part of the audit did not run?<a class="headerlink" href="#how-do-i-make-the-ci-gate-fail-when-part-of-the-audit-did-not-run" title="Permanent link">🔗</a></h3>
 <p>Pass <code>--strict</code> (since v0.16), set <code>strict = true</code> under <code>[tool.pydeprecate]</code>, or use <code>fail-on-gap: true</code> in the GitHub Action. Any recorded gap then makes the run exit <code>1</code>, even without findings.</p>
 <p><strong>Q:</strong> <code>pydeprecate all src/mypackage</code> prints <code>pydeprecate gap: module not audited: …</code> or <code>pydeprecate gap: version not resolved: …</code> and still exits <code>0</code>. How do I make such a run fail?</p>
@@ -6578,7 +6609,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 19, 2026 21:41:12 UTC">2026-12-19</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
   </span>
 
     

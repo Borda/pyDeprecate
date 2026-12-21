@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-19"
+  "dateModified": "2026-12-21"
 }
 </script>
 
@@ -2935,7 +2935,7 @@
 <tbody>
 <tr>
 <td><code>module not audited</code></td>
-<td>One line is printed per submodule that failed to import, whatever warnings filters the audited package installs. One additional <code>&lt;package&gt;.*</code> line appears when a recursive walk stopped early and left remaining submodules unaudited.</td>
+<td>A submodule failed to import, or inspection left part of a module unchecked. An additional <code>&lt;package&gt;.*</code> line appears if a walk stopped early. Warnings filters do not hide these lines.</td>
 </tr>
 <tr>
 <td><code>version not resolved</code></td>
@@ -2975,7 +2975,8 @@
 </tr>
 </tbody>
 </table>
-<p>The namespace check lists up to <strong>1,000 directories per child</strong>. Separate paths to the same directory count separately because <code>--exclude</code> matches dotted names. If more listings are needed, the scan reports a gap. Scan smaller directories separately or exclude redundant links.</p>
+<p>Import and static checks report gaps for Python children skipped at namespace boundaries and distinct unchecked inner function deprecations. <strong>The outer schedule is still checked.</strong> See <a href="../limitations.html#audit-tooling">audit limitations</a> for workarounds.</p>
+<p>The namespace check of both scans lists up to <strong>1,000 directories per child</strong>. Separate paths to the same directory count separately because <code>--exclude</code> matches dotted names. If more listings are needed, the scan reports a gap. Scan smaller directories separately or exclude redundant links.</p>
 <h4 id="json-report">JSON report<a class="headerlink" href="#json-report" title="Permanent link">🔗</a></h4>
 <p>For tooling, <code>--report-json FILE</code> records the same run as JSON — every subcommand takes it. The file has layout version (<code>schema</code>) 1; since v0.16 it also holds one record per finding:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="p">{</span>
@@ -3492,6 +3493,10 @@
 <td>Members inherited from a base class in the scanned package are recognized.</td>
 </tr>
 <tr>
+<td>Public nested classes</td>
+<td>Member scans cover one nested level, including inherited methods such as <code>Catalog.Product.lookup</code>.</td>
+</tr>
+<tr>
 <td><code>deprecated_module(...)</code></td>
 <td>It is recognized when called in the module it deprecates.</td>
 </tr>
@@ -3502,6 +3507,8 @@
 </tbody>
 </table>
 <p>Factory names are followed however they are imported. Examples include <code>import deprecate as d</code>, <code>from deprecate.proxy import deprecated_class</code>, <code>from deprecate import *</code>, or a project module that re-exports them. Rows are named and attributed as an import-mode scan does.</p>
+<p>For <code>lookup = deprecated(...)(search)</code>, static mode follows <strong>the value of <code>search</code> when the wrapper is created</strong>. A star import within the scanned package copies names listed in a literal <code>__all__</code>, including private names. Without <code>__all__</code>, it copies public names. A later assignment or import can replace <code>search</code> for subsequent calls without changing an earlier wrapper.</p>
+<p>If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. On a readable stack, expiry and <code>min-grace</code> each report the first violation under the public name. Computed dates or an unknown decorator between layers can leave a gap. Expiry still checks readable deadlines. The <code>target</code> setting has separate rules below.</p>
 <h3 id="unsettled-settings">Unsettled settings<a class="headerlink" href="#unsettled-settings" title="Permanent link">🔗</a></h3>
 <p><strong>Recognized but unresolved deprecations are reported.</strong> A form the scan recognizes as a deprecation but cannot settle from the source is reported rather than skipped. Each unsettled wrapper or setting produces one stderr line: <code>pydeprecate gap: not statically resolvable: &lt;file&gt;:&lt;line&gt;: &lt;reason&gt;</code>.</p>
 <table>
@@ -3522,7 +3529,7 @@
 </tr>
 <tr>
 <td>Rebound names</td>
-<td>Names the module rebinds through <code>globals()</code>, <code>vars()</code> or <code>setattr(sys.modules[...], ...)</code> cannot be settled.</td>
+<td>Static mode follows a factory input assigned to a literal name through <code>globals()</code>, <code>vars()</code> or <code>setattr(sys.modules[__name__], ...)</code> at module level. Settings rebound this way and writes with computed keys remain unresolved.</td>
 </tr>
 <tr>
 <td>Expression splats</td>
@@ -3558,11 +3565,39 @@
 </tr>
 <tr>
 <td>Replaced class members</td>
-<td>A deprecated class member that an <code>if</code>, <code>try</code> or loop in the class body may replace cannot be settled.</td>
+<td>A deprecated class member that an <code>if</code>, <code>try</code> or loop in the class body may replace cannot be settled. Nor can one that a <code>:=</code> which may be skipped replaces while a later definition runs, as in a default <code>flag and (Inner := None)</code>.</td>
+</tr>
+<tr>
+<td>Deprecated nested classes</td>
+<td>Methods of a nested class that carries its own deprecation cannot be settled. An import run reads them.</td>
+</tr>
+<tr>
+<td>Methods of an instance</td>
+<td>A class attribute that copies a bound method, such as <code>old = sibling.client.old</code>, cannot be settled when a class in that module deprecates a method of that name.</td>
+</tr>
+<tr>
+<td>Bindings that may not run</td>
+<td>A star import of a name its module binds only under a condition cannot be settled when it may replace a wrapper. Neither can a star import inside <code>if</code> (other than <code>if TYPE_CHECKING:</code>, which is skipped), <code>try</code>, a loop or <code>with</code> whose names may replace a wrapper or bring one in, nor <code>:=</code> in a comprehension that may run zero times.</td>
 </tr>
 <tr>
 <td>Import cycles</td>
 <td>An import cycle cannot be settled.</td>
+</tr>
+<tr>
+<td>Names borrowed from the package</td>
+<td>A module may copy a wrapper from its own package before the package deletes or rebinds that name. It is a gap when no other row covers the wrapper.</td>
+</tr>
+<tr>
+<td>Wrapping calls</td>
+<td>A wrapper, or a class that may serve one, passed to a call the scan does not know, as in <code>old = wrap(old)</code>, may come back as the result, which cannot be settled. So may such a call inside a list, tuple or dict display that is indexed at once, as in <code>old = [wrap(old)][0]</code>. Builtins, standard-library callees and pyDeprecate factories are exempt.</td>
+</tr>
+<tr>
+<td>Reads through a replaced class</td>
+<td>Reading a member through a class a decorator may replace, as in <code>old = Facade.old</code>, cannot be settled.</td>
+</tr>
+<tr>
+<td>Dynamic namespace changes</td>
+<td>A module whose import-time code (anything outside a function body) calls <code>globals</code>, <code>vars</code>, <code>locals</code>, <code>setattr</code> or <code>delattr</code>, or reads <code>__dict__</code> or <code>sys.modules</code>, gets one gap for the whole module: its rows and star exports may be incomplete. A class body importing from the package is one gap on the class.</td>
 </tr>
 </tbody>
 </table>
@@ -3875,7 +3910,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 19, 2026 21:41:12 UTC">2026-12-19</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
   </span>
 
     

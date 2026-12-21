@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-19"
+  "dateModified": "2026-12-21"
 }
 </script>
 
@@ -2074,6 +2074,7 @@
 <p>Pass a package directory, a Python module file, a plain directory, or a top-level module name.</p>
 <p>Dotted module names are <strong>refused</strong> because locating them would import their parents. Package submodules are read recursively by default. Plain directories include only top-level Python files.</p>
 <p>Set <code>recursive</code>, <code>include_members</code>, and module-name <code>exclude</code> globs on the scan itself.</p>
+<p>For <code>deprecated(...)(obj)</code>, the scan follows <strong>the binding of <code>obj</code> at the call</strong> through star imports within the scanned package. An unresolved input produces a gap for the selected wrapper. See <a href="cli.html#static-mode">static mode</a> for export rules and the separate restrictions on <code>target</code>.</p>
 <p>The frozen <code>StaticScanResult</code> stores the scan results:</p>
 <table>
 <thead>
@@ -2398,7 +2399,7 @@
 <tbody>
 <tr>
 <td><code>include_members=True</code></td>
-<td>Deprecated methods, constructors, properties, other descriptors, and <code>deprecated_class</code> proxies bound as class attributes are included.</td>
+<td>Methods, constructors, properties, descriptors and proxies on module-level classes and one level of public nested classes.</td>
 </tr>
 <tr>
 <td><code>include_members=False</code></td>
@@ -2406,7 +2407,10 @@
 </tr>
 </tbody>
 </table>
-<p>Every CLI subcommand accepts the matching <code>--no-include-members</code> flag.</p>
+<p>Every CLI subcommand accepts the matching <code>--no-include-members</code> flag. With member checks on, a class deprecated in place and its methods have <strong>separate deadlines</strong>. When a proxy forwards to a replacement, both scans check original methods the proxy still serves. A warn-only mapping falls back to the source if the replacement lacks the attribute, and <code>skip_if=True</code> exposes the original class. If the scan cannot determine which methods remain available, it reports a gap.</p>
+<p>Import and static scans include inherited methods, even on a public class defined inside another class. For example, a deprecated method on <code>Catalog.Product</code> appears as <code>Catalog.Product.lookup</code>. If <code>Catalog.Item</code> is an alias of <code>Catalog.Product</code>, the scan prefers the class’s own name and lists the method once. Check deeper classes separately.</p>
+<p><strong>Recursive discovery.</strong> When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name. Import mode checks concrete bindings even when <code>__dir__</code> omits them and reports incomplete inspection as a gap.</p>
+<p>Check <a href="../limitations.html#audit-tooling">audit limitations</a> for namespace children and stacked schedules. Use <code>--strict</code> to fail a CLI gate on recorded gaps.</p>
 <div class="admonition warning">
 <p class="admonition-title">Recursive scans execute imports</p>
 <p>Recursive import scans load discovered submodules, so <u>module-level side effects run</u>. Any import exception, not just <code>ImportError</code>, skips the submodule. Module-level <code>sys.exit()</code> also skips it.</p>
@@ -2587,7 +2591,7 @@
 <p>A class with the default warning category produces one row, not three. Its decorator also installs <code>__new__</code> and <code>__init_subclass__</code> with the same message. The class row already covers them.</p>
 <p>Symbols imported from another top-level package belong to that dependency. For example, <code>from pydantic.deprecated.tools import parse_obj_as</code> is omitted even with <code>recursive=False</code>. A symbol with unknown <code>__module__</code> stays listed under its exposing module.</p>
 <p>A second binding, such as <code>ShortName = LongName</code>, lists PEP 702 members once. They appear under the class's own name, <code>LongName</code>, even if the alias sorts first. Without such a binding, the first scanned name is used.</p>
-<p>pyDeprecate rows remain unchanged for aliased classes. They still appear under each name.</p>
+<p>For a module-level class with several public names, its direct pyDeprecate member rows still appear under each name.</p>
 </details>
 <p><strong>Overloads are invisible at runtime.</strong> The scan sees only runtime objects. An individual <code>@overload</code> decorated with PEP 702 is invisible because implementation functions replace overload stubs. Those stubs never become module or class members. Static checkers still flag calls matching that overload.</p>
 <div class="admonition tip">
@@ -2957,7 +2961,7 @@
 </tr>
 <tr>
 <td style="text-align: left;"><code>⚪ Invalid Removal Target</code></td>
-<td style="text-align: left;"><code>remove_in</code> cannot be parsed as a version.</td>
+<td style="text-align: left;"><code>remove_in</code> is not a string, such as <code>3</code> or <code>False</code>, or cannot be parsed as a version.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>📢 Deprecation Active</code></td>
@@ -3124,7 +3128,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 19, 2026 21:41:12 UTC">2026-12-19</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
   </span>
 
     

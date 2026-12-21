@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-10-29",
-  "dateModified": "2026-12-19"
+  "dateModified": "2026-12-21"
 }
 </script>
 
@@ -1804,6 +1804,39 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#recursive-scans-stop-at-namespace-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recursive scans stop at namespace boundaries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#check-deeper-classes-and-inner-schedules-manually" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check deeper classes and inner schedules manually
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dynamic-bindings-can-hide-or-misplace-a-finding" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dynamic bindings can hide or misplace a finding
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-python-static-api-shares-the-cli-static-blind-spots" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2472,6 +2505,39 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#recursive-scans-stop-at-namespace-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recursive scans stop at namespace boundaries
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#check-deeper-classes-and-inner-schedules-manually" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Check deeper classes and inner schedules manually
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dynamic-bindings-can-hide-or-misplace-a-finding" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dynamic bindings can hide or misplace a finding
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-python-static-api-shares-the-cli-static-blind-spots" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2705,6 +2771,14 @@
 <p>PEP 702 tools recognise the decorator by name, so deprecations that pyDeprecate applies at runtime are invisible to mypy, pyright and IDEs.</p>
 <p>Stack a literal <code>warnings.deprecated</code> (or <code>typing_extensions.deprecated</code>) on top as shown in <a href="usage/functions.html#static-type-checkers-pep-702">Static type checkers (PEP 702)</a>. For classes see <a href="usage/classes.html#pep-702-static-checkers">PEP 702 static checkers</a>.</p>
 <h2 id="audit-tooling">Audit tooling<a class="headerlink" href="#audit-tooling" title="Permanent link">🔗</a></h2>
+<h3 id="recursive-scans-stop-at-namespace-boundaries">Recursive scans stop at namespace boundaries<a class="headerlink" href="#recursive-scans-stop-at-namespace-boundaries" title="Permanent link">🔗</a></h3>
+<p>A package can contain an importable Python subdirectory without an <code>__init__.py</code>. Import and static scans report a gap for skipped Python code there. Audit that directory separately, or add an initializer if it should be a regular package.</p>
+<p><a id="check-nested-classes-and-inner-schedules-manually"></a></p>
+<h3 id="check-deeper-classes-and-inner-schedules-manually">Check deeper classes and inner schedules manually<a class="headerlink" href="#check-deeper-classes-and-inner-schedules-manually" title="Permanent link">🔗</a></h3>
+<p>Import and static scans cover methods of module-level classes, including classes deprecated in place. They also cover <strong>one level of public nested classes</strong>, including inherited methods. If the nested class carries its own deprecation, only the import scan reads its methods; the static scan records a gap. For example, the scan checks <code>Catalog.Product.lookup</code>. Check methods one level deeper, such as <code>Catalog.Product.Price.convert</code>, separately.</p>
+<p>On a stack of <code>@deprecated</code> function decorators, expiry and <code>min-grace</code> each report the <strong>first violation</strong> among distinct schedules under the public wrapper’s finding id. Copying the same metadata adds no schedule. Static scans can leave gaps for computed dates or an unknown decorator between layers while still checking readable removal dates. Run without <code>--static</code> to resolve runtime values. An import scan also reports a gap if reading a wrapped namespace would invoke a custom <code>__dict__</code> hook. Gaps fail <code>--strict</code>.</p>
+<h3 id="dynamic-bindings-can-hide-or-misplace-a-finding">Dynamic bindings can hide or misplace a finding<a class="headerlink" href="#dynamic-bindings-can-hide-or-misplace-a-finding" title="Permanent link">🔗</a></h3>
+<p>Audits can miss or misreport a deadline when sibling modules import each other through the package. For two stacked <code>@deprecated_class</code> decorators, the static scan reports a gap and the import scan checks both deadlines. If a module may have copied a wrapper from its package before the package deletes or rebinds that name, the static scan reports a gap. Run the import scan on trusted code and check such definitions by hand.</p>
 <h3 id="the-python-static-api-shares-the-cli-static-blind-spots">The Python static API shares the CLI <code>--static</code> blind spots<a class="headerlink" href="#the-python-static-api-shares-the-cli-static-blind-spots" title="Permanent link">🔗</a></h3>
 <p><code>find_deprecation_wrappers_static()</code> (since v0.16) returns a <code>StaticScanResult</code>. Read <code>.gaps</code> for recognized unresolved settings and unaudited source, even when <code>.wrappers</code> is empty.</p>
 <p>Dynamic forms such as wrappers built in loops or through <code>getattr</code>, <code>importlib</code> or <code>exec</code> can remain invisible without a gap. Empty <code>.gaps</code> therefore does not prove complete coverage. Rows are approximations with stand-in targets that raise <code>TypeError</code> when called.</p>
@@ -2724,12 +2798,17 @@
 <li>A setting computed at runtime is a gap.</li>
 <li>A setting held in a name bound more than once is a gap.</li>
 <li>A setting splatted from anything but a module-level dict literal is a gap.</li>
+<li>A wrapper passed to a call the scan does not know, as in <code>old = wrap(old)</code>, is a gap, since the call may return it.</li>
+<li>A module whose import-time code (anything outside a function body) calls <code>globals</code>, <code>vars</code>, <code>locals</code>, <code>setattr</code> or <code>delattr</code>, or reads <code>__dict__</code> or <code>sys.modules</code>, gets one gap for the whole module, and a star import of that module is a gap that leaves its names unread.</li>
+<li>A class body that imports from the scanned package is one gap on the class; the members it imports are not followed.</li>
+<li>A call the scan does not know anywhere in an assigned value, as in <code>old = wrap(old) if flag else old</code> or in a display indexed at once such as <code>old = [wrap(old)][0]</code>, and <code>old = instance.old</code> where a class of that module deprecates <code>old</code>, are gaps.</li>
 </ul>
 <p>A gap does not fail the run unless <code>--strict</code> is enabled; strict mode exits with status <code>1</code> for a recorded gap. Static mode cannot see:</p>
 <ul>
 <li>It cannot resolve wrappers built in loops, in <code>if</code> blocks or through <code>getattr</code>, <code>importlib</code> or <code>exec</code>; a loop or branch use of <code>deprecated</code> prints an <code>unrecognized use</code> gap. A computed <code>globals()</code> or <code>setattr(sys.modules[...])</code> write leaves every wrapper of that module unresolved.</li>
 <li>It cannot see a proxy built from the private <code>_DeprecatedProxy</code> directly.</li>
 <li>It cannot see a deprecated object or configured decorator imported from outside the scanned package.</li>
+<li>A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named <code>dataclass</code> that replaces the class, a class attribute that copies a bound method through an alias of an imported instance, and members a nested class inherits under its own <code>@deprecated_class</code>. An empty nested class under a replacement proxy can give a gap the import scan does not need.</li>
 </ul>
 <p>It reads a <code>target</code> imported from outside the package as a replacement, even when it holds <code>None</code> or a <code>TargetMode</code> member. Members inherited from a base class outside the package are a gap. Its <code>--report-json</code> table names a replacement by its source text.</p>
 <p>See <a href="audit/cli.html#static-mode">Static mode</a>.</p>
@@ -2772,7 +2851,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 19, 2026 21:41:12 UTC">2026-12-19</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
   </span>
 
     

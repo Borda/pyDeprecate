@@ -2376,7 +2376,7 @@ Two caveats remain:
 
 ### My expiry gate reports more expired wrappers after upgrading
 
-Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. Expired member wrappers — for example an `__init__` carrying deprecation metadata — are counted, so totals can rise when you upgrade from before v0.11 even though your code is unchanged. The newly reported entries are real expired deprecations that were previously invisible to the gate.
+Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. The development version also checks **one level of public nested classes**, including inherited methods. An expired method such as `Catalog.Product.lookup` can therefore start failing the gate even if your code is unchanged.
 
 **Q:** After upgrading pyDeprecate, `validate_deprecation_expiry` (and `pydeprecate expiry`) suddenly reports more expired wrappers than before — nothing in my code changed. Why?
 
@@ -2705,6 +2705,12 @@ To accept a whole backlog:
 2. Pass that report to later runs with `--baseline`. Only newly added findings fail.
 
 Suppressed findings do not fail the gate. Every run prints their count, and reports list them. They remain visible until fixed.
+
+### Why does a strict expiry check fail before my removal deadline?
+
+A readable stack of `@deprecated` decorators creates no gap by itself. Expiry and `min-grace` each report the **first violation** they find under the public name. An unreadable layer can leave a gap that fails `--strict` even if every visible deadline is in the future.
+
+Static expiry can still report a known removal date when another date is computed. If a computed version or an unknown decorator prevents a full check, run without `--static`. An import scan can also leave a gap if reading a wrapped namespace would run custom code. Check for [namespace boundaries](limitations.md#audit-tooling) when a Python subdirectory lacks `__init__.py`.
 
 ### How do I make the CI gate fail when part of the audit did not run?
 
