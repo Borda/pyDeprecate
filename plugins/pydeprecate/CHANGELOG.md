@@ -19,13 +19,17 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 - `sunset`, choosing the form:
   - Forwarding stubs repeat the old signature instead of `*args, **kwargs`.
   - The rule on old defaults is corrected for renamed arguments and replaced classes.
+  - A default that differs from the replacement's keeps `target=` for an argument that keeps its name.
   - Guidance for properties, generators, methods, warn-only classes, fixed arguments, renamed attributes and replaced constants.
 - `sunset`, scanning and planning:
   - A scan covers the project's own deprecation helpers and the contributor guides that prescribe them.
   - Conditions that no wrapper can express are reported as `keep`.
   - When a request needs no further confirmation.
   - Versions: which removal release to pick without a documented cadence, and which versions a converted deprecation keeps.
-- `audit`: a repaired argument mapping brings the dropped name back, so that old calls bind again.
+- `audit`:
+  - A repaired argument mapping brings the dropped name back, so that old calls bind again.
+  - The install check looks at `deprecate` only and never imports the scanned package before the import decision.
+  - A plain data `target` sends reads to the replacement's values, so a replacement with other values keeps the old object and gets a `message_template`.
 - `prune`:
   - Callers moved off a wrapper keep the values that reached the target.
   - A request that already confirms the removal set is not asked again.
