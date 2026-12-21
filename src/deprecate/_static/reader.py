@@ -675,7 +675,11 @@ def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], 
     # a module that binds ``delattr`` may call its own function rather than the builtin, which deletes nothing
     shadowed = "delattr" in bound
     # a module that rebinds ``__name__`` reaches another entry through ``sys.modules[__name__]``
-    name_settled = "__name__" not in bound
+    name_settled = "__name__" not in bound and not any(
+        "__name__" in _written_names(stmt=stmt, deferred=deferred, module=module)[0] for stmt in tree.body
+    )
+    # a module that binds a namespace builtin may call its own function, whose result is not the module namespace
+    own_builtins = {"globals", "vars", "locals"} & set(bound)
     for stmt in tree.body:
         # A later write restores a name even if the analyzer cannot identify its value.
         if deleted or uncertain:
@@ -701,6 +705,8 @@ def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], 
             name, own = deletion
             # a ``delattr`` call that may reach the module's own function surely deletes nothing
             own = own and not (shadowed and isinstance(node, ast.Call))
+            owner = node.args[0] if isinstance(node, ast.Call) else getattr(node, "value", None)
+            own = own and not (isinstance(owner, ast.Call) and _dotted(owner.func) in own_builtins)
             # another write of the statement may bind the name again, so the analysis keeps whatever it held before
             restorable = may_rebind is None or name in may_rebind
             # A ``del`` statement always runs, a ``delattr`` call statement or assignment value unless an operator may

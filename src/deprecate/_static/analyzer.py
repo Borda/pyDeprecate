@@ -533,6 +533,7 @@ class _ModuleAnalyzer:
     def _assign(self, stmt: Union[ast.Assign, ast.AnnAssign]) -> None:
         """Bind names and literal namespace keys to the same snapshot of the right-hand side."""
         if stmt.value is None:
+            self._evaluate_annotation(stmt)
             return
         # the right-hand side runs first, so a walrus or namespace write in it lands before the targets bind
         self._rebind_opaque(stmt, part=stmt.value)
@@ -554,6 +555,12 @@ class _ModuleAnalyzer:
                 # tuple unpacking or an attribute target stores names whose values the source does not show
                 if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                     self._set(node.id, None)
+        self._evaluate_annotation(stmt)
+
+    def _evaluate_annotation(self, stmt: Union[ast.Assign, ast.AnnAssign]) -> None:
+        """Apply the namespace writes of an annotation, which runs after the targets bind unless it is deferred."""
+        if isinstance(stmt, ast.AnnAssign) and not self.deferred:
+            self._rebind_opaque(stmt, part=stmt.annotation)
 
     def _assignment_name(self, target: ast.expr) -> Optional[str]:
         """Recognize a module binding only when the namespace and key identify this module's own name."""
@@ -880,6 +887,9 @@ class _ModuleAnalyzer:
         names = self.star_names(origin)
         if isinstance(names, str):
             self.lookup_gaps.append(self._unread_star_gap(origin=origin, reason=names))
+            # the list may name anything, so no wrapper bound so far is known to stay
+            for name in [name for name in self.bindings if self._may_hold_wrapper(name=name)]:
+                self._set(name=name, value=None, conditional=True)
             return
         # A conditional export can leave a wrapper in the importing module untouched.
         facts = self.known_modules.get(origin)
@@ -1181,29 +1191,68 @@ class _ModuleAnalyzer:
 
         A ``pop`` or ``del`` under a literal key that surely runs removes the member, so an inherited one shows through
         again. Any other change (a write, a bulk method such as ``update``, a computed key, or a change that may not
-        run) leaves each member it may touch opaque, with a gap for one that held a wrapper, a class or a module.
+        run) leaves each member it may touch opaque, with a gap for one that held a wrapper, a class or a module. A
+        change that may not run keeps an inherited member under a gap too. A write of a value that may be a wrapper, and
+        a ``pop`` whose result the statement uses, publish a member the source does not follow, which is a gap.
 
         """
         for node, own_scope, conditional in _executed_nodes(stmt, deferred=self.deferred):
-            change = self._class_namespace_key(node=node) if own_scope else None
+            change = self._class_namespace_key(node=node, members=info.members) if own_scope else None
             if change is None:
                 continue
             key, deleting = change
+            # a ``pop`` in an assignment may bind the member it removed under another name
+            taken = deleting and isinstance(node, ast.Call) and isinstance(stmt, (ast.Assign, ast.AnnAssign))
+            if self._publishes_member(info=info, stmt=stmt, key=key, taken=taken, deleting=deleting):
+                self.lookup_gaps.append(
+                    f"{self.where}:{stmt.lineno}: class `{info.own_name}` publishes a value through its namespace,"
+                    " which is not followed, so its members may be incomplete; they are not audited"
+                )
             if key is not None and deleting and not conditional:
                 info.members.pop(key, None)
                 info.conditional_members.discard(key)
                 self.class_imports.pop((id(info), key), None)
                 continue
-            for name in [key] if key is not None else list(info.members):
-                if isinstance(info.members.get(name), (_SourceWrapper, _PlainClass, _ModuleRef)):
+            imported = [name for owner, name in self.class_imports if owner == id(info) and name not in info.members]
+            for name in [key] if key is not None else [*info.members, *imported]:
+                saved = self.class_imports.pop((id(info), name), None)
+                held = info.members.get(name) or (saved.value if saved is not None else None)
+                if self._holds_wrapper(value=held):
                     self.lookup_gaps.append(self._rebound_gap(stmt, name))
+                elif conditional and info.bases and name not in info.members:
+                    info.conditional_members.add(name)
                 info.members[name] = None
 
-    def _class_namespace_key(self, node: ast.AST) -> Optional[tuple[Optional[str], bool]]:
+    def _publishes_member(
+        self, info: _PlainClass, stmt: ast.stmt, *, key: Optional[str], taken: bool, deleting: bool
+    ) -> bool:
+        """Tell whether a namespace change in *stmt* may publish a wrapper under a name the source does not follow.
+
+        A ``pop`` whose result is *taken* gives away the member under *key*, or any member for a computed one. A change
+        that is not *deleting* stores a value, which may be a wrapper when the statement reads a name or an attribute
+        that may be one.
+
+        """
+        if taken:
+            removed = info.members.values() if key is None else [info.members.get(key)]
+            return any(self._holds_wrapper(value=member) for member in removed)
+        if deleting:
+            return False
+        return any(
+            isinstance(node, (ast.Name, ast.Attribute))
+            and isinstance(node.ctx, ast.Load)
+            and self._may_be_wrapper(value=node, members=info.members)
+            for node in ast.walk(stmt)
+        )
+
+    def _class_namespace_key(
+        self, node: ast.AST, members: Mapping[str, _Value]
+    ) -> Optional[tuple[Optional[str], bool]]:
         """Return the literal key *node* changes in the running frame's namespace, if any, and whether it deletes it.
 
-        Only a change through the unshadowed ``vars()`` or ``locals()`` builtin, called without arguments, counts; the
-        key is ``None`` when the change is not limited to one literal key.
+        Only a change through the ``vars()`` or ``locals()`` builtin, called without arguments and shadowed neither by
+        the module nor by the class *members* bound so far, counts; the key is ``None`` when the change is not limited
+        to one literal key.
 
         """
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _DICT_MUTATORS:
@@ -1221,6 +1270,7 @@ class _ModuleAnalyzer:
             and not owner.keywords
             and _dotted(node=owner.func) in _LOCALS_CALLS
             and _dotted(node=owner.func) not in self.bindings
+            and _dotted(node=owner.func) not in members
         )
         if not frame:
             return None

@@ -618,7 +618,8 @@ def _dynamic_namespace(
     method (``del globals()[key]``, ``globals().pop(...)``); a deletion from a module namespace run by a ``def`` or
     ``class`` statement (a decorator, a default or a class body), which the star-export inventory does not place; any
     namespace write or deletion in the body of a generator expression, which runs only if something consumes it; a
-    change through a name bound to a namespace (``ns = globals()``, then ``ns.pop(...)``); and any use of
+    change through a name bound to a namespace (``ns = globals()``, then ``ns.pop(...)``), or reached through another
+    name of a namespace builtin or of ``sys`` (``g = globals``, ``import sys as s``); and any use of
     ``sys.modules[__name__]`` in a module that rebinds ``__name__``, which then names another entry. A plain ``del``, a
     literal-key write, ``setattr`` or ``delattr`` statement, a write under a computed key (each name holding a wrapper
     is reported on its own) and a read of ``globals()`` do not count. Once *module*, the module's own name, is known, a
@@ -648,6 +649,8 @@ def _dynamic_namespace(
         return True
     if _namespace_alias_changed(executed, module=module) or _module_name_rebound(executed):
         return True
+    if _namespace_respelled(executed):
+        return True
     # any namespace write or deletion in a generator body other than into another module's literal entry; the
     # generator's own scope has no ``vars()`` of the module
     if any(
@@ -665,6 +668,59 @@ def _dynamic_namespace(
     )
 
 
+def _plain_bindings(executed: Iterable[tuple[ast.AST, bool, bool]]) -> Iterator[tuple[str, ast.expr, bool]]:
+    r"""Yield each plain name an assignment among *executed* binds, with its value and its module-scope flag.
+
+    Chained targets, annotated assignments and assignment expressions count alike.
+
+    Examples:
+        >>> tree = ast.parse("a = b = 1\nc: int = 2\n(d := 3)")
+        >>> found = _plain_bindings(_executed_nodes(tree, deferred=False))
+        >>> sorted(name for name, _, _ in found)
+        ['a', 'b', 'c', 'd']
+
+    """
+    for node, scope, _ in executed:
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        yield from ((target.id, value, scope) for target in targets if isinstance(target, ast.Name))
+
+
+def _namespace_respelled(executed: Sequence[tuple[ast.AST, bool, bool]]) -> bool:
+    r"""Tell whether the run among *executed* reaches the module namespace under another spelling.
+
+    A namespace builtin bound to another name and then called (``g = globals``, then ``g()``), and a
+    ``sys.modules[__name__]`` read through another name of ``sys`` or ``sys.modules``, are not followed.
+
+    Examples:
+        >>> sources = ["g = globals\ng()['old'] = 1", "import sys as s\ns.modules[__name__].old = 1", "g = globals"]
+        >>> [_namespace_respelled(list(_executed_nodes(ast.parse(src), deferred=False))) for src in sources]
+        [True, True, False]
+
+    """
+    builtins_ = {
+        name
+        for name, value, _ in _plain_bindings(executed)
+        if isinstance(value, ast.Name) and value.id in ("globals", "vars", "locals", "setattr", "delattr")
+    }
+    tables: set[str] = set()
+    for node, _, _ in executed:
+        if isinstance(node, ast.Import):
+            tables.update(f"{alias.asname}.modules" for alias in node.names if alias.name == "sys" and alias.asname)
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys" and not node.level:
+            tables.update(alias.asname or alias.name for alias in node.names if alias.name == "modules")
+    tables.discard("sys.modules")
+    return any(
+        (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in builtins_)
+        or (isinstance(node, ast.Subscript) and _dotted(node.value) in tables and _dotted(node.slice) == "__name__")
+        for node, _, _ in executed
+    )
+
+
 def _namespace_alias_changed(executed: Sequence[tuple[ast.AST, bool, bool]], module: Optional[str]) -> bool:
     r"""Tell whether a name bound to a module namespace among *executed* is written, deleted or mutated through.
 
@@ -677,23 +733,19 @@ def _namespace_alias_changed(executed: Sequence[tuple[ast.AST, bool, bool]], mod
         [True, True, False]
 
     """
-    aliases: set[str] = set()
-    for node, scope, _ in executed:
-        target: ast.expr
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target, value = node.targets[0], node.value
-        elif isinstance(node, ast.NamedExpr):
-            target, value = node.target, node.value
-        else:
-            continue
-        # a plain name bound to ``globals()``, ``sys.modules[...]`` or its ``__dict__``, or module-level ``vars()``,
-        # other than another module's literal entry
-        if (
-            isinstance(target, ast.Name)
-            and _is_namespace(value, module_scope=scope)
-            and _module_entry(owner=value, module=module) is not False
-        ):
-            aliases.add(target.id)
+    bindings = list(_plain_bindings(executed))
+    # a plain name bound to ``globals()``, ``sys.modules[...]`` or its ``__dict__``, or module-level ``vars()``,
+    # other than another module's literal entry
+    aliases = {
+        name
+        for name, value, scope in bindings
+        if _is_namespace(value, module_scope=scope) and _module_entry(owner=value, module=module) is not False
+    }
+    # an alias copied to another name aliases the namespace too
+    while (
+        copied := {name for name, value, _ in bindings if isinstance(value, ast.Name) and value.id in aliases} - aliases
+    ):
+        aliases |= copied
     # the alias itself, or the ``__dict__`` of an alias bound to a module entry
     spellings = aliases | {f"{alias}.__dict__" for alias in aliases}
     for node, _, _ in executed:
@@ -720,11 +772,11 @@ def _module_name_rebound(executed: Sequence[tuple[ast.AST, bool, bool]]) -> bool
         [True, False]
 
     """
-    # a module-level store; a class body binds a ``__name__`` of its own
+    # a module-level store, plain or through the namespace; a class body binds a ``__name__`` of its own
     rebound = any(
         scope and isinstance(node, ast.Name) and node.id == "__name__" and isinstance(node.ctx, ast.Store)
         for node, scope, _ in executed
-    )
+    ) or "__name__" in (_namespace_writes(executed) or ())
     return rebound and any(
         isinstance(node, ast.Subscript) and _dotted(node.value) == "sys.modules" and _dotted(node.slice) == "__name__"
         for node, _, _ in executed

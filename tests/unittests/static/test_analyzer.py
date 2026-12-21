@@ -1564,3 +1564,123 @@ class TestUncommonShapes:
         """
         pkg = probe_package(files)
         _assert_rows_or_gap(pkg, dynamic=False)
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            pytest.param(
+                {
+                    "__init__.py": "class _Clean:\n    _old = None\nclass Api:\n    from . import sibling\n"
+                    "    vars()['sibling'] = _Clean\n    old = sibling._old\n",
+                    "sibling.py": _PRIVATE_WRAPPER,
+                },
+                id="namespace-write-over-class-import",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_DEP}class _Base:\n    @{_EXPIRED}\n    def old(self): pass\n"
+                    "enabled = bool(0)\nclass Service(_Base):\n    if enabled:\n        locals()['old'] = None\n"
+                },
+                id="skipped-namespace-write-over-inherited",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_SERVICE}    locals = lambda: {{}}\n    locals().pop('old', None)\n"},
+                id="class-local-locals",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_SERVICE}    alias = vars().pop('old')\n"},
+                id="popped-member-published",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_WRAPPER}class Api:\n    locals()['old'] = _old\n"},
+                id="published-through-locals",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_WRAPPER}class Api:\n    vars().update(old=_old)\n"},
+                id="published-through-update",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _STAR_FACADE,
+                    "helper.py": "import sys\nfrom . import other\nold = None\n"
+                    f"globals()['__name__'] = '{_PKG}.other'\ndel sys.modules[__name__].old\n",
+                    "other.py": "old = None\n",
+                },
+                id="name-rebound-by-namespace-write",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from .helper import *\n",
+                    "helper.py": f"import sys\n{_DEP}@{_EXPIRED}\ndef old(): pass\nenabled = bool(0)\n"
+                    "cache = {False: 0}\ndel cache[enabled and delattr(sys.modules[__name__], 'old')]\n",
+                },
+                id="skipped-delattr-in-del-target",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _STAR_FACADE,
+                    "helper.py": "def globals(): return {'old': None}\nold = None\ndel globals()['old']\n",
+                },
+                id="shadowed-globals-deletion",
+            ),
+            pytest.param(
+                {"__init__.py": _STAR_FACADE, "helper.py": "old = None\na = b = globals()\na.pop('old')\n"},
+                id="chained-namespace-alias",
+            ),
+            pytest.param(
+                {"__init__.py": _STAR_FACADE, "helper.py": "old = None\na: dict = globals()\na.pop('old')\n"},
+                id="annotated-namespace-alias",
+            ),
+            pytest.param(
+                {"__init__.py": _STAR_FACADE, "helper.py": "old = None\na = globals()\nb = a\nb.pop('old')\n"},
+                id="copied-namespace-alias",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_WRAPPER}ns: dict = globals()\nns['old'] = _old\n"},
+                id="publish-through-annotated-alias",
+            ),
+            pytest.param(
+                {"__init__.py": _STAR_FACADE, "helper.py": "old = None\ng = globals\ng().pop('old')\n"},
+                id="builtin-alias",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _STAR_FACADE,
+                    "helper.py": "import sys as s\nold = None\ndel s.modules[__name__].old\n",
+                },
+                id="sys-alias",
+            ),
+            pytest.param(
+                {"__init__.py": _STAR_FACADE, "helper.py": "old = None\ndel old\nif bool(0):\n    old = None\n"},
+                id="conditional-rebinding-after-del",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_OLD_WRAPPER}x: globals().pop('old') = 1\n"},
+                id="deletion-in-annotation",
+                marks=_EAGER_ANNOTATIONS,
+            ),
+            pytest.param(
+                {"__init__.py": f"{_OLD_WRAPPER}x: setattr(sys.modules[__name__], 'old', None) = 1\n"},
+                id="write-in-annotation",
+                marks=_EAGER_ANNOTATIONS,
+            ),
+            pytest.param(
+                {"__init__.py": _STAR_FACADE, "helper.py": "old = None\n__all__ = list(('old',))\n"},
+                id="unread-star-over-wrapper",
+            ),
+        ],
+    )
+    def test_reported_shape_matches_import_scan(
+        self, probe_package: Callable[..., Path], files: dict[str, str]
+    ) -> None:
+        """A shape that changes a name behind the source read gives no extra row and no silent miss.
+
+        A library rebinds, deletes or publishes a deprecated name through a namespace builtin, an alias of one, an
+        annotation or a star import whose list cannot be read. The static audit may report fewer rows than the import
+        scan when a gap says why, but never a row the import scan does not have.
+        """
+        pkg = probe_package(files)
+        imported = _rows(find_deprecation_wrappers(_PKG))
+        wrappers, gaps = _read_package(pkg)
+        assert set(_rows(wrappers)) <= set(imported)
+        assert _rows(wrappers) == imported or gaps
