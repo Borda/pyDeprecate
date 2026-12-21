@@ -1,0 +1,23 @@
+name: Repo stats
+
+# Records the stars, the Used by count and the PyPI downloads of pyDeprecate in docs/assets/repo-stats.svg, through the
+# reusable workflow of Borda/pyRepoStats. `main` is protected, so the update arrives as a pull request. The required
+# checks do not start on it with the default token, so merging it takes an admin.
+on:
+  schedule:
+    # 06:17 UTC Monday to Thursday: Monday records the week, the later runs retry it
+    - cron: "17 6 * * 1-4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stats:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: Borda/pyRepoStats/.github/workflows/publish-stats.yml@e5f61ac24da1ed32936e10bc1e6995e3bfbed432 # main, 2026-12-21
+    with:
+      package: pyDeprecate
+      output: docs/assets/repo-stats.svg

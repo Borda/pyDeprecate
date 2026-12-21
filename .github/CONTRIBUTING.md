@@ -452,7 +452,8 @@ pyDeprecate/
 │   ├── demo-mkdocs/, demo-sphinx/  # Local placeholders (index.html, api.html) that the docs build replaces with the rendered docs-integration demos
 │   ├── assets/
 │   │   ├── brand/              # Curated brand subset (logos, icons, PNG touch icon, banners, social card) used by the site and README; full kit lives in the wiki
-│   │   └── images/             # README and docs screenshots, path illustration, animated flow, lifecycle and per-case SVG diagrams, static concept diagrams (decision map, attributes, module, policy timeline, chains) and terminal-output cards (terminal-*.svg, real output, abridged)
+│   │   ├── images/             # README and docs screenshots, path illustration, animated flow, lifecycle and per-case SVG diagrams, static concept diagrams (decision map, attributes, module, policy timeline, chains) and terminal-output cards (terminal-*.svg, real output, abridged)
+│   │   └── repo-stats.svg  # Weekly stars, dependents and downloads chart, written by the ci_repo-stats workflow; never edit by hand
 │   ├── usage/                  # How to deprecate: index.md (use-case map), lifecycle, functions, classes, attributes, modules, properties, async, advanced, customization, void-helper
 │   ├── audit/                  # Enforce and automate: index.md (audit tools), policy, ci-integration, cli
 │   ├── integrations/           # testing, docs-integration (Sphinx and MkDocs)
