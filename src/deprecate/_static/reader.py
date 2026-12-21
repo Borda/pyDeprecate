@@ -709,14 +709,15 @@ def _star_deletions(tree: ast.Module, module: Optional[str]) -> tuple[set[str], 
             own = own and not (isinstance(owner, ast.Call) and _dotted(owner.func) in own_builtins)
             # another write of the statement may bind the name again, so the analysis keeps whatever it held before
             restorable = may_rebind is None or name in may_rebind
-            # A ``del`` statement always runs, a ``delattr`` call statement or assignment value unless an operator may
-            # skip it; either way the name surely goes only when the namespace it is deleted from is this module's,
-            # and no other write of the statement may bind it again.
+            # A ``del`` of a name always runs, a ``delattr`` call unless an operator may skip it, in a ``del`` target
+            # too; either way the name surely goes only when the namespace it is deleted from is this module's, and no
+            # other write of the statement may bind it again.
             certain = (
                 own
                 and not restorable
-                # a ``del`` statement, or a call statement or assignment whose deletion no operator may skip
-                and (isinstance(stmt, ast.Delete) or (isinstance(stmt, _VALUE_STATEMENTS) and not conditional))
+                # a ``del``, call statement or assignment whose deletion no operator may skip
+                and not conditional
+                and isinstance(stmt, (ast.Delete, *_VALUE_STATEMENTS))
             )
             (deleted if certain else uncertain).add(name)
             if not own or restorable:

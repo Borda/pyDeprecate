@@ -1644,6 +1644,31 @@ class TestUncommonShapes:
                 id="builtin-alias",
             ),
             pytest.param(
+                {"__init__.py": f"{_OLD_WRAPPER}g = globals\ng()['old'] = None\n"},
+                id="builtin-alias-own-module",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_OLD_WRAPPER}import sys as s\ns.modules[__name__].old = None\n"},
+                id="sys-alias-own-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _STAR_FACADE,
+                    "helper.py": "import sys\nold = None\nenabled = bool(0)\ncache = {False: 0}\n"
+                    "del cache[enabled and delattr(sys.modules[__name__], 'old')]\n",
+                },
+                id="skipped-delattr-behind-facade",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from .helper import *\n",
+                    "helper.py": f"import sys\n{_DEP}@{_EXPIRED}\ndef old(): pass\n"
+                    "enabled = bool(0)\ncache = {False: 0}\n"
+                    "del cache[enabled and delattr(sys.modules[__name__], 'old')]\n",
+                },
+                id="skipped-delattr-of-wrapper-behind-facade",
+            ),
+            pytest.param(
                 {
                     "__init__.py": _STAR_FACADE,
                     "helper.py": "import sys as s\nold = None\ndel s.modules[__name__].old\n",

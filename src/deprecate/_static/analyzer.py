@@ -52,6 +52,7 @@ from deprecate._static.scope import (
     _is_memberless_module,
     _is_namespace,
     _NameBinding,
+    _namespace_respelled,
     _namespace_write,
     _PyDeprecateNames,
     _scope_events,
@@ -306,6 +307,10 @@ class _ModuleAnalyzer:
             tree=self.parsed.tree, deferred=self.deferred, module=self.parsed.name, dead=dead
         ):
             self.lookup_gaps.append(f"{self.parsed.name}: {_DYNAMIC_NAMESPACE_GAP}")
+            # a write under another spelling may replace any wrapper bound here, so none is known to stay
+            if _namespace_respelled(list(_executed_nodes(self.parsed.tree, deferred=self.deferred, dead=dead))):
+                for name in [name for name in self.bindings if self._may_hold_wrapper(name=name)]:
+                    self._set(name=name, value=None, conditional=True)
         unrecognized = self._unrecognized()
         return _ModuleFacts(
             bindings=self.bindings,
