@@ -34,6 +34,9 @@ _DYNAMIC_NAMESPACE = "dynamic namespace changes are not fully analysed"
 #: A facade keeping an expired ``old`` and then star-importing every public name of its ``helper`` module.
 _STAR_FACADE = f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n"
 
+#: A class ``Outer`` nesting a class ``Inner`` with an expired ``old`` method; more of the ``Outer`` body may follow.
+_NESTED_INNER = f"{_DEP}class Outer:\n    class Inner:\n        @{_EXPIRED}\n        def old(self): pass\n"
+
 #: A call deleting ``old`` from the calling module's own namespace.
 _DELETE_OLD = "delattr(sys.modules[__name__], 'old')"
 
@@ -1391,6 +1394,32 @@ class TestConditionalStarImport:
         details = _assert_rows_or_gap(pkg, dynamic=False)
         assert details
 
+    @pytest.mark.parametrize(
+        ("guard", "helper", "gapped"),
+        [
+            pytest.param("if True:\n    from .helper import *\n", _PRIVATE_WRAPPER, True, id="guarded"),
+            pytest.param(
+                "try:\n    from .helper import *\nexcept ImportError:\n    pass\n", _PRIVATE_WRAPPER, True, id="try"
+            ),
+            pytest.param("if True:\n    from .helper import *\n", "_old = 1\n", False, id="plain-export"),
+        ],
+    )
+    def test_private_export_published_later_is_gap(
+        self, probe_package: Callable[..., Path], guard: str, helper: str, gapped: bool
+    ) -> None:
+        """A guarded star import that alone brings in a private wrapper leaves a gap when the wrapper is published.
+
+        A facade star-imports a helper under ``if`` or ``try``; the helper's ``__all__`` lists its private expired
+        ``_old``, and the facade then publishes it as ``old``. Importing the package lists ``old``, while the source
+        read cannot settle whether the guarded import ran, so it must name ``_old`` in a gap rather than drop the row
+        silently. A plain value exported the same way brings no wrapper and stays exact, with no gap.
+        """
+        pkg = probe_package({"__init__.py": f"{guard}old = _old\n", "helper.py": f"__all__ = ['_old']\n{helper}"})
+        assert (f"{_PKG}:old" in _rows(find_deprecation_wrappers(_PKG))) is gapped
+        details = _assert_rows_or_gap(pkg, dynamic=False)
+        assert any("`_old` may be rebound" in detail for detail in details) is gapped
+        assert gapped or details == []
+
 
 class TestReplacedOwnerRead:
     """Reading a member off a class a decorator may replace is reported, even when the original body lacks it."""
@@ -1405,3 +1434,133 @@ class TestReplacedOwnerRead:
         pkg = probe_package({"__init__.py": f"{_SWAPPING_DECORATOR}@swap\nclass _Facade: pass\nold = _Facade.old\n"})
         details = _assert_rows_or_gap(pkg, dynamic=False)
         assert any("`_Facade.old`" in detail for detail in details)
+
+
+class TestUncommonShapes:
+    """Unusual shapes give the import scan's rows, or fewer with a gap, never a silent miss or an extra row."""
+
+    @pytest.mark.parametrize(
+        ("source", "gapped"),
+        [
+            pytest.param(f"{_PRIVATE_WRAPPER}old = wrap(_old) if True else _old\n", True, id="conditional-expression"),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = next(wrap(_old) for _ in (0,))\n", True, id="generator-body"),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = lambda: wrap(_old)\n", False, id="lambda-body"),
+            pytest.param(f"{_SERVICE}    old = wrap(old) if True else old\n", True, id="class-conditional-expression"),
+            pytest.param(
+                f"{_PRIVATE_WRAPPER}class Api:\n    _old = 1\n    old = [wrap(_old)][0]\n",
+                False,
+                id="class-local-shadows-nested-argument",
+            ),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = [wrap(_old)][0]\n", True, id="selected-list-element"),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = (wrap(_old),)[0]\n", True, id="selected-tuple-element"),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = {{'k': wrap(_old)}}['k']\n", True, id="selected-dict-value"),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = [[wrap(_old)]][0][0]\n", True, id="nested-selected-display"),
+            pytest.param(
+                f"{_PRIVATE_WRAPPER}class Api:\n    old = [wrap(_old)][0]\n", True, id="class-selected-list-element"
+            ),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = [wrap(_old)]\n", False, id="unselected-display"),
+        ],
+    )
+    def test_call_nested_in_value_is_gap(self, probe_package: Callable[..., Path], source: str, gapped: bool) -> None:
+        """An unrecognized call anywhere in an assigned value, not only the outermost one, is named in a gap.
+
+        A package passes a private expired function to a home-grown ``wrap`` helper inside a conditional expression,
+        a consumed generator or a list, tuple or dict display it indexes at once, and publishes the result, at module
+        level or as a class attribute. Importing the package lists the published wrapper, so the source read must name
+        the call in a gap. A lambda body runs only when called, a class local hiding the wrapper passes nothing, and a
+        display nobody indexes publishes the container rather than the wrapper, so all three stay exact, with no gap.
+        """
+        pkg = probe_package({"__init__.py": f"def wrap(target): return target\n{source}"})
+        details = _assert_rows_or_gap(pkg, dynamic=False)
+        assert any("`wrap`" in detail for detail in details) is gapped
+        assert gapped or details == []
+
+    @pytest.mark.parametrize(
+        ("statement", "gap"),
+        [
+            pytest.param("def configure(arg=(Inner := None)): pass", None, id="default"),
+            pytest.param("@(Inner := (lambda func: func))\ndef configure(): pass", None, id="decorator"),
+            pytest.param("def configure(arg: (Inner := None)): pass", None, id="annotation", marks=_EAGER_ANNOTATIONS),
+            pytest.param("class Other((Inner := object)): pass", "members inherited from", id="base"),
+            pytest.param("label = (Inner := None)", None, id="assigned-value"),
+            pytest.param("def configure(arg=0 and (Inner := None)): pass", "`Inner` may be rebound", id="guarded"),
+        ],
+    )
+    def test_definition_time_write_replaces_nested_class(
+        self, probe_package: Callable[..., Path], statement: str, gap: Optional[str]
+    ) -> None:
+        """A walrus run while a class body defines a member replaces the nested class it names, as importing does.
+
+        A service class nests an ``Inner`` class with an expired ``old`` method, and a later statement in the same
+        body writes ``Inner`` through an assignment expression in a default value, a decorator, an eager annotation, a
+        base or an assigned value. That write runs while the class body executes, so importing the package lists no
+        ``Outer.Inner.old``; the source read must not list it either, and must name ``Inner`` in a gap when the write
+        may be skipped.
+        """
+        body = "".join(f"    {line}\n" for line in statement.splitlines())
+        pkg = probe_package({"__init__.py": f"{_NESTED_INNER}{body}"})
+        details = _assert_rows_or_gap(pkg, dynamic=False)
+        # an exact read leaves no gap at all; otherwise the named gap explains the missing row
+        assert (details == []) if gap is None else any(gap in detail for detail in details)
+
+    @pytest.mark.parametrize(
+        "files",
+        [
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    if True:\n        from .impl import _old as old\n",
+                    "impl.py": _PRIVATE_WRAPPER,
+                },
+                id="class-import-in-if",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class Api:\n    try:\n        from .impl import _old as old\n"
+                    "    except ImportError:\n        old = None\n",
+                    "impl.py": _PRIVATE_WRAPPER,
+                },
+                id="class-import-in-try",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_DEP}class Outer:\n    class _Base:\n        @{_EXPIRED}\n"
+                    "        def old(self): pass\n    class Inner(_Base):\n        old = None\n        del old\n",
+                },
+                id="deleted-override-of-inherited",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n",
+                    "helper.py": "old = None\ndel (old,)\n",
+                },
+                id="tuple-deletion-in-star-source",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n",
+                    "helper.py": "old = None\nif True:\n    del [old]\n",
+                },
+                id="conditional-list-deletion-in-star-source",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from deprecate import TargetMode, deprecated, deprecated_class\n"
+                    "class Outer:\n    @deprecated_class(deprecated_in='1', remove_in='2')\n    class Inner:\n"
+                    f"        @{_EXPIRED}\n        def old(self): pass\nInner = Outer.Inner\n",
+                },
+                id="nested-proxy-also-exported",
+            ),
+        ],
+    )
+    def test_uncommon_shape_matches_import_scan(
+        self, probe_package: Callable[..., Path], files: dict[str, str]
+    ) -> None:
+        """An unusual but legal shape gives the import scan's rows, or fewer with a gap saying why.
+
+        A library writes its compatibility names in ways the source read does not follow step by step: an import inside
+        an ``if`` or ``try`` of a class body, a ``del`` that uncovers an inherited method, a ``del`` of a tuple or list
+        in a star-imported helper, or a nested class proxy exported a second time at module level. A strict static audit
+        must not pass by silently missing a row the import scan reports, nor fail on a row it does not have.
+        """
+        pkg = probe_package(files)
+        _assert_rows_or_gap(pkg, dynamic=False)

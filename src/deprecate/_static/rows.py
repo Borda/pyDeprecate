@@ -100,6 +100,8 @@ def _module_rows(
         for name, (value, _) in resolved.items()
         if isinstance(value, _SourceWrapper) and value.proxy is False and name == value.own_name
     }
+    # a class proxy the module exports has its row under that binding, not a second one as a nested class
+    exported = {id(value) for value, _ in resolved.values() if isinstance(value, _SourceWrapper) and value.proxy}
     for name, (value, cycle) in resolved.items():
         if cycle:
             reader.gaps.append(
@@ -125,6 +127,7 @@ def _module_rows(
                         wrapper=value,
                         exclude=exclude,
                         module_classes=defined,
+                        exported=exported,
                     )
                 )
         # audit the members of a class this module defines itself; classes imported from elsewhere are audited there
@@ -141,6 +144,7 @@ def _module_rows(
                     exclude=exclude,
                     # nested classes are scanned only under the class's owning name
                     module_classes=defined if owners[value] == name else None,
+                    exported=exported,
                 )
             )
     return rows
@@ -189,6 +193,7 @@ def _proxy_members(
     wrapper: _SourceWrapper,
     exclude: Sequence[str],
     module_classes: dict[_PlainClass, str],
+    exported: Collection[int] = (),
 ) -> list[DeprecationWrapperInfo]:
     """Scan retained classes under the public proxy binding, including re-exports.
 
@@ -242,6 +247,7 @@ def _proxy_members(
         exclude=exclude,
         module_classes=module_classes,
         only=only,
+        exported=exported,
     )
 
 
@@ -364,6 +370,7 @@ def _member_rows(
     value: _PlainClass,
     exclude: Sequence[str],
     module_classes: Optional[dict[_PlainClass, str]],
+    exported: Collection[int] = (),
     *,
     only: Optional[set[str]] = None,
 ) -> list[DeprecationWrapperInfo]:
@@ -408,6 +415,10 @@ def _member_rows(
         member = members[attr]
         qualified = f"{name}.{attr}"
         if isinstance(member, _SourceWrapper):
+            # as the import scan does, leave a nested class proxy the module exports to its module-level row
+            exported_elsewhere = id(member) in exported and member.nested_name == attr
+            if module_classes is not None and exported_elsewhere:
+                continue
             rows.append(_row(module=module, function=qualified, wrapper=member, reader=reader))
             # the import scan lists a nested class proxy's source members one level down, which are not read here
             if module_classes is not None and _nested_proxy_hides(

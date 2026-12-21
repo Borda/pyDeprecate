@@ -134,6 +134,8 @@ class _SourceWrapper:
     #: Retain the binding at decoration time. Further assignments can replace the original name.
     wrapped: "_Value" = None
     stacked: bool = False
+    #: The class statement's name, for a proxy a decorator built over a class nested in another class body.
+    nested_name: Optional[str] = None
     unresolved_input: Optional[str] = None
     #: Proxy routing facts. None means the source does not settle the corresponding choice.
     skip_if: Optional[bool] = False
