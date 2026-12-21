@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Optional
 
-from deprecate._static.consts import _GRACE_KEYWORDS, _GUIDANCE_KEYWORDS
+from deprecate._static.consts import _EXPIRY_KEYWORDS, _GRACE_KEYWORDS, _GUIDANCE_KEYWORDS
 from deprecate._static.model import _StaticWrapperInfo
 from deprecate.audit._findings import _Finding, _Rule
 from deprecate.audit._policy import _OnUnparsableVersion, _policy_findings, _PolicySpec
@@ -40,7 +40,13 @@ def _resolved(wrappers: Sequence[DeprecationWrapperInfo], keywords: Sequence[str
         1
 
     """
-    return [info for info in wrappers if not any(key in _unresolved(info) for key in keywords)]
+    # Schedule rules skip unset outer dates but still inspect readable inner layers.
+    schedule = tuple(keywords) in (_EXPIRY_KEYWORDS, _GRACE_KEYWORDS)
+    return [
+        info
+        for info in wrappers
+        if (schedule and info._inner_schedules) or not any(key in _unresolved(info) for key in keywords)
+    ]
 
 
 def _unresolved_grace_kind(info: DeprecationWrapperInfo, spec: _PolicySpec) -> bool:
