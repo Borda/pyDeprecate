@@ -6,7 +6,7 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 
 ### Added
 
-- A `README.md` with the purpose, scope and a benchmark against no plugin and plugin 0.8.1.
+- A `README.md` with the purpose, scope and a benchmark against no plugin.
 - `sunset`:
   - A section on declaring a deprecation instead of imitating a warning: what to wrap, where versions live, what a custom template must say and which target to name.
   - `pydeprecate check` after every conversion.
