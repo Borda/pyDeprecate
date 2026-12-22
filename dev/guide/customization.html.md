@@ -25,7 +25,7 @@ The selection logic is:
 2. If `TargetMode.ARGS_REMAP` and the caller passes a deprecated argument from `args_mapping` → `TEMPLATE_WARNING_ARGUMENTS`
 3. If `TargetMode.NOTIFY` → `TEMPLATE_WARNING_NO_TARGET`
 
-When you provide `message_template`, your custom template **replaces** whichever default would have been chosen.
+When you provide `message_template`, your custom template **replaces** whichever default would have been chosen. Nothing from the default is added, so include `%(source_name)s` and `%(remove_in)s`: a bare "Use `score_predictions` instead." does not say what is deprecated or until when.
 
 ### Placeholder variables
 
@@ -56,6 +56,8 @@ Proxy warnings pick their template by warning kind, as `@deprecated` does:
 - a call through `deprecated_class` or `deprecated_instance` uses the shared call-level `TEMPLATE_WARNING_CALLABLE` budget when a replacement target is set, including calls with old `args_mapping` names. The default `num_warns=1` emits one warning per proxy and `num_warns=-1` emits one per call.
 - a call with an old keyword in `TargetMode.ARGS_REMAP` or an automatically expanded dataclass field mapping to the wrapped class uses the keyword's own `TEMPLATE_WARNING_ARGUMENTS` budget. The new argument name fills `target_name`.
 - an `attrs_mapping` access sets `source_name` to the old attribute and `target_name` to the new attribute name, and `target_path` to `Owner.attr`.
+
+**Write each version once.** Set it in `deprecated_in` and `remove_in`, and let the template read `%(deprecated_in)s` and `%(remove_in)s`. A version typed into the text keeps announcing the old release after you move the schedule, and no audit check compares the two.
 
 ### Custom template example
 
