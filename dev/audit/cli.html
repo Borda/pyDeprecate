@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-21"
+  "dateModified": "2026-12-22"
 }
 </script>
 
@@ -3529,7 +3529,7 @@
 </tr>
 <tr>
 <td>Rebound names</td>
-<td>Static mode follows a factory input assigned to a literal name through <code>globals()</code>, <code>vars()</code> or <code>setattr(sys.modules[__name__], ...)</code> at module level. Settings rebound this way and writes with computed keys remain unresolved.</td>
+<td>Static mode follows a factory input assigned to a literal name through <code>globals()</code>, <code>vars()</code>, <code>locals()</code>, <code>sys.modules[__name__].__dict__</code> or <code>setattr(sys.modules[__name__], ...)</code> at module level. Settings rebound this way and writes with computed keys remain unresolved.</td>
 </tr>
 <tr>
 <td>Expression splats</td>
@@ -3577,7 +3577,7 @@
 </tr>
 <tr>
 <td>Bindings that may not run</td>
-<td>A star import of a name its module binds only under a condition cannot be settled when it may replace a wrapper. Neither can a star import inside <code>if</code> (other than <code>if TYPE_CHECKING:</code>, which is skipped), <code>try</code>, a loop or <code>with</code> whose names may replace a wrapper or bring one in, nor <code>:=</code> in a comprehension that may run zero times.</td>
+<td>A star import of a name its module binds only under a condition cannot be settled when it may replace a wrapper. Neither can a star import inside <code>if</code> (other than <code>if TYPE_CHECKING:</code>, which is skipped), <code>try</code>, a loop or <code>with</code> whose names may replace a wrapper or bring one in, nor <code>:=</code> in a comprehension that may run zero times. Nor can an import from the scanned package inside a block of a class body, such as <code>if</code> or <code>try</code>.</td>
 </tr>
 <tr>
 <td>Import cycles</td>
@@ -3589,7 +3589,7 @@
 </tr>
 <tr>
 <td>Wrapping calls</td>
-<td>A wrapper, or a class that may serve one, passed to a call the scan does not know, as in <code>old = wrap(old)</code>, may come back as the result, which cannot be settled. So may such a call inside a list, tuple or dict display that is indexed at once, as in <code>old = [wrap(old)][0]</code>. Builtins, standard-library callees and pyDeprecate factories are exempt.</td>
+<td>A wrapper, or a class that may serve one, passed to a call the scan does not know, as in <code>old = wrap(old)</code>, may come back as the result, which cannot be settled. Builtins, standard-library callees and pyDeprecate factories are exempt. So may such a call inside a list, tuple or dict display that is indexed at once, as in <code>old = [wrap(old)][0]</code>.</td>
 </tr>
 <tr>
 <td>Reads through a replaced class</td>
@@ -3597,7 +3597,7 @@
 </tr>
 <tr>
 <td>Dynamic namespace changes</td>
-<td>A module whose import-time code (anything outside a function body) calls <code>globals</code>, <code>vars</code>, <code>locals</code>, <code>setattr</code> or <code>delattr</code>, or reads <code>__dict__</code> or <code>sys.modules</code>, gets one gap for the whole module: its rows and star exports may be incomplete. A class body importing from the package is one gap on the class.</td>
+<td>A module that deletes a global under a computed key or through <code>globals().pop(...)</code>, deletes one from a decorator, a default or a class body, writes its namespace inside a generator, changes it through a name bound to it (<code>ns = globals()</code>), or uses <code>sys.modules[__name__]</code> after rebinding <code>__name__</code> gets one gap for the whole module: its rows and star exports may be incomplete. An <code>if TYPE_CHECKING:</code> body never counts. A module that reaches its namespace under another spelling (<code>g = globals</code>, <code>import sys as s</code>) gets the same gap, and none of its own wrappers are audited. A class body that stores a possible wrapper through <code>vars()</code> or <code>locals()</code>, or binds a member it pops from them, is a gap on the class.</td>
 </tr>
 </tbody>
 </table>
@@ -3910,7 +3910,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 22, 2026 18:37:35 UTC">2026-12-22</span>
   </span>
 
     

@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-10-29",
-  "dateModified": "2026-12-21"
+  "dateModified": "2026-12-22"
 }
 </script>
 
@@ -2798,10 +2798,12 @@
 <li>A setting computed at runtime is a gap.</li>
 <li>A setting held in a name bound more than once is a gap.</li>
 <li>A setting splatted from anything but a module-level dict literal is a gap.</li>
-<li>A wrapper passed to a call the scan does not know, as in <code>old = wrap(old)</code>, is a gap, since the call may return it.</li>
-<li>A module whose import-time code (anything outside a function body) calls <code>globals</code>, <code>vars</code>, <code>locals</code>, <code>setattr</code> or <code>delattr</code>, or reads <code>__dict__</code> or <code>sys.modules</code>, gets one gap for the whole module, and a star import of that module is a gap that leaves its names unread.</li>
-<li>A class body that imports from the scanned package is one gap on the class; the members it imports are not followed.</li>
-<li>A call the scan does not know anywhere in an assigned value, as in <code>old = wrap(old) if flag else old</code> or in a display indexed at once such as <code>old = [wrap(old)][0]</code>, and <code>old = instance.old</code> where a class of that module deprecates <code>old</code>, are gaps.</li>
+<li>A wrapper passed to a call the scan does not know, as in <code>old = wrap(old)</code> or in a display indexed at once such as <code>old = [wrap(old)][0]</code>, is a gap, since the call may return it.</li>
+<li>A module that reaches its namespace under another spelling (<code>g = globals</code>, <code>import sys as s</code>) gets the same gap, and none of its own wrappers are audited.</li>
+<li>A class body that stores a possible wrapper through <code>vars()</code> or <code>locals()</code>, or binds a member it pops from them, is a gap on the class.</li>
+<li>An import from the scanned package inside a block of a class body, such as <code>if</code> or <code>try</code>, is a gap on the class.</li>
+<li>A class that holds and inherits nothing deprecated, passed to a call nested in another, as in <code>wrap(helper(Plain))</code>, gives no gap, so a member <code>helper</code> adds to it at runtime is not audited.</li>
+<li>A module that deletes globals under a computed key or through <code>globals().pop(...)</code>, deletes one from a decorator, a default or a class body, writes or deletes one inside a generator, changes its namespace through a name bound to it (<code>ns = globals()</code>), or uses <code>sys.modules[__name__]</code> after rebinding <code>__name__</code>, gets one gap for the whole module. An <code>if TYPE_CHECKING:</code> body never counts.</li>
 </ul>
 <p>A gap does not fail the run unless <code>--strict</code> is enabled; strict mode exits with status <code>1</code> for a recorded gap. Static mode cannot see:</p>
 <ul>
@@ -2851,7 +2853,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 22, 2026 18:37:35 UTC">2026-12-22</span>
   </span>
 
     
