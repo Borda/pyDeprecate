@@ -799,6 +799,19 @@ claude plugin install pydeprecate@pydeprecate
 
 For local development or unpublished changes, run these commands from the repository root with `.` instead of `Borda/pyDeprecate` in the marketplace-add command. The plugin-install command stays the same.
 
+Update it the same way, and restart the agent afterwards:
+
+```bash
+# Codex
+codex plugin marketplace upgrade pydeprecate
+
+# Claude Code
+claude plugin marketplace update pydeprecate
+claude plugin update pydeprecate@pydeprecate
+```
+
+An agent that is asked to use a skill and does not find the plugin should tell you to install it with the commands above, and one that finds an older plugin should tell you to update it first, because a skill is a separate copy of this guidance.
+
 Use `$pydeprecate:sunset` / `$pydeprecate:audit` / `$pydeprecate:prune` in Codex, or `/pydeprecate:sunset` / `/pydeprecate:audit` / `/pydeprecate:prune` in Claude Code, to implement, audit or retire a deprecation — see the [coding-agent recipes](docs/adoption/agent-recipes.md) for invocation examples, host commands, and workflow boundaries.
 
 The plugin also carries `compat-check`, which your agent can pick up on its own: **no backward compatibility for code that never shipped**. Before adding a shim, it checks that the old form is in a release.
