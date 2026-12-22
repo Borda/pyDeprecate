@@ -180,6 +180,17 @@ class TestBindingIdentity:
             pytest.param("old = None\ndel old\n[old for old in ()]\n", ["old"], id="local-loop-target"),
             pytest.param("old = object()\n", [], id="unknown-value"),
             pytest.param("old = None\ndel old\nold = object()\n", [], id="rebound"),
+            pytest.param("old = None\ndel globals()['old']\n", ["old"], id="namespace-key-deleted"),
+            pytest.param("import sys\nold = None\ndel sys.modules[__name__].old\n", ["old"], id="module-attr-deleted"),
+            pytest.param("import sys\nold = None\ndelattr(sys.modules[__name__], 'old')\n", ["old"], id="delattr"),
+            pytest.param(
+                "import sys\nold = None\ndiscarded = delattr(sys.modules[__name__], 'old')\n",
+                ["old"],
+                id="delattr-in-assignment",
+            ),
+            pytest.param(
+                "import sys\nold = None\nold = delattr(sys.modules[__name__], 'old')\n", [], id="delattr-then-rebound"
+            ),
             pytest.param("old = None\ndel old\nfrom .settings import *\n", [], id="restored-by-star"),
         ],
     )
@@ -210,7 +221,26 @@ class TestBindingIdentity:
         ("change", "hop"),
         [
             pytest.param("if __debug__:\n    del old\n", "helper", id="conditional-deletion"),
+            pytest.param("if __debug__:\n    del globals()['old']\n", "helper", id="conditional-namespace-deletion"),
+            pytest.param(
+                "sys.modules and delattr(sys.modules[__name__], 'old')\n", "helper", id="short-circuit-delattr"
+            ),
+            pytest.param(
+                "discarded = sys.modules and delattr(sys.modules[__name__], 'old')\n",
+                "helper",
+                id="short-circuit-delattr-in-assignment",
+            ),
+            pytest.param(
+                "del old\n[setattr(sys.modules[__name__], 'old', None) for x in ()]\n", "helper", id="skipped-write"
+            ),
             pytest.param("if __debug__:\n    del old\n", "relay", id="relayed-conditional-deletion"),
+            pytest.param("key = __name__\ndelattr(sys.modules[key], 'old')\n", "helper", id="unknown-owner-delattr"),
+            pytest.param("key = __name__\ndel sys.modules[key].old\n", "helper", id="unknown-owner-del"),
+            pytest.param(
+                "from .settings import old\nkey = __name__\ndelattr(sys.modules[key], 'old')\n",
+                "helper",
+                id="unknown-owner-imported",
+            ),
         ],
     )
     def test_conditional_export_leaves_star_import_unresolved(
@@ -261,6 +291,33 @@ class TestBindingIdentity:
         assert [row.function for row in rows] == expected
         assert gaps == []
         assert [row.function for row in find_deprecation_wrappers(_PKG)] == expected
+
+    @pytest.mark.parametrize(
+        "cleanup",
+        [
+            pytest.param(f"delattr(sys.modules['{_PKG}.other'], 'old')\n", id="foreign-delattr"),
+            pytest.param(f"del sys.modules['{_PKG}.other'].old\n", id="foreign-del"),
+        ],
+    )
+    def test_foreign_module_deletion_keeps_star_export(self, probe_package: Callable[..., Path], cleanup: str) -> None:
+        """A helper deleting a name from another module still exports its own wrapper under that name.
+
+        A helper defines an expired function and then removes a stale attribute of the same name from a sibling module
+        through that sibling's ``sys.modules`` entry. Its own function stays bound, so a facade star-importing the
+        helper re-exports it; a scan of the facade alone lists that wrapper, as importing the package does, with no gap.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": "from .helper import *\n",
+                "helper.py": f"import sys\n{_DEP}from . import other as _other\n@{_EXPIRED}\ndef old(): pass\n"
+                f"{cleanup}",
+                "other.py": "old = None\n",
+            }
+        )
+        rows, gaps = _read_package(pkg, recursive=False)
+        assert _rows(rows) == [f"{_PKG}:old"]
+        assert gaps == []
+        assert _rows(find_deprecation_wrappers(_PKG, recursive=False)) == _rows(rows)
 
     @pytest.mark.parametrize(
         "helper",

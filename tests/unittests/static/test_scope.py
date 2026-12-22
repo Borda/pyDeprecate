@@ -158,6 +158,5 @@ class TestWrittenNames:
         )
         wrappers, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
         assert wrappers == []
-        # the rebind of ``old`` and the module gap the ``setattr`` call trips
-        assert [gap.kind for gap in gaps] == [_GapKind.STATIC_UNRESOLVED] * 2
-        assert any("`old` may be rebound" in gap.detail for gap in gaps)
+        assert [gap.kind for gap in gaps] == [_GapKind.STATIC_UNRESOLVED]
+        assert "`old` may be rebound" in gaps[0].detail
