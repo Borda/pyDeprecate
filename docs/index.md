@@ -153,6 +153,8 @@ Show callers your project's deprecation path with a README badge. They receive a
 
 Recent PyPI download statistics show broad production use; see pepy.tech for current numbers.
 
+![Weekly GitHub stars, dependent repositories and PyPI downloads of pyDeprecate](assets/repo-stats.svg)
+
 | Topic                        | Status                                                                                                                                                            |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Python versions              | Project metadata currently supports Python 3.9+; Borda-maintained development policy targets Python 3.10+ because Python 3.9 reached end of life in October 2025. |

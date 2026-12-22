@@ -105,3 +105,9 @@
   border-radius: 0.4rem;
   box-shadow: 0 2px 8px rgb(0 0 0 / 15%);
 }
+
+/* The stats chart has black labels and no background of its own, so the dark scheme needs a light backing. */
+[data-md-color-scheme="slate"] img[src$="repo-stats.svg"] {
+  background: #fff;
+  border-radius: 4px;
+}
