@@ -42,8 +42,8 @@ Retire only compatibility due in the requested release. An expired record identi
    - Development builds scan one level of public nested classes with member checks enabled. Inspect deeper classes manually. For a wrapper applied after a star import, verify which object the name referred to at the call before deciding what to remove.
    - Record failed/skipped imports and unresolved static candidates.
    - Manual warnings and other deprecation libraries require separate analysis, never silent inclusion.
-5. Keep candidates whose `remove_in <= target_release` under PEP 440 ordering.
-   - Also keep a `remove_in` with the same base release as an explicitly requested RC target when the user is preparing that final release.
+5. List as due for removal every candidate whose `remove_in <= target_release` under PEP 440 ordering.
+   - Also list a `remove_in` with the same base release as an explicitly requested RC target when the user is preparing that final release.
    - The status table already applies this lifecycle rule via installed audit support (`pyDeprecate[audit]`).
    - For static or source-only inventory, apply the same rule with PEP 440-aware comparison.
    - Never compare versions lexically or as floats.
@@ -53,7 +53,7 @@ Retire only compatibility due in the requested release. An expired record identi
 
 Summarize each candidate before any edit: source location, symbol/layer, mode, deadline, replacement, affected callers/exports, intended edit. Apply an explicit removal request within its existing authorization; obey repository approval requirements.
 
-Present that inventory and stop before the first edit. Proceed only after the user confirms the candidate list.
+Present that inventory and stop before the first edit. Proceed only after the user confirms the candidate list. If the request already confirms the removal set, state the list and continue.
 
 Beyond that confirmation, ask only for unresolved decisions that change the public contract. Do not turn a preview into a cleanup.
 
@@ -82,6 +82,8 @@ Preserve the source cross-checks and candidate confirmation above.
 
 Trace replacement chains before deleting a target still used by a retained wrapper. Preserve remaining mappings, `args_extra`, `skip_if` and proxy behavior unless their migration is explicitly due.
 
+Before switching a caller from a forwarding wrapper to its target, write the new call first, with arguments renamed and dropped as the wrapper does. Then compare the result of the old call on the wrapper with that of the new call on the target. A wrapper can pass its own defaults and any `args_extra`, so write out every value the target would choose differently, such as `mode="slow"`. Take the value from what reaches the target, not from the old signature: a default there may never have been passed on. Call only what is safe to call, with test doubles for payments, deletions, messages and other outside effects. If the package must not be imported or the call cannot be made safe, trace the values in the source and say so.
+
 Do not replace an old wrapper with a permanent silent alias when the old entry point is meant to disappear. Updating local callers does not establish compatibility for unknown downstream users.
 
 Callers outside the step 1 scope — sibling packages, vendored trees, other repositories — need their own request.
@@ -109,5 +111,5 @@ Update active docs, imports, exports and tests. Preserve historical changelog en
   - Before v0.16, read every `pydeprecate gap:` line.
   - Before v0.15, inspect free-form skipped-scan, import, version and packaging diagnostics.
   - Never use `--exit-zero`, add `--ignore`/`--baseline` entries (since v0.16), postpone `remove_in`, suppress scan warnings or change versions to manufacture success.
-- Run the consumer's relevant tests, lint/types and docs checks. Report removed, retained and unresolved items, target release, scan coverage and exact verification. Claim complete cleanup only for the verified scope.
+- Run the consumer's relevant tests, lint/types and docs checks. Where step 4 rules out importing the package, run only the checks that do not import it, such as lint, and report every other one as not run, docs builds included. Report removed, retained and unresolved items, target release, scan coverage and exact verification. Claim complete cleanup only for the verified scope.
 - Commit, publish and host-configuration changes require their own user request.

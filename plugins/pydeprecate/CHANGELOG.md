@@ -2,6 +2,39 @@
 
 All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- A `README.md` with the purpose, scope and a benchmark against no plugin.
+- `sunset`:
+  - A section on declaring a deprecation instead of imitating a warning: what to wrap, where versions live, what a custom template must say and which target to name.
+  - `pydeprecate check` after every conversion.
+- `audit`:
+  - A decision on import safety before the first scan, with exclusions since v0.16 and no import in case of doubt.
+  - A list of mistakes that no audit rule reports, and the number of hand-written deprecations outside the audit.
+  - A comparison of calls around every repair.
+
+### Changed
+
+- `sunset`, choosing the form:
+  - Forwarding stubs repeat the old signature instead of `*args, **kwargs`.
+  - The rule on old defaults is corrected for renamed arguments and replaced classes.
+  - A default that differs from the replacement's keeps `target=` for an argument that keeps its name.
+  - Guidance for properties, generators, methods, warn-only classes, fixed arguments, renamed attributes and replaced constants.
+- `sunset`, scanning and planning:
+  - A scan covers the project's own deprecation helpers and the contributor guides that prescribe them.
+  - Conditions that no wrapper can express are reported as `keep`.
+  - When a request needs no further confirmation.
+  - Versions: which removal release to pick without a documented cadence, and which versions a converted deprecation keeps.
+- `audit`:
+  - A repaired argument mapping brings the dropped name back, so that old calls bind again.
+  - The install check looks at `deprecate` only and never imports the scanned package before the import decision.
+  - A plain data `target` sends reads to the replacement's values, so a replacement with other values keeps the old object and gets a `message_template`.
+- `prune`:
+  - Callers moved off a wrapper keep the values that reached the target.
+  - A request that already confirms the removal set is not asked again.
+
 ## [0.8.1] - 2026-12-15
 
 ### Changed

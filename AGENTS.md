@@ -67,6 +67,16 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 - **Mandatory test coverage**: Happy path, failure path, and edge cases
 - See [Test Requirements](.github/CONTRIBUTING.md#-tests-and-quality-assurance)
 
+### Preparing a Release
+
+When you prepare a release, recalibrate the coding-agent plugin before the tag, even when no skill text changed. The skills are a separate copy of what the package does, so this is the fixed point where an accidental divergence is found and closed:
+
+1. **Bring the codebase to the shape of the next release first** — every feature and behaviour change that ships is merged, and `__version__`, `CHANGELOG.md` and `docs/llms.txt` describe that release.
+2. **Compare every skill with that codebase** — look for new capabilities it does not use, behaviour it describes wrongly and workarounds that are no longer needed, and update it.
+3. **Calibrate on a package built from that commit**, never on the last published release — the steps and the gate are in [plugins/AGENTS.md](plugins/AGENTS.md#with-every-pydeprecate-release).
+4. **Repeat after a late change** — a change to the package's behaviour or to a skill after the calibration makes its result stale.
+5. **Put the result in the release pull request** — the table, the skills without calibration cases, and every gap that stays open. If the calibration was not run, say so there.
+
 ### Code Quality
 
 - **Zero runtime dependencies** — never add to `install_requires`
@@ -106,6 +116,8 @@ Write a clear explanation linking to both sources, then let maintainers decide o
   - Version strings, extras such as `[audit]`, and every behavioural prose claim (warning category, counter semantics, forwarding side effects) are not machine-checked and are reviewed by hand on any API change.
 - **Docs and this file outrank plugin guidance** — `docs/llms.txt` and `AGENTS.md` are the authoritative contract; `plugins/pydeprecate/skills/*/SKILL.md` is a cached, separately-installed copy that can lag the actual installed package version. On any conflict, trust docs/`AGENTS.md` and fix the SKILL.md, never the reverse.
 - **No extra blank-line spacing in `plugins/**/*.md`** — single blank line between blocks, no blank line between list items in a tight list (see existing SKILL.md files for the pattern).
+- **Calibrate skill changes** — measure a change to the guidance in a `SKILL.md` with a low-tier model against a hidden answer, old text against new; follow [plugins/AGENTS.md](plugins/AGENTS.md), which also defines the gate (advisory for now).
+- **Recalibrate with every release** — part of [Preparing a Release](#preparing-a-release). A skill without calibration cases is exempt until it has them, and the release pull request names it.
 - **Version policy**:
   - Plugin `version` (in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`) bumps on its own cadence — skill content changed — independent of the package's `__version__`.
   - Each manifest also declares `compatible_package_version` (PEP 440 specifier, e.g. `">=0.10"`): a floating support window whose floor is the current minor version minus three (`0.14` → `>=0.11`), bumped at every minor release.
