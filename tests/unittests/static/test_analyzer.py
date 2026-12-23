@@ -1140,6 +1140,21 @@ class TestTrackedNamespaceChange:
         pkg = probe_package({"__init__.py": source})
         assert bool(_assert_rows_or_gap(pkg, dynamic=False)) is gapped
 
+    def test_private_flag_leaves_override_unsettled(self, probe_package: Callable[..., Path]) -> None:
+        """A private class flag can select a different branch from the similarly named module flag.
+
+        A subclass conditionally replaces an expired method. Python reads the mangled flag and keeps the
+        inherited method, even though the unmangled flag is true while the class body runs.
+        """
+        source = (
+            f"{_DEP}__FLAG = True\n_Sub__FLAG = False\n"
+            f"class Base:\n    @{_EXPIRED}\n    def old(self): pass\n"
+            "class Sub(Base):\n    if __FLAG:\n        def old(self): pass\n"
+            "__FLAG = False\n"
+        )
+        details = _assert_rows_or_gap(probe_package({"__init__.py": source}), dynamic=False)
+        assert any("conditional override of `old`" in detail for detail in details)
+
 
 class TestCallFormWrapping:
     """An unrecognized call over a wrapper or a class is reported like the equivalent decorator."""

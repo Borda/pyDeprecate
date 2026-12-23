@@ -13,6 +13,7 @@ This module is private (no ``__all__``); its surface may change without notice.
 """
 
 import ast
+import errno
 import importlib
 import importlib.metadata
 import os
@@ -149,8 +150,13 @@ def _module_source_file(module: str, roots: Sequence[Path]) -> Optional[Path]:
     for root in roots:
         base = root.joinpath(*parts)
         for candidate in (base / "__init__.py", base.with_suffix(".py")):
-            if candidate.is_file():
-                return candidate
+            try:
+                if candidate.is_file():
+                    return candidate
+            except OSError as err:
+                # An imported attribute probed as a submodule may exceed the filesystem's filename limit.
+                if err.errno != errno.ENAMETOOLONG:
+                    raise
     return None
 
 

@@ -82,6 +82,16 @@ class TestStaticGapData:
         captured = capsys.readouterr()
         assert captured.out == captured.err == ""
 
+    def test_long_imported_attribute(self, tmp_path: Path) -> None:
+        """A valid imported name need not fit in a filename.
+
+        A generated package gives a constant a long identifier. Probing for a submodule of the same name
+        must not interrupt the scan or report a missing file for the constant.
+        """
+        name = "A" * 300
+        pkg = _write(tmp_path, {"__init__.py": f"{name} = 1\nfrom . import api\n", "api.py": f"from . import {name}\n"})
+        assert _read_package(pkg) == ([], [])
+
 
 class TestFactoryNames:
     """Every way a module can import a pyDeprecate factory makes its wrappers visible."""
@@ -600,10 +610,10 @@ class TestResolvedSettings:
         flag the missing migration message in both scans.
         """
         source = (
-            f"{_DEP}{local}\nfrom .cfg import *\n"
+            f"from .facade import deprecated\n{local}\nfrom .cfg import *\n"
             f"@deprecated(deprecated_in='0.1', remove_in='0.5', {argument})\ndef old(y=0): pass\n"
         )
-        pkg = probe_package({"__init__.py": "", "api.py": source, "cfg.py": f"{export}\n"})
+        pkg = probe_package({"__init__.py": "", "api.py": source, "cfg.py": f"{export}\n", "facade.py": _DEP})
         spec = _build_policy_spec(None, message_required=True)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
@@ -751,6 +761,9 @@ class TestResolvedSettings:
             pytest.param("cfg", "REM = '0.5'\nfrom . import api\nfrom .later import *", "REM", id="cycle"),
             pytest.param("cfg", "REM = '0.5'\nfrom . import api\nfrom .later import *", "*", id="star-cycle"),
             pytest.param("cfg", "REM = '0.5'\nfrom . import bridge\nfrom .later import *", "REM", id="indirect"),
+            pytest.param(
+                "cfg", "from .early import *\nfrom . import bridge\nfrom .later import *", "REM", id="indirect-stars"
+            ),
         ],
     )
     def test_import_during_initialization(
@@ -767,12 +780,123 @@ class TestResolvedSettings:
             "api.py": f"{_DEP}from .cfg import {consumer}\n"
             "@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n",
             "cfg.py": settings,
+            "early.py": "REM = '0.5'\n",
             "later.py": "REM = '9.0'\n",
             "bridge.py": "from . import api\n",
         }
         if "patch" in initial:
             files["patch.py"] = "def apply():\n    from . import cfg\n    cfg.REM = '0.5'\napply()\n"
         (info,), _ = _read_package(probe_package(files))
+        (live,) = find_deprecation_wrappers(_PKG)
+        assert live.deprecated_info.remove_in == "0.5"
+        assert "remove_in" in _unresolved(info)
+
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            pytest.param("cfg", id="direct"),
+            pytest.param("exports", id="re-export"),
+        ],
+    )
+    def test_target_captured_during_initialization(self, probe_package: Callable[..., Path], origin: str) -> None:
+        """A later replacement cannot provide guidance for a wrapper already created.
+
+        A package loads its API before installing the replacement. Even through a re-export, the decorator
+        sees the initial warning-only target and the static guidance check needs to flag the uncertainty.
+        """
+        files = {
+            "__init__.py": "from . import cfg\n",
+            "cfg.py": "REPL = None\nfrom . import api\nfrom .later import *\n",
+            "later.py": "REPL = print\n",
+            "exports.py": "from .cfg import REPL\n",
+            "api.py": f"{_DEP}from .{origin} import REPL\n"
+            "@deprecated(target=REPL, deprecated_in='0.1', remove_in='0.5')\ndef old(): pass\n",
+        }
+        (info,), _ = _read_package(probe_package(files))
+        spec = _build_policy_spec(None, message_required=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            findings = _policy_findings(find_deprecation_wrappers(_PKG), spec)
+        assert [(item.symbol, item.rule.value) for item in findings] == [("old", "message-required")]
+        assert "target" in _unresolved(info)
+
+    @pytest.mark.parametrize(
+        ("change", "origin"),
+        [
+            pytest.param("from . import cfg\ncfg.KW['remove_in'] = '0.5'", "cfg", id="item"),
+            pytest.param("from . import cfg\nshared = cfg.KW\nshared.update(remove_in='0.5')", "cfg", id="alias"),
+            pytest.param("from .cfg import KW as shared\nshared.update(remove_in='0.5')", "cfg", id="renamed-import"),
+            pytest.param("from . import facade\nfacade.KW.update(remove_in='0.5')", "facade", id="re-export"),
+        ],
+    )
+    def test_shared_dict_changed_before_star_import(
+        self, probe_package: Callable[..., Path], change: str, origin: str
+    ) -> None:
+        """A star import copies a reference to the current settings dictionary.
+
+        A consumer shortens the deadline through the module or an alias before importing all settings.
+        The original dictionary literal no longer describes the wrapper.
+        """
+        files = {
+            "__init__.py": "",
+            "cfg.py": "KW = {'remove_in': '9.0'}\n",
+            "facade.py": "from .cfg import *\n",
+            "api.py": f"{_DEP}{change}\nfrom .{origin} import *\n"
+            "@deprecated(deprecated_in='0.1', **KW)\ndef old(): pass\n",
+        }
+        (info,), _ = _read_package(probe_package(files))
+        (live,) = find_deprecation_wrappers(_PKG)
+        assert live.deprecated_info.remove_in == "0.5"
+        assert "remove_in" in _unresolved(info)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param("from . import cfg\ncfg.KW['remove_in'] = '0.5'", id="module-attribute"),
+            pytest.param("from .cfg import *\nKW.update(remove_in='0.5')", id="star-import"),
+        ],
+    )
+    def test_sibling_mutates_local_settings(self, probe_package: Callable[..., Path], change: str) -> None:
+        """A plugin can mutate shared defaults before the defining module decorates its own functions.
+
+        The plugin runs while the settings module is still loading. Its update to the original dictionary
+        affects the deadline even though the settings module only ever copies its entries.
+        """
+        files = {
+            "__init__.py": "from . import cfg\n",
+            "cfg.py": f"{_DEP}KW = {{'remove_in': '9.0'}}\nfrom . import patch\n"
+            "@deprecated(deprecated_in='0.1', **KW)\ndef old(): pass\n",
+            "patch.py": change,
+        }
+        (info,), _ = _read_package(probe_package(files))
+        (live,) = find_deprecation_wrappers(_PKG)
+        assert live.deprecated_info.remove_in == "0.5"
+        assert "remove_in" in _unresolved(info)
+
+    @pytest.mark.parametrize(
+        ("write", "recursive", "exclude"),
+        [
+            pytest.param("setattr(cfg, 'REM', '0.5')", True, (), id="setattr"),
+            pytest.param("cfg.REM = '0.5'", True, (f"{_PKG}.patch",), id="excluded"),
+            pytest.param("cfg.REM = '0.5'", False, (), id="nonrecursive"),
+        ],
+    )
+    def test_startup_write_invalidates_schedule(
+        self, probe_package: Callable[..., Path], write: str, recursive: bool, exclude: tuple[str, ...]
+    ) -> None:
+        """Startup code can change a deadline even when its module contributes no rows.
+
+        The package runs a setup module before re-exporting the API. A scan limited to public entry points
+        must still account for the setup module's side effects.
+        """
+        files = {
+            "__init__.py": "from . import setup\nfrom .api import old\n",
+            "setup.py": "from . import patch\n",
+            "patch.py": f"from . import cfg\n{write}\n",
+            "cfg.py": "REM = '9.0'\n",
+            "api.py": f"{_DEP}from .cfg import REM\n@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n",
+        }
+        (info,), _ = _read_package(probe_package(files), recursive=recursive, exclude=exclude)
         (live,) = find_deprecation_wrappers(_PKG)
         assert live.deprecated_info.remove_in == "0.5"
         assert "remove_in" in _unresolved(info)
@@ -860,6 +984,11 @@ class TestNoSilentMiss:
                 "x = a" + ".b" * (2 * sys.getrecursionlimit()) + "\n",
                 f"{_PKG}.deep: its source is nested too deeply to analyze",
                 id="attribute-chain-too-deep-for-the-analyzer",
+            ),
+            pytest.param(
+                "a" + ".b" * (2 * sys.getrecursionlimit()) + ".REM = None\n",
+                f"{_PKG}.deep: its source is nested too deeply to analyze",
+                id="deep-attribute-store",
             ),
             pytest.param(
                 # past the tokenizer's 200-level bracket limit: the parser refuses it before any analysis

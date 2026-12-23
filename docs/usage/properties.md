@@ -54,8 +54,8 @@ The `FutureWarning` fires on **attribute access** (`obj.timeout`), not on a call
 
     For `@cached_property`, subsequent accesses return the cached value without emitting another warning. The cache is filled after the first read. While that value remains cached, later reads of the same object do not reach pyDeprecate. Deleting the cached attribute makes the next read invoke the descriptor again, which can warn when the budget allows.
 
-    - With `num_warns=-1`, **each new object** warns once, on its first access.
-    - The default `num_warns=1` budget is **shared by all objects**, so only the first object to read the property warns.
+    - With `num_warns=-1`, pyDeprecate attempts a warning on **each cache miss**. Python’s default warning filter can hide repeats even across different objects.
+    - The default `num_warns=1` budget is **shared by all objects**, so only the first read across all objects can warn.
 
 **Decorator order for getter-only properties.** Use `@deprecated @property` (outer) order. The inner order `@property @deprecated` also warns on read for a getter-only property, but `pydeprecate check` and `find_deprecation_wrappers` flag it, because a later setter or deleter would be silently unprotected. For properties with a setter or deleter, outer order is required; see the next section.
 
@@ -107,7 +107,7 @@ del cfg.timeout  # FutureWarning: delete
 
     To warn on the getter only, apply `@deprecated` directly to `fget` using inner order (`@property @deprecated`) instead of wrapping the full `property` object; the setter and deleter then remain silent. `pydeprecate check` flags that shape, so it suits only code you do not audit.
 
-    By default (`num_warns=1`), a property alias warns **once per accessor across all instances**. The first read and first write can each warn. Test reads, writes and deletes in separate `pytest.warns` blocks. To warn on every access, use `@deprecated(deprecated_in="1.0", remove_in="2.0", num_warns=-1)` above `@property`.
+    By default (`num_warns=1`), a property alias allows **one warning per accessor across all instances**. The first read and first write can each warn. Test reads, writes and deletes in separate `pytest.warns` blocks. To attempt a warning on every access, use `@deprecated(deprecated_in="1.0", remove_in="2.0", num_warns=-1)` above `@property`. Python’s default warning filter can hide repeats from the same line.
 
 If the class overrides `__setattr__` and delegates to `super().__setattr__`, the setter warning points to that line inside the override. Check the caller of `__setattr__` to find the assignment.
 

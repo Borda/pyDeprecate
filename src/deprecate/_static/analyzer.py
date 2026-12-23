@@ -1124,13 +1124,17 @@ class _ModuleAnalyzer:
             self._class_statement(info, stmt, body_scope, accessors)
         return info
 
-    def _class_branch(self, info: _PlainClass, stmt: ast.If) -> Optional[list[ast.stmt]]:
+    def _class_branch(
+        self, info: _PlainClass, stmt: ast.If, body_scope: Mapping[str, list]
+    ) -> Optional[list[ast.stmt]]:
         """Choose the active class branch when a literal flag settles an inherited override."""
-        if self._qualified(stmt.test) in _TYPE_CHECKING_FLAGS:
+        flag = stmt.test
+        if isinstance(flag, ast.Name) and _mangled(flag.id, body_scope):
+            return None
+        if self._qualified(flag) in _TYPE_CHECKING_FLAGS:
             return stmt.orelse
         if not info.bases:
             return None
-        flag = stmt.test
         if isinstance(flag, ast.Name) and flag.id not in info.members:
             event = self.setting_binding(flag)
             # Only a preceding, unconditional module assignment supplies a known flag.
@@ -1151,7 +1155,7 @@ class _ModuleAnalyzer:
         accessors: dict[str, dict[str, Optional[_SourceWrapper]]],
     ) -> None:
         """Record what one class-body statement binds as a member; *accessors* holds each property's accessor slots."""
-        if isinstance(stmt, ast.If) and (branch := self._class_branch(info=info, stmt=stmt)) is not None:
+        if isinstance(stmt, ast.If) and (branch := self._class_branch(info, stmt, body_scope)) is not None:
             for inner in branch:
                 self._class_statement(info, inner, body_scope, accessors)
             return

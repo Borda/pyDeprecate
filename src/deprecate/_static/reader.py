@@ -78,6 +78,7 @@ class _TreeReader:
         self._aliases: dict[str, _PyDeprecateNames] = {}
         self._scopes: dict[str, _ModuleScope] = {}
         self._attribute_writes: set[str] = set()
+        self._shared_dicts: set[str] = set()
         #: Per module: its module-level star imports with their origins, and its module-level import statements.
         self._star_imports: dict[str, list[tuple[str, ast.ImportFrom]]] = {}
         self._imports: dict[str, list[tuple[Union[ast.Import, ast.ImportFrom], bool]]] = {}
@@ -101,7 +102,7 @@ class _TreeReader:
             path = path if path is not None else _module_source_file(module, roots) if self.in_tree(module) else None
             if path is None:
                 namespace_root = bool(self.source.portions) and module == self.source.name
-                if self.in_tree(module) and not namespace_root:  # a namespace package has no source of its own
+                if report and self.in_tree(module) and not namespace_root:
                     self.missing(module)
                 return None  # nothing to cache: a later call may name the file
             parsed: Optional[_ParsedModule] = None
@@ -123,24 +124,85 @@ class _TreeReader:
         """
         if self.root_package is None:
             return
-        for module, path in modules:
-            if path is None or (parsed := self.parse(module, path, report=False)) is None:
+        # A dependency can run at startup even when it is excluded from the rows or the walk is nonrecursive.
+        pending = dict(modules)
+        visited: set[str] = set()
+        while pending:
+            module, path = pending.popitem()
+            visited.add(module)
+            parsed = self.parse(module, path, report=False)
+            if parsed is None:
                 continue
-            # A helper called during initialization can import the module locally and perform the write.
-            imports: dict[str, list[_NameBinding]] = defaultdict(list)
-            writes: list[ast.Attribute] = []
-            for node in ast.walk(parsed.tree):
-                if isinstance(node, (ast.Import, ast.ImportFrom)):
-                    _import_events(node, imports)
-                elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
-                    writes.append(node)
-            for node in writes:
-                root = (_dotted(node) or "").partition(".")[0]
-                # Several imports can bind the same package root. Consider each possible owner.
-                for event in imports.get(root, ()):
-                    qualified = _qualified_name(parsed, {root: [event]}, node)
-                    if qualified is not None:
-                        self._attribute_writes.add(qualified)
+            try:
+                dependencies = self._index_module(parsed)
+            except (RecursionError, MemoryError) as err:
+                self._parsed[module] = None
+                self._errors[module] = f"its source is nested too deeply to analyze: {err!r}"
+                self._report(module)
+                continue
+            for dependency in dependencies:
+                # Importing a dotted path also runs each parent package's initializer.
+                while self.in_tree(dependency) and dependency not in visited:
+                    pending.setdefault(dependency, None)
+                    dependency = dependency.rpartition(".")[0]
+
+    def _index_module(self, parsed: _ParsedModule) -> set[str]:
+        """Index potential writes, including local imports in helpers, and return possible dependencies."""
+        imports: dict[str, list[_NameBinding]] = defaultdict(list)
+        dependencies: set[str] = set()
+        from_imports: list[ast.ImportFrom] = []
+        attributes: list[ast.Attribute] = []
+        for node in ast.walk(parsed.tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                _import_events(node, imports)
+                if isinstance(node, ast.Import):
+                    dependencies.update(alias.name for alias in node.names)
+                else:
+                    from_imports.append(node)
+            elif isinstance(node, ast.Attribute):
+                attributes.append(node)
+            # Treat a literal setattr or delattr like the corresponding attribute store or deletion.
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in ("setattr", "delattr")
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+            ):
+                attributes.append(ast.Attribute(value=node.args[0], attr=node.args[1].value, ctx=ast.Store()))
+        for attr in attributes:
+            root = (_dotted(attr) or "").partition(".")[0]
+            # A load can hand a mutable dictionary to another owner without rebinding the attribute.
+            affected = self._shared_dicts if isinstance(attr.ctx, ast.Load) else self._attribute_writes
+            for event in imports.get(root, ()):
+                qualified = _qualified_name(parsed, {root: [event]}, attr)
+                if qualified is not None:
+                    affected.add(qualified)
+        return dependencies | self._from_imports(parsed, from_imports)
+
+    def _from_imports(self, parsed: _ParsedModule, nodes: list[ast.ImportFrom]) -> set[str]:
+        """Follow possible submodules and track shared dictionaries that could escape through imports."""
+        dependencies: set[str] = set()
+        stars: set[str] = set()
+        for node in nodes:
+            origin = _absolute_import(parsed.name, parsed.is_package, node)
+            if not self.in_tree(origin):
+                continue
+            dependencies.add(origin)
+            if node.names[0].name == "*":
+                stars.add(origin)
+            else:
+                # Each explicit import may alias a mutable setting or load a submodule.
+                names = {f"{origin}.{alias.name}" for alias in node.names}
+                self._shared_dicts.update(names)
+                dependencies.update(names)
+        if stars:
+            # A mapping passed to a re-exported decorator is as safe as one passed to a direct import.
+            aliases = self.aliases(parsed)
+            escaped = _escaped_names(parsed.tree, lambda func: aliases.kind(func) is not None)
+            self._shared_dicts.update(f"{origin}.{name}" for origin in stars for name in escaped)
+        return dependencies
 
     def missing(self, module: str) -> None:
         """Report a module of the scanned tree that has no Python source to read, once."""
@@ -213,7 +275,7 @@ class _TreeReader:
                 sibling_binding=self._sibling_binding,
                 resolve=None if isolated else self.resolve,  # isolated: follow no reference into another module
                 imported_configured=configured,
-                imported_target=self.imported_target,
+                imported_target=functools.partial(self.imported_target, seen=frozenset({parsed.name})),
                 setting_binding=functools.partial(self._setting_binding, parsed),
                 setting_literal=functools.partial(self._setting_literal, parsed),
                 star_names=None if isolated else self._star_names,  # isolated: list no star-imported names
@@ -358,22 +420,20 @@ class _TreeReader:
             return False
         return name in _star_deletions(tree=parsed.tree, module=origin)[1]
 
-    def imported_target(
-        self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()
-    ) -> Optional[_SettingValue]:
+    def imported_target(self, module: str, name: str, *, seen: frozenset[str]) -> Optional[_SettingValue]:
         """Classify what an in-tree module binds *name* to as a ``target``; ``None`` when its source is unread.
 
         Only the module's syntax and pyDeprecate aliases are read, never another module's analysis, so a module being
         analyzed (its isolated table included) may ask. In-tree re-exports are followed; a re-export cycle is a gap.
 
         """
-        if (module, name) in seen:
+        if module in seen:
             return _SettingValue(("expr", name), f"`target` is `{name}`, which {_CYCLE}")
         parsed = self.parse(module)
         if parsed is None:
             return None
         try:
-            imported = functools.partial(self.imported_target, seen=seen | {(module, name)})
+            imported = functools.partial(self.imported_target, seen=seen | {module})
             # classify targets from this module's bindings, following in-tree imports through *imported*
             targets = _TargetClassifier(
                 parsed=parsed,
@@ -381,7 +441,7 @@ class _TreeReader:
                 scope=self._scope(parsed=parsed),  # the module-level bindings, scanned once and cached
                 in_tree=self.in_tree,
                 imported=imported,
-                binding=functools.partial(self._setting_binding, parsed),
+                binding=functools.partial(self._setting_binding, parsed, seen=seen),
             )
             return targets.classify(ast.Name(id=name, ctx=ast.Load()), {}, depth=0)
         except (RecursionError, MemoryError):  # a value nested too deeply to unparse settles nothing
@@ -440,9 +500,13 @@ class _TreeReader:
             copied = self._star_setting(origin, name, star, seen | {parsed.name})
             if copied is not None:
                 # An intervening import can also load the consumer indirectly, exposing the earlier value.
-                if events and any(self._imports_before(parsed, module, star) is not False for module in seen):
+                if any(self._imports_before(parsed, module, star) is not False for module in seen):
                     return _NameBinding("other")
-                return copied if star in scope.direct else _NameBinding("other")
+                event = copied if star in scope.direct else _NameBinding("other")
+                break
+        # A sibling can mutate a dictionary through either its defining module or a re-export.
+        if event is not None and isinstance(event.value, ast.Dict) and f"{parsed.name}.{name}" in self._shared_dicts:
+            return _NameBinding("other")
         # A later assignment alone cannot establish that the earlier read names a replacement callable.
         return _NameBinding("other") if events and event is None else event
 

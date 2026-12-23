@@ -2314,7 +2314,9 @@ Over `@deprecated_class(...)`, both mypy and pyright flag the old class name. Se
 
 ### Why does a renamed field have its default after unpickling?
 
-For a dataclass with a `__dict__`, move the old key in `__setstate__`. By default, unpickling restores the old key directly into `__dict__`, bypassing the constructor and property setter. Reading the new name then silently returns its class default.
+If the pickle stores the dataclass state as a **plain dictionary**, move the old key in `__setstate__`. By default, unpickling restores the old key directly into `__dict__`, bypassing the constructor and property setter. Reading the new name then silently returns its class default.
+
+Check the saved state before using this example. An instance with a `__dict__` and populated slots, including **inherited slots**, can have a two-part state `(dict_state, slot_state)`. Restore the slots separately and migrate the key in the part that holds it. If the class already customizes pickling, adapt its existing state handling.
 
 ```python
 from dataclasses import dataclass
