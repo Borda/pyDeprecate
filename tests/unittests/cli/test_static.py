@@ -123,6 +123,54 @@ def _run_static_cli(
 class TestStaticGapOutput:
     """Pin the CLI gap text, ordering and JSON schema before the reader's gap seam changes."""
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            pytest.param("expiry", id="expiry"),
+            pytest.param("policy", id="policy"),
+        ],
+    )
+    def test_field_renames_name_class(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str
+    ) -> None:
+        """Report field renames once per class while still auditing its methods.
+
+        A package renames a dataclass field and reuses a configured rename on a deprecated class. Even a scan
+        without member discovery must tell maintainers which classes need an import scan for their field declarations.
+        """
+        source = """
+            from dataclasses import dataclass
+            from deprecate import deprecated, deprecated_class
+            from deprecate._fields import deprecated_fields
+            rename = deprecated_fields({"size": "count"}, deprecated_in="1.0", remove_in="2.0")
+
+            @deprecated_fields({"label": "name"}, deprecated_in="1.1", remove_in="2.1")
+            @rename
+            @dataclass
+            class Product:
+                name: str
+                count: int
+
+                @deprecated(deprecated_in="1.0", remove_in="2.0")
+                def describe(self): pass
+
+            @deprecated_class(deprecated_in="1.2", remove_in="3.0")
+            @rename
+            @dataclass
+            class Order:
+                count: int
+        """
+        pkg = _write(root=tmp_path, files={"__init__.py": source})
+        monkeypatch.chdir(tmp_path)
+        expected = [f"{_PKG}.{name}: `@deprecated_fields` renames are not audited" for name in ("Product", "Order")]
+        lines, gaps = _run_static_cli(tmp_path, monkeypatch, capsys, _PKG, command=command)
+        assert lines == [f"pydeprecate gap: not statically resolvable: {detail}" for detail in expected]
+        assert [gap["detail"] for gap in gaps] == expected
+        _, class_gaps = _run_static_cli(tmp_path, monkeypatch, capsys, _PKG, "--no-include-members", command=command)
+        assert class_gaps == gaps
+        wrappers, _ = _read_package(pkg=pkg)
+        assert _rows(wrappers=wrappers) == [f"{_PKG}:Order", f"{_PKG}:Product.describe"]
+
     @pytest.mark.parametrize("command", ["expiry", "policy"])
     def test_collection_lines(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str

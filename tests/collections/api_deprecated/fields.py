@@ -8,7 +8,7 @@ from typing import ClassVar as SharedValue
 
 from deprecate import TargetMode, deprecated
 from deprecate._fields import deprecated_fields
-from tests.collections.api_current.fields import Packet
+from tests.collections.api_current.fields import Packet, Restorer
 
 if t.TYPE_CHECKING:
     from tests.collections.api_current.field_construction import Grid
@@ -178,3 +178,88 @@ def redeclare(kind: str) -> type:
             data = field(default=3)
 
     return Child
+
+
+@_rename
+@dataclass
+class Slotted:
+    """Keep the renamed value in a slot on all supported interpreters."""
+
+    __slots__ = ("payload",)
+    payload: int
+
+
+class MixedStorage(Slotted):
+    """Keep dynamic metadata alongside a slot inherited from the parent."""
+
+
+if sys.version_info >= (3, 10):
+
+    @_rename
+    @dataclass(frozen=True, slots=True)
+    class FrozenPacket:
+        """Retain the dataclass positional pickle format."""
+
+        payload: int
+        timestamp: int
+
+
+@_rename
+class OwnHook(Packet):
+    """Define the state hook directly on the renamed class."""
+
+    __setstate__ = Restorer.__setstate__
+
+
+@_rename
+class InheritedHook(Restorer, Packet):
+    """Inherit an application hook before decoration."""
+
+
+class EarlierHook(Restorer, Record):
+    """Inherit the state hook ahead of the renamed base."""
+
+
+if sys.version_info >= (3, 10):
+
+    @dataclass(slots=True)
+    class SlottedHook(Restorer, Record):
+        """Copy the inherited state hook when dataclasses replaces the preliminary type."""
+
+
+def descriptor_hook(kind: str) -> tuple[type, list[dict[str, int]]]:
+    """Capture state on a class whose hook needs no instance."""
+    inputs: list[dict[str, int]] = []
+
+    class Message(Packet):
+        """Hand restoration to an external consumer."""
+
+        @classmethod
+        def __setstate__(cls, state: dict[str, int]) -> None:
+            """Record the state for a class-level consumer."""
+            inputs.append(state)
+
+    if kind == "static":
+        setattr(Message, "__setstate__", staticmethod(inputs.append))
+    return _rename(Message), inputs
+
+
+class LaterHook(Record, Restorer):
+    """Inherit the state hook after the renamed base."""
+
+
+class CooperativeHook(Record):
+    """Inspect a snapshot before handing storage to the parent."""
+
+    def __setstate__(self, state: dict[str, int]) -> None:
+        """Delegate application state to normal restoration."""
+        self.received = state.copy()
+        super().__setstate__(state)  # type: ignore[misc]
+
+
+class IndependentHook(Record):
+    """Own the whole state format without delegating to the parent."""
+
+    def __setstate__(self, state: dict[str, int]) -> None:
+        """Interpret the historical format directly."""
+        self.received = state.copy()

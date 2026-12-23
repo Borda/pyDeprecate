@@ -26,6 +26,7 @@ from importlib.machinery import all_suffixes
 from pathlib import Path
 from typing import Any, Optional, Union, cast
 
+from deprecate._fields import _Layer
 from deprecate._frames import _caller_stacklevel
 from deprecate._gaps import _INNER_DEPRECATION, _NAMESPACE_CHILD, _NAMESPACE_LIMIT, _STACKED_RENAME
 from deprecate._properties import _DeprecatedProperty
@@ -38,6 +39,7 @@ from deprecate._types import (
 )
 from deprecate.audit._wrappers import (
     DeprecationWrapperInfo,
+    _classify_member_api_type,
     _classify_wrapper_api_type,
     _scan_module_meta,
     _source_location,
@@ -683,6 +685,71 @@ def _nested_class_names(
     return names
 
 
+def _field_layers(cls: type) -> tuple[_Layer, ...]:
+    """Read only local field declarations, ignoring unrelated application attributes of the same name."""
+    layers = _own_attribute(cls, "_field_layers")
+    if type(layers) is tuple and all(type(layer) is _Layer for layer in layers):
+        return layers
+    return ()
+
+
+def _scan_fields(
+    cls: type,
+    module_name: str,
+    cls_name: str,
+    members: list[tuple[str, Any]],
+    only: Optional[set[str]],
+    *,
+    claimed: bool,
+) -> tuple[list[DeprecationWrapperInfo], list[tuple[str, Any]]]:
+    """Report each field declaration once and leave unrelated descriptors for ordinary member inspection.
+
+    The class owns the schedule even before an initializer is prepared. Accessor signatures describe reads and writes,
+    not constructor arguments, so validating them as argument-remapping wrappers would report false errors.
+
+    """
+    if _type_entry(cls, "_field_layers") is _MISSING:
+        return [], members
+    rows: list[DeprecationWrapperInfo] = []
+    # A second module binding repeats the class's own aliases as well as inherited ones.
+    mro = type.__dict__["__mro__"].__get__(cls)
+    other_owners = mro[1:] if claimed else mro
+    # Suppress aliases only while the binding is still the declaring class's descriptor.
+    aliases = {
+        old
+        for base in other_owners
+        for layer in _field_layers(base)
+        for old in layer.mapping
+        if _type_entry(cls, old) is _type_entry(base, old)
+    }
+    layers = _field_layers(cls) if claimed else ()
+    if layers:
+        source_file, source_line = _source_location(cls)
+    for layer in layers:
+        # A pre-existing deprecated getter keeps its own config and source location in the ordinary scan.
+        generated = {old for old in layer.mapping if layer.owns_alias(_type_entry(cls, old))}
+        aliases.update(generated)
+        # Method names are shared across layers. Old names identify the schedule even after reordering.
+        layer_names = tuple(sorted(layer.mapping))
+        for name in ("__init__", "__setstate__", *sorted(generated)):
+            if only is not None and name not in only:
+                continue
+            # Only the constructor remaps arguments. The state hook and properties operate on stored attributes.
+            api_type = _classify_member_api_type(member_name=name, descriptor_kind=None, has_mapping=name == "__init__")
+            rows.append(
+                DeprecationWrapperInfo(
+                    module=module_name,
+                    function=f"{cls_name}.{name}",
+                    deprecated_info=layer.config,
+                    api_type=api_type,
+                    source_file=source_file,
+                    source_line=source_line,
+                    _field_aliases=() if name in generated else layer_names,
+                )
+            )
+    return rows, [(name, value) for name, value in members if name not in aliases]
+
+
 def _scan_class(
     cls: Any,  # noqa: ANN401
     module_name: str,
@@ -692,12 +759,13 @@ def _scan_class(
     module_classes: Optional[frozenset[int]] = frozenset(),
     exclude: Sequence[str] = (),
     only: Optional[set[str]] = None,
+    claim_fields: bool = True,
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
     With ``include_pep702`` a PEP 702 marker counts only on a member the class defines itself (see
-    :func:`_pep702_member_names`); pyDeprecate rows keep covering inherited members either way, so the opt-in scan is
-    always a superset of the default one. ``only`` limits the scan to the members a replacing proxy still serves.
+    :func:`_pep702_member_names`). Field migrations belong to their declaring class. Other pyDeprecate members include
+    inherited bindings either way. ``only`` limits the scan to the members a replacing proxy still serves.
 
     """
     results: list[DeprecationWrapperInfo] = []
@@ -705,6 +773,7 @@ def _scan_class(
         members = _getmembers_static_compat(cls)
         if only is not None:
             members = [(name, value) for name, value in members if name in only]
+        results, members = _scan_fields(cls, module_name, cls_name, members, only, claimed=claim_fields)
         # map nested classes to one binding only for a claimed module-level class; a nested scan goes no deeper
         nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
@@ -850,7 +919,7 @@ def _claim_wrapper(
 
 
 def _claim_class_members(cls: Any, name: str, seen: set[int], canonical: frozenset[int]) -> bool:  # noqa: ANN401
-    """Claim a class's nested classes and PEP 702 members under one public binding.
+    """Claim a class's field declarations, nested classes and PEP 702 members under one public binding.
 
     One class bound under two names in a module (``ShortName = LongName``) owns one set of members, reported once, as
     :func:`_claim_wrapper` does for a top-level symbol. The binding named like the class (``cls.__name__``) wins, so
@@ -1086,7 +1155,7 @@ def _scan_module_member(
         results.append(_pep702_row(obj, mod_name, name, pep702_message))
     # descend into a class only when asked to, and only into one defined here, not one imported from elsewhere
     if include_members and _defines_class(obj=obj, mod_name=mod_name):
-        # Direct pyDeprecate members retain their one-per-binding behavior.
+        # Ordinary pyDeprecate members retain their one-per-binding behavior.
         claimed = _claim_class_members(cls=obj, name=name, seen=seen, canonical=canonical_classes)
         results.extend(
             _scan_class(
@@ -1094,6 +1163,7 @@ def _scan_module_member(
                 module_name=mod_name,
                 cls_name=name,
                 include_pep702=include_pep702 and claimed,  # PEP 702 rows only under the claiming binding
+                claim_fields=claimed,
                 module_classes=module_classes if claimed else None,  # nested classes only under the claiming binding
                 exclude=exclude,
             )

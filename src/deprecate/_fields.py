@@ -7,8 +7,8 @@ Scope:
 Usage:
     Apply :func:`~deprecate._fields.deprecated_fields` outside the dataclass decorator or to a plain class.
 Outputs:
-    The same type, with property aliases and constructor hooks. The first allocation prepares initializers
-    after subclass decorators have finished generating them.
+    The same type, with property aliases, pickle migration and constructor hooks. The first allocation prepares
+    initializers after subclass decorators have finished generating them.
 Failure:
     Invalid declarations fail before installation. Calls retain native argument binding and respect the
     package's fatal deprecation policy.
@@ -71,6 +71,10 @@ class _Layer:
     num_warns: int
     stream: Callable[..., None] | None
     state: _WrapperState = field(default_factory=_WrapperState)
+
+    def owns_alias(self, descriptor: object) -> bool:
+        """Distinguish generated aliases from subclass overrides and application-defined properties."""
+        return type(descriptor) is property and get_deprecation_config(descriptor.fget) is self.config
 
     def message(self, old: str, operation: str) -> str:
         """Use the package's argument and attribute placeholder conventions."""
@@ -372,6 +376,103 @@ def _hook(cls: type) -> None:
         setattr(cls, "__signature__", _Signature())
 
 
+def _migrate_state(cls: type, state: object) -> object:
+    """Resolve competing spellings across both pickle partitions without modifying the caller's state."""
+    if isinstance(state, dict):
+        parts = (state,)
+    # Python stores an optional instance dictionary alongside a dictionary of slots.
+    elif (
+        isinstance(state, tuple)
+        and len(state) == 2
+        and (state[0] is None or isinstance(state[0], dict))  # optional instance dictionary
+        and isinstance(state[1], dict)
+    ):
+        parts = state
+    else:
+        # Custom formats, including the positional list of a frozen slotted dataclass, belong to their restorer.
+        return state
+
+    entries = _entries(cls)
+    present = {key for part in parts if part is not None for key in part}
+    if not present.intersection(entries):
+        return state
+    # copy.copy can pass the live instance dictionary. Keep the original key set across both partitions.
+    copies = tuple(part.copy() if part is not None else None for part in parts)
+    winners: dict[str, tuple[dict, object]] = {}
+    for old, layer in entries.items():
+        alias = inspect.getattr_static(cls, old, None)
+        # A subclass may have reclaimed this name, or the declaration accepted an application property.
+        if not layer.owns_alias(alias):
+            continue
+        new = layer.mapping[old]
+        for part in copies:
+            if part is not None and old in part:
+                value = part.pop(old)
+                if new not in present:
+                    winners[new] = part, value
+    for new, (part, value) in winners.items():
+        part[new] = value
+    return copies[0] if isinstance(state, dict) else copies
+
+
+def _restore_state(obj: object, state: Any) -> None:  # noqa: ANN401
+    """Restore default pickle storage, including fields that moved between dictionaries and slots."""
+    data, slots = state if isinstance(state, tuple) else (state, {})
+    for key, value in (data or {}).items():
+        if isinstance(key, str) and inspect.ismemberdescriptor(inspect.getattr_static(type(obj), key, None)):
+            object.__setattr__(obj, key, value)
+        else:
+            vars(obj)[key] = value
+    for key, value in slots.items():
+        object.__setattr__(obj, key, value)
+
+
+def _reduce_slots(obj: object, protocol: int) -> str | tuple:
+    """Request a slot-aware reduction even when the pickler writes protocol zero or one."""
+    return object.__reduce_ex__(obj, max(protocol, 2))
+
+
+def _hook_state(cls: type, *, subclass: bool = False) -> None:
+    """Migrate named state before application hooks and preserve cooperative method resolution."""
+    # The default protocol 0/1 reducer rejects slots without a custom getter, even for an inherited slot.
+    if (
+        hasattr(cls, "__slots__")
+        and getattr(cls, "__getstate__", None) is getattr(object, "__getstate__", None)
+        and cls.__reduce_ex__ is object.__reduce_ex__
+        and cls.__reduce__ is object.__reduce__
+    ):
+        setattr(cls, "__reduce_ex__", _reduce_slots)
+
+    method = getattr(cls, "__setstate__", None)
+    if getattr(method, "_field_restore", False):
+        return
+    own = vars(cls).get("__setstate__")
+    if subclass and own is not None:
+        # Only intercept an explicit cooperative override before it inspects its input. An independent
+        # subclass controls its own format. Indirect delegation still reaches the parent hook at super().
+        code = getattr(inspect.unwrap(own), "__code__", None)
+        if code is None or "super" not in code.co_names or "__setstate__" not in code.co_names:
+            return
+
+    def restore(obj: object, state: object) -> None:
+        """Use the actual receiver's declarations, including any later decorated bases."""
+        migrated = _migrate_state(type(obj), state)
+        if own is not None:
+            # Bind descriptors just as pickle would, including static and class methods.
+            following = own.__get__(obj, type(obj)) if hasattr(own, "__get__") else own
+        else:
+            # A slotted dataclass can copy this hook onto a replacement type outside the original MRO.
+            owner = next(base for base in type(obj).__mro__ if vars(base).get("__setstate__") is restore)
+            following = getattr(super(owner, obj), "__setstate__", None)
+        if following is not None:
+            following(migrated)
+        else:
+            _restore_state(obj, migrated)
+
+    setattr(restore, "_field_restore", True)
+    setattr(cls, "__setstate__", restore)
+
+
 def _watch_children(owner: type) -> None:
     """Retain cooperative subclass hooks while checking declarations before dataclass processing."""
     prior = vars(owner).get("__init_subclass__")
@@ -394,6 +495,7 @@ def _watch_children(owner: type) -> None:
                     f"{child.__name__} overrides deprecated field {old}", UserWarning, stacklevel=_caller_stacklevel()
                 )
         _hook(child)
+        _hook_state(child, subclass=True)
 
     setattr(owner, "__init_subclass__", classmethod(watch))
 
@@ -406,6 +508,7 @@ def _install(cls: type, layer: _Layer) -> None:
     if not layers:
         _watch_children(cls)
         _hook(cls)
+        _hook_state(cls)
     if "_field_ready" in vars(cls):
         delattr(cls, "_field_ready")
     for old in layer.mapping:
@@ -427,6 +530,11 @@ def deprecated_fields(
     Place the decorator outside ``@dataclass``. An old keyword wins over a simultaneous new keyword, including the
     value supplied by ``dataclasses.replace``. An initializer must explicitly accept the destination by keyword and
     omit the old parameter. An existing deprecated property retains its own behavior and must share the schedule.
+
+    Pickle restoration silently migrates named state across the receiver's bases. A current value wins, otherwise
+    the last matching entry in the mapping wins. A subclass that defines its own ``__setstate__`` without
+    ``super()`` skips migration. An override referencing ``super().__setstate__`` receives migrated keys on entry,
+    even when the call is conditional. Indirect delegation migrates at the parent hook.
 
     Args:
         mapping: Retired names mapped to current field or initializer parameter names.

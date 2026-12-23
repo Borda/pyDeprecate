@@ -607,11 +607,11 @@ class _ModuleAnalyzer:
         )
 
     def _configured_factory(self, value: ast.expr) -> Optional[tuple[_Factory, _FactorySettings]]:
-        """Recognize ``deprecated(...)`` or ``deprecated_class(...)`` assigned to a name to be applied later."""
+        """Recognize a configured deprecation decorator assigned to a name to be applied later."""
         if not isinstance(value, ast.Call):
             return None
         kind = self.aliases.kind(value.func)
-        if kind not in (_Factory.DEPRECATED, _Factory.CALLABLE, _Factory.CLASS):
+        if kind not in (_Factory.DEPRECATED, _Factory.CALLABLE, _Factory.CLASS, _Factory.FIELDS):
             return None
         self.consumed.add(id(value.func))
         return kind, self._read_settings(self._bind(value, kind, {}), value, {})
@@ -1044,24 +1044,41 @@ class _ModuleAnalyzer:
         self, node: ast.ClassDef, *, outer: Optional[_PlainClass], shadow: Mapping[str, list]
     ) -> Union[_SourceWrapper, _PlainClass, None]:
         """Return the proxy a class decorator builds, else the class with its own member bindings."""
-        for index, decorator in enumerate(node.decorator_list):
-            factory = self._factory_call(decorator, (_Factory.DEPRECATED, _Factory.CLASS), shadow)
-            if factory is not None:
-                if self._replaced_by_outer(node.decorator_list[:index], decorator):
-                    return None
-                kind, settings = factory
-                route = _TargetRoute.CLASS_FRONT if kind is _Factory.DEPRECATED else _TargetRoute.CLASS
-                is_dataclass = _is_dataclass(node, self._qualified)
-                api_type = _class_api_type(is_dataclass)
-                display_type = _member_api_type(attr=node.name, descriptor=None) if outer is not None else api_type
-                wrapper = self._finish(settings, route, display_type, proxy=True, at=node)
-                wrapper.policy_api_types = (api_type(bool(wrapper.config.args_mapping)),)
-                # Even a class replacement can serve the original methods when skipped.
-                if outer is None:
-                    wrapper.wrapped = self._class_body(node=node, decorators=node.decorator_list[index + 1 :])
-                wrapper.nested_name = node.name if outer is not None else None
-                return wrapper
-        info = self._class_body(node=node, decorators=node.decorator_list)
+        decorators: list[ast.expr] = []
+        reported_fields = False
+        wrapper = None
+        kinds: tuple[_Factory, ...] = (_Factory.DEPRECATED, _Factory.CLASS, _Factory.FIELDS)
+        for decorator in node.decorator_list:
+            factory = self._factory_call(node=decorator, kinds=kinds, shadow=shadow)
+            if factory is None:
+                decorators.append(decorator)
+                continue
+            kind, settings = factory
+            # Field aliases leave the class intact. Report stacked declarations together and keep reading its methods.
+            if kind is _Factory.FIELDS:
+                if not reported_fields:
+                    name = f"{outer.own_name}.{node.name}" if outer is not None else node.name
+                    self.lookup_gaps.append(f"{self.parsed.name}.{name}: `@deprecated_fields` renames are not audited")
+                    reported_fields = True
+                continue
+            if self._replaced_by_outer(outer=decorators, factory=decorator):
+                return None
+            route = _TargetRoute.CLASS_FRONT if kind is _Factory.DEPRECATED else _TargetRoute.CLASS
+            is_dataclass = _is_dataclass(node=node, qualify=self._qualified)
+            api_type = _class_api_type(is_dataclass=is_dataclass)
+            display_type = _member_api_type(attr=node.name, descriptor=None) if outer is not None else api_type
+            wrapper = self._finish(settings=settings, route=route, api_type=display_type, proxy=True, at=node)
+            wrapper.policy_api_types = (api_type(bool(wrapper.config.args_mapping)),)
+            wrapper.nested_name = node.name if outer is not None else None
+            # Only the outermost class proxy is visible, but field declarations beneath it still need a gap.
+            kinds = (_Factory.FIELDS,)
+            decorators.clear()
+        if wrapper is not None:
+            # Even a class replacement can serve the original methods when skipped.
+            if outer is None:
+                wrapper.wrapped = self._class_body(node=node, decorators=decorators)
+            return wrapper
+        info = self._class_body(node=node, decorators=decorators)
         if outer is not None:
             # Base expressions run in the enclosing class before the new name is assigned, so a name that body already
             # binds shadows the module-level one even when it holds no class the source settles.

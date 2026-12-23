@@ -6,6 +6,7 @@ import copy
 import dataclasses
 import inspect
 import os
+import pickle
 import subprocess
 import sys
 import warnings
@@ -14,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Barrier
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -670,3 +672,175 @@ class TestAllocation:
         """
         cls = layouts.grid_types(grids.rename_width)["Empty"]
         assert type(cls()) is cls
+
+
+def _load_saved(saved: object, receiver: type, expected_state: object) -> Any:  # noqa: ANN401
+    """Write a real historical pickle, then resolve its class as it would be after the upgrade."""
+    assert saved.__reduce_ex__(pickle.DEFAULT_PROTOCOL)[2] == expected_state
+    blob = pickle.dumps(saved)
+    with patch.object(current, type(saved).__name__, new=receiver), as_exceptions(), assert_no_warnings():
+        restored = pickle.loads(blob)  # noqa: S301 - generated from the local fixture above
+    assert type(restored) is receiver
+    return restored
+
+
+class TestFieldPickle:
+    """Restore historical objects without exercising the warning machinery."""
+
+    @pytest.mark.parametrize(
+        ("source", "receiver", "state"),
+        [
+            pytest.param(current.SavedPacket, legacy.Record, {"data": 3}, id="instance-dict"),
+            pytest.param(current.SavedSlot, legacy.Slotted, (None, {"data": 3}), id="slots-only"),
+            pytest.param(current.SavedSlot, legacy.Record, (None, {"data": 3}), id="slot-to-dict"),
+            pytest.param(current.SavedPacket, legacy.Slotted, {"data": 3}, id="dict-to-slot"),
+        ],
+    )
+    def test_storage(self, source: type, receiver: type, state: object) -> None:
+        """Restore the value into the current storage layout.
+
+        A release may introduce slots or remove them at the same time as it renames a field.
+        """
+        item = _load_saved(source(3), receiver, state)
+        assert item.payload == 3
+        assert "data" not in getattr(item, "__dict__", {})
+
+    @_REQUIRES_SLOTS
+    def test_positional(self) -> None:
+        """Retain the generated frozen dataclass restorer.
+
+        A frozen slotted class saves values in declaration order without spelling out their names.
+        """
+        item = _load_saved(current.SavedFrozen(3, 7), legacy.FrozenPacket, [3, 7])
+        assert (item.payload, item.timestamp) == (3, 7)
+
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            pytest.param({"tag": 7}, 3, id="slot-with-metadata"),
+            pytest.param({"tag": 7, "payload": 0}, 0, id="canonical-dict-beats-slot"),
+        ],
+    )
+    def test_mixed(self, extra: dict[str, int], expected: int) -> None:
+        """Resolve collisions across the two state partitions.
+
+        An undecorated child adds dynamic metadata to its parent's slot and may already store a current value.
+        """
+        saved = current.SavedMixed(3)
+        vars(saved).update(extra)
+        item = _load_saved(saved, legacy.MixedStorage, (extra, {"data": 3}))
+        assert item.payload == expected
+        assert vars(item) == {"tag": 7}
+
+    @pytest.mark.parametrize(
+        ("state", "expected"),
+        [
+            pytest.param({"data": 3, "body": 4}, 4, id="mapping-order"),
+            pytest.param({"body": 4, "data": 3}, 4, id="reverse-order"),
+            pytest.param({"payload": 0, "body": 4, "data": 3}, 0, id="current-wins"),
+        ],
+    )
+    def test_collisions(self, state: dict[str, int], expected: int) -> None:
+        """Use declaration order independently of pickle key order.
+
+        A transitional release saved multiple generations of the same field, including a falsey current value.
+        """
+        saved = current.SavedPacket(3)
+        saved.__dict__ = state
+        item = _load_saved(saved, legacy.fresh_packet(), state)
+        assert vars(item) == {"payload": expected}
+
+    def test_multiple_bases(self) -> None:
+        """Apply every inherited migration to the same object.
+
+        The width and height of a grid now live on two independently decorated axes.
+        """
+        item = _load_saved(current.SavedGrid(3, 7), grids.Rectangle, {"width": 3, "height": 7})
+        assert vars(item) == {"columns": 3, "rows": 7}
+
+    def test_shadow(self) -> None:
+        """Respect a subclass's own use of a retired spelling.
+
+        The child has reclaimed the original name and must retain it in its own dictionary.
+        """
+        with pytest.warns(UserWarning, match="overrides"):
+            child = legacy.override("constant")
+        item = _load_saved(current.SavedPacket(3), child, {"data": 3})
+        assert vars(item) == {"data": 3}
+        assert item.data == 3
+
+    @pytest.mark.parametrize(
+        "receiver",
+        [
+            pytest.param(legacy.OwnHook, id="own"),
+            pytest.param(legacy.InheritedHook, id="inherited"),
+            pytest.param(legacy.EarlierHook, id="earlier-mixin"),
+            pytest.param(getattr(legacy, "SlottedHook", None), marks=_REQUIRES_SLOTS, id="slotted-mixin"),
+            pytest.param(legacy.LaterHook, id="later-mixin"),
+        ],
+    )
+    def test_application_restorer(self, receiver: type) -> None:
+        """Run an existing application hook once with the current keys.
+
+        A library rebuilds a derived value during unpickling, sometimes via an inherited mixin.
+        """
+        item = _load_saved(current.SavedPacket(3), receiver, {"data": 3})
+        assert item.received == {"payload": 3}
+        assert item.calls == 1
+        assert item.payload == 4
+
+    @pytest.mark.parametrize("kind", ["static", "class"])
+    def test_descriptor_hook(self, kind: str) -> None:
+        """Preserve the application method's binding convention.
+
+        A class-level consumer needs only the migrated state and cannot take an extra instance argument.
+        """
+        receiver, inputs = legacy.descriptor_hook(kind)
+        _load_saved(current.SavedPacket(3), receiver, {"data": 3})
+        assert inputs == [{"payload": 3}]
+
+    @pytest.mark.parametrize(
+        ("receiver", "expected", "stored"),
+        [
+            pytest.param(legacy.CooperativeHook, {"payload": 3}, {"payload": 3}, id="calls-super"),
+            pytest.param(legacy.IndependentHook, {"data": 3}, {}, id="independent"),
+        ],
+    )
+    def test_subclass_restorer(self, receiver: type, expected: dict, stored: dict) -> None:
+        """Let an independent subclass own its state format.
+
+        Only a child delegating to the parent expects the migrated keys and automatic storage.
+        """
+        item = _load_saved(current.SavedPacket(3), receiver, {"data": 3})
+        assert vars(item) == {"received": expected, **stored}
+
+    @pytest.mark.parametrize(
+        ("receiver", "args", "metadata"),
+        [
+            pytest.param(legacy.Record, (3, 7), {}, id="dict"),
+            pytest.param(legacy.Slotted, (3,), {}, id="slots"),
+            pytest.param(legacy.MixedStorage, (3,), {"tag": 7}, id="mixed"),
+            pytest.param(getattr(legacy, "FrozenPacket", None), (3, 7), {}, marks=_REQUIRES_SLOTS, id="frozen"),
+        ],
+    )
+    @pytest.mark.parametrize("operation", [*range(pickle.HIGHEST_PROTOCOL + 1), "copy", "deepcopy"])
+    def test_round_trip(self, receiver: type, args: tuple[int, ...], metadata: dict, operation: int | str) -> None:
+        """Keep current objects usable across pickle protocols and copy operations.
+
+        New records go through the same restoration hook when saved by older clients or copied locally.
+        """
+        item = receiver(*args)
+        getattr(item, "__dict__", {}).update(metadata)
+        with as_exceptions(), assert_no_warnings():
+            restored = _round_trip(item, operation)
+        assert type(restored) is receiver
+        assert restored is not item
+        assert restored == item
+        assert metadata.items() <= getattr(restored, "__dict__", {}).items()
+
+
+def _round_trip(item: object, operation: int | str) -> object:
+    """Rebuild the value with the requested copy method or pickle protocol."""
+    if isinstance(operation, int):
+        return pickle.loads(pickle.dumps(item, protocol=operation))  # noqa: S301 - generated in this call
+    return getattr(copy, operation)(item)

@@ -1,6 +1,7 @@
 """Current field layouts used to check rename declarations."""
 
 import inspect
+import sys
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -95,3 +96,50 @@ class Allocator:
 
 class Mixed(Allocator, Packet):
     """Take an allocator and an initializer from different parents."""
+
+
+@dataclass
+class SavedPacket:
+    """Write the original spelling into an instance dictionary."""
+
+    data: int
+
+
+@dataclass
+class SavedSlot:
+    """Keep the original payload in a slot even on Python 3.9."""
+
+    __slots__ = ("data",)
+    data: int
+
+
+class SavedMixed(SavedSlot):
+    """Allow metadata in a dictionary alongside the slotted payload."""
+
+
+if sys.version_info >= (3, 10):
+
+    @dataclass(frozen=True, slots=True)
+    class SavedFrozen:
+        """Store both values by position."""
+
+        data: int
+        timestamp: int
+
+
+@dataclass
+class SavedGrid:
+    """Write dimensions before either axis was renamed."""
+
+    width: int
+    height: int
+
+
+class Restorer:
+    """Record each input before rebuilding application state."""
+
+    def __setstate__(self, state: dict[str, int]) -> None:
+        """Record a snapshot so later edits cannot disguise an unmigrated input."""
+        self.calls = getattr(self, "calls", 0) + 1
+        self.received = state.copy()
+        self.payload = state["payload"] + 1
