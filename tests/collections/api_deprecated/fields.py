@@ -1,0 +1,180 @@
+"""Field migrations with independent warning budgets and subclass policies."""
+
+import sys
+import typing as t
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+from typing import ClassVar as SharedValue
+
+from deprecate import TargetMode, deprecated
+from deprecate._fields import deprecated_fields
+from tests.collections.api_current.fields import Packet
+
+if t.TYPE_CHECKING:
+    from tests.collections.api_current.field_construction import Grid
+
+_DEPRS_CASE_RECORD_ARGS: dict[str, Any] = {"deprecated_in": "0.17", "remove_in": "0.19"}
+_rename = deprecated_fields({"data": "payload"}, num_warns=-1, **_DEPRS_CASE_RECORD_ARGS)
+
+
+@_rename
+@dataclass
+class Record(Packet):
+    """Keep a single alias with unlimited diagnostics."""
+
+
+@_rename
+@dataclass
+class Derived:
+    """Expose computed storage outside the constructor."""
+
+    payload: int = field(default=3, init=False)
+
+
+@_rename
+@dataclass
+class Manual:
+    """Keep the stored value separate from a same-named input to a custom initializer."""
+
+    payload: int = field(init=False)
+
+    def __init__(self, payload: int = 0, **options: int) -> None:
+        """Collect arbitrary options without remapping a non-init field."""
+        self.payload = payload
+        self.options = options
+
+
+@deprecated_fields({"data": "timestamp"}, **_DEPRS_CASE_RECORD_ARGS)
+@dataclass
+class Incompatible(Packet):
+    """Use a different destination for the same legacy name."""
+
+
+class ForwardOptions:
+    """Forward keyword arguments down the allocator chain."""
+
+    def __new__(cls, **kwargs: int) -> "ForwardOptions":
+        """Allow the final allocator to reject excess keywords."""
+        return super().__new__(cls, **kwargs)  # type: ignore[call-arg]
+
+
+class Mixed(Record, ForwardOptions, Derived):
+    """Keep the cooperative allocator between two decorated parents."""
+
+
+@deprecated_fields({"time": "timestamp"}, deprecated_in="0.16", remove_in="0.20", num_warns=-1)
+@_rename
+@dataclass
+class Stacked(Packet):
+    """Rename two independent fields at different times."""
+
+
+@_rename
+@dataclass
+class Calculated(Packet):
+    """Keep a read-only accessor with a custom migration message."""
+
+    @deprecated(target=TargetMode.NOTIFY, message_template="custom read", **_DEPRS_CASE_RECORD_ARGS)  # type: ignore[prop-decorator]
+    @property
+    def data(self) -> int:
+        """Compute the old representation."""
+        return self.payload + 1
+
+
+@dataclass
+class Scheduled(Packet):
+    """Declare a property with a different removal date."""
+
+    @deprecated(target=TargetMode.NOTIFY, deprecated_in="0.17", remove_in="0.21")  # type: ignore[prop-decorator]
+    @property
+    def data(self) -> int:
+        """Return the raw value."""
+        return self.payload
+
+
+class Forwarding(Record):
+    """Hand the original input to the parent constructor."""
+
+    def __init__(self, **kwargs: int) -> None:
+        """Remember the forwarding line."""
+        self.caller = sys._getframe().f_lineno + 1
+        super().__init__(**kwargs)
+
+
+class Assigning(Record):
+    """Delegate all assignments to the regular descriptor machinery."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Record where assignment reaches the descriptor."""
+        object.__setattr__(self, "caller", sys._getframe().f_lineno + 1)
+        super().__setattr__(name, value)
+
+
+def assign() -> Assigning:
+    """Use a retired spelling through an assignment override."""
+    item = Assigning(1)
+    item.data = 2
+    return item
+
+
+def fresh_packet(**options: Any) -> type:  # noqa: ANN401
+    """Give each test an unused pair of aliases on a fresh class."""
+
+    @deprecated_fields({"data": "payload", "body": "payload"}, **_DEPRS_CASE_RECORD_ARGS, **options)
+    @dataclass
+    class Message(Packet):
+        """Accept both historical names for a payload."""
+
+    return Message
+
+
+def override(kind: str) -> type:
+    """Define a subclass whose legacy name has an independent meaning."""
+    if kind == "alias":
+
+        class Aliased(Record):
+            """Use a postponed type with an imported alias."""
+
+            data: "SharedValue[int]" = 6
+
+        return Aliased
+    if kind == "qualified":
+
+        class Qualified(Record):
+            """Combine a forward reference with a class-level override."""
+
+            data: "t.ClassVar[int]" = 6
+            if sys.version_info >= (3, 14):
+                sibling: Grid
+
+        return Qualified
+    if kind == "classvar":
+
+        class Constant(Record):
+            """Keep the original name as a class constant."""
+
+            data: ClassVar[int] = 6
+
+        return Constant
+
+    class Child(Record):
+        """Repurpose the alias without changing canonical storage."""
+
+        data = property(lambda self: self.payload + 1) if kind == "property" else 6
+
+    return Child
+
+
+def redeclare(kind: str) -> type:
+    """Attempt to create storage with the name reserved by the base."""
+
+    class Child(Record):
+        """Introduce an old field before a dataclass decorator could run."""
+
+        data: int
+        if kind == "default":
+            data = 3
+        elif kind == "field":
+            data = field(default=3)
+
+    return Child

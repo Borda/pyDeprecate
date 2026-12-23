@@ -1,0 +1,97 @@
+"""Current field layouts used to check rename declarations."""
+
+import inspect
+from dataclasses import dataclass
+from typing import ClassVar
+
+
+@dataclass
+class Occupied:
+    """Keep the original storage alongside the new field."""
+
+    payload: int
+    data: int
+
+
+@dataclass
+class Constant:
+    """Reserve a class attribute for unrelated data."""
+
+    payload: int
+    data: ClassVar[int] = 9
+
+
+@dataclass
+class Computed:
+    """Expose a non-deprecated computed attribute."""
+
+    payload: int
+
+    @property
+    def data(self) -> int:
+        """Return the raw value."""
+        return self.payload
+
+
+class Unchanged:
+    """Keep the original parameter and instance storage."""
+
+    def __init__(self, data: int) -> None:
+        """Store the input without renaming it."""
+        self.data = data
+
+
+class Positional:
+    """Accept payload by position only."""
+
+    def __init__(self, payload: int, /) -> None:
+        """Store the positional value."""
+        self.payload = payload
+
+
+@dataclass
+class Packet:
+    """Store a payload and a timestamp."""
+
+    payload: int
+    timestamp: int = 0
+
+
+class Variadic:
+    """Include the receiver in the positional tuple."""
+
+    payload: int
+
+    def __init__(*args: "Variadic", payload: int) -> None:
+        """Store the explicit keyword on the receiver."""
+        args[0].payload = payload
+
+
+class RoutingMeta(type):
+    """Consume an option outside the instance constructor."""
+
+    def __call__(cls, *args: int, debug: bool = False, **kwargs: int) -> object:
+        """Forward constructor arguments only."""
+        return super().__call__(*args, **kwargs)
+
+
+class Routed(Packet, metaclass=RoutingMeta):
+    """Expose the metaclass call signature."""
+
+
+class Custom(Packet):
+    """Publish an explicit signature for introspection."""
+
+    __signature__ = inspect.Signature()
+
+
+class Allocator:
+    """Supply the constructor signature ahead of an inherited initializer."""
+
+    def __new__(cls, **kwargs: int) -> "Allocator":
+        """Allocate without consuming any options."""
+        return super().__new__(cls)
+
+
+class Mixed(Allocator, Packet):
+    """Take an allocator and an initializer from different parents."""

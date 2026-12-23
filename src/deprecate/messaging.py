@@ -395,7 +395,7 @@ def _stream_accepts_stacklevel(stream: Callable[..., Any]) -> bool:
     return decision
 
 
-def _emit(stream: Callable[..., Any], msg: str) -> None:
+def _emit(stream: Callable[..., Any], msg: str, *, skip_modules: tuple[str, ...] = ()) -> None:
     """Write ``msg`` to ``stream`` exactly once, passing ``stacklevel`` only when the stream accepts it.
 
     The single delivery point for every custom-stream deprecation message.  Whether ``stacklevel`` is passed is
@@ -415,6 +415,7 @@ def _emit(stream: Callable[..., Any], msg: str) -> None:
     Args:
         stream: The ``stream=`` callable configured on a deprecation wrapper.
         msg: The fully rendered deprecation message.
+        skip_modules: Additional forwarding modules to skip when attributing this notice.
 
     Example:
         >>> import warnings
@@ -426,7 +427,7 @@ def _emit(stream: Callable[..., Any], msg: str) -> None:
 
     """
     if _stream_accepts_stacklevel(stream):
-        stream(msg, stacklevel=_caller_stacklevel())
+        stream(msg, stacklevel=_caller_stacklevel(skip_modules=skip_modules))
     else:
         stream(msg)
 
