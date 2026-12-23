@@ -163,6 +163,25 @@ class TestFactoryNames:
         )
         assert _rows(_read_package(pkg)[0]) == [f"{_PKG}.api:old"]
 
+    def test_factory_reexport_with_lazy_import(self, tmp_path: Path) -> None:
+        """Find the expired wrapper when the scan reaches the public API before its helper.
+
+        A compatibility module supplies the decorator used by the public API. Its helper imports the old function
+        only when called, so the API can still use the decorator during package startup.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": "",
+                "api.py": f"from .compat import deprecated\n@{_EXPIRED}\ndef old(): pass\n",
+                "compat.py": f"{_DEP}def call():\n    from .api import old\n    return old()\n",
+            },
+        )
+        wrappers, gaps = _read_package(pkg)
+        (finding,) = _expiry_findings(wrappers, current_version="2.0")
+        assert (finding.module, finding.symbol) == (f"{_PKG}.api", "old")
+        assert gaps == []
+
     @pytest.mark.parametrize(
         ("body", "line"),
         [

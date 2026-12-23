@@ -3,7 +3,7 @@
 import ast
 import builtins
 import functools
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Collection
 from pathlib import Path
 from typing import Optional, Union
@@ -122,19 +122,23 @@ class _TreeReader:
         """Record writes through imported modules before any consumer reads their attributes.
 
         A sibling can patch a module before the consumer imports it, regardless of file discovery order. Cache the
-        parsed trees now but report parse failures in the usual traversal order.
+        parsed trees now but leave parse failures of walked modules for the rows pass.
 
         """
         if self.root_package is None:
             return
         # A dependency can run at startup even when it is excluded from the rows or the walk is nonrecursive.
-        pending = dict(modules)
+        pending = OrderedDict(modules)
         visited: set[str] = set()
         while pending:
-            module, path = pending.popitem()
+            module, path = pending.popitem(last=False)
             visited.add(module)
             parsed = self.parse(module, path, report=False)
             if parsed is None:
+                # Dependencies queued without a path may never be walked. Only real read errors merit a gap,
+                # since a possible submodule can be an ordinary imported name.
+                if path is None:
+                    self._report(module)
                 continue
             try:
                 dependencies = self._index_module(parsed)
@@ -143,7 +147,7 @@ class _TreeReader:
                 self._errors[module] = f"its source is nested too deeply to analyze: {err!r}"
                 self._report(module)
                 continue
-            for dependency in dependencies:
+            for dependency in sorted(dependencies):
                 # Importing a dotted path also runs each parent package's initializer.
                 while self.in_tree(dependency) and dependency not in visited:
                     pending.setdefault(dependency, None)
