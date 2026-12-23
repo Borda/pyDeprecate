@@ -1245,6 +1245,18 @@ No single proxy both warns on every instantiation and actively remaps arguments.
 
 See [Nested proxy wrappers](usage/attributes.md#nested-proxy-wrappers) for the pattern.
 
+### Why does the old field name work in the constructor but fail on the instance?
+
+The class proxy handles constructor keywords and class attributes. Add a [deprecated property with a setter](usage/properties.md#deprecated-property-alias-on-a-dataclass) to the dataclass if callers still read or write the old name on instances.
+
+Without the alias, reading the old name raises `AttributeError`. On an ordinary dataclass with a writable `__dict__`, assigning to it silently creates a separate attribute and leaves the renamed field unchanged.
+
+### Why does `dataclasses.replace` keep the original field value?
+
+Pass the **new field name** to `replace`. When you supply only the old name, `replace` fills in the new name with the current value. An initializer using `args_mapping` receives both names, emits `UserWarning` and keeps the value under the new name.
+
+If only the [class proxy](usage/attributes.md#copying-a-dataclass-with-changes) accepts the old name, the underlying constructor raises `TypeError` instead.
+
 ### `attrs_mapping` auto-expand skips some fields on a dataclass with a custom `__init__`
 
 For a `@dataclass` target, `deprecated_class()` automatically copies eligible `attrs_mapping` entries into `args_mapping`. Class-proxy access (`DC.old_field`) and constructor calls (`DC(old_field=5)`) can then emit `FutureWarning`. Returned instances are not proxied.
@@ -2102,6 +2114,12 @@ The example matches the start of the built-in notice: "The `old_module` module w
 
 ## Typing, IDEs and Sphinx
 
+### Why does strict mypy reject a deprecated field alias or constructor keyword?
+
+Use the new keyword in typed code. Runtime remapping leaves the old keyword invisible to type checkers. In a compatibility test that deliberately calls the old spelling, put `# type: ignore[call-arg]` on that call.
+
+For the [property alias](usage/properties.md#deprecated-property-alias-on-a-dataclass), put `# type: ignore[prop-decorator]` on the `@deprecated(...)` line above `@property`. This addresses mypy's restriction on decorators above properties while keeping the setter warning.
+
 ### `AttributeError: 'str' object has no attribute 'target'` after upgrading to v0.13
 
 Since v0.13, `__deprecated__` holds a plain PEP 702-conformant message string instead of the internal `DeprecationConfig` object. This matches `warnings.deprecated` and `typing_extensions.deprecated`.
@@ -2293,6 +2311,28 @@ Type checkers recognize deprecation only from a literal `warnings.deprecated` (P
 Over `@deprecated_class(...)`, both mypy and pyright flag the old class name. See [Functions → Static type checkers](usage/functions.md#static-type-checkers-pep-702).
 
 ## Pickling and copying
+
+### Why does a renamed field have its default after unpickling?
+
+For a dataclass with a `__dict__`, move the old key in `__setstate__`. By default, unpickling restores the old key directly into `__dict__`, bypassing the constructor and property setter. Reading the new name then silently returns its class default.
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass
+class Sensor:
+    # NEW API — store the reading under its full name
+    temperature: int = 20
+
+    # DEPRECATED API — older pickles stored the reading as temp
+    def __setstate__(self, state: dict[str, object]) -> None:
+        if "temp" in state:
+            state.setdefault("temperature", state.pop("temp"))
+        self.__dict__.update(state)
+```
+
+If both keys exist, the new value wins. **Track cleanup separately** at the removal version. The audit gives no reminder to delete a hand-written `__setstate__`. Keep it while you still support older pickles.
 
 ### Does the deprecation survive `copy`, `deepcopy`, and `pickle`?
 

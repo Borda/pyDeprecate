@@ -107,7 +107,9 @@ del cfg.timeout  # FutureWarning: delete
 
     To warn on the getter only, apply `@deprecated` directly to `fget` using inner order (`@property @deprecated`) instead of wrapping the full `property` object; the setter and deleter then remain silent. `pydeprecate check` flags that shape, so it suits only code you do not audit.
 
-    Each accessor (`fget`, `fset`, `fdel`) has its own warning counter — assert read, write, and delete warnings in separate `pytest.warns` blocks, or use `num_warns=-1` to disable per-accessor deduplication.
+    By default (`num_warns=1`), a property alias warns **once per accessor across all instances**. The first read and first write can each warn. Test reads, writes and deletes in separate `pytest.warns` blocks. To warn on every access, use `@deprecated(deprecated_in="1.0", remove_in="2.0", num_warns=-1)` above `@property`.
+
+If the class overrides `__setattr__` and delegates to `super().__setattr__`, the setter warning points to that line inside the override. Check the caller of `__setattr__` to find the assignment.
 
 The explicit `property(fget, fset[, fdel])` construction also works:
 
