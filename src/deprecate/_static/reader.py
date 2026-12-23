@@ -79,6 +79,7 @@ class _TreeReader:
         self._aliases: dict[str, _PyDeprecateNames] = {}
         self._scopes: dict[str, _ModuleScope] = {}
         self._attribute_writes: set[str] = set()
+        self._escaped_modules: set[str] = set()
         self._shared_dicts: set[str] = set()
         #: A helper's local import can share a spelling with a module export. Keep both possible origins.
         self._reexports: dict[str, set[str]] = defaultdict(set)
@@ -158,6 +159,10 @@ class _TreeReader:
             self._attribute_writes.update(f"{module}.{attr}" for module in self._origins(owner))
         for name in tuple(self._shared_dicts):
             self._shared_dicts.update(self._origins(name))
+        # A reference passed through a facade can still patch the original module.
+        self._escaped_modules = {
+            module for name in self._escaped_modules for module in self._origins(name) if module in self._parsed
+        }
 
     def _origins(self, qualified: str) -> set[str]:
         """Follow re-exports at each step of a dotted path, including any intermediate module aliases."""
@@ -205,6 +210,19 @@ class _TreeReader:
         aliases = self.aliases(parsed)
         is_factory = lambda func: aliases.kind(func) is not None  # noqa: E731
         copied = _copied_reads(parsed.tree, is_factory)
+        # Reading cfg.REM does not hand on cfg. Binding, storing or passing cfg itself allows arbitrary writes.
+        receivers = {attr.value for attr in attributes}
+        stars = self._module_star_imports(parsed)
+        self._escaped_modules.update(
+            f"{parsed.name}.{name}"
+            for node in ast.walk(parsed.tree)
+            if isinstance(node, (ast.Name, ast.Attribute))
+            and isinstance(node.ctx, ast.Load)
+            and node not in receivers
+            and id(node) not in copied
+            and (name := _dotted(node)) is not None
+            and (stars or name.partition(".")[0] in imports)
+        )
         for attr in attributes:
             # A splat or a factory keyword only copies the dictionary, so it leaves the setting settled.
             if id(attr) in copied:
@@ -493,7 +511,9 @@ class _TreeReader:
                 len(scope.events.get(name, ())) == 1
                 and "__getattr__" not in scope.events
                 and all(
-                    (source := self._parsed.get(origin)) is not None and _star_exports(source.tree, name) is False
+                    (source := self._parsed.get(origin)) is not None
+                    and _star_exports(source.tree, name) is False
+                    and _star_exports(source.tree, "__getattr__") is False
                     for origin, _ in self._module_star_imports(parsed)
                 )
             )
@@ -545,7 +565,13 @@ class _TreeReader:
         """Read a setting at its use, or at module end for an imported name without a source position."""
         scope = self._scope(parsed)
         name = node.id
-        if scope.unsettled or parsed.name in seen or f"{parsed.name}.{name}" in self._attribute_writes:
+        # An escaped module can be patched through a reference the import index cannot follow.
+        if (
+            scope.unsettled
+            or parsed.name in seen
+            or parsed.name in self._escaped_modules
+            or f"{parsed.name}.{name}" in self._attribute_writes
+        ):
             return _NameBinding("other")
         # A circular import can expose a binding before a later star replaces it.
         if any(self._imports_before(parsed, consumer) is True for consumer in seen):

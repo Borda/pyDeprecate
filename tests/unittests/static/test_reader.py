@@ -823,6 +823,12 @@ class TestResolvedSettings:
                 False,
                 id="late-binding",
             ),
+            pytest.param(
+                "from .hooks import *\nfrom .facade import REPL\nMODE = print",
+                False,
+                id="star-imported-hook",
+                marks=pytest.mark.filterwarnings("ignore:target=None is deprecated:FutureWarning"),
+            ),
             pytest.param("from .early import *\nfrom .facade import REPL, MODE", False, id="same-import"),
             pytest.param(
                 "from .early import *\nfrom . import bridge\nMODE = print\nfrom .facade import REPL",
@@ -842,6 +848,7 @@ class TestResolvedSettings:
         files = {
             "__init__.py": "from . import api\n",
             "defaults.py": "__all__ = []\n",
+            "hooks.py": "__all__ = ['__getattr__']\ndef __getattr__(name): return None\n",
             "early.py": "from deprecate import TargetMode\nMODE = TargetMode.NOTIFY\n",
             "bridge.py": "from . import facade\n",
             "cfg.py": f"from deprecate import TargetMode\n{settings}\n",
@@ -1046,6 +1053,42 @@ class TestResolvedSettings:
         (live,) = find_deprecation_wrappers(_PKG)
         assert live.deprecated_info.remove_in == "0.5"
         assert "remove_in" in _unresolved(info)
+
+    @pytest.mark.parametrize(
+        ("startup", "deadline"),
+        [
+            pytest.param("from . import cfg\nalias = cfg\nalias.REM = '0.5'", "0.5", id="assignment"),
+            pytest.param("from . import cfg\nalias = cfg\nsetattr(alias, 'REM', '0.5')", "0.5", id="setattr"),
+            pytest.param("from . import cfg\nalias = cfg\ndelattr(alias, 'REM')", "0.5", id="delattr"),
+            pytest.param("from .bridge import *\nalias = cfg\nalias.REM = '0.5'", "0.5", id="star"),
+            pytest.param("from . import bridge\nmodules = [bridge.cfg]\nmodules[0].REM = '0.5'", "0.5", id="container"),
+            pytest.param(f"import {_PKG}.cfg as cfg\ndef apply(s): s.REM = '0.5'\napply(cfg)", "0.5", id="call"),
+            pytest.param("from . import cfg\ndeadline = cfg.REM", "9.0", id="attribute-read"),
+            pytest.param("from . import bridge\ndeadline = bridge.cfg.REM", "9.0", id="dotted-read"),
+        ],
+    )
+    def test_startup_module_escape(self, probe_package: Callable[..., Path], startup: str, deadline: str) -> None:
+        """Only handing on the settings module puts its deadline in doubt.
+
+        A startup plugin can shorten the deadline or delete it to expose the fallback before the API loads.
+        A plugin that only reads the date leaves the shared setting intact.
+        """
+        files = {
+            "__init__.py": "from . import patch, api\n",
+            "patch.py": startup,
+            "bridge.py": "from . import cfg\n__all__ = ['cfg']\n",
+            "cfg.py": "REM = '9.0'\ndef __getattr__(name):\n    if name == 'REM': return '0.5'\n"
+            "    raise AttributeError(name)\n",
+            "api.py": f"{_DEP}from .cfg import REM\n@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n",
+        }
+        (info,), _ = _read_package(probe_package(files))
+        (live,) = find_deprecation_wrappers(_PKG)
+        assert live.deprecated_info.remove_in == deadline
+        if deadline == "9.0":
+            assert not _unresolved(info)
+            assert info.deprecated_info.remove_in == deadline
+        else:
+            assert "remove_in" in _unresolved(info)
 
     def test_literal_dict_splat_resolves(self, tmp_path: Path) -> None:
         """Settings splatted from a module-level dict literal are read, as the project's own collections spell them.
