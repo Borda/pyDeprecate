@@ -792,6 +792,68 @@ class TestResolvedSettings:
         assert "remove_in" in _unresolved(info)
 
     @pytest.mark.parametrize(
+        ("settings", "settled"),
+        [
+            pytest.param("MODE = TargetMode.NOTIFY\nfrom .facade import REPL", True, id="early-binding"),
+            pytest.param(
+                "from .defaults import *\nMODE = TargetMode.NOTIFY\nfrom .facade import REPL", True, id="earlier-star"
+            ),
+            pytest.param(
+                "def __getattr__(name):\n    if name == 'MODE': return TargetMode.NOTIFY\n"
+                "    raise AttributeError(name)\nfrom .facade import REPL\nMODE = print",
+                False,
+                id="late-binding",
+            ),
+            pytest.param("from .early import *\nfrom .facade import REPL, MODE", False, id="same-import"),
+            pytest.param(
+                "from .early import *\nfrom . import bridge\nMODE = print\nfrom .facade import REPL",
+                False,
+                id="indirect-import",
+            ),
+        ],
+    )
+    def test_target_returns_under_different_name(
+        self, probe_package: Callable[..., Path], settings: str, settled: bool
+    ) -> None:
+        """A facade can re-export a target that its caller has already defined.
+
+        The facade imports a warning mode under its public name. An early definition settles the target, but
+        a later assignment can hide a value supplied dynamically while the settings module was loading.
+        """
+        files = {
+            "__init__.py": "from . import api\n",
+            "defaults.py": "__all__ = []\n",
+            "early.py": "from deprecate import TargetMode\nMODE = TargetMode.NOTIFY\n",
+            "bridge.py": "from . import facade\n",
+            "cfg.py": f"from deprecate import TargetMode\n{settings}\n",
+            "facade.py": "def MODE(): pass\nfrom .cfg import MODE as REPL\n",
+            "api.py": f"{_DEP}from .cfg import REPL\n"
+            "@deprecated(target=REPL, deprecated_in='0.1', remove_in='0.5')\ndef old(): pass\n",
+        }
+        (info,), _ = _read_package(probe_package(files))
+        (live,) = find_deprecation_wrappers(_PKG)
+        assert live.deprecated_info.target is TargetMode.NOTIFY
+        assert ("target" not in _unresolved(info)) is settled
+        if settled:
+            assert info.deprecated_info.target is live.deprecated_info.target
+
+    def test_target_reexport_cycle_leaves_gap(self, tmp_path: Path) -> None:
+        """A re-export chain that repeats a binding cannot establish a replacement.
+
+        Two modules each expect the other to supply the public target. An import-free audit still reads the
+        API, but the circular reference provides no evidence of migration guidance.
+        """
+        files = {
+            "__init__.py": "",
+            "cfg.py": "from .facade import MODE as REPL\n",
+            "facade.py": "from .cfg import REPL as MODE\n",
+            "api.py": f"{_DEP}from .cfg import REPL\n"
+            "@deprecated(target=REPL, deprecated_in='0.1', remove_in='0.5')\ndef old(): pass\n",
+        }
+        (info,), _ = _read_package(_write(tmp_path, files))
+        assert "target" in _unresolved(info)
+
+    @pytest.mark.parametrize(
         "origin",
         [
             pytest.param("cfg", id="direct"),
@@ -850,11 +912,51 @@ class TestResolvedSettings:
         assert "remove_in" in _unresolved(info)
 
     @pytest.mark.parametrize(
+        ("facade", "write", "argument"),
+        [
+            pytest.param("from . import cfg", "cfg.REM = '0.5'", "remove_in=REM", id="module"),
+            pytest.param(f"import {_PKG}.cfg as cfg", "cfg.REM = '0.5'", "remove_in=REM", id="module-alias"),
+            pytest.param("from .cfg import *", "KW['remove_in'] = '0.5'", "**KW", id="star"),
+            pytest.param(
+                "from .cfg import KW\ndef helper():\n    from .other import KW",
+                "KW['remove_in'] = '0.5'",
+                "**KW",
+                id="helper-local-import",
+            ),
+        ],
+    )
+    def test_startup_write_through_facade(
+        self, probe_package: Callable[..., Path], facade: str, write: str, argument: str
+    ) -> None:
+        """A startup patch through a facade can change the original module's settings.
+
+        The API imports directly from the settings module after a plugin shortens the deadline. The facade
+        exposes the module or its dictionary, even when a helper uses unrelated defaults under the same name.
+        """
+        files = {
+            "__init__.py": "from . import patch, api\n",
+            "cfg.py": "REM = '9.0'\nKW = {'remove_in': '9.0'}\n",
+            "other.py": "KW = {}\n",
+            "facade.py": facade,
+            "patch.py": f"from . import facade\nfacade.{write}\n",
+            "api.py": f"{_DEP}from .cfg import *\n@deprecated(deprecated_in='0.1', {argument})\ndef old(): pass\n",
+        }
+        (info,), _ = _read_package(probe_package(files))
+        (live,) = find_deprecation_wrappers(_PKG)
+        assert live.deprecated_info.remove_in == "0.5"
+        assert "remove_in" in _unresolved(info)
+
+    @pytest.mark.parametrize(
         "consumer",
         [
             pytest.param("from .cfg import KW\n", id="import-only"),
             pytest.param(f"{_DEP}from .cfg import KW\n@deprecated(**KW)\ndef other(): pass\n", id="splat"),
             pytest.param("from . import cfg\nCOPY = {**cfg.KW}\n", id="attribute-copy"),
+            pytest.param(
+                f"{_DEP}from .cfg import KW\n@deprecated(deprecated_in='1', remove_in='2', args_extra=KW)\n"
+                "def other(): pass\n",
+                id="factory",
+            ),
         ],
     )
     def test_copying_sibling_keeps_settings(self, probe_package: Callable[..., Path], consumer: str) -> None:
