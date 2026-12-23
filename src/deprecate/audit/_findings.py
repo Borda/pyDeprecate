@@ -98,12 +98,13 @@ class _Finding:
     @property
     def id(self) -> str:
         """Identify a finding by rule, module and symbol, qualifying shared field hooks by their aliases."""
-        key = f"{self.rule.value}:{self.module}:{self.symbol}"
+        prefix = f"{self.rule.value}:{self.module}:"
         if not self._field_aliases:
-            return key
+            return prefix + self.symbol
+        # Qualify the entire symbol so a literal alias such as "__init__[x]" cannot impersonate a hook.
         # Quote punctuation in field names so distinct alias sets cannot collide or introduce an extra colon.
         names = ",".join(quote(name, safe="") for name in self._field_aliases)
-        return f"{key}[{names}]"
+        return f"{prefix}[{names}]{self.symbol}"
 
 
 def _make_finding(

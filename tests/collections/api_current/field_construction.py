@@ -4,6 +4,18 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 
+def frozen_grid(**options: bool) -> type:
+    """Provide an undecorated control with the same frozen storage layout."""
+
+    @dataclass(frozen=True, **options)
+    class Grid:
+        """Store only the current column count."""
+
+        columns: int
+
+    return Grid
+
+
 class Grid:
     """Keep the cell spacing optional and keyword-only."""
 

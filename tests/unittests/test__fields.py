@@ -28,6 +28,8 @@ from tests.collections.api_deprecated import fields as legacy
 
 _DEPRS_CASE_RECORD_ARGS: dict[str, Any] = {"deprecated_in": "0.17", "remove_in": "0.19"}
 _REQUIRES_SLOTS = pytest.mark.skipif(sys.version_info < (3, 10), reason="Dataclass slots require Python 3.10")
+#: Python 3.10 dataclasses replace the subclass restorer, and protocols 0 and 1 never call the hooked allocator.
+_COLD_SLOTS = pytest.mark.skipif(sys.version_info < (3, 11), reason="documented limit of Python 3.10")
 
 
 @contextmanager
@@ -202,6 +204,9 @@ class TestDeclarations:
 
         A developer trying a bad migration should be able to correct it without a partial wrapper left behind.
         """
+        # Python 3.14 caches annotation metadata on the first inspection of a class.
+        if sys.version_info >= (3, 14):
+            inspect.get_annotations(cls)
         before = dict(vars(cls))
         with pytest.raises(TypeError, match=problem):
             deprecated_fields({"data": new}, **_DEPRS_CASE_RECORD_ARGS)(cls)
@@ -229,13 +234,61 @@ class TestDeclarations:
             warnings.simplefilter("error")
             assert child(5).data == 6
 
-    def test_base_conflict(self) -> None:
+    @pytest.mark.parametrize(
+        "other",
+        [
+            pytest.param(legacy.Incompatible, id="competing-destinations"),
+            pytest.param(legacy.ReversedPacket, id="reciprocal-aliases"),
+        ],
+    )
+    def test_base_conflict(self, other: type) -> None:
         """Detect competing destinations while defining a child.
 
-        An application joins two libraries with incompatible migrations for the same spelling.
+        An application joins two libraries that disagree about which spellings are canonical.
         """
         with pytest.raises(TypeError, match="data"):
-            type("Child", (legacy.Record, legacy.Incompatible), {})
+            type("Child", (legacy.Record, other), {})
+
+    def test_plain_base_redeclaration(self) -> None:
+        """Reject storage over an alias only after the subclass becomes a dataclass.
+
+        A plain subclass can annotate the alias for type checkers. A generated initializer would instead
+        copy the inherited property into the canonical field when no value is supplied.
+        """
+        assert legacy.AnnotatedRecord(payload=5).payload == 5
+        cls: type = legacy.RedeclaredRecord
+        with pytest.raises(TypeError, match="data"):
+            cls(payload=5)
+
+    @pytest.mark.parametrize("kind", ["static", "class"])
+    def test_descriptor_signature(self, kind: str) -> None:
+        """Preserve the signature of a descriptor initializer before and after preparation.
+
+        A framework inspects the class before constructing its first object and again after startup.
+        """
+        cls, _ = current.descriptor_initializer(kind)
+        # Before Python 3.11 class inspection drops a second receiver from descriptor initializers.
+        before = inspect.signature(getattr(cls, "__init__"))
+        deprecated_fields({"data": "payload"}, **_DEPRS_CASE_RECORD_ARGS)(cls)
+        assert inspect.signature(cls) == before
+        cls(payload=1)
+        assert inspect.signature(cls) == before
+
+    @pytest.mark.parametrize("kind", ["static", "class"])
+    def test_descriptor_binding(self, kind: str) -> None:
+        """Preserve the native receiver for each spelling of a constructor keyword.
+
+        A subclass inherits a prepared initializer. Its class method must receive the subclass, while
+        a static initializer only receives the caller's keyword.
+        """
+        cls, calls = current.descriptor_initializer(kind)
+        deprecated_fields({"data": "payload"}, **_DEPRS_CASE_RECORD_ARGS)(cls)
+        with assert_no_warnings():
+            cls(payload=1)
+        child = type("Child", (cls,), {})
+        with pytest.warns(FutureWarning, match="payload"):
+            child(data=2)
+        assert calls == [(cls, 1), (child if kind == "class" else cls, 2)]
 
     def test_intermediate_allocator(self) -> None:
         """Preserve native forwarding errors between two decorated bases.
@@ -472,13 +525,19 @@ class TestConstructorIdentity:
         A consumer still reading the old field must respect the same immutability as users of the new spelling.
         """
         base, _ = grids.grid_hierarchy(frozen=True, **options)
+        control = layouts.frozen_grid(**options)(columns=2)
         obj = base(columns=2)
         with pytest.warns(FutureWarning, match="width") as seen:
             assert obj.width == 2
         assert len(seen) == 1
-        with pytest.raises(dataclasses.FrozenInstanceError):
+        # Native frozen slots raise TypeError for non-field names on some Python versions.
+        with pytest.raises((dataclasses.FrozenInstanceError, TypeError)) as write:
+            control.width = 3
+        with pytest.raises(type(write.value)):
             obj.width = 3
-        with pytest.raises(dataclasses.FrozenInstanceError):
+        with pytest.raises((dataclasses.FrozenInstanceError, TypeError)) as delete:
+            del control.width
+        with pytest.raises(type(delete.value)):
             del obj.width
         assert obj.columns == 2
 
@@ -563,14 +622,15 @@ class TestInheritedInitializers:
         with assert_no_warnings():
             assert cls(*args, **kwargs).received == expected
 
-    def test_neither_spelling(self) -> None:
+    @pytest.mark.parametrize("keyword", ["width", "columns"])
+    def test_neither_spelling(self, keyword: str) -> None:
         """Report the original unexpected keyword.
 
         A subclass with an unrelated constructor should diagnose what the caller supplied.
         """
         cls: type = grids.OtherName
-        with assert_no_warnings(), pytest.raises(TypeError, match="width"):
-            cls(width=1)
+        with assert_no_warnings(), pytest.raises(TypeError, match=keyword):
+            cls(**{keyword: 1})
 
 
 class TestAllocation:
@@ -674,10 +734,10 @@ class TestAllocation:
         assert type(cls()) is cls
 
 
-def _load_saved(saved: object, receiver: type, expected_state: object) -> Any:  # noqa: ANN401
+def _load_saved(saved: object, receiver: type, expected_state: object, protocol: int = pickle.DEFAULT_PROTOCOL) -> Any:  # noqa: ANN401
     """Write a real historical pickle, then resolve its class as it would be after the upgrade."""
-    assert saved.__reduce_ex__(pickle.DEFAULT_PROTOCOL)[2] == expected_state
-    blob = pickle.dumps(saved)
+    assert saved.__reduce_ex__(protocol)[2] == expected_state
+    blob = pickle.dumps(saved, protocol=protocol)
     with patch.object(current, type(saved).__name__, new=receiver), as_exceptions(), assert_no_warnings():
         restored = pickle.loads(blob)  # noqa: S301 - generated from the local fixture above
     assert type(restored) is receiver
@@ -697,6 +757,20 @@ class TestFieldPickle:
             pytest.param(current.SavedSlot, legacy.Slotted, (None, {"data": 3}), id="slots-only"),
             pytest.param(current.SavedSlot, legacy.Record, (None, {"data": 3}), id="slot-to-dict"),
             pytest.param(current.SavedPacket, legacy.Slotted, {"data": 3}, id="dict-to-slot"),
+            pytest.param(
+                current.SavedPacket,
+                getattr(legacy, "FrozenPacket", None),
+                {"data": 3},
+                marks=_REQUIRES_SLOTS,
+                id="dict-to-frozen-slots",
+            ),
+            pytest.param(
+                current.SavedSlot,
+                getattr(legacy, "FrozenPacket", None),
+                (None, {"data": 3}),
+                marks=_REQUIRES_SLOTS,
+                id="slot-to-frozen-slots",
+            ),
         ],
     )
     def test_storage(self, source: type, receiver: type, state: object) -> None:
@@ -709,12 +783,40 @@ class TestFieldPickle:
         assert "data" not in getattr(item, "__dict__", {})
 
     @_REQUIRES_SLOTS
-    def test_positional(self) -> None:
+    @pytest.mark.parametrize(
+        "protocol", [pytest.param(0, marks=_COLD_SLOTS), pytest.param(1, marks=_COLD_SLOTS), pickle.DEFAULT_PROTOCOL]
+    )
+    @pytest.mark.parametrize(
+        "base",
+        [
+            pytest.param(legacy.PlainRecord, id="plain"),
+            pytest.param(getattr(legacy, "FrozenPacket", None), id="frozen"),
+        ],
+    )
+    def test_cold_frozen_child(self, protocol: int, base: type) -> None:
+        """Restore named state before any constructor runs.
+
+        Older pickle protocols allocate through object directly, so the first state restoration may precede
+        any preparation of the subclass initializer.
+        """
+        item = _load_saved(current.SavedPacket(3), legacy.frozen_child(base), {"data": 3}, protocol=protocol)
+        assert item.payload == 3
+        assert type(item).__getattribute__ is object.__getattribute__
+
+    @_REQUIRES_SLOTS
+    @pytest.mark.parametrize(
+        ("source", "state"),
+        [
+            pytest.param(getattr(current, "SavedFrozen", None), [3, 7], id="list"),
+            pytest.param(getattr(current, "SavedFrozenTuple", None), (3, 7), id="tuple"),
+        ],
+    )
+    def test_positional(self, source: type, state: object) -> None:
         """Retain the generated frozen dataclass restorer.
 
         A frozen slotted class saves values in declaration order without spelling out their names.
         """
-        item = _load_saved(current.SavedFrozen(3, 7), legacy.FrozenPacket, [3, 7])
+        item = _load_saved(source(3, 7), legacy.FrozenPacket, state)
         assert (item.payload, item.timestamp) == (3, 7)
 
     @pytest.mark.parametrize(

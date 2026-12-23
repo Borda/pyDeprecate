@@ -693,6 +693,31 @@ def _field_layers(cls: type) -> tuple[_Layer, ...]:
     return ()
 
 
+def _field_bases(cls: type, module_name: str, module_classes: Optional[frozenset[int]]) -> Iterator[type]:
+    """Find field declarations that have no public class binding in the scanned module."""
+    for base in type.__dict__["__mro__"].__get__(cls)[1:]:
+        # Public bases have their own scan even when they sort after the subclass.
+        layers = _field_layers(base)
+        if not layers or (module_classes is not None and id(base) in module_classes):
+            continue
+        # Leave other modules' public declarations to their own scan.
+        owner = type.__dict__["__module__"].__get__(base)
+        name = type.__dict__["__name__"].__get__(base)
+        if (owner != module_name or module_classes is None) and not name.startswith("_"):
+            continue
+        # Shadowed names cannot carry the private schedule. Leave it available for another public sibling.
+        hidden = {
+            old
+            for layer in layers
+            for old, descriptor in layer.descriptors.items()
+            if _type_entry(cls, old) is not descriptor
+        }
+        if hidden:
+            _report_omission(subject=f"{owner}.{name}", reason=f"shadowed field aliases: {', '.join(sorted(hidden))}")
+            continue
+        yield base
+
+
 def _scan_fields(
     cls: type,
     module_name: str,
@@ -701,6 +726,8 @@ def _scan_fields(
     only: Optional[set[str]],
     *,
     claimed: bool,
+    module_classes: Optional[frozenset[int]],
+    seen: Optional[set[int]],
 ) -> tuple[list[DeprecationWrapperInfo], list[tuple[str, Any]]]:
     """Report each field declaration once and leave unrelated descriptors for ordinary member inspection.
 
@@ -713,19 +740,26 @@ def _scan_fields(
     rows: list[DeprecationWrapperInfo] = []
     # A second module binding repeats the class's own aliases as well as inherited ones.
     mro = type.__dict__["__mro__"].__get__(cls)
-    other_owners = mro[1:] if claimed else mro
-    # Suppress aliases only while the binding is still the declaring class's descriptor.
+    owners = [cls] if claimed else []
+    if claimed and seen is not None:
+        owners.extend(_field_bases(cls=cls, module_name=module_name, module_classes=module_classes))
+    # Claim only schedules. A later public class binding still owns its nested classes and PEP 702 rows.
+    layers = {
+        layer: owner for owner in owners for layer in _field_layers(owner) if seen is None or id(layer) not in seen
+    }
+    if seen is not None:
+        seen.update(id(layer) for layer in layers)
+    # Suppress only the original descriptors. A replacement keeps its own schedule on every binding.
     aliases = {
         old
-        for base in other_owners
+        for base in mro
         for layer in _field_layers(base)
-        for old in layer.mapping
-        if _type_entry(cls, old) is _type_entry(base, old)
+        if layer not in layers
+        for old, descriptor in layer.descriptors.items()
+        if _type_entry(cls, old) is descriptor
     }
-    layers = _field_layers(cls) if claimed else ()
-    if layers:
-        source_file, source_line = _source_location(cls)
-    for layer in layers:
+    for layer, owner in layers.items():
+        source_file, source_line = _source_location(owner)
         # A pre-existing deprecated getter keeps its own config and source location in the ordinary scan.
         generated = {old for old in layer.mapping if layer.owns_alias(_type_entry(cls, old))}
         aliases.update(generated)
@@ -760,6 +794,7 @@ def _scan_class(
     exclude: Sequence[str] = (),
     only: Optional[set[str]] = None,
     claim_fields: bool = True,
+    seen: Optional[set[int]] = None,
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
@@ -773,7 +808,10 @@ def _scan_class(
         members = _getmembers_static_compat(cls)
         if only is not None:
             members = [(name, value) for name, value in members if name in only]
-        results, members = _scan_fields(cls, module_name, cls_name, members, only, claimed=claim_fields)
+        # Private field declarations may need a public subclass to expose their schedules.
+        results, members = _scan_fields(
+            cls, module_name, cls_name, members, only, claimed=claim_fields, module_classes=module_classes, seen=seen
+        )
         # map nested classes to one binding only for a claimed module-level class; a nested scan goes no deeper
         nested_names = _nested_class_names(cls, members, module_name, exclude) if module_classes is not None else {}
         # Ownership first: only these names are ever probed for a PEP 702 marker, so an opt-in scan never inspects the
@@ -817,7 +855,7 @@ def _scan_class(
         nested_rows = (
             _proxy_members(obj, result, attr_name in pep702_names, exclude, module_classes=None)
             if nested_proxy and result is not None
-            else _scan_class(obj, module_name, qualified, attr_name in pep702_names, module_classes=None)
+            else _scan_class(obj, module_name, qualified, attr_name in pep702_names, module_classes=None, seen=seen)
         )
         results.extend(nested_rows)
     return results
@@ -1164,6 +1202,7 @@ def _scan_module_member(
                 cls_name=name,
                 include_pep702=include_pep702 and claimed,  # PEP 702 rows only under the claiming binding
                 claim_fields=claimed,
+                seen=seen,
                 module_classes=module_classes if claimed else None,  # nested classes only under the claiming binding
                 exclude=exclude,
             )

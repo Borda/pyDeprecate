@@ -58,14 +58,39 @@ class Packet:
     timestamp: int = 0
 
 
+def initialize_variadic(*args: "Variadic", payload: int) -> None:
+    """Store the explicit keyword on the receiver in the positional tuple."""
+    args[0].payload = payload
+
+
 class Variadic:
     """Include the receiver in the positional tuple."""
 
     payload: int
 
-    def __init__(*args: "Variadic", payload: int) -> None:
-        """Store the explicit keyword on the receiver."""
-        args[0].payload = payload
+    __init__ = initialize_variadic
+
+
+def descriptor_initializer(kind: str) -> tuple[type, list[tuple[type, int]]]:
+    """Record the receiver and value selected by a descriptor-based initializer."""
+    calls: list[tuple[type, int]] = []
+
+    class Message:
+        """Publish an initializer that requires no instance argument."""
+
+        payload: int
+
+    def initialize_class(cls: type, *, payload: int) -> None:
+        calls.append((cls, payload))
+
+    def initialize_static(*, payload: int) -> None:
+        calls.append((Message, payload))
+
+    if kind == "static":
+        setattr(Message, "__init__", staticmethod(initialize_static))
+    else:
+        setattr(Message, "__init__", classmethod(initialize_class))
+    return Message, calls
 
 
 class RoutingMeta(type):
@@ -125,6 +150,13 @@ if sys.version_info >= (3, 10):
 
         data: int
         timestamp: int
+
+    class SavedFrozenTuple(SavedFrozen):
+        """Store the same positional values in an immutable sequence."""
+
+        def __getstate__(self) -> tuple[int, int]:
+            """Keep the original field order."""
+            return self.data, self.timestamp
 
 
 @dataclass

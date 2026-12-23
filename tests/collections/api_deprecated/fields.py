@@ -3,12 +3,12 @@
 import sys
 import typing as t
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any
 from typing import ClassVar as SharedValue
 
 from deprecate import TargetMode, deprecated
 from deprecate._fields import deprecated_fields
-from tests.collections.api_current.fields import Packet, Restorer
+from tests.collections.api_current.fields import Packet, Restorer, SavedPacket
 
 if t.TYPE_CHECKING:
     from tests.collections.api_current.field_construction import Grid
@@ -48,6 +48,35 @@ class Manual:
 @dataclass
 class Incompatible(Packet):
     """Use a different destination for the same legacy name."""
+
+
+@deprecated_fields({"payload": "data"}, **_DEPRS_CASE_RECORD_ARGS)
+@dataclass
+class ReversedPacket(SavedPacket):
+    """Migrate in the opposite direction to Record."""
+
+
+@_rename
+class PlainRecord:
+    """Keep the original constructor on a plain base."""
+
+    def __init__(self, payload: int) -> None:
+        """Store the current spelling."""
+        self.payload = payload
+
+
+class AnnotatedRecord(PlainRecord):
+    """Document the inherited property without creating storage."""
+
+    data: int
+
+
+@dataclass
+class RedeclaredRecord(PlainRecord):
+    """Attempt to create storage over an inherited alias."""
+
+    payload: int
+    data: int
 
 
 class ForwardOptions:
@@ -177,7 +206,7 @@ def override(kind: str, base: type = Record) -> type:
         class Constant(Record):
             """Keep the original name as a class constant."""
 
-            data: ClassVar[int] = 6
+            data: SharedValue[int] = 6
 
         return Constant
 
@@ -225,6 +254,17 @@ if sys.version_info >= (3, 10):
 
         payload: int
         timestamp: int
+
+    def frozen_child(base: type) -> type:
+        """Build a subclass whose allocator has never run."""
+
+        @dataclass(frozen=True, slots=True)
+        class FrozenChild(base):
+            """Generate a new positional restorer after the parent hook runs."""
+
+            payload: int
+
+        return FrozenChild
 
 
 @_rename

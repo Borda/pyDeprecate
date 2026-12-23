@@ -19,12 +19,13 @@ Used by:
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import sys
 import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
-from functools import wraps
+from functools import update_wrapper, wraps
 from threading import RLock
 from types import MethodType
 from typing import Any, ClassVar, TypeVar, get_origin
@@ -58,6 +59,7 @@ if sys.version_info >= (3, 14):
 _T = TypeVar("_T")
 _LOCK = RLock()
 _MISSING = object()
+_POSITIONAL_SETSTATE: Any = getattr(dataclasses, "_dataclass_setstate", _MISSING)
 _KEYWORD_KINDS = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
 
 
@@ -147,6 +149,10 @@ def _entries(cls: type) -> dict[str, _Layer]:
                 previous = entries.setdefault(old, layer)
                 if previous.mapping[old] != new:
                     raise TypeError(f"Conflicting inherited renames for {cls.__name__}.{old}")
+    # Independent bases can turn each other's destinations into aliases.
+    for old, entry in entries.items():
+        if entry.mapping[old] in entries:
+            raise TypeError(f"Conflicting inherited rename for {cls.__name__}.{old} to {entry.mapping[old]!r}")
     return entries
 
 
@@ -182,14 +188,18 @@ def _signature(func: Callable) -> inspect.Signature:
     return inspect.signature(func)
 
 
-def _parameters(func: Callable) -> Mapping[str, inspect.Parameter]:
+def _parameters(func: Callable | staticmethod | classmethod) -> Mapping[str, inspect.Parameter]:
     """Exclude the implicit receiver from explicit destination candidates."""
+    static = isinstance(func, staticmethod)
+    if isinstance(func, (staticmethod, classmethod)):
+        func = func.__func__
     try:
         params = list(_signature(func).parameters.values())
     except (TypeError, ValueError):
         # Opaque allocators must retain their native call-time behavior.
         return {}
-    if params and params[0].kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+    positional = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    if not static and params and params[0].kind in positional:
         params.pop(0)
     return {param.name: param for param in params}
 
@@ -219,7 +229,7 @@ def _validate_layer(cls: type, layer: _Layer) -> None:
     else:
         names = set().union(*(_declared_fields(base) for base in cls.__mro__))
     entries = _entries(cls)
-    params = _parameters(getattr(cls, "__init__"))
+    params = _parameters(inspect.getattr_static(cls, "__init__"))
     # A destination must stay canonical. Forwarding to another alias can recurse or warn on the new spelling.
     destinations = {entry.mapping[old] for old, entry in entries.items()}
     destinations.update(layer.mapping.values())
@@ -235,7 +245,7 @@ def _validate_layer(cls: type, layer: _Layer) -> None:
         _validate_property(cls, old, layer)
 
 
-def _eligible(func: Callable, entries: dict[str, _Layer]) -> dict[str, _Layer]:
+def _eligible(func: Callable | staticmethod | classmethod, entries: dict[str, _Layer]) -> dict[str, _Layer]:
     """Translate only explicit keyword destinations when the old spelling is unclaimed."""
     params = _parameters(func)
     eligible = {}
@@ -265,11 +275,11 @@ def _wrap_init(init: Callable, eligible: dict[str, _Layer]) -> Callable:
     """Let Python bind the translated arguments, including any positional collisions."""
 
     @wraps(init)
-    def initialize(obj: object, /, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+    def initialize(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         """Translate this initializer's copy of the keyword arguments."""
         if kwargs.keys() & eligible.keys():
             _translate(kwargs, eligible, warn=True)
-        return init(obj, *args, **kwargs)
+        return init(*args, **kwargs)
 
     setattr(initialize, "_field_init", init)
     return initialize
@@ -278,12 +288,18 @@ def _wrap_init(init: Callable, eligible: dict[str, _Layer]) -> Callable:
 def _prepare_init(cls: type, entries: dict[str, _Layer]) -> dict[str, _Layer]:
     """Keep inherited wrappers when applicable, isolating different mappings on the subclass."""
     owner = next(parent for parent in cls.__mro__ if "__init__" in vars(parent))
-    method = getattr(cls, "__init__")
-    init: Callable = getattr(method, "_field_init", method)
-    eligible = _eligible(init, entries)
+    descriptor = vars(owner)["__init__"]
+    method = getattr(descriptor, "__func__", descriptor)
+    init = getattr(method, "_field_init", method)
+    eligible = _eligible(descriptor, entries)
     if is_dataclass(cls):
+        # A plain parent's subclass becomes a dataclass only after __init_subclass__ runs.
+        storage = fields(cls)
+        for item in storage:
+            if item.name in entries:
+                raise TypeError(f"Cannot redeclare deprecated field {cls.__name__}.{item.name}")
         # A manual initializer can accept a parameter named after a computed, attribute-only field.
-        excluded = {item.name for item in fields(cls) if not item.init}
+        excluded = {item.name for item in storage if not item.init}
         eligible = {old: layer for old, layer in eligible.items() if layer.mapping[old] not in excluded}
     if owner is not cls and eligible == vars(owner).get("_field_ready", {}):
         return eligible
@@ -291,9 +307,13 @@ def _prepare_init(cls: type, entries: dict[str, _Layer]) -> dict[str, _Layer]:
         wrapper = _wrap_init(init, eligible)
         if owner is not cls:
             setattr(wrapper, "_field_inherited", True)
-        setattr(cls, "__init__", wrapper)
-    elif method is not init:
-        setattr(cls, "__init__", init)
+        init = wrapper
+    elif method is init:
+        return eligible
+    # Rebind after wrapping so subclasses receive their own class on every call.
+    if isinstance(descriptor, (staticmethod, classmethod)):
+        init = type(descriptor)(init)
+    setattr(cls, "__init__", init)
     return eligible
 
 
@@ -310,6 +330,9 @@ def _prepare(cls: type) -> dict[str, _Layer]:
             entries = _entries(base)
             if not entries:
                 continue
+            # slots=True can create a replacement type with a newly generated positional restorer.
+            if vars(base).get("__setstate__") is _POSITIONAL_SETSTATE:
+                _hook_state(base)
             setattr(base, "_field_ready", _prepare_init(base, entries))
         return vars(cls)["_field_ready"]
 
@@ -326,6 +349,10 @@ class _Signature:
             function = getattr(new, "__func__", new)
             original = getattr(function, "_field_original", function)
             source = original or vars(base).get("__init__")
+            if isinstance(source, (staticmethod, classmethod)):
+                if getattr(source.__func__, "_field_inherited", False):
+                    continue
+                return _signature(source.__get__(None, owner))
             if source is not None and not getattr(source, "_field_inherited", False):
                 return _signature(MethodType(source, owner))
         return inspect.Signature()
@@ -371,14 +398,16 @@ def _hook(cls: type) -> None:
             _translate(kwargs, _eligible(allocator, eligible), warn=False)
         return allocator(receiver, *args, **kwargs)
 
+    if original is not object.__new__:
+        update_wrapper(allocate, original)
     setattr(allocate, "_field_original", original if own else None)
     setattr(cls, "__new__", staticmethod(allocate))
     if inspect.getattr_static(cls, "__signature__", None) is None:
         setattr(cls, "__signature__", _Signature())
 
 
-def _migrate_state(cls: type, state: object) -> object:
-    """Resolve competing spellings across both pickle partitions without modifying the caller's state."""
+def _migrate_state(cls: type, state: object) -> tuple[object, bool]:
+    """Return migrated state and whether it uses Python's named dictionary or slot format."""
     if isinstance(state, dict):
         parts = (state,)
     # Python stores an optional instance dictionary alongside a dictionary of slots.
@@ -391,12 +420,12 @@ def _migrate_state(cls: type, state: object) -> object:
         parts = state
     else:
         # Custom formats, including the positional list of a frozen slotted dataclass, belong to their restorer.
-        return state
+        return state, False
 
     entries = _entries(cls)
     present = {key for part in parts if part is not None for key in part}
     if not present.intersection(entries):
-        return state
+        return state, True
     # copy.copy can pass the live instance dictionary. Keep the original key set across both partitions.
     copies = tuple(part.copy() if part is not None else None for part in parts)
     winners: dict[str, tuple[dict, object]] = {}
@@ -413,7 +442,7 @@ def _migrate_state(cls: type, state: object) -> object:
                     winners[new] = part, value
     for new, (part, value) in winners.items():
         part[new] = value
-    return copies[0] if isinstance(state, dict) else copies
+    return (copies[0] if isinstance(state, dict) else copies), True
 
 
 def _restore_state(obj: object, state: Any) -> None:  # noqa: ANN401
@@ -445,9 +474,11 @@ def _hook_state(cls: type, *, subclass: bool = False) -> None:
         setattr(cls, "__reduce_ex__", _reduce_slots)
 
     method = getattr(cls, "__setstate__", None)
-    if getattr(method, "_field_restore", False):
-        return
     own = vars(cls).get("__setstate__")
+    # A subclass gets its own restorer even when it inherits one: dataclass(slots=True, frozen=True) runs after this
+    # hook and installs a positional __setstate__ unless the class dictionary already holds one.
+    if getattr(method, "_field_restore", False) and not (subclass and own is None):
+        return
     if subclass and own is not None:
         # Only intercept an explicit cooperative override before it inspects its input. An independent
         # subclass controls its own format. Indirect delegation still reaches the parent hook at super().
@@ -457,7 +488,7 @@ def _hook_state(cls: type, *, subclass: bool = False) -> None:
 
     def restore(obj: object, state: object) -> None:
         """Use the actual receiver's declarations, including any later decorated bases."""
-        migrated = _migrate_state(type(obj), state)
+        migrated, named = _migrate_state(type(obj), state)
         if own is not None:
             # Bind descriptors just as pickle would, including static and class methods.
             following = own.__get__(obj, type(obj)) if hasattr(own, "__get__") else own
@@ -465,11 +496,18 @@ def _hook_state(cls: type, *, subclass: bool = False) -> None:
             # A slotted dataclass can copy this hook onto a replacement type outside the original MRO.
             owner = next(base for base in type(obj).__mro__ if vars(base).get("__setstate__") is restore)
             following = getattr(super(owner, obj), "__setstate__", None)
-        if following is not None:
+        # A frozen slotted dataclass restores a positional list. Named state still needs storage lookup.
+        positional = getattr(following, "__func__", None) is _POSITIONAL_SETSTATE
+        if following is not None and not (named and positional):
             following(migrated)
-        else:
+        elif named or _POSITIONAL_SETSTATE is _MISSING or not is_dataclass(obj):
             _restore_state(obj, migrated)
+        else:
+            # The restorer this one displaced was the positional one of a frozen slotted dataclass.
+            _POSITIONAL_SETSTATE(obj, migrated)
 
+    if method is not None:
+        update_wrapper(restore, method)
     setattr(restore, "_field_restore", True)
     setattr(cls, "__setstate__", restore)
 
@@ -498,6 +536,10 @@ def _watch_children(owner: type) -> None:
         _hook(child)
         _hook_state(child, subclass=True)
 
+    # Inherited hooks still carry their own schedule even when dispatch goes through super().
+    original = inspect.getattr_static(owner, "__init_subclass__")
+    if isinstance(original, (classmethod, staticmethod)):
+        update_wrapper(watch, original.__func__)
     setattr(owner, "__init_subclass__", classmethod(watch))
 
 
@@ -539,6 +581,8 @@ def deprecated_fields(
     the last matching entry in the mapping wins. A subclass that defines its own ``__setstate__`` without
     ``super()`` skips migration. An override referencing ``super().__setstate__`` receives migrated keys on entry,
     even when the call is conditional. Indirect delegation migrates at the parent hook.
+    On Python 3.10, a frozen slotted subclass restores a protocol 0 or 1 pickle holding old names correctly only
+    after one instance has been constructed.
 
     Args:
         mapping: Retired names mapped to current field or initializer parameter names.

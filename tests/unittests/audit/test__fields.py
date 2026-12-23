@@ -17,6 +17,7 @@ from deprecate.audit import (
     validate_deprecation_policy,
 )
 from deprecate.audit._findings import _wrapper_findings
+from deprecate.audit._lifecycle import _expiry_findings
 from tests.collections.api_deprecated import field_audit
 
 
@@ -94,6 +95,92 @@ def test_replaced_alias_leaves_other_members_visible() -> None:
     symbols = {row.function for row in find_deprecation_wrappers(field_audit)}
     assert "Invoice.cost" not in symbols
     assert {"Invoice.amount", "Invoice.code", "Invoice.__init__", "Invoice.__setstate__"} <= symbols
+
+
+@patch.object(field_audit, "Bill", new=field_audit.Invoice, create=True)
+@patch.object(field_audit.Invoice, "code", new=vars(field_audit.Invoice)["amount"])
+def test_replacement_property_keeps_every_public_binding() -> None:
+    """Keep an independently deprecated replacement visible on the subclass and the second binding.
+
+    An application reuses its hand-written amount property for a field that previously had a generated getter.
+    The replacement follows ordinary property discovery and keeps its own deadline at each public name.
+    """
+    rows = find_deprecation_wrappers(field_audit)
+    getter = vars(field_audit.Invoice)["amount"].fget
+    names = [row.function for row in rows if row.deprecated_info is get_deprecation_config(getter)]
+    assert sorted(names) == ["Bill.code", "Invoice.amount", "Invoice.code", "Receipt.code"]
+
+
+@pytest.mark.parametrize(
+    ("layout", "owner"),
+    [
+        pytest.param("public", "Order", id="siblings"),
+        pytest.param("nested", "Shop.Order", id="nested"),
+    ],
+)
+def test_private_base_schedule_reaches_public_subclass_once(layout: str, owner: str) -> None:
+    """Audit a shared schedule even when its declaring class is private.
+
+    The public order models inherit a field from an internal record. A release check must surface the deadline
+    exactly once, even with multiple subclasses and a second binding of the first one.
+    """
+    module = field_audit.private_base_models(layout)
+    rows = find_deprecation_wrappers(module)
+    expired = _expiry_findings(results=rows, current_version="2.1")
+    assert sorted(item.symbol for item in expired) == [f"{owner}.__init__", f"{owner}.__setstate__", f"{owner}.amount"]
+    assert {item.source_line for item in expired} == {inspect.getsourcelines(vars(module)["_Record"])[1]}
+
+
+@pytest.mark.parametrize(
+    ("layout", "owner"),
+    [
+        pytest.param("shadowed", "Shipment", id="sibling-retains-alias"),
+        pytest.param("shared", "Combined", id="overlapping-deadlines"),
+        pytest.param("replaced", "Combined", id="replaced-on-hidden-base"),
+    ],
+)
+def test_shadowed_private_declaration_reports_gap(layout: str, owner: str) -> None:
+    """Report a hidden private declaration without losing the visible schedule.
+
+    A public subclass can shadow a private alias with its own attribute or another base's migration.
+    The audit must flag the incomplete binding and still claim the first visible migration.
+    """
+    module = field_audit.private_base_models(layout)
+    with pytest.warns(UserWarning, match="amount"):
+        rows = find_deprecation_wrappers(module)
+    assert sorted(row.function for row in rows) == [f"{owner}.__init__", f"{owner}.__setstate__", f"{owner}.amount"]
+
+
+@pytest.mark.parametrize("inherited", [pytest.param(False, id="own"), pytest.param(True, id="inherited")])
+def test_original_hook_deadlines_survive_field_installation(inherited: bool) -> None:
+    """Retain the original allocator, state and subclass hook deadlines alongside the field migration.
+
+    A framework already warns callers of three lifecycle hooks when its model adopts a later field deadline.
+    Release checks must still report the earlier hook deadlines, including the state hook shared with the rename.
+    """
+    module = field_audit.deprecated_hook_model(inherited=inherited)
+    rows = find_deprecation_wrappers(module)
+    assert sorted((row.function, row.deprecated_info.remove_in) for row in rows) == [
+        ("Model.__init__", "3.0"),
+        ("Model.__init_subclass__", "2.0"),
+        ("Model.__new__", "2.0"),
+        ("Model.__setstate__", "2.0"),
+        ("Model.__setstate__", "3.0"),
+        ("Model.amount", "3.0"),
+    ]
+
+
+def test_literal_alias_cannot_suppress_shared_hook() -> None:
+    """Keep hook finding IDs separate from aliases that look like qualified hooks.
+
+    A model accepts bracketed field names from serialized records. A baseline for those literal names must leave
+    the other declaration's initializer and state deadlines active.
+    """
+    module = field_audit.bracketed_fields()
+    findings = _expiry_findings(results=find_deprecation_wrappers(module), current_version="4.0")
+    ids = {item.id for item in findings}
+    assert len(ids) == 7
+    assert {f"expired:{module.__name__}:Model.{name}" for name in ("x", "__init__[x]", "__setstate__[x]")} <= ids
 
 
 def test_rename_checks_pass_until_first_deadline() -> None:
