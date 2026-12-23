@@ -338,6 +338,18 @@ def _scope_events(body: Sequence[ast.stmt]) -> dict[str, list[_NameBinding]]:
     return dict(events)
 
 
+def _copied_reads(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> set[int]:
+    """Identify the reads that only copy a dict: a ``**`` splat, or a keyword passed to a pyDeprecate factory."""
+    copied: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            factory = is_factory(node.func)
+            copied.update(id(keyword.value) for keyword in node.keywords if keyword.arg is None or factory)
+        elif isinstance(node, ast.Dict):
+            copied.update(id(value) for key, value in zip(node.keys, node.values) if key is None)
+    return copied
+
+
 def _escaped_names(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> set[str]:
     r"""Return the names whose object the module hands to code that may change it, so a dict they hold is not settled.
 
@@ -352,13 +364,7 @@ def _escaped_names(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> 
         ['M', 'print']
 
     """
-    copied: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            factory = is_factory(node.func)
-            copied.update(id(keyword.value) for keyword in node.keywords if keyword.arg is None or factory)
-        elif isinstance(node, ast.Dict):
-            copied.update(id(value) for key, value in zip(node.keys, node.values) if key is None)
+    copied = _copied_reads(tree, is_factory)
     return {
         node.id
         for node in ast.walk(tree)

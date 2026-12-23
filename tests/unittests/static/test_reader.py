@@ -850,6 +850,31 @@ class TestResolvedSettings:
         assert "remove_in" in _unresolved(info)
 
     @pytest.mark.parametrize(
+        "consumer",
+        [
+            pytest.param("from .cfg import KW\n", id="import-only"),
+            pytest.param(f"{_DEP}from .cfg import KW\n@deprecated(**KW)\ndef other(): pass\n", id="splat"),
+            pytest.param("from . import cfg\nCOPY = {**cfg.KW}\n", id="attribute-copy"),
+        ],
+    )
+    def test_copying_sibling_keeps_settings(self, probe_package: Callable[..., Path], consumer: str) -> None:
+        """Several modules share one settings dictionary and only copy its entries.
+
+        Importing or splatting the dictionary cannot change it, so the module that defines it still has a readable
+        deadline.
+        """
+        files = {
+            "__init__.py": "",
+            "cfg.py": f"{_DEP}KW = {{'deprecated_in': '0.1', 'remove_in': '9.0'}}\n"
+            "@deprecated(**KW)\ndef old(): pass\n",
+            "other.py": consumer,
+        }
+        wrappers, _ = _read_package(probe_package(files))
+        info = next(item for item in wrappers if item.module.endswith(".cfg"))
+        assert not _unresolved(info)
+        assert info.deprecated_info.remove_in == "9.0"
+
+    @pytest.mark.parametrize(
         "change",
         [
             pytest.param("from . import cfg\ncfg.KW['remove_in'] = '0.5'", id="module-attribute"),

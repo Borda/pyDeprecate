@@ -28,6 +28,7 @@ from deprecate._static.model import (
 )
 from deprecate._static.scope import (
     _binding_before,
+    _copied_reads,
     _deferred_annotations,
     _deletes_namespace_key,
     _direct_aliases,
@@ -79,6 +80,8 @@ class _TreeReader:
         self._scopes: dict[str, _ModuleScope] = {}
         self._attribute_writes: set[str] = set()
         self._shared_dicts: set[str] = set()
+        #: Explicit ``from`` imports, keyed by the name they bind, so a change through a re-export reaches its origin.
+        self._reexports: dict[str, str] = {}
         #: Per module: its module-level star imports with their origins, and its module-level import statements.
         self._star_imports: dict[str, list[tuple[str, ast.ImportFrom]]] = {}
         self._imports: dict[str, list[tuple[Union[ast.Import, ast.ImportFrom], bool]]] = {}
@@ -145,6 +148,9 @@ class _TreeReader:
                 while self.in_tree(dependency) and dependency not in visited:
                     pending.setdefault(dependency, None)
                     dependency = dependency.rpartition(".")[0]
+        for name in tuple(self._shared_dicts):
+            while (name := self._reexports.get(name, "")) and name not in self._shared_dicts:
+                self._shared_dicts.add(name)
 
     def _index_module(self, parsed: _ParsedModule) -> set[str]:
         """Index potential writes, including local imports in helpers, and return possible dependencies."""
@@ -171,7 +177,13 @@ class _TreeReader:
                 and isinstance(node.args[1].value, str)
             ):
                 attributes.append(ast.Attribute(value=node.args[0], attr=node.args[1].value, ctx=ast.Store()))
+        aliases = self.aliases(parsed)
+        is_factory = lambda func: aliases.kind(func) is not None  # noqa: E731
+        copied = _copied_reads(parsed.tree, is_factory)
         for attr in attributes:
+            # A splat or a factory keyword only copies the dictionary, so it leaves the setting settled.
+            if id(attr) in copied:
+                continue
             root = (_dotted(attr) or "").partition(".")[0]
             # A load can hand a mutable dictionary to another owner without rebinding the attribute.
             affected = self._shared_dicts if isinstance(attr.ctx, ast.Load) else self._attribute_writes
@@ -179,9 +191,9 @@ class _TreeReader:
                 qualified = _qualified_name(parsed, {root: [event]}, attr)
                 if qualified is not None:
                     affected.add(qualified)
-        return dependencies | self._from_imports(parsed, from_imports)
+        return dependencies | self._from_imports(parsed, from_imports, _escaped_names(parsed.tree, is_factory))
 
-    def _from_imports(self, parsed: _ParsedModule, nodes: list[ast.ImportFrom]) -> set[str]:
+    def _from_imports(self, parsed: _ParsedModule, nodes: list[ast.ImportFrom], escaped: set[str]) -> set[str]:
         """Follow possible submodules and track shared dictionaries that could escape through imports."""
         dependencies: set[str] = set()
         stars: set[str] = set()
@@ -193,15 +205,15 @@ class _TreeReader:
             if node.names[0].name == "*":
                 stars.add(origin)
             else:
-                # Each explicit import may alias a mutable setting or load a submodule.
-                names = {f"{origin}.{alias.name}" for alias in node.names}
-                self._shared_dicts.update(names)
-                dependencies.update(names)
-        if stars:
-            # A mapping passed to a re-exported decorator is as safe as one passed to a direct import.
-            aliases = self.aliases(parsed)
-            escaped = _escaped_names(parsed.tree, lambda func: aliases.kind(func) is not None)
-            self._shared_dicts.update(f"{origin}.{name}" for origin in stars for name in escaped)
+                for alias in node.names:
+                    # An explicit import can also load a submodule.
+                    dependencies.add(f"{origin}.{alias.name}")
+                    bound = alias.asname or alias.name
+                    self._reexports[f"{parsed.name}.{bound}"] = f"{origin}.{alias.name}"
+                    # Only a read that hands the object on can change it; splatting it merely copies.
+                    if bound in escaped:
+                        self._shared_dicts.add(f"{origin}.{alias.name}")
+        self._shared_dicts.update(f"{origin}.{name}" for origin in stars for name in escaped)
         return dependencies
 
     def missing(self, module: str) -> None:
