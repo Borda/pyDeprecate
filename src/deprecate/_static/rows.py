@@ -522,6 +522,7 @@ def _read_static(
         modules = list(_plain_modules(source.location, exclude, reader.gaps))
     else:
         modules = [(source.name, source.location)]
+    reader.index_writes(modules)
     rows: list[DeprecationWrapperInfo] = []
     seen: set[int] = set()
     deferred: dict[_SourceWrapper, tuple[str, str]] = {}

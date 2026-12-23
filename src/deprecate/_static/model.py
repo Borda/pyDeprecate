@@ -8,7 +8,7 @@ from typing import Any, NamedTuple, Optional, Union
 
 from deprecate._gaps import _INNER_DEPRECATION
 from deprecate._static.consts import _DEPRECATE_MODULES, _Factory
-from deprecate._static.scope import _dotted, _globals_rebinds, _NameBinding, _scope_events, _single
+from deprecate._static.scope import _direct_bindings, _dotted, _globals_rebinds, _NameBinding, _scope_events, _single
 from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._version import _absolute_import
@@ -368,6 +368,7 @@ class _ModuleScope(NamedTuple):
     unsettled: bool
     #: Whether a star import may bind names the reader cannot list (pyDeprecate's own star imports aside).
     foreign_star: bool
+    direct: set[ast.AST]
 
 
 def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
@@ -393,4 +394,4 @@ def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
         and _absolute_import(parsed.name, parsed.is_package, node) not in _DEPRECATE_MODULES
         for node in parsed.tree.body
     )
-    return _ModuleScope(events, rebinds is None, foreign_star)
+    return _ModuleScope(events, rebinds is None, foreign_star, _direct_bindings(parsed.tree.body))

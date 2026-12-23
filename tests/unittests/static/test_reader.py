@@ -1,6 +1,7 @@
 """Unit tests for the static source reader."""
 
 import sys
+import warnings
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from typing import Callable
@@ -9,9 +10,12 @@ import pytest
 
 from deprecate import TargetMode
 from deprecate._gaps import _FoundGap, _GapKind
+from deprecate._static.checks import _static_policy_findings, _unresolved
 from deprecate._static.discovery import _StaticSource
 from deprecate._static.rows import _read_static
 from deprecate.audit import find_deprecation_wrappers
+from deprecate.audit._lifecycle import _expiry_findings
+from deprecate.audit._policy import _build_policy_spec, _policy_findings
 from tests.unittests.static._helpers import _DEP, _EXPIRED, _PKG, _read_package, _rows, _write
 from tests.unittests.static._helpers import probe_package as probe_package
 
@@ -484,6 +488,144 @@ class TestBindingIdentity:
 
 class TestResolvedSettings:
     """Each check sees exactly the wrappers whose settings it reads were settled from source."""
+
+    @pytest.mark.parametrize(
+        ("before", "after", "exports", "expected"),
+        [
+            pytest.param("REM = '9.0'\nfrom .cfg import *\n", "", "", "0.5", id="star-overwrites-local"),
+            pytest.param("from .cfg import *\n", "REM = '9.0'\n", "", "0.5", id="rebound-after-use"),
+            pytest.param("REM = '9.0'\n", "from .cfg import *\n", "", "9.0", id="late-star"),
+            pytest.param("REM = '9.0'\nfrom .cfg import *\n", "", "__all__ = []\n", "9.0", id="excluded"),
+            pytest.param("from .cfg import *\nREM = '9.0'\n", "", "", "9.0", id="local-overwrites-star"),
+            pytest.param("REM = '9.0'; from .cfg import *\n", "", "", "0.5", id="same-line-star"),
+            pytest.param("REM = '9.0'\nfrom .cfg import *\n", "", "del REM\n", "9.0", id="deleted-export"),
+        ],
+    )
+    def test_expiry_uses_schedule_at_decoration(
+        self, tmp_path: Path, before: str, after: str, exports: str, expected: str
+    ) -> None:
+        """Only an export copied before decoration can replace a local removal date.
+
+        A facade shares a schedule with its configuration module and overrides it for some functions. Each wrapper
+        keeps the date in force at its definition, even when the facade changes the default for later functions.
+        """
+        source = f"{_DEP}{before}@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n{after}"
+        pkg = _write(tmp_path, {"__init__.py": source, "cfg.py": f"REM = '0.5'\n{exports}"})
+        wrappers, gaps = _read_package(pkg)
+        assert not gaps
+        (info,) = wrappers
+        assert not _unresolved(info)
+        assert info.deprecated_info.remove_in == expected
+        findings = _expiry_findings(wrappers, current_version="1.0")
+        assert [finding.symbol for finding in findings] == (["old"] if expected == "0.5" else [])
+
+    @pytest.mark.parametrize(
+        ("local", "export", "argument"),
+        [
+            pytest.param("REPL = print", "REPL = None", "target=REPL", id="target"),
+            pytest.param("", "REPL = None", "target=REPL", id="star-only-target"),
+            pytest.param("RENAMES = {'x': 'y'}", "RENAMES = {}", "args_mapping=RENAMES", id="mapping"),
+            pytest.param("KW = {'target': print}", "KW = {'target': None}", "**KW", id="keyword-splat"),
+        ],
+    )
+    def test_star_removes_migration_guidance(
+        self, probe_package: Callable[..., Path], local: str, export: str, argument: str
+    ) -> None:
+        """A star import can remove the replacement a facade initially recommended.
+
+        The shared settings turn forwarding or argument renaming into a plain warning. The guidance check must
+        flag the missing migration message in both scans.
+        """
+        source = (
+            f"{_DEP}{local}\nfrom .cfg import *\n"
+            f"@deprecated(deprecated_in='0.1', remove_in='0.5', {argument})\ndef old(y=0): pass\n"
+        )
+        pkg = probe_package({"__init__.py": "", "api.py": source, "cfg.py": f"{export}\n"})
+        spec = _build_policy_spec(None, message_required=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            imported = _policy_findings(find_deprecation_wrappers(_PKG), spec)
+        assert [(finding.symbol, finding.rule.value) for finding in imported] == [("old", "message-required")]
+        wrappers, gaps = _read_package(pkg)
+        assert not gaps
+        assert [f.id for f in _static_policy_findings(wrappers, spec)] == [f.id for f in imported]
+
+    @pytest.mark.parametrize(
+        ("body", "setting"),
+        [
+            pytest.param(
+                "__REM = '9.0'\n_C__REM = '0.5'\nclass C:\n"
+                "    @deprecated(deprecated_in='0.1', remove_in=__REM)\n    def old(self): pass\n",
+                "remove_in",
+                id="mangled-class-read",
+            ),
+            pytest.param(
+                "REM = '9.0'\nfrom external import *\n"
+                "@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n",
+                "remove_in",
+                id="unread-star",
+            ),
+            pytest.param(
+                "from . import cfg\ncfg.REPL = None\nfrom .cfg import REPL\n"
+                "@deprecated(target=REPL, deprecated_in='0.1', remove_in='0.5')\ndef old(): pass\n",
+                "target",
+                id="module-attribute-write",
+            ),
+        ],
+    )
+    def test_uncertain_setting_leaves_gap(self, tmp_path: Path, body: str, setting: str) -> None:
+        """Report a gap when the spelling alone cannot establish the setting.
+
+        A class may read a mangled global, an external import may change a schedule, or a facade may replace a
+        module attribute before importing it. Trusting the original value can silently pass an audit.
+        """
+        pkg = _write(tmp_path, {"__init__.py": _DEP + body, "cfg.py": "REPL = print\n"})
+        (info,), _ = _read_package(pkg)
+        assert setting in _unresolved(info)
+
+    @pytest.mark.parametrize(
+        ("star", "schedule"),
+        [
+            pytest.param("if enabled: from .cfg import *", "REM = '9.0'", id="guarded-import"),
+            pytest.param("from .cfg import *", "if enabled: REM = '9.0'", id="guarded-export"),
+        ],
+    )
+    def test_optional_override_leaves_schedule_unsettled(self, tmp_path: Path, star: str, schedule: str) -> None:
+        """A conditional override cannot establish a later removal date.
+
+        A deployment flag controls whether a release receives an extension. The original date can still apply
+        when either the import or the assignment is skipped.
+        """
+        source = f"{_DEP}REM = '0.5'\n{star}\n@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n"
+        (info,), _ = _read_package(_write(tmp_path, {"__init__.py": source, "cfg.py": schedule}))
+        assert "remove_in" in _unresolved(info)
+
+    @pytest.mark.parametrize(
+        "patch",
+        [
+            pytest.param("from . import cfg\ncfg.REPL = None\n", id="direct"),
+            pytest.param("from . import cfg\ndef apply(): cfg.REPL = None\napply()\n", id="helper"),
+            pytest.param(f"import {_PKG}\nimport {_PKG}.cfg\n{_PKG}.cfg.REPL = None\n", id="repeated-import"),
+        ],
+    )
+    def test_sibling_write_unsettles_imported_target(self, tmp_path: Path, patch: str) -> None:
+        """A third module can change the replacement before a consumer imports it.
+
+        The package initializer loads a patch before the API, but the scanner visits the API file first. The
+        configuration file alone cannot prove that the imported target still gives migration guidance.
+        """
+        pkg = _write(
+            tmp_path,
+            {
+                "__init__.py": "from . import patch, api\n",
+                "api.py": f"{_DEP}from .cfg import REPL\n"
+                "@deprecated(target=REPL, deprecated_in='0.1', remove_in='0.5')\ndef old(): pass\n",
+                "cfg.py": "REPL = print\n",
+                "patch.py": patch,
+            },
+        )
+        (info,), _ = _read_package(pkg)
+        assert "target" in _unresolved(info)
 
     def test_literal_dict_splat_resolves(self, tmp_path: Path) -> None:
         """Settings splatted from a module-level dict literal are read, as the project's own collections spell them.

@@ -5,7 +5,6 @@ import builtins
 import os
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
-from functools import cached_property
 from typing import Callable, NamedTuple, Optional, Union
 
 from deprecate._static.consts import (
@@ -29,9 +28,9 @@ from deprecate._static.model import (
     _first_line,
     _ImportRef,
     _Lookup,
-    _module_scope,
     _ModuleFacts,
     _ModuleRef,
+    _ModuleScope,
     _ParsedModule,
     _PlainClass,
     _PlainFunction,
@@ -44,6 +43,7 @@ from deprecate._static.model import (
 from deprecate._static.scope import (
     _LOCALS_CALLS,
     _deferred_annotations,
+    _direct_bindings,
     _dotted,
     _dynamic_namespace,
     _escaped_names,
@@ -51,6 +51,7 @@ from deprecate._static.scope import (
     _is_dataclass,
     _is_memberless_module,
     _is_namespace,
+    _mangled,
     _NameBinding,
     _namespace_respelled,
     _namespace_write,
@@ -234,12 +235,14 @@ class _ModuleAnalyzer:
         self,
         parsed: _ParsedModule,
         aliases: _PyDeprecateNames,
+        module_scope: _ModuleScope,
         in_tree: Callable[[str], bool],
         known_modules: Mapping[str, Optional[_ModuleFacts]],
         sibling_binding: Callable[[str, str, str], _Value],
         resolve: Optional[Callable[[_Value], tuple[_Value, bool]]],
         imported_configured: Callable[[str, str], _Lookup],
         imported_target: Callable[[str, str], Optional[_SettingValue]],
+        setting_binding: Callable[[ast.Name], Optional[_NameBinding]],
         star_names: Optional[Callable[[str], Union[list[str], str]]],
         class_members: Optional[Callable[[_PlainClass, list[str]], dict[str, Union[_SourceWrapper, _PlainClass]]]],
     ) -> None:
@@ -253,9 +256,8 @@ class _ModuleAnalyzer:
         self.imported_configured = imported_configured
         self.star_names = star_names
         self.class_members = class_members
-        module_scope = _module_scope(parsed)
         self.scope = module_scope.events
-        self._direct_kind_values = self._direct_kind_bindings(parsed.tree.body)
+        self._direct_kind_values = module_scope.direct.copy()
         #: Whether the module writes its globals under a computed key, so no module-level name is settled.
         self.globals_unsettled = module_scope.unsettled
         #: Names read other than by a copy or a factory keyword (``bump(KW)``), so a dict they hold is not settled.
@@ -263,7 +265,8 @@ class _ModuleAnalyzer:
         #: Whether a star import may bind names the reader cannot list (pyDeprecate's own star imports aside).
         self.foreign_star = module_scope.foreign_star
         #: Reads a ``target`` from how this module binds the names it uses, following in-tree imports.
-        self.targets = _TargetClassifier(parsed, aliases, module_scope, in_tree, imported_target)
+        self.setting_binding = setting_binding
+        self.targets = _TargetClassifier(parsed, aliases, module_scope, in_tree, imported_target, setting_binding)
         self.consumed: set[int] = set()
         self.bindings: dict[str, _Value] = {}
         self.possibly_absent: set[str] = set()
@@ -1102,20 +1105,11 @@ class _ModuleAnalyzer:
                 info.may_be_replaced = True
                 break
         body_scope = _scope_events(node.body)
-        self._direct_kind_values.update(self._direct_kind_bindings(node.body))
+        self._direct_kind_values.update(_direct_bindings(node.body))
         accessors: dict[str, dict[str, Optional[_SourceWrapper]]] = {}
         for stmt in node.body:
             self._class_statement(info, stmt, body_scope, accessors)
         return info
-
-    @cached_property
-    def _module_stars(self) -> list[tuple[int, int]]:
-        """Locate possible module-level star imports once, including those inside compound statements."""
-        return [
-            (node.lineno, node.col_offset)
-            for node, module_scope, _ in _executed_nodes(self.parsed.tree, deferred=self.deferred)
-            if module_scope and isinstance(node, ast.ImportFrom) and node.names[0].name == "*"
-        ]
 
     def _class_branch(self, info: _PlainClass, stmt: ast.If) -> Optional[list[ast.stmt]]:
         """Choose the active class branch when a literal flag settles an inherited override."""
@@ -1125,16 +1119,11 @@ class _ModuleAnalyzer:
             return None
         flag = stmt.test
         if isinstance(flag, ast.Name) and flag.id not in info.members:
-            event = self._settled_binding(flag.id)
+            event = self.setting_binding(flag)
             # Only a preceding, unconditional module assignment supplies a known flag.
             if event is None or event.kind != "assign" or event.value not in self._direct_kind_values:
                 return None
             if flag.id not in self.bindings or not isinstance(event.value, ast.Constant):
-                return None
-            # A star can overwrite the literal without leaving a named binding in the scope inventory.
-            assigned = (event.value.lineno, event.value.col_offset)
-            use = (flag.lineno, flag.col_offset)
-            if assigned >= use or any(assigned < star < use for star in self._module_stars):
                 return None
             flag = event.value
         if isinstance(flag, ast.Constant) and isinstance(flag.value, bool):
@@ -1783,14 +1772,6 @@ class _ModuleAnalyzer:
             return "other", False, origin
         return "other", False, here
 
-    @staticmethod
-    def _direct_kind_bindings(body: Sequence[ast.stmt]) -> set[ast.AST]:
-        """Capture bindings made directly in a body, excluding definitions under conditional statements."""
-        return {
-            stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None else stmt
-            for stmt in body
-        }
-
     def _definition_binding(
         self, node: ast.expr, shadow: Mapping[str, list]
     ) -> tuple[ast.expr, Optional[_NameBinding]]:
@@ -1838,7 +1819,7 @@ class _ModuleAnalyzer:
     # -- argument reading -----------------------------------------------------------------------------------------
 
     def _bind(self, call: ast.Call, factory: _Factory, shadow: Mapping[str, list]) -> _FactoryCallArgs:
-        """Map a factory call's arguments to parameter names; a same-file literal ``**dict`` splat is expanded."""
+        """Map a factory call's arguments to parameter names, expanding settled literal ``**dict`` splats."""
         given: dict[str, ast.expr] = {}
         splat: Optional[str] = None
         names = _positional_params(factory)
@@ -1861,16 +1842,14 @@ class _ModuleAnalyzer:
         return _FactoryCallArgs(given, splat)
 
     def _literal_dict(self, node: ast.expr, shadow: Mapping[str, list]) -> Optional[dict[str, ast.expr]]:
-        """Return the entries of a dict literal, inline or a same-file name bound once to one, with string keys.
+        """Return a literal dictionary's string-keyed entries when its value is known at the call.
 
         A name the enclosing class body binds is left unread: which binding a decorator sees depends on statement
         order, as for a string setting (:meth:`_string`).
 
         """
-        if isinstance(node, ast.Name) and node.id in shadow:
-            return None
         if isinstance(node, ast.Name):
-            event = self._settled_binding(node.id) if node.id not in self.escaped else None
+            event = self._settled_binding(node, shadow) if node.id not in self.escaped else None
             node = event.value if event is not None and event.kind == "assign" else node
         if not isinstance(node, ast.Dict):
             return None
@@ -1882,9 +1861,9 @@ class _ModuleAnalyzer:
             entries[key.value] = value
         return entries
 
-    def _settled_binding(self, name: str) -> Optional[_NameBinding]:
-        """Return the one module-level binding of *name*, or ``None`` when the source does not settle what it holds."""
-        return None if self.globals_unsettled else _single(self.scope, name)
+    def _settled_binding(self, node: ast.Name, shadow: Mapping[str, list]) -> Optional[_NameBinding]:
+        """Read a module setting only when a class body cannot shadow or mangle its name."""
+        return None if node.id in shadow or _mangled(node.id, shadow) else self.setting_binding(node)
 
     def _setting(self, args: _FactoryCallArgs, name: str) -> Optional[ast.expr]:
         """Return the expression given for *name*, raising :class:`LookupError` when only a splat could carry it."""
@@ -1897,7 +1876,7 @@ class _ModuleAnalyzer:
     def _string(
         self, args: _FactoryCallArgs, name: str, shadow: Mapping[str, list], default: Optional[str]
     ) -> _SettingValue:
-        """Read a string setting: a literal, or a same-file module-level name bound once to one."""
+        """Read a literal string or the string bound to a name when the factory runs."""
         try:
             node = self._setting(args, name)
         except LookupError as err:
@@ -1905,8 +1884,8 @@ class _ModuleAnalyzer:
         if node is None:
             return _SettingValue(default)
         literal = node
-        if isinstance(node, ast.Name) and node.id not in shadow:
-            event = self._settled_binding(node.id)
+        if isinstance(node, ast.Name):
+            event = self._settled_binding(node, shadow)
             literal = event.value if event is not None and event.kind == "assign" else node
         if isinstance(literal, ast.Constant) and literal.value is None:
             return _SettingValue(default)  # ``None`` leaves the setting unset, as the runtime reads a falsy version
@@ -1918,7 +1897,7 @@ class _ModuleAnalyzer:
         return _SettingValue(default, f"`{name}` is `{ast.unparse(node)}`, {kind}")
 
     def _mapping(self, args: _FactoryCallArgs, name: str, shadow: Mapping[str, list]) -> _SettingValue:
-        """Read a mapping setting: ``None`` or a dict literal (inline or a same-file name bound once to one)."""
+        """Read an unset mapping or a dictionary whose literal entries are known when the factory runs."""
         try:
             node = self._setting(args, name)
         except LookupError as err:

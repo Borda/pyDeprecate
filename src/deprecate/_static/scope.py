@@ -189,6 +189,44 @@ class _NameBinding(NamedTuple):
     value: Optional[ast.AST] = None
 
 
+def _mangled(name: str, shadow: Mapping[str, list]) -> bool:
+    """Tell whether a class body can read a private name under a different spelling."""
+    return bool(shadow) and name.startswith("__") and not name.endswith("__")
+
+
+def _direct_bindings(body: Sequence[ast.stmt]) -> set[ast.AST]:
+    """Capture bindings made directly in a body, excluding definitions under conditional statements."""
+    return {
+        stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None else stmt
+        for stmt in body
+    }
+
+
+def _binding_before(
+    events: Sequence[_NameBinding], direct: set[ast.AST], use: Optional[tuple[int, int]]
+) -> tuple[Optional[_NameBinding], Optional[tuple[int, int]]]:
+    """Find a single preceding binding and the position a star must follow to replace it.
+
+    An imported value is read at the end of its module (no use position). Repeated explicit bindings remain unsettled,
+    but a subsequent star may still replace them all.
+
+    """
+    latest = (0, 0)
+    found = None
+    for event in events:
+        value = event.value
+        if not isinstance(value, (ast.stmt, ast.expr)):
+            # A namespace write or another opaque store has no position relative to the stars.
+            return _NameBinding("other"), None
+        position = (value.lineno, value.col_offset)
+        if use is not None and position >= use:
+            continue
+        latest = max(latest, position)
+        # A guarded store may never run, leaving an earlier star's value in place.
+        found = event if found is None and value in direct else _NameBinding("other")
+    return found, latest
+
+
 def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[ast.AST]:
     """Record the bindings *node* itself makes in its scope and return the child nodes still to visit.
 
