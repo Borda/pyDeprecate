@@ -727,6 +727,8 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - Before v0.16, generate one command per path.
 - **`--static` — import-free `expiry` and `policy` (since v0.16)**: `pydeprecate expiry --static <path>` and `pydeprecate policy --static <path>` read the source with `ast`. Nothing from the package is imported or executed (version and `--report-json` table included; the report gets `"mode": "static"`).
     - Recognized wrappers with resolvable settings can be checked. Supported settings include: a literal, a module-level name bound once to a literal, or a module-level dict literal splatted with `**` and never changed afterwards.
+    - String constants defined, imported or re-exported within the scanned package work for `message_template` and as keys or values in `**` dicts, `args_mapping` and `attrs_mapping`. Uncertain bindings or overwrites leave gaps.
+    - Static mode follows a `target` from an in-package star import with known exports. A name that an unread star import may supply leaves a gap.
     - Recognized unresolved values or shapes produce a `pydeprecate gap: not statically resolvable: <file>:<line>: <reason>` stderr line. These include the following:
         - A value uses runtime computation or an f-string, or a name is bound twice.
         - A `**` expands an expression or a mutated dict.

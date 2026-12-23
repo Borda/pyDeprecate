@@ -3,6 +3,7 @@
 import ast
 import builtins
 import functools
+from collections import defaultdict
 from collections.abc import Collection
 from pathlib import Path
 from typing import Optional, Union
@@ -34,6 +35,7 @@ from deprecate._static.scope import (
     _escaped_names,
     _executed_nodes,
     _globals_rebinds,
+    _import_events,
     _is_memberless_module,
     _is_namespace,
     _module_entry,
@@ -124,15 +126,18 @@ class _TreeReader:
         for module, path in modules:
             if path is None or (parsed := self.parse(module, path, report=False)) is None:
                 continue
-            # A helper called during initialization can perform the write too.
+            # A helper called during initialization can import the module locally and perform the write.
+            imports: dict[str, list[_NameBinding]] = defaultdict(list)
+            writes: list[ast.Attribute] = []
             for node in ast.walk(parsed.tree):
-                if not isinstance(node, ast.Attribute) or isinstance(node.ctx, ast.Load):
-                    continue
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    _import_events(node, imports)
+                elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+                    writes.append(node)
+            for node in writes:
                 root = (_dotted(node) or "").partition(".")[0]
                 # Several imports can bind the same package root. Consider each possible owner.
-                for event in self._scope(parsed).events.get(root, ()):
-                    if event.kind != "import":
-                        continue
+                for event in imports.get(root, ()):
                     qualified = _qualified_name(parsed, {root: [event]}, node)
                     if qualified is not None:
                         self._attribute_writes.add(qualified)
@@ -196,8 +201,7 @@ class _TreeReader:
         """Run the analyzer on *parsed*; isolated, it asks no other module, for the table."""
         configured = (lambda _module, _name: None) if isolated else self.configured
         try:
-            # a ``target`` read follows imports through syntax and aliases only, never another module's analysis, so
-            # the isolated table may follow them as well
+            # Targets and literal settings follow imports through syntax alone, even for the isolated table.
             aliases = self.aliases(parsed)
             # analyze the module; an isolated run skips the resolver, configured lookups and star-import listing
             return _ModuleAnalyzer(
@@ -211,6 +215,7 @@ class _TreeReader:
                 imported_configured=configured,
                 imported_target=self.imported_target,
                 setting_binding=functools.partial(self._setting_binding, parsed),
+                setting_literal=functools.partial(self._setting_literal, parsed),
                 star_names=None if isolated else self._star_names,  # isolated: list no star-imported names
                 class_members=None if isolated else self.class_members,
             ).run()
@@ -388,6 +393,29 @@ class _TreeReader:
             self._scopes[parsed.name] = _module_scope(parsed=parsed)
         return self._scopes[parsed.name]
 
+    def _setting_literal(self, parsed: _ParsedModule, node: ast.Name) -> ast.expr:
+        """Follow in-tree re-exports to a constant, keeping mutable displays local to their defining module."""
+        seen: frozenset[str] = frozenset()
+        name = node
+        while True:
+            event = self._setting_binding(parsed, name, seen)
+            if event is None:
+                break
+            if event.kind == "assign" and isinstance(event.value, ast.expr):
+                # Only a constant can cross modules without carrying names or mutable state with it.
+                return event.value if not seen or isinstance(event.value, ast.Constant) else node
+            if not isinstance(event.value, ast.ImportFrom):
+                break
+            seen = seen | {parsed.name}
+            origin = _absolute_import(parsed.name, parsed.is_package, event.value)
+            source = self.parse(origin) if self.in_tree(origin) else None
+            if source is None:
+                break
+            # A renamed import reads the original spelling at the end of the exporting module.
+            exported = next((a.name for a in event.value.names if (a.asname or a.name) == name.id), name.id)
+            parsed, name = source, ast.Name(id=exported, ctx=ast.Load())
+        return node
+
     def _setting_binding(
         self, parsed: _ParsedModule, node: ast.Name, seen: frozenset[str] = frozenset()
     ) -> Optional[_NameBinding]:
@@ -395,6 +423,9 @@ class _TreeReader:
         scope = self._scope(parsed)
         name = node.id
         if scope.unsettled or parsed.name in seen or f"{parsed.name}.{name}" in self._attribute_writes:
+            return _NameBinding("other")
+        # A circular import can expose a binding before a later star replaces it.
+        if any(self._imports_before(parsed, consumer) is True for consumer in seen):
             return _NameBinding("other")
         use = (node.lineno, node.col_offset) if hasattr(node, "lineno") else None
         events = scope.events.get(name, [])
@@ -408,6 +439,9 @@ class _TreeReader:
                 continue
             copied = self._star_setting(origin, name, star, seen | {parsed.name})
             if copied is not None:
+                # An intervening import can also load the consumer indirectly, exposing the earlier value.
+                if events and any(self._imports_before(parsed, module, star) is not False for module in seen):
+                    return _NameBinding("other")
                 return copied if star in scope.direct else _NameBinding("other")
         # A later assignment alone cannot establish that the earlier read names a replacement callable.
         return _NameBinding("other") if events and event is None else event
@@ -571,12 +605,12 @@ class _TreeReader:
         return self._imports[package.name]
 
     def _imports_before(
-        self, package: _ParsedModule, module: str, binding: Union[ast.stmt, ast.expr]
+        self, package: _ParsedModule, module: str, binding: Optional[Union[ast.stmt, ast.expr]] = None
     ) -> Optional[bool]:
-        """Check direct imports before a package binding, leaving conditional and indirect imports unsettled."""
+        """Check direct imports in a module, optionally stopping at a binding in its body."""
         indirect = False
         for stmt, is_direct in self._module_imports(package=package):
-            if (stmt.lineno, stmt.col_offset) >= (binding.lineno, binding.col_offset):
+            if binding is not None and (stmt.lineno, stmt.col_offset) >= (binding.lineno, binding.col_offset):
                 continue
             if isinstance(stmt, ast.Import):
                 # an unconditional top-level ``import module`` runs before the binding
@@ -584,7 +618,7 @@ class _TreeReader:
                     return True
                 indirect |= any(self.in_tree(module=alias.name) for alias in stmt.names)
             else:
-                origin = _absolute_import(module=package.name, is_package=True, node=stmt)
+                origin = _absolute_import(module=package.name, is_package=package.is_package, node=stmt)
                 # an unconditional top-level ``from module import ...`` or ``from pkg import module`` runs first
                 if is_direct and (  # it imports from the consumer, or imports the consumer as a submodule
                     origin == module or any(f"{origin}.{alias.name}" == module for alias in stmt.names)

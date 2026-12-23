@@ -228,6 +228,17 @@ def _stores_literal(stmt: ast.stmt) -> bool:
     return True
 
 
+def _stored_mapping(mapping: Optional[Mapping[str, ast.expr]]) -> Optional[dict[str, Optional[str]]]:
+    """Return *mapping* with each settled string value, and ``None`` for every other value, never a guess."""
+    if not mapping:
+        return None
+    return {
+        # only a string literal names a replacement
+        key: node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+        for key, node in mapping.items()
+    }
+
+
 class _ModuleAnalyzer:
     """Read one module's top-level statements into :class:`_ModuleFacts`, recognizing every wrapper shape."""
 
@@ -243,6 +254,7 @@ class _ModuleAnalyzer:
         imported_configured: Callable[[str, str], _Lookup],
         imported_target: Callable[[str, str], Optional[_SettingValue]],
         setting_binding: Callable[[ast.Name], Optional[_NameBinding]],
+        setting_literal: Callable[[ast.Name], ast.expr],
         star_names: Optional[Callable[[str], Union[list[str], str]]],
         class_members: Optional[Callable[[_PlainClass, list[str]], dict[str, Union[_SourceWrapper, _PlainClass]]]],
     ) -> None:
@@ -266,6 +278,7 @@ class _ModuleAnalyzer:
         self.foreign_star = module_scope.foreign_star
         #: Reads a ``target`` from how this module binds the names it uses, following in-tree imports.
         self.setting_binding = setting_binding
+        self.setting_literal = setting_literal
         self.targets = _TargetClassifier(parsed, aliases, module_scope, in_tree, imported_target, setting_binding)
         self.consumed: set[int] = set()
         self.bindings: dict[str, _Value] = {}
@@ -1848,22 +1861,26 @@ class _ModuleAnalyzer:
         order, as for a string setting (:meth:`_string`).
 
         """
-        if isinstance(node, ast.Name):
-            event = self._settled_binding(node, shadow) if node.id not in self.escaped else None
-            node = event.value if event is not None and event.kind == "assign" else node
+        if isinstance(node, ast.Name) and node.id not in self.escaped:
+            node = self._literal(node, shadow)
         if not isinstance(node, ast.Dict):
             return None
         entries: dict[str, ast.expr] = {}
         for key, value in zip(node.keys, node.values):
             # a ``**other`` entry or a non-string key cannot be read as a keyword argument
-            if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+            if key is None:
                 return None
-            entries[key.value] = value
+            literal = self._literal(key, shadow)
+            if not isinstance(literal, ast.Constant) or not isinstance(literal.value, str):
+                return None
+            entries[literal.value] = value
         return entries
 
-    def _settled_binding(self, node: ast.Name, shadow: Mapping[str, list]) -> Optional[_NameBinding]:
+    def _literal(self, node: ast.expr, shadow: Mapping[str, list]) -> ast.expr:
         """Read a module setting only when a class body cannot shadow or mangle its name."""
-        return None if node.id in shadow or _mangled(node.id, shadow) else self.setting_binding(node)
+        if isinstance(node, ast.Name) and node.id not in shadow and not _mangled(node.id, shadow):
+            return self.setting_literal(node)
+        return node
 
     def _setting(self, args: _FactoryCallArgs, name: str) -> Optional[ast.expr]:
         """Return the expression given for *name*, raising :class:`LookupError` when only a splat could carry it."""
@@ -1883,10 +1900,7 @@ class _ModuleAnalyzer:
             return _SettingValue(default, str(err))
         if node is None:
             return _SettingValue(default)
-        literal = node
-        if isinstance(node, ast.Name):
-            event = self._settled_binding(node, shadow)
-            literal = event.value if event is not None and event.kind == "assign" else node
+        literal = self._literal(node, shadow)
         if isinstance(literal, ast.Constant) and literal.value is None:
             return _SettingValue(default)  # ``None`` leaves the setting unset, as the runtime reads a falsy version
         # a string literal settles the setting; another constant or a container display is not a string, and anything
@@ -1908,7 +1922,8 @@ class _ModuleAnalyzer:
         entries = self._literal_dict(node, shadow)
         if entries is None:
             return _SettingValue(None, f"`{name}` is `{ast.unparse(node)}`, not a literal")
-        return _SettingValue(value=entries or None)
+        # the rules read the keys; a value matters only when it is ``None``, so each is read as far as it settles
+        return _SettingValue(value={key: self._literal(value, shadow) for key, value in entries.items()} or None)
 
     def _target(self, args: _FactoryCallArgs, shadow: Mapping[str, list]) -> _SettingValue:
         """Read and classify the ``target`` setting; :func:`_store_target` stores it per factory route."""
@@ -1971,9 +1986,8 @@ class _ModuleAnalyzer:
         wrapper where the import scan places it; without one the wrapper has no source location.
 
         """
-        # Keep the AST values private to the reader. Policy checks only use the mapped names.
-        args_mapping = dict.fromkeys(settings.args_mapping.value or {}) or None
-        attrs_mapping = dict.fromkeys(settings.attrs_mapping.value or {}) or None
+        args_mapping = _stored_mapping(settings.args_mapping.value)
+        attrs_mapping = _stored_mapping(settings.attrs_mapping.value)
         target = _store_target(read=settings.target, route=route, mappings=(args_mapping, attrs_mapping))
         template = (
             _module_template(self.parsed.name, settings, target) if route is _TargetRoute.MODULE else settings.template
@@ -1986,7 +2000,7 @@ class _ModuleAnalyzer:
             "attrs_mapping": settings.attrs_mapping,
             "target": target,
         }
-        # the configuration the factory stores, keeping only the mapped names
+        # the configuration the factory stores; a new name the source does not settle is left ``None``
         config = DeprecationConfig(
             deprecated_in=settings.deprecated_in.value,
             remove_in=settings.remove_in.value,
