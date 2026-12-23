@@ -691,6 +691,9 @@ class TestFieldPickle:
         ("source", "receiver", "state"),
         [
             pytest.param(current.SavedPacket, legacy.Record, {"data": 3}, id="instance-dict"),
+            pytest.param(current.SavedPacket, legacy.Calculated, {"data": 3}, id="accepted-getter"),
+            pytest.param(current.SavedPacket, legacy.CalculatedChild, {"data": 3}, id="inherited-getter"),
+            pytest.param(current.SavedSlot, legacy.WritableSlot, (None, {"data": 3}), id="bypass-setter"),
             pytest.param(current.SavedSlot, legacy.Slotted, (None, {"data": 3}), id="slots-only"),
             pytest.param(current.SavedSlot, legacy.Record, (None, {"data": 3}), id="slot-to-dict"),
             pytest.param(current.SavedPacket, legacy.Slotted, {"data": 3}, id="dict-to-slot"),
@@ -699,7 +702,7 @@ class TestFieldPickle:
     def test_storage(self, source: type, receiver: type, state: object) -> None:
         """Restore the value into the current storage layout.
 
-        A release may introduce slots or remove them at the same time as it renames a field.
+        A release may change slots or retain a compatibility property. Saved values must bypass its conversions.
         """
         item = _load_saved(source(3), receiver, state)
         assert item.payload == 3
@@ -758,16 +761,28 @@ class TestFieldPickle:
         item = _load_saved(current.SavedGrid(3, 7), grids.Rectangle, {"width": 3, "height": 7})
         assert vars(item) == {"columns": 3, "rows": 7}
 
-    def test_shadow(self) -> None:
+    @pytest.mark.parametrize(
+        "base", [pytest.param(legacy.Record, id="generated"), pytest.param(legacy.Calculated, id="accepted")]
+    )
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            pytest.param("constant", id="attribute"),
+            pytest.param("property", id="property"),
+            pytest.param("same-getter", id="reused-getter"),
+        ],
+    )
+    def test_shadow(self, base: type, kind: str) -> None:
         """Respect a subclass's own use of a retired spelling.
 
         The child has reclaimed the original name and must retain it in its own dictionary.
         """
         with pytest.warns(UserWarning, match="overrides"):
-            child = legacy.override("constant")
+            child = legacy.override(kind, base=base)
         item = _load_saved(current.SavedPacket(3), child, {"data": 3})
         assert vars(item) == {"data": 3}
-        assert item.data == 3
+        if kind == "constant":
+            assert item.data == 3
 
     @pytest.mark.parametrize(
         "receiver",

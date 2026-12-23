@@ -81,6 +81,30 @@ class Calculated(Packet):
         return self.payload + 1
 
 
+class CalculatedChild(Calculated):
+    """Inherit the compatibility getter unchanged."""
+
+
+@_rename
+@dataclass
+class WritableSlot:
+    """Convert legacy writes while keeping the raw payload in a slot."""
+
+    __slots__ = ("payload",)
+    payload: int
+
+    @property
+    @deprecated(target=TargetMode.NOTIFY, **_DEPRS_CASE_RECORD_ARGS)
+    def data(self) -> int:
+        """Return the old representation."""
+        return self.payload + 1
+
+    @data.setter
+    def data(self, value: int) -> None:
+        """Convert an explicit write to the stored representation."""
+        self.payload = value - 1
+
+
 @dataclass
 class Scheduled(Packet):
     """Declare a property with a different removal date."""
@@ -128,7 +152,7 @@ def fresh_packet(**options: Any) -> type:  # noqa: ANN401
     return Message
 
 
-def override(kind: str) -> type:
+def override(kind: str, base: type = Record) -> type:
     """Define a subclass whose legacy name has an independent meaning."""
     if kind == "alias":
 
@@ -157,12 +181,11 @@ def override(kind: str) -> type:
 
         return Constant
 
-    class Child(Record):
-        """Repurpose the alias without changing canonical storage."""
-
-        data = property(lambda self: self.payload + 1) if kind == "property" else 6
-
-    return Child
+    if kind == "same-getter":
+        # A new descriptor can retain the original getter and its deprecation metadata.
+        return type("Child", (base,), {"data": property(vars(base)["data"].fget)})
+    value = property(lambda self: self.payload + 1) if kind == "property" else 6
+    return type("Child", (base,), {"data": value})
 
 
 def redeclare(kind: str) -> type:

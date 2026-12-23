@@ -71,6 +71,7 @@ class _Layer:
     num_warns: int
     stream: Callable[..., None] | None
     state: _WrapperState = field(default_factory=_WrapperState)
+    descriptors: dict[str, property] = field(default_factory=dict)
 
     def owns_alias(self, descriptor: object) -> bool:
         """Distinguish generated aliases from subclass overrides and application-defined properties."""
@@ -401,8 +402,8 @@ def _migrate_state(cls: type, state: object) -> object:
     winners: dict[str, tuple[dict, object]] = {}
     for old, layer in entries.items():
         alias = inspect.getattr_static(cls, old, None)
-        # A subclass may have reclaimed this name, or the declaration accepted an application property.
-        if not layer.owns_alias(alias):
+        # Migrate generated and accepted properties only while the receiver still resolves the original descriptor.
+        if alias is not layer.descriptors[old]:
             continue
         new = layer.mapping[old]
         for part in copies:
@@ -512,8 +513,11 @@ def _install(cls: type, layer: _Layer) -> None:
     if "_field_ready" in vars(cls):
         delattr(cls, "_field_ready")
     for old in layer.mapping:
-        if inspect.getattr_static(cls, old, _MISSING) is _MISSING:
-            setattr(cls, old, _alias(layer, old))
+        descriptor = inspect.getattr_static(cls, old, _MISSING)
+        if descriptor is _MISSING:
+            descriptor = _alias(layer, old)
+            setattr(cls, old, descriptor)
+        layer.descriptors[old] = descriptor
 
 
 def deprecated_fields(
