@@ -50,6 +50,8 @@
 - **A `remove_in` that is not a string no longer stops `pydeprecate status`.** A value such as `remove_in=3` raised an internal `TypeError` in the deprecation table and left the `--report-json` table empty. The table now shows the value as written with `⚪ Invalid Removal Target`, also for `0` and `False`, which used to read as `ℹ️ No Removal Target`. A `--static` gap names such a value as not a string, not as not a literal. ([#297](https://github.com/Borda/pyDeprecate/pull/297))
 - **Static audits report a gap when a star import may override a setting or `target`** needed by a check. This prevents a stale local deadline from hiding an expired wrapper. ([#302](https://github.com/Borda/pyDeprecate/pull/302))
 - **Static audits read string constants defined in the same module** as keys and values in `**` dictionaries, `args_mapping` and `attrs_mapping`. Imported and re-exported settings stay unresolved. ([#302](https://github.com/Borda/pyDeprecate/pull/302))
+- **Audits refuse a function passed as the module.** `find_deprecation_wrappers`, `generate_deprecation_table` and the `validate_deprecation_*` scans raise `TypeError`; before, they returned an empty result that read as clean. ([#307](https://github.com/Borda/pyDeprecate/pull/307))
+- **An invalid version is reported as written.** `--version=not-a-version` no longer shows `not-a0-version` in the error. ([#307](https://github.com/Borda/pyDeprecate/pull/307))
 
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates
 

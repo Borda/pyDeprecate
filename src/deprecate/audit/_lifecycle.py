@@ -195,8 +195,7 @@ def _parse_version(version_string: str) -> "Version":
         return Version(_normalize_version_string(version_string))
     except InvalidVersion as err:
         raise ValueError(
-            f"Failed to parse version '{version_string}'. Expected PEP 440 format "
-            f"(e.g., '1.2.3', '2.0', '1.5.0a1'). Error: {err}"
+            f"Failed to parse version '{version_string}'. Expected PEP 440 format (e.g., '1.2.3', '2.0', '1.5.0a1')."
         ) from err
 
 

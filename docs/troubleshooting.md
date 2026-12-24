@@ -221,6 +221,8 @@ pyDeprecate prepares the forwarded call from the deprecated source and validates
 
     A target accepting `*args` produces a slightly different message. It still means the target cannot accept the mapped arguments.
 
+When the list names `self` or `cls`, a method forwards to a module-level function or a static method, which takes no receiver. Drop it with `args_mapping={"self": None}`, or `{"cls": None}` for a classmethod.
+
 Choose the fix that matches your situation:
 
 **Option 1:** Drop the argument if the target no longer needs it.

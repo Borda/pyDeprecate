@@ -425,6 +425,24 @@ class TestFindDeprecatedWrappers:
         assert len(result) == 1
         assert result[0].function == "SelfRef.old_compute"
 
+    @pytest.mark.parametrize(
+        "scan",
+        [
+            pytest.param(find_deprecation_wrappers, id="find-wrappers"),
+            pytest.param(validate_deprecation_chains, id="chains"),
+            pytest.param(generate_deprecation_table, id="table"),
+        ],
+    )
+    def test_function_instead_of_module_is_refused(self, scan: Callable[..., Any]) -> None:
+        """Passing a function where a module belongs raises instead of reporting a clean scan.
+
+        A test that imports the wrong name, such as the deprecated function instead of its module, used to get an empty
+        result and passed although nothing was audited.
+
+        """
+        with pytest.raises(TypeError, match="module or its dotted path, got the function `depr_make_new_cls`"):
+            scan(proxy_module.depr_make_new_cls)
+
     @patch.object(inspect, "getattr_static", side_effect=TypeError("bad module"))
     def test_scan_handles_uninspectable_module(self, mock_getattr_static: MagicMock) -> None:
         """Scan skips a module whose member inspection raises rather than crashing."""

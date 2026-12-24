@@ -486,7 +486,7 @@ def _pep702_row(
 def _descriptor_underlying_callables(obj: Any) -> tuple[Any, ...]:  # noqa: ANN401
     """Return the underlying callable(s) from a descriptor, or a 1-tuple of *obj* for plain callables.
 
-    Centralises the descriptor-unwrapping logic shared by :func:`_member_has_deprecation_meta` and
+    Centralises the descriptor-unwrapping logic shared by the member scan and
     :func:`_scan_class` so each descriptor type is handled in exactly one place.
 
     Args:
@@ -513,24 +513,6 @@ def _descriptor_underlying_callables(obj: Any) -> tuple[Any, ...]:  # noqa: ANN4
         func = getattr(obj, "func", None)
         return (func,) if func is not None else ()
     return (obj,)
-
-
-def _member_has_deprecation_meta(obj: Any) -> bool:  # noqa: ANN401
-    """Return whether a class member carries deprecation metadata through its descriptor.
-
-    Examples:
-        >>> _member_has_deprecation_meta(classmethod(len))
-        False
-
-    Descriptors store the deprecation metadata on the underlying callable (``classmethod``/``staticmethod``
-    ``__func__``, ``property`` accessors, ``cached_property`` ``func``), so a plain :func:`_has_deprecation_meta`
-    on the raw member would miss deprecated descriptors.
-
-    Args:
-        obj: The raw class member (possibly a descriptor) to inspect.
-
-    """
-    return any(_has_deprecation_meta(c) for c in _descriptor_underlying_callables(obj))
 
 
 def _scan_class_member(
@@ -835,7 +817,11 @@ def _scan_class(
             # skip private helpers and dunders; keep ``__init__``, and any private member that is itself deprecated
             attr_name.startswith("_")
             and attr_name != "__init__"
-            and not (_member_has_deprecation_meta(obj) or pep702_message is not None)
+            # a descriptor keeps the metadata on the callable it wraps, not on itself
+            and not (
+                any(_has_deprecation_meta(func) for func in _descriptor_underlying_callables(obj))
+                or pep702_message is not None
+            )
         ):
             continue
         nested = nested_names.get(id(obj)) == attr_name
@@ -1586,6 +1572,9 @@ def find_deprecation_wrappers(
         it is defined (``module``, ``function``), its decorator metadata (``deprecated_info``) and every validation
         field its attributes document.
 
+    Raises:
+        TypeError: If ``module`` is a function or method, which has nothing to scan.
+
     Example:
         >>> from deprecate import find_deprecation_wrappers
         >>> from tests.collections.api_deprecated import core as my_package
@@ -1623,6 +1612,9 @@ def find_deprecation_wrappers(
     # Handle string module path
     if isinstance(module, str):
         module = importlib.import_module(module)
+    # A function has no members to scan, so it would pass for a clean module. ``type`` keeps object hooks unread.
+    if issubclass(type(module), (types.FunctionType, types.MethodType, types.BuiltinFunctionType)):
+        raise TypeError(f"The audit expects a module or its dotted path, got the function `{module.__name__}`.")
 
     # Disable the attribution filter only when the top module is a package AND recursive=False.
     # In that case the submodules that own the re-exported wrappers will never be visited, so
