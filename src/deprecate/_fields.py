@@ -5,7 +5,7 @@ Purpose:
 Scope:
     Each decoration owns one warning policy and one mapping in the declaring class's own namespace.
 Usage:
-    Apply :func:`~deprecate._fields.deprecated_fields` outside the dataclass decorator or to a plain class.
+    Apply :func:`~deprecate.deprecated_fields` outside the dataclass decorator or to a plain class.
 Outputs:
     The same type, with property aliases, pickle migration and constructor hooks. The first allocation prepares
     initializers after subclass decorators have finished generating them.
@@ -605,6 +605,7 @@ def deprecated_fields(
         ValueError: The warning template is invalid.
 
     Examples:
+        >>> from deprecate import deprecated_fields
         >>> @deprecated_fields({"width": "columns"}, deprecated_in="1.0", remove_in="2.0", stream=None)
         ... @dataclass
         ... class Table:

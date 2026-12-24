@@ -400,6 +400,7 @@ pyDeprecate/
 │   ├── routine.py              # Function/method decorator: deprecated_callable() (strict) + packing descriptors
 │   ├── _dispatch.py            # Call-facts precomputation + call-plan engine (call-time forwarding)
 │   ├── _validate.py            # Decoration-time target resolution, source guards, mode and stacking validation
+│   ├── _fields.py              # Instance field renames: deprecated_fields() for keywords, attributes and pickles
 │   ├── _frames.py              # Caller-frame walk: _caller_stacklevel() points every warning at user code
 │   ├── _fatal.py               # Fatal deprecations: DeprecatedError, AS_EXCEPTIONS resolution, as_exceptions() scope
 │   ├── messaging.py            # Warning message templates + emitters (shared with proxy/core.py)
@@ -511,6 +512,7 @@ pyDeprecate/
 │   │   ├── test_utils.py                # Utility helpers
 │   │   └── test_warning_locations.py    # User-facing warning locations and filter behavior
 │   └── unittests/                       # Focused tests for private/internal helpers
+│       ├── test_fields_typing.py        # Static typing contract for renamed fields on real classes
 │       ├── audit/                       # One test__<module>.py per audit submodule (_wrappers, _scan, _lifecycle, _policy, _report)
 │       ├── cli/                         # One test_<module>.py per _cli submodule; test_cli.py covers cli() in __init__.py; conftest.py
 │       ├── static/                      # Private _static source reader, discovery, rows and model tests; _helpers.py
@@ -567,6 +569,7 @@ Tests live in `tests/` and follow a **three-layer separation**:
 | `integration/`                | End-to-end tests exercising the **public API** via the collection modules (plus the GitHub Action runner in `test_action.py`)                                                                                                                                                                                                                          |
 | `unittests/`                  | Focused tests for **private/internal helpers**, each file mirroring one source module                                                                                                                                                                                                                                                                  |
 | `unittests/test__gaps.py`     | Shared gap data and plain-directory nested-files detection for `_gaps.py`                                                                                                                                                                                                                                                                              |
+| `test_fields_typing.py`       | Mypy checks in `unittests/` for the public class, field and constructor types preserved by `deprecated_fields`                                                                                                                                                                                                                                         |
 | `unittests/test__validate.py` | Decoration-time target resolution, source guards, mode validation, and stacking compatibility for `_validate.py`                                                                                                                                                                                                                                       |
 | `unittests/proxy/`            | Mirrors `src/deprecate/proxy/`: factories and typing in `test_factories.py` (for `factories.py`), runtime in `test_core.py` plus `test_core_attrs.py`, `test_core_calls.py`, and `test_core_warnings.py`, resolution in `test_resolve.py`, protocols in `test_dunders.py`; shared helpers in `_helpers.py`                                             |
 | `unittests/static/`           | Tests the private `src/deprecate/_static/` source reader in `test_reader.py`, the module analyzer in `test_analyzer.py`, scope helpers in `test_scope.py`, source discovery in `test_discovery.py`, class and proxy member rows in `test_rows.py`, and placeholder targets in `test_model.py`; shared source fixtures and row helpers in `_helpers.py` |

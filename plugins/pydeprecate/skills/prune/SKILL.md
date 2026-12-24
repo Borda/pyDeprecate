@@ -76,9 +76,16 @@ Preserve the source cross-checks and candidate confirmation above.
 | Obsolete forwarding function/class/object alias | Remove old entry point and obsolete exports; preserve replacement |
 | `ARGS_REMAP` on a surviving function or constructor | Remove due mapping/decorator and obsolete parameter/fallback; retain live callable and new signature |
 | `ATTRS_REMAP` on a surviving class | Remove due alias/mapping; preserve class, new attributes and unrelated proxy behavior |
+| `deprecated_fields` (since v0.17, separate wrappers before v0.17) | Follow the steps below the table. Remove only the due decorator and a hand-written property for its old names. Keep the new fields and later layers |
 | Stacked wrappers with different deadlines | Remove only due layer; retain later layers and valid decorator order |
 | Warn-only function, property or class | Determine whether symbol is retired; migrate owned callers — those inside the step 1 package/source scope — before removing it |
 | Deprecated module | Preserve needed implementation in replacement; remove obsolete module/export/import path only within scope |
+
+Before you remove a `deprecated_fields` decorator, or a hand-written pickle migration (`def __setstate__`):
+
+- Ask the user whether pickles with the old names still exist. Finding none in the repository is not proof. Keep the migration until they are re-saved, by loading and dumping each one while it is in place, or until the user accepts the loss. Have the user check that the re-saved state holds the new names: a custom `def __getstate__` can still write the old ones, so update it first. After removal, old data loads without a warning, and the new field is missing or holds its default.
+- One decorator produces several expired rows. The rows that name the constructor and `def __setstate__` stand for its hooks: never delete the class's own methods.
+- Every row of a stack gives the line of the first decorator, which can be a live layer. Find the due decorator by `remove_in` and the old names in `args_mapping`.
 
 Trace replacement chains before deleting a target still used by a retained wrapper. Preserve remaining mappings, `args_extra`, `skip_if` and proxy behavior unless their migration is explicitly due.
 

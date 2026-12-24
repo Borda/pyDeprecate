@@ -190,6 +190,7 @@ warn_unused_configs = "True"
 overrides = [
   { module = [ "tests.*" ], warn_unused_ignores = false },
   { module = [ "tests.unittests.test_pep702" ], warn_unused_ignores = true, enable_error_code = [ "deprecated" ] },
+  { module = [ "tests.unittests.test_fields_typing" ], warn_unused_ignores = true, disallow_subclassing_any = true, disallow_untyped_decorators = true, disallow_untyped_calls = true, warn_return_any = true },
 ]
 show_error_codes = "True"
 

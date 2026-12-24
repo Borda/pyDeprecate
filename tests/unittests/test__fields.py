@@ -19,8 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from deprecate import DeprecatedError, as_exceptions, assert_no_warnings, get_deprecation_config
-from deprecate._fields import deprecated_fields
+from deprecate import DeprecatedError, as_exceptions, assert_no_warnings, deprecated_fields, get_deprecation_config
 from tests.collections.api_current import field_construction as layouts
 from tests.collections.api_current import fields as current
 from tests.collections.api_deprecated import field_construction as grids

@@ -4,19 +4,22 @@ The rows are named and ordered as the import scan names and orders them.
 
 """
 
+import ast
 import inspect
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
-from typing import Optional
+from typing import NamedTuple, Optional, Union
 
 from deprecate._gaps import _STACKED_RENAME, _FoundGap, _GapKind
 from deprecate._static.consts import _CYCLE
 from deprecate._static.discovery import _plain_modules, _StaticSource, _walk_namespace, _walk_package
 from deprecate._static.model import _inner_layers, _ModuleFacts, _PlainClass, _SourceWrapper, _StaticWrapperInfo
 from deprecate._static.reader import _TreeReader
+from deprecate._static.scope import _scope_events, _single
 from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._scan import _is_excluded
+from deprecate.audit._wrappers import _classify_member_api_type
 from deprecate.proxy import _DeprecatedProxy
 from deprecate.proxy.core import _PROTOCOL_FORWARDS
 from deprecate.proxy.resolve import _is_replacement_target, _served_source_names
@@ -145,6 +148,8 @@ def _module_rows(
                     # nested classes are scanned only under the class's owning name
                     module_classes=defined if owners[value] == name else None,
                     exported=exported,
+                    seen=seen,
+                    claim_fields=owners[value] == name,
                 )
             )
     return rows
@@ -260,7 +265,7 @@ def _has_auditable_members(reader: _TreeReader, value: _PlainClass, *, listed: C
     """
     unaudited: list[str] = []
     members = reader.class_members(info=value, unaudited=unaudited)
-    return any(key not in listed for key in members) or bool(unaudited)
+    return bool(value.field_layers or unaudited) or any(key not in listed for key in members)
 
 
 def _may_rename(wrapper: _SourceWrapper) -> bool:
@@ -363,6 +368,274 @@ def _class_names(bindings: Mapping[str, object]) -> dict[_PlainClass, str]:
     return owners
 
 
+def _field_parameters(lineage: Sequence[_PlainClass]) -> tuple[set[str], set[str]]:
+    """Find keyword and positional-only destinations on the nearest explicit initializer."""
+    for cls in lineage:
+        if cls.definition is None:
+            continue
+        for stmt in reversed(cls.definition.body):
+            if not isinstance(stmt, ast.FunctionDef) or stmt.name != "__init__":
+                continue
+            args = stmt.args
+            positional = [arg.arg for arg in args.posonlyargs]
+            keywords = [arg.arg for arg in args.args]
+            # Only static initializers lack an implicit receiver.
+            if not any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in stmt.decorator_list):
+                del (positional or keywords)[:1]
+            return set(keywords).union(arg.arg for arg in args.kwonlyargs), set(positional)
+        if cls.generates_init or "__init__" in cls.members:
+            break
+    return set(), set()
+
+
+def _field_property_issue(old: str, layer: _SourceWrapper, lineage: Sequence[_PlainClass]) -> Optional[str]:
+    """Require a deprecated getter and a matching schedule on every deprecated accessor."""
+    owner = next((cls for cls in lineage if old in cls.members), None)
+    if owner is None:
+        return f"existing attribute `{old}`" if hasattr(type, old) else None
+    slots = owner.properties.get(old, {})
+    if not slots.get("fget") or slots["fget"] is not owner.members[old]:
+        return f"`{old}` is not a deprecated property"
+    for accessor in slots.values():
+        if accessor is None:
+            continue
+        for key in ("deprecated_in", "remove_in"):
+            if key in accessor.unresolved or key in layer.unresolved:
+                continue
+            if getattr(accessor.config, key) != getattr(layer.config, key):
+                return f"property `{old}` has a different {key}"
+    return None
+
+
+def _field_issue(lineage: Sequence[_PlainClass]) -> Optional[str]:
+    """Validate the layers of a class against its own inheritance order, as the decorator checks them."""
+    cls, *bases = lineage
+    aliases = {old for base in bases for old in _field_renames(base)}
+    keywords, positional = _field_parameters(lineage)
+    # An undecorated subclass inherits the dataclass field table without adding its own annotations.
+    is_dataclass = any(base.is_dataclass for base in lineage)
+    fields = {name for base in lineage if base.is_dataclass or not is_dataclass for name in base.field_names}
+    for layer in cls.field_layers:
+        if "args_mapping" in layer.unresolved:
+            return layer.unresolved["args_mapping"]
+        for old, new in (layer.config.args_mapping or {}).items():
+            if not old or not new:
+                return f"unresolved or empty field name in mapping for `{old}`"
+            if old in fields or old in aliases:
+                return f"conflicting field or alias `{old}`"
+            if new in positional or new not in fields | keywords:
+                return f"`{new}` is not a field or keyword parameter"
+            if issue := _field_property_issue(old=old, layer=layer, lineage=lineage):
+                return issue
+            aliases.add(old)
+    return None
+
+
+def _slot_names(cls: _PlainClass) -> Optional[set[str]]:
+    """Return the names a literal ``__slots__`` string, tuple or list spells, or ``None`` for any other value.
+
+    Examples:
+        >>> sources = ["'a'", "['a', 'b']", "()", "('a', NAME)", "['a']; __slots__.append('b')"]
+        >>> definitions = [ast.parse(f"class C: __slots__ = {source}").body[0] for source in sources]
+        >>> names = [_slot_names(_PlainClass("pkg", {}, [], definition=definition)) for definition in definitions]
+        >>> [found if found is None else sorted(found) for found in names]
+        [['a'], ['a', 'b'], [], None, None]
+
+    """
+    body = cls.definition.body if cls.definition is not None else []
+    binding = _single(_scope_events(body), "__slots__")
+    uses = [node for stmt in body for node in ast.walk(stmt) if isinstance(node, ast.Name) and node.id == "__slots__"]
+    # a second use may extend a list
+    if binding is None or len(uses) != 1:
+        return None
+    elements = binding.value.elts if isinstance(binding.value, (ast.Tuple, ast.List)) else [binding.value]
+    names = [
+        element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)
+    ]
+    return set(names) if len(names) == len(elements) else None
+
+
+def _field_layout_issue(cls: _PlainClass, inherited: Collection[str], is_dataclass: bool) -> Optional[str]:
+    """Identify class attributes the ordinary member scan cannot rule out.
+
+    A base the scan could not read is reported before this point, and one from the standard library holds no deprecated
+    property, so an old name found there is already rejected when the class is decorated.
+
+    """
+    # Slots on the declaring class cannot hold an alias, but a subclass may shadow one it inherits.
+    if inherited and "__slots__" in cls.members:
+        slots = _slot_names(cls)
+        if slots is None or not slots.isdisjoint(inherited):
+            return f"slots of `{cls.own_name}` may define a field alias"
+    if cls.metaclass_may_replace:
+        return f"class `{cls.own_name}` may be replaced"
+    # A bare annotation declares a field only where the class has, or inherits, a dataclass field table.
+    if is_dataclass and not cls.field_names.isdisjoint(inherited):
+        return f"`{cls.own_name}` redeclares an inherited alias"
+    return None
+
+
+def _field_renames(cls: _PlainClass) -> dict[str, Optional[str]]:
+    """Merge the old names a class's own layers declare, each mapped to its current field."""
+    return {old: new for layer in cls.field_layers for old, new in (layer.config.args_mapping or {}).items()}
+
+
+def _field_conflict(reader: _TreeReader, lineage: Sequence[_PlainClass]) -> Optional[str]:
+    """Reject uncertain declarations and descriptor changes before claiming a private base."""
+    renames: dict[str, Optional[str]] = {}
+    for cls in reversed(lineage):
+        # Its creation and its decorator saw only this class's own bases, not the ones a subclass adds beside it.
+        own: list[_PlainClass] = []
+        reader.class_members(info=cls, unaudited=[], lineage=own)
+        is_dataclass = any(base.is_dataclass for base in own)
+        if issue := _field_layout_issue(cls=cls, inherited=renames.keys(), is_dataclass=is_dataclass):
+            return issue
+        if not cls.field_layers:
+            continue
+        if issue := _field_issue(own):
+            return issue
+        for old, new in _field_renames(cls).items():
+            # Independent bases may share a rename. Python rejects a subclass that gets two destinations for one name.
+            if renames.setdefault(old, new) != new:
+                return f"conflicting field or alias `{old}`"
+    aliases = renames.keys()
+    # A write on a base can occupy a name before the subclass's decorator runs.
+    if any(None in cls.changed_attrs or aliases & cls.changed_attrs for cls in lineage):
+        return "a field alias may have been overwritten or deleted"
+    if any(aliases & cls.conditional_members for cls in lineage):
+        return "conditional binding of a field alias"
+    if aliases & set(renames.values()):
+        return "a field destination is itself an alias"
+    return None
+
+
+def _layer_rows(
+    module: str, name: str, layer: _SourceWrapper, generated: set[str], only: Optional[set[str]]
+) -> list[DeprecationWrapperInfo]:
+    """Keep the declaring class name and distinguish shared hooks by their layer's old names."""
+    aliases = tuple(sorted(layer.config.args_mapping or {}))
+    # A handwritten property keeps its own ordinary row and source location.
+    return [
+        _StaticWrapperInfo(
+            module=module,
+            function=f"{name}.{attr}",
+            deprecated_info=layer.config,
+            api_type=_classify_member_api_type(member_name=attr, descriptor_kind=None, has_mapping=attr == "__init__"),
+            source_file=layer.source_file,
+            source_line=layer.source_line,
+            unresolved=layer.unresolved,
+            _field_aliases=() if attr in generated else aliases,
+        )
+        for attr in ("__init__", "__setstate__", *sorted(generated))
+        if only is None or attr in only
+    ]
+
+
+class _FieldOwner(NamedTuple):
+    """A class that declares field renames, compared with what the scanned class serves under the old names."""
+
+    cls: _PlainClass
+    #: Old names its decorators added a property for; for any other they accepted an existing deprecated property.
+    generated: set[str]
+    #: Old names that an earlier class, or an override of the accepted property, takes over in the scanned class.
+    hidden: set[str]
+
+
+def _field_owners(
+    reader: _TreeReader, lineage: Sequence[_PlainClass], members: Mapping[str, object]
+) -> list[_FieldOwner]:
+    """Find the classes of *lineage* that declare renames, and which old names the scanned class still takes from them.
+
+    *members* holds the deprecated members the scanned class serves. It lists no added property, so the walk keeps track
+    of the names each class binds.
+
+    """
+    owners: list[_FieldOwner] = []
+    served = dict(members)
+    bound: set[str] = set()
+    for cls in lineage:
+        renames = _field_renames(cls)
+        accepted = reader.class_members(info=cls, unaudited=[]) if renames else {}
+        generated = renames.keys() - accepted.keys()
+        # an earlier binding hides an added property; an accepted one is hidden once another member is served instead
+        hidden = {
+            old for old in renames if (old in bound if old in generated else served.get(old) is not accepted[old])
+        }
+        # an added property hides the member of every later class
+        for old in generated - hidden:
+            served.pop(old, None)
+        bound.update(cls.members, generated)
+        if cls.field_layers:
+            owners.append(_FieldOwner(cls=cls, generated=generated, hidden=hidden))
+    return owners
+
+
+def _claims_base(
+    reader: _TreeReader,
+    module: str,
+    name: str,
+    owner: _FieldOwner,
+    module_classes: Optional[dict[_PlainClass, str]],
+) -> bool:
+    """Tell whether a subclass lists the renames of an unclaimed base, reporting a private base it cannot list."""
+    base = owner.cls
+    # A nested scan can inherit a private declaration even without a module class table.
+    local = module_classes is not None and base.module == module
+    # public bases have their own scan, in this module or their own
+    if base in (module_classes or {}) or not (local or base.own_name.startswith("_")):
+        return False
+    if base.module == module and not owner.hidden:
+        return True
+    # A shadowed private base remains available to siblings.
+    reason = "shadowed field aliases" if owner.hidden else "private field declarations in another module"
+    detail = f"{module}.{name}: {reason} on {base.own_name}"
+    reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail, subject=(module, name)))
+    reader.settled_fields.add(id(base))
+    return False
+
+
+def _field_rows(
+    reader: _TreeReader,
+    module: str,
+    name: str,
+    lineage: Sequence[_PlainClass],
+    members: dict[str, Union[_SourceWrapper, _PlainClass]],
+    module_classes: Optional[dict[_PlainClass, str]],
+    seen: Optional[set[int]],
+    only: Optional[set[str]],
+    *,
+    claim_fields: bool,
+) -> list[DeprecationWrapperInfo]:
+    """Claim local declarations once, leaving ordinary replacements and unrelated methods for the member scan."""
+    rows: list[DeprecationWrapperInfo] = []
+    owners = _field_owners(reader=reader, lineage=lineage, members=members)
+    if not owners:
+        return rows
+    issue = _field_conflict(reader=reader, lineage=lineage)
+    if issue:
+        reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {issue}", subject=(module, name)))
+        reader.settled_fields.update(id(owner.cls) for owner in owners)
+    for owner in owners:
+        cls = owner.cls
+        # All layers of one class are claimed together, once.
+        claim = not issue and claim_fields and (seen is None or id(cls) not in seen)
+        # A base without a public binding can be claimed by its first public subclass, but not through a proxy.
+        if claim and cls is not lineage[0]:
+            claim = seen is not None and _claims_base(reader, module, name, owner, module_classes)
+        # An added property replaces a later member. An accepted one keeps its row where its layers are claimed.
+        for old in (owner.generated if claim else _field_renames(cls).keys()) - owner.hidden:
+            members.pop(old, None)
+        if not claim:
+            continue
+        reader.settled_fields.add(id(cls))
+        if seen is not None:
+            seen.add(id(cls))
+        for layer in cls.field_layers:
+            generated = owner.generated.intersection(layer.config.args_mapping or {})
+            rows.extend(_layer_rows(module, name, layer, generated, only))
+    return rows
+
+
 def _member_rows(
     reader: _TreeReader,
     module: str,
@@ -373,9 +646,12 @@ def _member_rows(
     exported: Collection[int] = (),
     *,
     only: Optional[set[str]] = None,
+    seen: Optional[set[int]] = None,
+    claim_fields: bool = True,
 ) -> list[DeprecationWrapperInfo]:
     """Collect inherited and declared members, retaining diagnostics for unread bases."""
     if value.may_be_replaced:
+        reader.settled_fields.add(id(value))
         # the decorator may return another class with members of its own, so even an empty class body is a gap
         reader.gaps.append(
             _FoundGap(
@@ -386,7 +662,8 @@ def _member_rows(
         )
         return []
     unaudited: list[str] = []
-    members = reader.class_members(info=value, unaudited=unaudited)
+    lineage: list[_PlainClass] = []
+    members = reader.class_members(info=value, unaudited=unaudited, lineage=lineage)
     # the classes nested in this class or its bases, read before *only* narrows the members
     nested = [member for member in members.values() if isinstance(member, _PlainClass)]
     if only is not None:
@@ -402,6 +679,7 @@ def _member_rows(
             )
         members = {key: member for key, member in members.items() if key in only and key not in forwarded}
     for base in dict.fromkeys(unaudited):
+        reader.settled_fields.add(id(value))
         reader.gaps.append(
             _FoundGap(
                 kind=_GapKind.STATIC_UNRESOLVED,
@@ -410,7 +688,18 @@ def _member_rows(
         )
     # A nested class also exposed at module level already has a direct scan there.
     owners = _class_names(bindings=members) if module_classes is not None else {}
-    rows: list[DeprecationWrapperInfo] = []
+    # Field schedules precede ordinary members. A second binding still lists unrelated methods.
+    rows = _field_rows(
+        reader=reader,
+        module=module,
+        name=name,
+        lineage=[] if unaudited else lineage,  # an unread base could already supply the property
+        members=members,
+        module_classes=module_classes,
+        seen=seen,
+        only=only,
+        claim_fields=claim_fields,
+    )
     for attr in sorted(members):
         member = members[attr]
         qualified = f"{name}.{attr}"
@@ -440,7 +729,13 @@ def _member_rows(
         ):
             rows.extend(
                 _member_rows(
-                    reader=reader, module=module, name=qualified, value=member, exclude=exclude, module_classes=None
+                    reader=reader,
+                    module=module,
+                    name=qualified,
+                    value=member,
+                    exclude=exclude,
+                    module_classes=None,
+                    seen=seen,
                 )
             )
     return rows
@@ -507,6 +802,32 @@ def _captured_gaps(reader: _TreeReader, modules: Sequence[str], reported: set[in
         )
 
 
+def _published_field_gaps(reader: _TreeReader, modules: Sequence[str]) -> None:
+    """Report, once each, the field renames that module-level code may publish under a name no row covers."""
+    for module in modules:
+        facts = reader.facts(module)
+        for published, line in facts.published if facts is not None else ():
+            lineage: list[_PlainClass] = []
+            members = reader.class_members(info=published, unaudited=[], lineage=lineage)
+            # a public name also lists the classes nested in the class it holds
+            for nested in _class_names(bindings=members):
+                reader.class_members(info=nested, unaudited=[], lineage=lineage)
+            for cls in lineage:
+                # another module's public class is left to its own scan, as the import scan leaves it
+                foreign = cls.module != module and not cls.own_name.startswith("_")
+                if not cls.field_layers or foreign or id(cls) in reader.settled_fields:
+                    continue
+                reader.settled_fields.add(id(cls))
+                reader.gaps.append(
+                    _FoundGap(
+                        kind=_GapKind.STATIC_UNRESOLVED,
+                        detail=f"{module}.{cls.own_name}: line {line} may publish the class in a way that is not"
+                        " followed; its field renames are not audited",
+                        subject=(module, cls.own_name),
+                    )
+                )
+
+
 def _read_static(
     source: _StaticSource, *, recursive: bool, include_members: bool, exclude: Sequence[str]
 ) -> tuple[list[DeprecationWrapperInfo], list[_FoundGap]]:
@@ -551,12 +872,10 @@ def _read_static(
         )
     walked = {module for module, _ in modules}
     rows.extend(_deferred_rows(reader=reader, deferred=deferred, seen=seen, walked=walked))
-    _captured_gaps(
-        reader=reader,
-        modules=[module for module, path in modules if path is not None],
-        reported=seen,
-        attribute=attribute,
-    )
+    audited = [module for module, path in modules if path is not None]
+    _captured_gaps(reader=reader, modules=audited, reported=seen, attribute=attribute)
+    # field renames have rows only in a scan that includes members
+    _published_field_gaps(reader=reader, modules=audited if include_members else ())
     for detail in reader.unwalked_gaps(walked=walked):
         reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))
     return [row for row in rows if not _is_excluded(row.module, exclude)], reader.gaps

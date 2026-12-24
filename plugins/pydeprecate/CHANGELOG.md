@@ -2,6 +2,13 @@
 
 All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
+## [0.10.0] - Unreleased
+
+### Added
+
+- `sunset` recommends `deprecated_fields` for renamed instance fields since pyDeprecate v0.17 and keeps the separate steps for older releases.
+- `audit` groups constructor, pickle and attribute findings by field declaration. `prune` asks about stored pickles and picks the due decorator in a stack before retiring it.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

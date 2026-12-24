@@ -4,8 +4,7 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
 
-from deprecate import TargetMode, deprecated
-from deprecate._fields import deprecated_fields
+from deprecate import TargetMode, deprecated, deprecated_fields
 
 _DEPRS_CASE_HOOK_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "2.0"}
 _DEPRS_CASE_INVOICE_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "3.0"}

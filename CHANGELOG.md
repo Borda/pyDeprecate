@@ -4,6 +4,10 @@
 
 ### Added
 
+**Call forwarding & decoration**
+
+- **`deprecated_fields` renames an instance field on a real class.** Placed above `@dataclass` or on a plain class, it keeps the class type and signature while the old constructor keyword and the old attribute warn and reach the new field. `dataclasses.replace` accepts the old name, subclasses inherit the rename and old pickles load silently under the new name. Import and `--static` audits list each rename with its own deadline. ([#303](https://github.com/Borda/pyDeprecate/pull/303), [#304](https://github.com/Borda/pyDeprecate/pull/304))
+
 **Audit API**
 
 - **`pydeprecate status --include-pep702` lists symbols deprecated only with PEP 702.** The inventory table then also shows functions and classes marked with `warnings.deprecated` or `typing_extensions.deprecated`, with no version schedule, including runs over several paths and inventories that contain only PEP 702 rows. The gating subcommands do not take the flag, because they evaluate a schedule those symbols lack. ([#283](https://github.com/Borda/pyDeprecate/pull/283))

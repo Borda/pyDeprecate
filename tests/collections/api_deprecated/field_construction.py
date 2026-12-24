@@ -4,7 +4,7 @@ import inspect
 from dataclasses import dataclass
 from typing import cast
 
-from deprecate._fields import deprecated_fields
+from deprecate import deprecated_fields
 from tests.collections.api_current.field_construction import ColumnMixin, Grid
 
 rename_width = deprecated_fields({"width": "columns"}, deprecated_in="1.1", remove_in="2.0", num_warns=-1)

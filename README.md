@@ -415,7 +415,7 @@ red
 FutureWarning: The `color` was deprecated since v2.0 in favor of `Palette.colour`. It will be removed in v3.0.
 ```
 
-Reads, writes and deletes all redirect. Map a name to `None` to warn without renaming. See [selective attributes](https://borda.github.io/pyDeprecate/stable/usage/attributes.html#selective-attribute-deprecation) for Enum members and dataclass fields.
+Reads, writes and deletes all redirect. Map a name to `None` to warn without renaming. See [selective attributes](https://borda.github.io/pyDeprecate/stable/usage/attributes.html#selective-attribute-deprecation) for Enum members.
 
 ### 📦 Rename a constant
 
@@ -575,6 +575,7 @@ Choose an entry point for the object you are deprecating:
 | `deprecated`          | Deprecate functions, methods, and properties. | [Decorator API](https://borda.github.io/pyDeprecate/stable/api-reference.html#decorator)                |
 | `deprecated_callable` | Deprecate callables and reject class sources. | [Decorator API](https://borda.github.io/pyDeprecate/stable/api-reference.html#decorator)                |
 | `deprecated_class`    | Deprecate classes, Enums, and dataclasses.    | [Class guide](https://borda.github.io/pyDeprecate/stable/usage/classes.html)                            |
+| `deprecated_fields`   | Rename an instance field (since v0.17).       | [Fields](https://borda.github.io/pyDeprecate/stable/usage/attributes.html#rename-a-dataclass-field)     |
 | `deprecated_instance` | Deprecate objects and constants.              | [Instance guide](https://borda.github.io/pyDeprecate/stable/usage/classes.html#constants-and-instances) |
 | `deprecated_module`   | Deprecate a module in place or redirect it.   | [Module guide](https://borda.github.io/pyDeprecate/stable/usage/modules.html)                           |
 

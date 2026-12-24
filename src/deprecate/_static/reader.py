@@ -66,6 +66,8 @@ class _TreeReader:
         self.source = source
         self.root_package = source.name if source.kind == "package" else None
         self.gaps: list[_FoundGap] = []
+        #: Ids of the classes whose field renames have their rows or a gap, so no later gap repeats them.
+        self.settled_fields: set[int] = set()
         self._parsed: dict[str, Optional[_ParsedModule]] = {}
         #: Why a module's source could not be read or analyzed, collected once as a ``module not audited`` gap.
         self._errors: dict[str, str] = {}
@@ -207,7 +209,7 @@ class _TreeReader:
     def _index_writes(self, parsed: _ParsedModule, receivers: set[ast.expr]) -> None:
         """Track imported objects that are changed or handed to other code, excluding simple copies."""
         aliases = self.aliases(parsed)
-        copied = _copied_reads(parsed.tree, lambda func: aliases.kind(func) is not None)
+        copied = _copied_reads(parsed.tree, aliases.kind)
         stars = self._module_star_imports(parsed)
         for node in ast.walk(parsed.tree):
             if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in copied:
@@ -730,18 +732,24 @@ class _TreeReader:
             module, name = ref.module, ref.name
         return captured
 
-    def class_members(self, info: _PlainClass, unaudited: list[str]) -> dict[str, Union[_SourceWrapper, _PlainClass]]:
+    def class_members(
+        self, info: _PlainClass, unaudited: list[str], *, lineage: Optional[list[_PlainClass]] = None
+    ) -> dict[str, Union[_SourceWrapper, _PlainClass]]:
         """Return deprecated members and nested classes, including those inherited from bases in the scanned tree.
 
         Each member resolves through the method resolution order, so a plain member of an earlier base hides a
         deprecated one of a later base, as at runtime. A base the source does not show to be a class of the tree is
-        added to *unaudited* unless it comes from the standard library, which holds no deprecated member.
+        added to *unaudited* unless it comes from the standard library, which holds no deprecated member. *lineage*
+        collects every class of the resolution order that is read, also one after such a base.
 
         """
         merged: dict[str, Union[_SourceWrapper, _PlainClass, None]] = {}
         unknown: dict[tuple[str, str], _PlainClass] = {}
         conditional: set[str] = set()
-        for cls in self._mro(info, unaudited, unknown, depth=0):
+        order = self._mro(info, unaudited, unknown, depth=0)
+        if lineage is not None:
+            lineage.extend(cls for cls in order if cls not in unknown.values())
+        for cls in order:
             if cls in unknown.values():
                 break  # an unread base may hide any member of a later base
             for attr, wrapper in cls.members.items():

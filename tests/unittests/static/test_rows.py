@@ -7,16 +7,43 @@ import pytest
 
 from deprecate._cli.static import _static_policy_findings
 from deprecate._gaps import _STACKED_RENAME, _GapKind
-from deprecate.audit import find_deprecation_wrappers
+from deprecate._static.checks import _unresolved
+from deprecate.audit import DeprecationWrapperInfo, find_deprecation_wrappers
 from deprecate.audit._policy import _build_policy_spec
 from deprecate.audit._scan import _collect_skipped_modules
-from tests.unittests.static._helpers import _DEP, _EXPIRED, _PKG, _read_package, _rows
+from tests.unittests.static._helpers import _DEP, _EXPIRED, _PKG, _read_module, _read_package, _rows
 from tests.unittests.static._helpers import probe_package as probe_package
 
 _HEADER = _DEP + "from deprecate import deprecated_class, deprecated_instance\n"
 _WIDGET_CLASS = f"class _Widget:\n    @{_EXPIRED}\n    def old(self): pass\n"
 _SCHEDULE = "deprecated_in='1', remove_in='9'"
 _EXPIRED_GETITEM = f"    @{_EXPIRED}\n    def __getitem__(self, key): pass\n"
+_FIELD_HEADER = _HEADER + "from dataclasses import dataclass\nfrom deprecate import deprecated_fields\n"
+_RENAME = f"deprecated_fields({{'amount': 'total'}}, {_SCHEDULE})"
+_MODEL = f"@{_RENAME}\nclass C:\n    total: int\n"
+_PRIVATE_BASE = f"@{_RENAME}\nclass _B:\n    total: int\n"
+_GETTER = f"    @deprecated({_SCHEDULE}, message_template='Read total')\n    @property\n    def amount(self): pass\n"
+_DISPLAY = f"    @{_EXPIRED}\n    def display(self): pass\n"
+_PROXY = f"@deprecated_class({_SCHEDULE})\n"
+_PUBLIC_CHILD = _MODEL + "class D(C): pass\n"
+_ACCEPTING_BASE = "class Shape:\n" + _GETTER + f"@{_RENAME}\nclass Box(Shape):\n    total: int\n"
+_NESTED = f"class Shop:\n    @{_RENAME}\n    class Order:\n        total: int\n"
+
+
+def _field_rows(rows: list[DeprecationWrapperInfo]) -> list[tuple[object, ...]]:
+    """Compare ordered schedules including the source coordinates and aliases omitted by row equality."""
+    return [
+        (
+            row.module,
+            row.function,
+            row.api_type,
+            row.deprecated_info,
+            row.source_file,
+            row.source_line,
+            row._field_aliases,
+        )
+        for row in rows
+    ]
 
 
 class TestProxyMembers:
@@ -312,6 +339,897 @@ class TestClassMembers:
         assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Outer.Inner", f"{_PKG}:Outer.Inner.old"]
         assert _rows(static) == [f"{_PKG}:Outer.Inner"]
         assert gaps
+
+
+class TestFieldRows:
+    """Compare field schedules, ordinary members and unresolved declarations with import discovery."""
+
+    @pytest.mark.parametrize(
+        ("source", "include_members", "count"),
+        [
+            pytest.param(
+                f"@deprecated_fields({{'cost': 'total', 'amount': 'total'}}, message_template='Total', {_SCHEDULE})\n"
+                "@deprecated_fields(mapping={'code': 'currency'}, deprecated_in='2', remove_in='4')\n"
+                "@dataclass\nclass C:\n    total: int\n    currency: str\n" + _DISPLAY,
+                True,
+                8,
+                id="outer-first-sorted-aliases-before-methods",
+            ),
+            pytest.param(_MODEL + _GETTER, True, 3, id="handwritten-getter"),
+            pytest.param(
+                "class _B:\n" + _GETTER + f"@{_RENAME}\nclass C(_B):\n    total: int\n",
+                True,
+                3,
+                id="inherited-getter",
+            ),
+            pytest.param(
+                _MODEL + _GETTER + _DISPLAY + f"@deprecated_fields({{'code': 'currency'}}, {_SCHEDULE})\n"
+                "class D(C):\n    currency: str\n",
+                True,
+                8,
+                id="subclass-keeps-only-own-schedule-and-ordinary-methods",
+            ),
+            pytest.param(_MODEL + _DISPLAY + "Bill = C\n", True, 5, id="second-binding-repeats-method-only"),
+            pytest.param(_MODEL + _GETTER + "Bill = C\n", True, 3, id="second-binding-skips-handwritten-alias"),
+            pytest.param(_PROXY + f"@{_RENAME}\n@dataclass\nclass C:\n    total: int\n", True, 4, id="class-proxy"),
+            pytest.param(_PRIVATE_BASE + "class P(_B): pass\nclass Q(_B): pass\n", True, 3, id="first-public-claim"),
+            pytest.param(_MODEL + "class D(C): pass\nC = None\n", True, 3, id="base-no-longer-exported"),
+            pytest.param(
+                _PROXY + f"class Shop:\n    @{_RENAME}\n    class Order:\n        total: int\n",
+                True,
+                4,
+                id="nested-in-proxy",
+            ),
+            pytest.param(f"class Shop:\n    @{_RENAME}\n    class Order:\n        total: int\n", True, 3, id="nested"),
+            pytest.param(
+                _MODEL + f"    @{_EXPIRED}\n    def __setstate__(self, state): pass\n",
+                True,
+                4,
+                id="independently-deprecated-state-hook",
+            ),
+            pytest.param(
+                f"rename = {_RENAME}\n@rename\nclass C:\n    total: int\n@rename\nclass D:\n    total: int\n",
+                True,
+                6,
+                id="configured-decorator-reused",
+            ),
+            pytest.param(
+                f"@deprecated_fields({{}}, {_SCHEDULE})\nclass C:\n" + _DISPLAY,
+                True,
+                1,
+                marks=pytest.mark.filterwarnings("ignore:.*requires `args_mapping`:UserWarning"),
+                id="empty-mapping-keeps-method",
+            ),
+            pytest.param(_PROXY + _MODEL + _DISPLAY, False, 1, id="members-disabled-keeps-proxy"),
+            pytest.param(
+                "OLD = 'amount'\nNEW = 'total'\nMAPPING = {OLD: NEW}\n"
+                "OPTIONS = {'deprecated_in': '1', 'remove_in': '3'}\n"
+                "@deprecated_fields(MAPPING, **OPTIONS)\nclass C:\n    total: int\n",
+                True,
+                3,
+                id="constant-names-mapping-and-options",
+            ),
+            pytest.param(
+                f"@{_RENAME}\nclass C:\n    def __init__(self, *, total): pass\n",
+                True,
+                3,
+                id="constructor-parameter",
+            ),
+            pytest.param(
+                "from abc import ABC\nfrom typing import Generic, TypeVar\nT = TypeVar('T')\n"
+                + _MODEL.replace("class C:", "class C(ABC, Generic[T]):"),
+                True,
+                3,
+                id="standard-library-bases",
+            ),
+            pytest.param(
+                _MODEL.replace("total: int", "__slots__ = ('total',)\n    total: int"), True, 3, id="declared-slots"
+            ),
+            pytest.param(
+                _ACCEPTING_BASE + "class Tagged(Shape):\n" + _GETTER + "class Card(Box, Tagged): pass\n",
+                True,
+                6,
+                id="override-from-independent-base",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + "class Y:\n" + _GETTER + "class P(_B, Y): pass\n",
+                True,
+                4,
+                id="alias-hides-later-getter",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + "class Y:\n" + _GETTER.replace("'9'", "'5'") + "class P(_B, Y): pass\n",
+                True,
+                4,
+                id="later-getter-on-other-schedule",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + f"class Y:\n    @{_EXPIRED}\n    def amount(self): pass\nclass P(_B, Y): pass\n",
+                True,
+                4,
+                id="alias-hides-later-method",
+            ),
+            pytest.param(
+                _ACCEPTING_BASE + "class Plain(Shape):\n    amount = 1\nclass Card(Box, Plain): pass\n",
+                True,
+                4,
+                id="plain-override-from-independent-base",
+            ),
+            pytest.param(
+                _ACCEPTING_BASE + f"@{_RENAME}\nclass _Crate(Shape):\n    total: int\nclass Card(Box, _Crate): pass\n",
+                True,
+                6,
+                id="getter-accepted-by-two-bases",
+            ),
+            pytest.param(
+                _MODEL + f"@{_RENAME}\nclass D:\n    total: int\nclass E(C, D): pass\n",
+                True,
+                6,
+                id="same-rename-on-independent-bases",
+            ),
+            pytest.param(
+                "from abc import ABCMeta\n" + _MODEL.replace("C:", "C(metaclass=ABCMeta):"),
+                True,
+                3,
+                id="abstract-metaclass",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + "    def __init_subclass__(cls, tag): pass\nclass P(_B, tag='p'): pass\n",
+                True,
+                3,
+                id="subclass-keyword",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + "class P(_B):\n    __slots__ = ()\nclass Q(P):\n    __slots__ = ['note']\n",
+                True,
+                3,
+                id="unrelated-subclass-slots",
+            ),
+            pytest.param(
+                "class Base:\n    def __init__(self, *, total): pass\n"
+                f"@{_RENAME}\n@dataclass(init=False)\nclass C(Base): pass\n",
+                True,
+                3,
+                id="dataclass-keeps-inherited-constructor",
+            ),
+            pytest.param(
+                "class Base:\n    def __init__(self, total, /): pass\n"
+                f"@{_RENAME}\n@dataclass\n@dataclass(init=False)\nclass C(Base):\n    total: int\n",
+                True,
+                3,
+                id="outer-dataclass-generates-constructor",
+            ),
+            pytest.param(_MODEL + "class D(C):\n    amount: int\n", True, 3, id="annotation-on-plain-subclass"),
+            pytest.param(
+                _MODEL.replace("C:", "Order:") + _NESTED + "    setattr(Order, 'note', 0)\nOrder.note = 0\n",
+                True,
+                6,
+                id="writes-to-other-attributes",
+            ),
+            pytest.param(
+                "from dataclasses import field\nfrom typing import NewType, Optional, TypeVar\n"
+                + _PRIVATE_BASE
+                + "    size = 0\nclass _Child(_B): pass\n_alias = _B\n_item: Optional[_B] = _B()\n_size = _B.size\n"
+                "T = TypeVar('T', bound=_B)\nKey = NewType('Key', _B)\n_many = [_B(), _alias()]\n"
+                f"_known = isinstance(_item, _B)\nItems = Optional[_B]\n_Hidden = deprecated_class({_SCHEDULE})(_B)\n"
+                f"class _Shop:\n    @{_RENAME}\n    class _Item:\n        total: int\n_shops = [_Shop]\n"
+                "class Shop:\n    kind = _B\n    item: _B = field(default_factory=_B)\n    class _Part(_B): pass\n"
+                "    if True:\n        spare = [_B]\n"
+                "def read(item: _B = _B(), kind=_B) -> _B:\n    class Local(_B): pass\n    return kind\n",
+                True,
+                0,
+                id="private-class-used-internally",
+            ),
+            pytest.param(
+                "from abc import ABCMeta\nclass C(metaclass=ABCMeta):\n" + _DISPLAY,
+                True,
+                1,
+                id="metaclass-without-renames",
+            ),
+            pytest.param(f"@{_RENAME}\nclass Z:\n    total: int\nclass A(Z): pass\n", True, 3, id="child-sorts-first"),
+            pytest.param(
+                _MODEL + "class Shop:\n    class Order(C):\n        amount = 0\n",
+                True,
+                3,
+                id="nested-subclass-shadows-public-alias",
+            ),
+            pytest.param(_MODEL + "class D(C):\n" + _GETTER, True, 4, id="subclass-replaces-alias-with-property"),
+            pytest.param(
+                _PRIVATE_BASE + f"@deprecated_fields({{'code': 'currency'}}, {_SCHEDULE})\n"
+                "class C(_B):\n    currency: str\n",
+                True,
+                6,
+                id="own-schedule-before-private-base",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + "class Shop:\n    class Order(_B): pass\n    class Refund(_B): pass\n",
+                True,
+                3,
+                id="nested-models-share-private-base",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + _PROXY + "class C(_B): pass\nclass E(_B): pass\n",
+                True,
+                4,
+                id="proxied-child-leaves-private-base",
+            ),
+            pytest.param(
+                f"@dataclass\nclass _Base:\n    total: int\n@{_RENAME}\nclass C(_Base): pass\n",
+                True,
+                3,
+                id="destination-from-dataclass-base",
+            ),
+            pytest.param(
+                f"from typing import overload\n@{_RENAME}\nclass C:\n"
+                "    @overload\n    def __init__(self, *, text): pass\n"
+                "    @overload\n    def __init__(self, *, blob): pass\n"
+                "    def __init__(self, *, total=0, text='', blob=b''): pass\n",
+                True,
+                3,
+                id="overloaded-constructor",
+            ),
+            pytest.param(
+                f"@{_RENAME}\nclass C:\n    def __init__(self, /, total): pass\n",
+                True,
+                3,
+                id="positional-only-receiver",
+            ),
+            pytest.param(
+                "class _Base:\n    @property\n    def amount(self): pass\n"
+                + _MODEL.replace("class C:", "class C(_Base):")
+                + _GETTER,
+                True,
+                3,
+                id="getter-overrides-plain-property",
+            ),
+            pytest.param(
+                _MODEL + _GETTER + "    @amount.setter\n    def amount(self, value): pass\n",
+                True,
+                3,
+                id="getter-with-plain-setter",
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\n" + _MODEL + "if TYPE_CHECKING:\n    C.amount = 0\n",
+                True,
+                3,
+                id="write-seen-only-by-type-checkers",
+            ),
+            pytest.param(
+                f"EMPTY = {{}}\n@deprecated_fields(EMPTY, {_SCHEDULE})\nclass C:\n" + _DISPLAY,
+                True,
+                1,
+                marks=pytest.mark.filterwarnings("ignore:.*requires `args_mapping`:UserWarning"),
+                id="empty-mapping-constant",
+            ),
+        ],
+    )
+    def test_schedules_match_import(
+        self, probe_package: Callable[..., Path], source: str, include_members: bool, count: int
+    ) -> None:
+        """Report each migration on the same binding and in the same order as an import scan.
+
+        A library retires constructor keywords and stored field names while retaining older methods. The two scans
+        must agree on which bindings own each schedule, including the original locations of handwritten getters.
+
+        """
+        pkg = probe_package({"__init__.py": _FIELD_HEADER + source})
+        static, gaps = _read_package(pkg, include_members=include_members)
+        live = find_deprecation_wrappers(_PKG, include_members=include_members)
+        assert len(live) == count
+        assert _field_rows(static) == _field_rows(live)
+        assert not gaps
+
+    @pytest.mark.parametrize(
+        ("files", "count", "gaps"),
+        [
+            pytest.param(
+                {"__init__.py": "", "a.py": _PRIVATE_BASE + "class R(_B): pass\n", "b.py": "class P(_B): pass\n"},
+                3,
+                [],
+                id="claimed-in-own-module",
+            ),
+            pytest.param(
+                {"__init__.py": "", "a.py": _PRIVATE_BASE + "Base = _B\n", "b.py": "class P(_B): pass\n"},
+                3,
+                [],
+                id="public-alias-in-own-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _ACCEPTING_BASE.replace("Box", "_Box")
+                    + "class Tagged(Shape):\n"
+                    + _GETTER
+                    + "class Card(_Box, Tagged): pass\n"
+                },
+                3,
+                [f"{_PKG}.Card: shadowed field aliases on _Box"],
+                id="accepted-getter-overridden",
+            ),
+            pytest.param(
+                {"__init__.py": _PRIVATE_BASE + _PRIVATE_BASE.replace("_B", "_D") + "class P(_B, _D): pass\n"},
+                3,
+                [f"{_PKG}.P: shadowed field aliases on _D"],
+                id="same-rename-on-private-bases",
+            ),
+        ],
+    )
+    def test_private_base_matches_import(
+        self, probe_package: Callable[..., Path], files: dict[str, str], count: int, gaps: list[str]
+    ) -> None:
+        """Name a private base only when another class hides its aliases, never when its rows are already listed.
+
+        Models share private bases, within one module or across the package, and a public model may combine two of
+        them. Both scans claim each private schedule once. A base whose alias another class overrides stays out of
+        both, and each names it as an omission.
+
+        """
+        header = {"b.py": "from .a import _B\n"}
+        pkg = probe_package({name: header.get(name, _FIELD_HEADER) + source for name, source in files.items()})
+        static, found = _read_package(pkg)
+        with _collect_skipped_modules() as skipped:
+            live = find_deprecation_wrappers(_PKG)
+        assert len(live) == count
+        assert _field_rows(static) == _field_rows(live)
+        assert [gap.detail for gap in found] == gaps
+        assert len(skipped) == len(gaps)
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param("P = _B if _B else None\n", id="conditional-expression"),
+            pytest.param("P = None or _B\n", id="boolean-operand"),
+            pytest.param("_KINDS = {'b': _B}\nP = _KINDS['b']\n", id="registry"),
+            pytest.param("for P in (_B,): pass\n", id="loop-target"),
+            pytest.param("P, count = _B, 1\n", id="unpacking"),
+            pytest.param("P = dataclass(_B)\n", id="standard-library-call"),
+            pytest.param("P = type('P', (_B,), {})\n", id="type-call"),
+            pytest.param("from contextlib import nullcontext\nwith nullcontext(_B) as P: pass\n", id="context-target"),
+            pytest.param("if _B:\n    class P(_B): pass\n", id="base-under-if"),
+            pytest.param("try:\n    class P(_B): pass\nexcept TypeError: pass\n", id="base-under-try"),
+            pytest.param("class P:\n    if _B:\n        class Q(_B): pass\n", id="base-under-if-in-class-body"),
+            pytest.param("class _Child(_B): pass\nP = _Child or None\n", id="private-subclass"),
+            pytest.param("class _Shop:\n    class Item(_B): pass\nP = _Shop or None\n", id="base-of-nested-class"),
+            pytest.param(
+                "from pytest import MonkeyPatch\nclass _Child(MonkeyPatch, _B): pass\nP = _Child or None\n",
+                id="private-subclass-of-unread-base",
+            ),
+            pytest.param(
+                f"class _Child(_B): pass\nOld = deprecated_class({_SCHEDULE})(_Child)\nP = _Child or None\n",
+                id="private-subclass-behind-proxy",
+            ),
+            pytest.param("_alias = _B\nP = _alias or None\nQ = [_B][0]\n", id="reported-once"),
+        ],
+    )
+    def test_unfollowed_publication_names_private_class(self, probe_package: Callable[..., Path], source: str) -> None:
+        """Name a private model once when module-level code can publish it in a way the source scan does not follow.
+
+        A package picks its public model from private candidates with an expression, a registry or a conditional
+        subclass. The import scan then finds the renames under the public name, so a source scan that lists no row for
+        them must say so instead of passing a strict run.
+
+        """
+        static, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + _PRIVATE_BASE + source}))
+        assert {row._field_aliases for row in find_deprecation_wrappers(_PKG)} == {("amount",), ()}
+        assert not any(row._field_aliases for row in static)
+        assert [gap.subject for gap in gaps] == [(_PKG, "_B")]
+
+    @pytest.mark.parametrize(
+        ("source", "gap"),
+        [
+            pytest.param("(P := _B)\n", "`P` may be rebound by this", id="assignment-expression"),
+            pytest.param("def keep(cls): return cls\nP = keep(_B)\n", "`keep` receives a deprecation", id="helper"),
+            pytest.param("class P(_B if _B else object): pass\n", f"{_PKG}.P: members inherited", id="base-expression"),
+        ],
+    )
+    def test_reported_publication_adds_no_gap(self, probe_package: Callable[..., Path], source: str, gap: str) -> None:
+        """Keep the one gap a statement already has when it also reads a private model.
+
+        A release check counts the gap lines of a strict run. A binding the scan already reports as unsettled must not
+        appear a second time under the name of the private class it reads.
+
+        """
+        static, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + _PRIVATE_BASE + source}))
+        assert not static
+        assert len(gaps) == 1
+        assert gap in gaps[0].detail
+
+    def test_collection_matches_import(self) -> None:
+        """Preserve all schedules on the invoice and receipt models.
+
+        The collection mixes module-level dataclasses with local models built only when a helper runs. Those local
+        decorators can leave independent gaps, but neither public class should need a fallback import.
+
+        """
+        module = "tests.collections.api_deprecated.field_audit"
+        static, gaps = _read_module(module)
+        live = find_deprecation_wrappers(module, recursive=False)
+        assert len(live) == 12
+        assert _field_rows(static) == _field_rows(live)
+        assert not [gap for gap in gaps if gap.detail.startswith(f"{module}.")]
+
+    @pytest.mark.parametrize(
+        ("settings", "key"),
+        [
+            pytest.param(f"{_SCHEDULE}, message_template=read()", "message_template", id="computed-message"),
+            pytest.param("deprecated_in='1', remove_in=read()", "remove_in", id="computed-removal"),
+            pytest.param("deprecated_in=read(), remove_in='3'", "deprecated_in", id="computed-start"),
+        ],
+    )
+    def test_computed_setting_keeps_members(self, probe_package: Callable[..., Path], settings: str, key: str) -> None:
+        """Mark only the computed setting as unresolved on each affected member.
+
+        A release tool supplies a version or a warning message at import time. The mapping is still literal, so rules
+        that need only the remaining settings can check every surface without running the release tool.
+
+        """
+        source = _FIELD_HEADER + f"@deprecated_fields({{'amount': 'total'}}, {settings})\nclass C:\n    total: int\n"
+        rows, gaps = _read_package(probe_package({"__init__.py": source}))
+        assert [row.function for row in rows] == ["C.__init__", "C.__setstate__", "C.amount"]
+        assert [set(_unresolved(row)) for row in rows] == [{key}] * 3
+        assert not gaps
+
+    @pytest.mark.parametrize(
+        ("files", "owner"),
+        [
+            pytest.param(
+                {"__init__.py": f"@deprecated_fields(read(), {_SCHEDULE})\nclass C:\n    total: int\n"},
+                "C",
+                id="mapping",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "MAPPING = {'amount': 'total'}\nMAPPING['cost'] = 'total'\n"
+                    f"@deprecated_fields(MAPPING, {_SCHEDULE})\nclass C:\n    total: int\n"
+                },
+                "C",
+                id="mutated-positional-mapping",
+            ),
+            pytest.param(
+                {"__init__.py": f"@deprecated_fields({{read(): 'total'}}, {_SCHEDULE})\nclass C:\n    total: int\n"},
+                "C",
+                id="alias-key",
+            ),
+            pytest.param(
+                {"__init__.py": f"@deprecated_fields({{'amount': read()}}, {_SCHEDULE})\nclass C:\n    total: int\n"},
+                "C",
+                id="destination",
+            ),
+            pytest.param(
+                {"__init__.py": f"@deprecated_fields({{'': 'total'}}, {_SCHEDULE})\nclass C:\n    total: int\n"},
+                "C",
+                id="empty-alias",
+            ),
+            pytest.param(
+                {"__init__.py": f"@deprecated_fields({{'amount': None}}, {_SCHEDULE})\nclass C:\n    total: int\n"},
+                "C",
+                id="non-string-destination",
+            ),
+            pytest.param({"__init__.py": f"@{_RENAME}\nclass C(Unknown):\n    total: int\n"}, "C", id="unread-base"),
+            pytest.param({"__init__.py": _MODEL + "C.amount = 0\n"}, "C", id="alias-overwrite"),
+            pytest.param(
+                {"__init__.py": _MODEL + "_alias = C\n_alias.amount = 0\n_alias = None\n"}, "C", id="rebound-alias"
+            ),
+            pytest.param({"__init__.py": _MODEL + "setattr(C, 'amount', 0)\n"}, "C", id="setattr"),
+            pytest.param({"__init__.py": _MODEL + "delattr(C, 'amount')\n"}, "C", id="delattr"),
+            pytest.param(
+                {"__init__.py": _MODEL + "    if flag:\n        amount = 0\n"}, "C", id="conditional-class-body"
+            ),
+            pytest.param(
+                {
+                    "settings.py": "MAPPING = {'amount': 'total'}\n",
+                    "__init__.py": "from .settings import MAPPING\n"
+                    f"@deprecated_fields(MAPPING, {_SCHEDULE})\nclass C:\n    total: int\n",
+                },
+                "C",
+                id="imported-mapping",
+            ),
+            pytest.param(
+                {"__init__.py": "@register\nclass _Base: pass\n" + _MODEL.replace("C:", "C(_Base):")},
+                "C",
+                id="replaceable-base",
+            ),
+            pytest.param(
+                {"__init__.py": "from typing import ClassVar\n" + _MODEL.replace(": int", ": ClassVar[int]")},
+                "C",
+                id="class-variable",
+            ),
+            pytest.param(
+                {"__init__.py": "@dataclass\nclass _Base: pass\n" + _MODEL.replace("C:", "C(_Base):")},
+                "C",
+                id="annotation-outside-inherited-dataclass-fields",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + "class D(C):\n    __slots__ = ('amount',)\n"},
+                "D",
+                id="subclass-slots",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + "class D(C):\n    __slots__ = 'amount'\n"}, "D", id="subclass-slot-string"
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + "class D(C):\n    __slots__ = names()\n"}, "D", id="computed-subclass-slots"
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + "class D(C):\n    __slots__ = ('note', NAME)\n"},
+                "D",
+                id="partly-computed-subclass-slots",
+            ),
+            pytest.param({"__init__.py": _MODEL.replace("C:", "C(metaclass=Meta):")}, "C", id="other-metaclass"),
+            pytest.param({"__init__.py": _MODEL.replace("C:", "C(**options):")}, "C", id="unpacked-class-keywords"),
+            pytest.param({"__init__.py": _NESTED + "    Order.amount = 0\n"}, "Shop.Order", id="nested-overwrite"),
+            pytest.param({"__init__.py": _NESTED + "    del Order.amount\n"}, "Shop.Order", id="nested-delete"),
+            pytest.param(
+                {
+                    "__init__.py": _MODEL.replace("C:", "Order:")
+                    + "class Shop:\n    class Order: pass\n    class Audit:\n        Order.amount = 0\n"
+                },
+                "Order",
+                id="overwrite-past-enclosing-body",
+            ),
+            pytest.param(
+                {"__init__.py": _NESTED + "    setattr(Order, 'amount', 0)\n"}, "Shop.Order", id="nested-setattr"
+            ),
+            pytest.param(
+                {"__init__.py": _NESTED + "    if flag:\n        Order.amount = 0\n"},
+                "Shop.Order",
+                id="conditional-nested-overwrite",
+            ),
+            pytest.param(
+                {"__init__.py": "import builtins\n" + _MODEL + "builtins.setattr(C, 'amount', 0)\n"},
+                "C",
+                id="builtins-setattr",
+            ),
+            pytest.param(
+                {"__init__.py": "import builtins\n" + _MODEL + "builtins.delattr(C, 'amount')\n"},
+                "C",
+                id="builtins-delattr",
+            ),
+            pytest.param({"__init__.py": _MODEL + "type.__setattr__(C, 'amount', 0)\n"}, "C", id="type-setattr"),
+            pytest.param({"__init__.py": _MODEL + "type.__delattr__(C, 'amount')\n"}, "C", id="type-delattr"),
+            pytest.param(
+                {
+                    "__init__.py": _PRIVATE_BASE
+                    + f"@deprecated_fields({{'amount': 'cost'}}, {_SCHEDULE})\nclass _D:\n    cost: int\n"
+                    "class P(_B, _D): pass\n"
+                },
+                "P",
+                id="alias-with-two-destinations",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL.replace("deprecated_in=", "mapping={}, deprecated_in=")},
+                "C",
+                id="duplicate-mapping-argument",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + _GETTER + "C.amount = 0\n"}, "C", id="overwritten-handwritten-property"
+            ),
+            pytest.param({"__init__.py": _MODEL + "del C.amount\n"}, "C", id="alias-delete"),
+            pytest.param({"__init__.py": _MODEL + "if flag: C.amount = 0\n"}, "C", id="conditional-overwrite"),
+            pytest.param(
+                {"__init__.py": "class _Base: pass\n_Base.amount = 0\n" + _MODEL.replace("C:", "C(_Base):")},
+                "C",
+                id="alias-added-on-base",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL.replace("class C:", "@dataclass\nclass C:") + "class D(C):\n    amount: int\n"},
+                "D",
+                id="subclass-redeclares-alias",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + "class D(C):\n    if flag:\n        amount = 0\n"},
+                "D",
+                id="conditional-subclass-member",
+            ),
+            pytest.param({"__init__.py": _PUBLIC_CHILD + "D.amount = 0\n"}, "D", id="subclass-overwrite"),
+            pytest.param({"__init__.py": _PUBLIC_CHILD + "del D.amount\n"}, "D", id="subclass-delete"),
+            pytest.param({"__init__.py": _PUBLIC_CHILD + "if flag: D.amount = 0\n"}, "D", id="conditional-subclass"),
+            pytest.param({"__init__.py": "@register\n" + _MODEL}, "C", id="replacing-decorator"),
+            pytest.param({"__init__.py": f"class C:\n    total: int\nC = {_RENAME}(C)\n"}, "C", id="call-form"),
+            pytest.param(
+                {"base.py": _PRIVATE_BASE, "__init__.py": "from .base import _B\nclass C(_B): pass\n"},
+                "C",
+                id="private-base-in-sibling",
+            ),
+            pytest.param({"__init__.py": _PRIVATE_BASE + "class C(_B):\n    amount = 0\n"}, "C", id="shadowed-private"),
+            pytest.param({"__init__.py": f"@{_RENAME}\nclass C: pass\n"}, "C", id="missing-destination"),
+            pytest.param({"__init__.py": _MODEL + "    amount: int\n"}, "C", id="existing-field"),
+            pytest.param({"__init__.py": _MODEL + "    amount = 1\n"}, "C", id="existing-attribute"),
+            pytest.param(
+                {"__init__.py": _MODEL + "    @property\n    def amount(self): pass\n"}, "C", id="plain-getter"
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _MODEL + _GETTER + f"    @amount.setter\n    @{_EXPIRED}\n"
+                    "    def amount(self, value): pass\n"
+                },
+                "C",
+                id="mismatched-setter",
+            ),
+            pytest.param({"__init__.py": f"@{_RENAME}\n" + _MODEL}, "C", id="duplicate-alias"),
+            pytest.param(
+                {"__init__.py": f"@deprecated_fields({{'cost': 'amount'}}, {_SCHEDULE})\n" + _MODEL},
+                "C",
+                id="alias-chain",
+            ),
+            pytest.param(
+                {"__init__.py": f"@{_RENAME}\nclass C:\n    def __init__(self, total, /): pass\n"},
+                "C",
+                id="positional-only",
+            ),
+            pytest.param(
+                {"__init__.py": f"@{_RENAME}\n" + _PROXY + "class C:\n    total: int\n"}, "C", id="reverse-proxy"
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + "for _name in ['amount']:\n    setattr(C, _name, 0)\n"},
+                "C",
+                id="computed-name-write",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"class Shop:\n    @{_RENAME}\n    class Order:\n        total: int\n"
+                    "Shop.Order.amount = 0\n"
+                },
+                "Shop.Order",
+                id="nested-class-overwrite",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"@deprecated_fields({{'cost': 'amount'}}, {_SCHEDULE})\n@{_RENAME}\n"
+                    "class C:\n    def __init__(self, *, amount, total): pass\n"
+                },
+                "C",
+                id="alias-is-keyword-destination",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class _Meta(type):\n    def __new__(mcs, name, bases, body):\n"
+                    "        return super().__new__(mcs, name, bases, {**body, 'amount': 0})\n"
+                    + _MODEL.replace("class C:", "class C(metaclass=_Meta):")
+                },
+                "C",
+                id="metaclass-adds-alias",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _MODEL.replace("class C:", "@dataclass\nclass C:")
+                    + "    def __init__(self, total, /): pass\n"
+                },
+                "C",
+                id="positional-only-field",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class _Base:\n    def __init__(self, *, total): pass\n"
+                    f"@{_RENAME}\n@dataclass\nclass C(_Base):\n    count: int = 0\n"
+                },
+                "C",
+                id="generated-constructor-hides-base",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class _Base:\n    def __init__(self, *, total): pass\ndef _init(self): pass\n"
+                    f"@{_RENAME}\nclass C(_Base):\n    __init__ = _init\n"
+                },
+                "C",
+                id="assigned-constructor-hides-base",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL.replace("'amount'", "'mro'")},
+                "C",
+                id="alias-of-type-method",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + _GETTER + "    amount = 0\n"}, "C", id="rebound-handwritten-property"
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + _GETTER.replace("deprecated_in='1'", "deprecated_in='2'")},
+                "C",
+                id="getter-starts-in-another-release",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL + _GETTER.replace("remove_in='9'", "remove_in='8'")},
+                "C",
+                id="getter-ends-in-another-release",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _MODEL + _GETTER + "    @amount.setter\n    def amount(self, value): pass\n"
+                    f"    @amount.deleter\n    @{_EXPIRED}\n    def amount(self): pass\n"
+                },
+                "C",
+                id="mismatched-deleter-after-plain-setter",
+            ),
+            pytest.param(
+                {"__init__.py": "from typing import ClassVar as CV\n" + _MODEL.replace(": int", ": CV[int]")},
+                "C",
+                id="aliased-class-variable",
+            ),
+            pytest.param(
+                {"__init__.py": "from typing import ClassVar\n" + _MODEL.replace(": int", ": 'ClassVar[int]'")},
+                "C",
+                id="quoted-class-variable",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL.replace("deprecated_in=", "remove=1, deprecated_in=")},
+                "C",
+                id="unknown-setting",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "def _options():\n    return {'remove_in': '9'}\n"
+                    + _MODEL.replace("remove_in='9'", "**_options()")
+                },
+                "C",
+                id="computed-splat",
+            ),
+            pytest.param(
+                {"__init__.py": _MODEL.replace("'total'}, ", "'total'}, '0', ")}, "C", id="extra-positional-argument"
+            ),
+            pytest.param({"__init__.py": _MODEL.replace("{'amount': 'total'}", "None")}, "C", id="none-mapping"),
+            pytest.param(
+                {"__init__.py": _MODEL.replace("remove_in='9'", "remove_in='9', **{'remove_in': '9'}")},
+                "C",
+                id="keyword-repeated-by-splat",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "MAPPING = {'amount': 'total'}\n"
+                    f"def _expose():\n    return deprecated_instance(MAPPING, {_SCHEDULE})\n"
+                    "_expose()['cost'] = 'total'\n"
+                    f"@deprecated_fields(MAPPING, {_SCHEDULE})\nclass C:\n    total: int\n"
+                },
+                "C",
+                id="mapping-shared-with-instance-proxy",
+            ),
+        ],
+    )
+    def test_unsettled_declaration_names_class(
+        self, probe_package: Callable[..., Path], files: dict[str, str], owner: str
+    ) -> None:
+        """Name the affected class without inventing schedules for aliases that may never be installed.
+
+        A package can change its field descriptors while loading plugins or combine declarations rejected at import.
+        A source audit must flag the uncertainty while preserving schedules already confirmed on a public base.
+
+        """
+        pkg = probe_package({name: _FIELD_HEADER + source for name, source in files.items()})
+        rows, gaps = _read_package(pkg)
+        expected = ["C.__init__", "C.__setstate__", "C.amount"] if owner == "D" else []
+        assert [row.function for row in rows] == expected
+        assert any(
+            gap.kind is _GapKind.STATIC_UNRESOLVED and gap.detail.startswith(f"{_PKG}.{owner}:") for gap in gaps
+        ), gaps
+
+    @pytest.mark.parametrize(
+        ("files", "count"),
+        [
+            pytest.param(
+                {"base.py": _MODEL, "__init__.py": "from .base import C\nclass D(C): pass\n"},
+                3,
+                id="subclass-of-public-class-in-sibling",
+            ),
+            pytest.param(
+                {"_impl.py": _MODEL, "__init__.py": f"from ._impl import C\nOld = deprecated_class({_SCHEDULE})(C)\n"},
+                7,
+                id="class-proxy-call-over-imported-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _MODEL
+                    + f"old = deprecated_instance(C, target={{}}, attrs_mapping={{'amount': None}}, {_SCHEDULE})\n"
+                },
+                5,
+                id="instance-proxy-serves-one-alias",
+            ),
+        ],
+    )
+    def test_bindings_match_import(self, probe_package: Callable[..., Path], files: dict[str, str], count: int) -> None:
+        """List each schedule under the same public names as an import scan, with nothing left unresolved.
+
+        A package re-exports a migrated model or keeps it behind a proxy during a second migration. A strict release
+        gate must neither lose the schedules reachable through the old name nor fail on a gap for a settled layout.
+        Only names are compared, since a proxy built by a call has no source line in a static row.
+
+        """
+        pkg = probe_package({name: _FIELD_HEADER + source for name, source in files.items()})
+        static, gaps = _read_package(pkg)
+        live = find_deprecation_wrappers(_PKG)
+        assert len(live) == count
+        assert _rows(static) == _rows(live)
+        assert not gaps
+
+    @pytest.mark.parametrize(
+        ("getter_end", "mapping_end", "unresolved"),
+        [
+            pytest.param("str(9)", "'9'", [set(), set(), {"remove_in"}], id="computed-on-getter"),
+            pytest.param("'9'", "str(9)", [{"remove_in"}, {"remove_in"}, set()], id="computed-on-mapping"),
+        ],
+    )
+    def test_computed_deadline_keeps_getter(
+        self,
+        probe_package: Callable[..., Path],
+        getter_end: str,
+        mapping_end: str,
+        unresolved: list[set[str]],
+    ) -> None:
+        """Keep a handwritten getter beside its rename when only one of their removal releases is computed.
+
+        A release tool supplies the removal release on either the field rename or the handwritten getter. The import
+        scan accepts the pair, so the static scan cannot call the computed value a schedule conflict.
+
+        """
+        source = _MODEL.replace("remove_in='9'", f"remove_in={mapping_end}")
+        source += _GETTER.replace("remove_in='9'", f"remove_in={getter_end}")
+        rows, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + source}))
+        assert [row.function for row in rows] == ["C.__init__", "C.__setstate__", "C.amount"]
+        assert [set(_unresolved(row)) for row in rows] == unresolved
+        assert not gaps
+
+    @pytest.mark.parametrize(
+        ("source", "expected", "reason"),
+        [
+            pytest.param(
+                f"rename = {_RENAME}\n@rename\ndef old(): pass\n",
+                [],
+                "unrecognized use of `rename`",
+                id="field-rename-on-function",
+            ),
+            pytest.param(
+                f"dep = deprecated({_SCHEDULE})\n" + _PROXY + "@dep\nclass C:\n    total: int\n",
+                ["C"],
+                "unrecognized use of `dep`",
+                id="function-decorator-under-class-proxy",
+            ),
+            pytest.param(
+                "def register(obj): return obj\nFLAG = True\n" + _MODEL + "Alias = register(C) if FLAG else None\n",
+                ["C.__init__", "C.__setstate__", "C.amount"],
+                "`register` receives a deprecation wrapper or a class",
+                id="migrated-class-passed-to-unknown-call",
+            ),
+            pytest.param(
+                f"class Shop:\n    {_PROXY}    @{_RENAME}\n    class Order:\n        total: int\n",
+                ["Shop.Order"],
+                "Shop.Order: members of a nested class proxy are not audited",
+                id="nested-class-proxy",
+            ),
+            pytest.param(
+                f"class New: pass\n@deprecated_class({_SCHEDULE}, target=New, skip_if=lambda: False)\n" + _MODEL,
+                ["C"],
+                "C: a dynamic skip_if may expose additional source members",
+                id="renames-behind-dynamic-skip",
+            ),
+        ],
+    )
+    def test_gap_beside_listed_rows(
+        self, probe_package: Callable[..., Path], source: str, expected: list[str], reason: str
+    ) -> None:
+        """Name what stays unaudited beside the rows the source does settle.
+
+        A migrated model is routed through a decorator, helper or proxy that the source cannot follow to the end.
+        Listing the settled rows alone would let a release gate pass while a field rename goes unchecked.
+
+        """
+        rows, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + source}))
+        assert _rows(rows) == [f"{_PKG}:{name}" for name in expected]
+        assert any(reason in gap.detail for gap in gaps), gaps
+
+    def test_shared_mapping_keeps_declaring_rows(self, probe_package: Callable[..., Path]) -> None:
+        """Keep the renames of the module that owns a mapping another module reuses.
+
+        A package declares one mapping beside its base model and imports it for a second model. The static reader
+        does not follow the imported mapping, so the second model is a gap, but passing it on must not make the
+        declaring module's own literal look changed and drop the base model's schedule too.
+
+        """
+        rename = f"@deprecated_fields(MAPPING, {_SCHEDULE})\n"
+        files = {
+            "settings.py": f"MAPPING = {{'amount': 'total'}}\n{rename}class Base:\n    total: int\n",
+            "__init__.py": f"from .settings import MAPPING\n{rename}class C:\n    total: int\n",
+        }
+        pkg = probe_package({name: _FIELD_HEADER + source for name, source in files.items()})
+        rows, gaps = _read_package(pkg)
+        assert _rows(rows) == [f"{_PKG}.settings:Base.{name}" for name in ("__init__", "__setstate__", "amount")]
+        assert [gap.subject for gap in gaps] == [(_PKG, "C")]
 
 
 class TestPolicyGaps:

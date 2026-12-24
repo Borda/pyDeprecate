@@ -192,7 +192,7 @@ On a package with one wrapper past its removal version, `pydeprecate all` report
 
     | Style                       | Layout                                                                                                                               |
     | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-    | `--style compact` (default) | It renders one row per symbol with a status column.                                                                                  |
+    | `--style compact` (default) | It renders one row per wrapper with a status column.                                                                                 |
     | `--style matrix`            | It renders one column per release with `D`, `R` and `D/R` lifecycle markers. `D/R` means deprecated and removed in the same release. |
 
     **Equivalent release spellings.** With the `audit` extra installed, spellings of one release such as `1.0`, `v1.0` and `1.0.0` share a column. Without `packaging`, only spellings that differ by the `v` prefix merge.
@@ -380,9 +380,9 @@ For tooling, `--report-json FILE` records the same run as JSON — every subcomm
 | `gate`                 | It says whether the gate failed before `--exit-zero` and why: `findings`, and `gaps` under `--strict`.                                                                                                                                 |
 | `exit_code`            | It is the process exit code.                                                                                                                                                                                                           |
 
-The `id` is `<rule>:<module>:<symbol>`. A deprecated module has an empty symbol: `expired:mypackage.oldmod:`. The id holds no version, line, message or path.
+The usual `id` is `<rule>:<module>:<symbol>`. A deprecated module has an empty symbol, as in `expired:mypackage.oldmod:`. Moving code within a module, changing versions or rewording messages leaves the id unchanged.
 
-It survives moved code, a version bump and reworded messages. It changes only when the symbol, its module or the rule is renamed.
+**Field renames** (since v0.17) add one set of rows per decorator with member checks enabled. Renaming `Parcel.weight` gives `Parcel.__init__`, `Parcel.__setstate__` and `Parcel.weight`. Each `@deprecated_fields` contributes its sorted old names in brackets to the finding IDs for `__init__` and `__setstate__`. The expiry IDs for this example are `expired:shipping:[weight]Parcel.__init__`, `expired:shipping:[weight]Parcel.__setstate__` and `expired:shipping:Parcel.weight`. The property already identifies the old name. Multiple names are comma-separated and individually percent-encoded.
 
 | Naming case                                                                                                              | Effect on the id                                                                                                  |
 | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
@@ -567,6 +567,8 @@ pydeprecate all src/mypackage --baseline=ci/pydeprecate-baseline.json      # lat
 
 Commas *always* separate entries. A character class holding a comma such as `[a,o]` is therefore never one glob; write the class without commas (`[ao]`). The rule slugs are those of the report (`expired`, `min-grace`, `chain`, …). The rule part takes one exact slug or `*`, never a glob: `min-*:pkg:old` exits `2`.
 
+For field renames, `--ignore` matches the **symbol**. For example, `expired:shipping:Parcel.__init__` accepts every expired rename on that constructor. Leave out the bracketed part of a finding ID, because `--ignore` does not match it. A baseline can distinguish the schedules of separate decorators.
+
 #### Baselines and suppression
 
 A baseline is any `--report-json` file with a `findings` list, written since pyDeprecate v0.16. Its finding ids are accepted exactly. Ids hold no line or version, so moved code and version bumps stay accepted, and a renamed symbol is a new finding.
@@ -639,6 +641,7 @@ Static mode recognizes these forms:
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `@deprecated(...)` and `@deprecated_callable(...)` | They are recognized on functions and class members.                                                               |
 | `@deprecated_class(...)` and `@deprecated(...)`    | They are recognized on classes.                                                                                   |
+| `@deprecated_fields(...)` (since v0.17)            | Each decorator has its own schedule for the constructor, state restoration and generated properties.              |
 | `name = deprecated(...)(obj)`                      | A wrapper call is recognized.                                                                                     |
 | `name = deprecated_class(...)(obj)`                | A class wrapper call is recognized.                                                                               |
 | `name = deprecated_instance(obj, ...)`             | An instance wrapper call is recognized.                                                                           |
@@ -649,11 +652,13 @@ Static mode recognizes these forms:
 | `deprecated_module(...)`                           | It is recognized when called in the module it deprecates.                                                         |
 | A module-level `with` block                        | Code inside it is recognized.                                                                                     |
 
+For [field renames](index.md#scanning-a-package-for-deprecated-wrappers), pass a **literal dictionary** or a name bound once to one in the same module. Both old and new names must resolve to nonempty strings. An imported or computed mapping, an unknown destination or a possible overwrite of an alias leaves a gap. A private class that module-level code may publish in an unread way, such as `Parcel = _Parcel or None`, also leaves a gap when no row covers its renames. An empty dictionary adds no rows. Use `--no-include-members` to skip field renames.
+
 Factory names are followed however they are imported. Examples include `import deprecate as d`, `from deprecate.proxy import deprecated_class`, `from deprecate import *`, or a project module that re-exports them. Rows are named and attributed as an import-mode scan does.
 
 For `lookup = deprecated(...)(search)`, static mode follows **the value of `search` when the wrapper is created**. A star import within the scanned package copies names listed in a literal `__all__`, including private names. Without `__all__`, it copies public names. A later assignment or import can replace `search` for subsequent calls without changing an earlier wrapper.
 
-If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. On a readable stack, expiry and `min-grace` each report the first violation under the public name. Computed dates or an unknown decorator between layers can leave a gap. Expiry still checks readable deadlines. The `target` setting has separate rules below.
+If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. On a readable stack of callable wrappers, expiry and `min-grace` each report the first violation under the public name. Computed dates or an unknown decorator between layers can leave a gap. Expiry still checks readable deadlines. The `target` setting has separate rules below.
 
 ### Unsettled settings
 

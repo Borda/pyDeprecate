@@ -6,8 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from typing import ClassVar as SharedValue
 
-from deprecate import TargetMode, deprecated
-from deprecate._fields import deprecated_fields
+from deprecate import TargetMode, deprecated, deprecated_fields
 from tests.collections.api_current.fields import Packet, Restorer, SavedPacket
 
 if t.TYPE_CHECKING:
