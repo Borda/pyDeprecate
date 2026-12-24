@@ -135,7 +135,7 @@ Before v0.13 report that the policy was applied by hand and could not be machine
 | Class without a single replacement | `deprecated_class(target=TargetMode.NOTIFY, message_template=..., ...)` | Keep the class working; the template names the choices |
 | Object alias | `deprecated_instance(...)`; `deprecated_instance(old_obj, target=new_obj, ...)` to serve the replacement under the old name (since v0.16; on older releases wrap the replacement itself: `deprecated_instance(new_obj, name="OLD_NAME", ...)`) | Inspect proxy behavior needed by callers; type checks and writes follow the replacement |
 | Rename an instance field | `@deprecated_fields({"old": "new"}, deprecated_in=..., remove_in=...)` (since v0.17). Before v0.17 use the separate steps below | Keep the class and the new field. Place above `@dataclass` when present |
-| Class attribute only | `deprecated_class(target=TargetMode.ATTRS_REMAP, attrs_mapping=..., ...)` | Preserve unaffected class behavior |
+| Class attribute or Enum member only | `deprecated_class(target=TargetMode.ATTRS_REMAP, attrs_mapping=..., ...)` | Preserve unaffected class behavior. Keep an old Enum member as an alias with the new member's value, or lookup by name fails |
 | Module moved | `import new_module as _new`, then `from new_module import * # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)` | The star import re-exports typed bindings but copies each value once; when the replacement rebinds module globals at runtime, put it under `if TYPE_CHECKING:` so runtime reads forward to the replacement, at the cost of forwarded names missing from the module's directory listing. On releases without derived module exports, define the old module's `__all__` explicitly; with the type-checking-only star import there, list only public names the replacement already binds at runtime, since those releases skip underscore names and do not load an unimported submodule. Patch the binding the caller reads on the shim, the replacement, or the consumer. |
 | Final release before removal | add `as_exception=True` (since v0.14) where supported | Body unreachable — the call raises |
 
@@ -153,13 +153,20 @@ With `TargetMode.ARGS_REMAP`, the old argument name stays in the signature until
 
 When a call using `args_mapping` passes both names, the new one wins and a user warning says so. A hand-written helper may have let the old one win: report that difference, it does not block the conversion.
 
-Since v0.17, `deprecated_fields` handles the old constructor keyword, redirects instance reads, writes and deletes, and silently migrates named pickle state. For keyword support, the constructor must explicitly accept the new name by keyword and omit the old one. When callers supply both keywords, the old one wins. Stack one decorator per schedule. The field decorator does not accept `as_exception=True` (since v0.14 on other wrappers).
+Since v0.17, `deprecated_fields` handles the old constructor keyword, redirects instance reads, writes and deletes, and silently migrates named pickle state. When callers supply both keywords, the old one wins. Stack one decorator per schedule. The field decorator does not accept `as_exception=True`.
 
-Before v0.17, or for a class attribute or wrapped object, cover each applicable use separately:
+- Each new name must be an annotated field or an explicit constructor parameter. Class attributes and Enum members raise a TypeError.
+- For keyword support, the constructor must explicitly accept the new name by keyword and omit the old one.
+- Remove a hand-written property with the old name, or keep it as a deprecated property with the same versions.
+- A subclass that defines `def __setstate__(self, state)` must call `super().__setstate__`, or its old pickles are not migrated.
 
-- On the class or on a wrapped object: `attrs_mapping={"old": "new"}`. The new name must exist there, and created instances are not covered.
+For a class attribute or an attribute of a wrapped object, use `attrs_mapping={"old": "new"}` on every release. The new name must exist there, and created instances are not covered.
+
+Before v0.17, cover each use of a renamed instance field separately:
+
 - On created instances: a property with the old name on the class itself, under `@deprecated(target=TargetMode.NOTIFY, message_template=..., ...)`.
 - In the constructor: `args_mapping={"old": "new"}`. Prefer it over `attrs_mapping` for a dataclass field: there `attrs_mapping` also covers the constructor, but then every construction warns, even with the new name.
+- In stored pickles: rename the old keys in `def __setstate__(self, state)`. Otherwise old data loads without a warning, and the new field is missing or holds its default.
 
 Pass `name=` to `deprecated_instance`. Without it the warning names the type, such as a plain dictionary's, and not the object callers import.
 
@@ -279,7 +286,7 @@ def old_func() -> None: ...
   - The replacement works without that warning.
   - Invalid/conflicting inputs retain intended behavior. For renames, check positional values before variadic arguments, a genuine duplicate binding and the distinct case where the caller supplies old and new names.
   - Exercise affected descriptor/async forms. For replacement objects, check that a descriptor refusing deletion leaves the source intact. Keep a callable `skip_if` constant inside context-manager blocks unless the installed version leaves the object it entered (unreleased).
-- Warning counters are stateful and have no public reset. Whole-call notices default to one per wrapper, argument-only remaps to one per deprecated name, mapped proxy attributes to one per listed name and modules to every public access. Assert a wrapper's warning in one test only, or run the call in a fresh process; never rely on test order. Check that empty callable collectors receive warnings just as populated ones do.
+- Warning counters are stateful and have no public reset. Whole-call notices default to one per wrapper, argument-only remaps to one per deprecated name, mapped proxy attributes to one per listed name, renamed fields (since v0.17) to one per old name and operation (keyword, read, write, delete), and modules to every public access. Assert a wrapper's warning in one test only, or run the call in a fresh process; never rely on test order. Check that empty callable collectors receive warnings just as populated ones do.
 - The fixes for proxy deletion, context exit after a `skip_if` change and empty callable collectors are **unreleased**. Check `deprecate.__version__` and test the affected behavior in the installed package. If a fix is missing, report the limitation and the installed version.
 - Run `pydeprecate check <path>` after every conversion and expect no finding; the policy check does not look at mappings or modes.
 - Run relevant tests, lint/types and available wrapper/mapping audits, plus the policy check from the section above. CLI policy and status commands need `pyDeprecate[audit]`; Python expiry and policy helpers need `[audit]`. Verify commands against the loaded version; the `pydeprecate policy` subcommand exists since v0.13 only. Follow the project's dependency workflow if extras are missing.

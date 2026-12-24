@@ -7,7 +7,7 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 ### Added
 
 - `sunset` recommends `deprecated_fields` for renamed instance fields since pyDeprecate v0.17 and keeps the separate steps for older releases.
-- `audit` groups constructor, pickle and attribute findings by field declaration. `prune` checks stored data before retiring each expired declaration.
+- `audit` groups constructor, pickle and attribute findings by field declaration. `prune` asks about stored pickles and picks the due decorator in a stack before retiring it.
 
 ## [0.9.0] - 2026-12-17
 
