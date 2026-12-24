@@ -321,33 +321,36 @@ def _scope_events(body: Sequence[ast.stmt]) -> dict[str, list[_NameBinding]]:
     return dict(events)
 
 
-def _copied_reads(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> set[int]:
-    """Identify the reads that only copy a dict: a ``**`` splat, or a keyword passed to a pyDeprecate factory."""
+def _copied_reads(tree: ast.Module, factory_kind: Callable[[ast.expr], Optional[_Factory]]) -> set[int]:
+    """Identify dictionary reads that only supply a copy or a factory setting."""
     copied: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            factory = is_factory(node.func)
+            factory = factory_kind(node.func)
+            # Field decorators copy their first positional argument before installing any aliases.
+            if factory is _Factory.FIELDS and node.args:
+                copied.add(id(node.args[0]))
             copied.update(id(keyword.value) for keyword in node.keywords if keyword.arg is None or factory)
         elif isinstance(node, ast.Dict):
             copied.update(id(value) for key, value in zip(node.keys, node.values) if key is None)
     return copied
 
 
-def _escaped_names(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> set[str]:
+def _escaped_names(tree: ast.Module, factory_kind: Callable[[ast.expr], Optional[_Factory]]) -> set[str]:
     r"""Return the names whose object the module hands to code that may change it, so a dict they hold is not settled.
 
     A dict stays as its literal spells it only while every read of its name copies it — a ``**name`` splat into a call
-    or a dict display — or passes it by keyword to a pyDeprecate factory, which stores it unchanged. Any other read
+    or a dict display — or passes it as a factory keyword or a field mapping. Any other read
     may change it: ``name[key] = ...``, ``name.update(...)``, an alias (``other = name``, then ``other[key] = ...``) or
     a helper call (``bump(name)``).
 
     Examples:
         >>> tree = ast.parse("KW = {}\nprint(**KW)\nCOPY = {**KW}\nM = {}\nALIAS = M")
-        >>> sorted(_escaped_names(tree, lambda func: False))
+        >>> sorted(_escaped_names(tree, lambda func: None))
         ['M', 'print']
 
     """
-    copied = _copied_reads(tree, is_factory)
+    copied = _copied_reads(tree, factory_kind)
     return {
         node.id
         for node in ast.walk(tree)

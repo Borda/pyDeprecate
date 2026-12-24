@@ -207,7 +207,7 @@ class _TreeReader:
     def _index_writes(self, parsed: _ParsedModule, receivers: set[ast.expr]) -> None:
         """Track imported objects that are changed or handed to other code, excluding simple copies."""
         aliases = self.aliases(parsed)
-        copied = _copied_reads(parsed.tree, lambda func: aliases.kind(func) is not None)
+        copied = _copied_reads(parsed.tree, aliases.kind)
         stars = self._module_star_imports(parsed)
         for node in ast.walk(parsed.tree):
             if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in copied:
@@ -730,7 +730,9 @@ class _TreeReader:
             module, name = ref.module, ref.name
         return captured
 
-    def class_members(self, info: _PlainClass, unaudited: list[str]) -> dict[str, Union[_SourceWrapper, _PlainClass]]:
+    def class_members(
+        self, info: _PlainClass, unaudited: list[str], *, lineage: Optional[list[_PlainClass]] = None
+    ) -> dict[str, Union[_SourceWrapper, _PlainClass]]:
         """Return deprecated members and nested classes, including those inherited from bases in the scanned tree.
 
         Each member resolves through the method resolution order, so a plain member of an earlier base hides a
@@ -744,6 +746,8 @@ class _TreeReader:
         for cls in self._mro(info, unaudited, unknown, depth=0):
             if cls in unknown.values():
                 break  # an unread base may hide any member of a later base
+            if lineage is not None:
+                lineage.append(cls)
             for attr, wrapper in cls.members.items():
                 if attr in merged:
                     continue

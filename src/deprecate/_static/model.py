@@ -212,6 +212,14 @@ class _PlainClass:
     conditional_members: set[str] = field(default_factory=set)
     #: An unknown class decorator can discard every member, even when another decorator is a dataclass.
     may_be_replaced: bool = False
+    #: Field validation needs the original annotations and explicit constructor parameters.
+    definition: Optional[ast.ClassDef] = None
+    field_names: set[str] = field(default_factory=set)
+    field_layers: list[_SourceWrapper] = field(default_factory=list)
+    #: A property may have several schedules even though the ordinary scan reports only one.
+    properties: dict[str, dict[str, Optional[_SourceWrapper]]] = field(default_factory=dict)
+    #: Attribute writes after class creation can replace a generated descriptor.
+    changed_attrs: set[Optional[str]] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -320,6 +328,7 @@ class _FactoryCallArgs(NamedTuple):
     given: dict[str, ast.expr]
     #: How the unresolved splat reads in source, ``*args`` or ``**kwargs``; ``None`` when every argument is spelled.
     splat: Optional[str]
+    duplicate: bool = False
 
 
 class _SettingValue(NamedTuple):

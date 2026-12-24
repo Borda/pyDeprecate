@@ -120,56 +120,115 @@ def _run_static_cli(
     return capsys.readouterr().err.splitlines(), json.loads(report.read_text(encoding="utf-8"))["gaps"]
 
 
-class TestStaticGapOutput:
-    """Pin the CLI gap text, ordering and JSON schema before the reader's gap seam changes."""
+_FIELD_RENAMES = """
+    from dataclasses import dataclass
+    from deprecate._fields import deprecated_fields
+    rename = deprecated_fields({"size": "count"}, deprecated_in="1.0", remove_in="2.0")
+
+    @deprecated_fields({"label": "name"}, deprecated_in="1.1", remove_in="3.0")
+    @rename
+    @dataclass
+    class Product:
+        name: str
+        count: int
+"""
+
+
+def _field_report(
+    pkg: Path, monkeypatch: pytest.MonkeyPatch, command: str, *options: str, exit_code: int = 1
+) -> dict[str, Any]:
+    """Run a field audit and return the JSON report for this invocation."""
+    report = pkg.parent / ("static.json" if "--static" in options else "import.json")
+    monkeypatch.setattr(sys, "argv", ["pydeprecate", command, str(pkg), *options, f"--report-json={report}"])
+    with pytest.raises(SystemExit) as exited:
+        cli()
+    assert exited.value.code == exit_code
+    return json.loads(report.read_text(encoding="utf-8"))
+
+
+class TestFieldRenames:
+    """Check independent removal schedules for two field renames on one class."""
 
     @pytest.mark.parametrize(
-        "command",
+        ("command", "option", "count"),
         [
-            pytest.param("expiry", id="expiry"),
-            pytest.param("policy", id="policy"),
+            pytest.param("expiry", "--version=2.5", 3, id="between-deadlines"),
+            pytest.param("expiry", "--version=3.0", 6, id="both-expired"),
+            pytest.param("policy", "--min-grace=3.0", 6, id="short-grace"),
         ],
     )
-    def test_field_renames_name_class(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str
+    def test_json_matches_import_scan(
+        self, probe_package: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, command: str, option: str, count: int
     ) -> None:
-        """Report field renames once per class while still auditing its methods.
+        """Match each imported field finding to its deadline in a static report.
 
-        A package renames a dataclass field and reuses a configured rename on a deprecated class. Even a scan
-        without member discovery must tell maintainers which classes need an import scan for their field declarations.
+        A release job switches to static scanning after recording a baseline. Each field alias and its two
+        shared hooks must retain their identifiers even when only the earlier rename has expired.
         """
-        source = """
-            from dataclasses import dataclass
-            from deprecate import deprecated, deprecated_class
-            from deprecate._fields import deprecated_fields
-            rename = deprecated_fields({"size": "count"}, deprecated_in="1.0", remove_in="2.0")
+        pkg = probe_package({"__init__.py": _FIELD_RENAMES})
+        imported = _field_report(pkg, monkeypatch, command, option)
+        static = _field_report(pkg, monkeypatch, command, option, "--static")
+        assert static["gaps"] == imported["gaps"] == []
+        expected = sorted((item["id"], item["remove_in"]) for item in imported["findings"])
+        assert len(expected) == count
+        assert sorted((item["id"], item["remove_in"]) for item in static["findings"]) == expected
 
-            @deprecated_fields({"label": "name"}, deprecated_in="1.1", remove_in="2.1")
-            @rename
-            @dataclass
-            class Product:
-                name: str
-                count: int
+    def test_sarif_distinguishes_constructor_deadlines(
+        self, probe_package: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Give each overdue constructor rename its own SARIF fingerprint.
 
-                @deprecated(deprecated_in="1.0", remove_in="2.0")
-                def describe(self): pass
-
-            @deprecated_class(deprecated_in="1.2", remove_in="3.0")
-            @rename
-            @dataclass
-            class Order:
-                count: int
+        Code scanning receives two results at the same constructor. Resolving the older keyword must leave
+        the other alert open even though the symbol and source file match.
         """
-        pkg = _write(root=tmp_path, files={"__init__.py": source})
-        monkeypatch.chdir(tmp_path)
-        expected = [f"{_PKG}.{name}: `@deprecated_fields` renames are not audited" for name in ("Product", "Order")]
-        lines, gaps = _run_static_cli(tmp_path, monkeypatch, capsys, _PKG, command=command)
-        assert lines == [f"pydeprecate gap: not statically resolvable: {detail}" for detail in expected]
-        assert [gap["detail"] for gap in gaps] == expected
-        _, class_gaps = _run_static_cli(tmp_path, monkeypatch, capsys, _PKG, "--no-include-members", command=command)
-        assert class_gaps == gaps
-        wrappers, _ = _read_package(pkg=pkg)
-        assert _rows(wrappers=wrappers) == [f"{_PKG}:Order", f"{_PKG}:Product.describe"]
+        pkg = probe_package({"__init__.py": _FIELD_RENAMES})
+        report = pkg.parent / "report.sarif"
+        _field_report(pkg, monkeypatch, "expiry", "--static", "--version=3.0", f"--report-sarif={report}")
+        results = json.loads(report.read_text(encoding="utf-8"))["runs"][0]["results"]
+        # Both declarations use the same symbol, so the fingerprints must identify the retired keywords.
+        fingerprints = [
+            result["partialFingerprints"]["pydeprecateFindingId/v1"]
+            for result in results
+            if result["properties"]["symbol"] == "Product.__init__"
+        ]
+        assert sorted(fingerprints) == [
+            f"expired:{_PKG}:[label]Product.__init__",
+            f"expired:{_PKG}:[size]Product.__init__",
+        ]
+
+    def test_without_members(self, probe_package: Callable[..., Path], monkeypatch: pytest.MonkeyPatch) -> None:
+        """Omit field renames when scanning only top-level APIs.
+
+        A team checks class deadlines separately from member deadlines. Neither generated hooks nor field
+        properties should trigger a finding or leave an unresolved gap in the top-level check.
+        """
+        pkg = probe_package({"__init__.py": _FIELD_RENAMES})
+        flags = ["--static", "--version=3.0", "--no-include-members"]
+        data = _field_report(pkg, monkeypatch, "expiry", *flags, exit_code=0)
+        assert data["gaps"] == data["findings"] == []
+
+    def test_computed_deadline_keeps_literal_sibling(
+        self, probe_package: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Report a computed removal date without hiding a known expired rename.
+
+        A package looks up the end of support for one field at runtime. CI can still enforce the earlier
+        literal deadline on the constructor, state hook and alias.
+        """
+        source = _FIELD_RENAMES.replace('remove_in="3.0"', "remove_in=str(3.0)")
+        pkg = probe_package({"__init__.py": source})
+        data = _field_report(pkg, monkeypatch, "expiry", "--static", "--version=3.0")
+        assert sorted(item["id"] for item in data["findings"]) == [
+            f"expired:{_PKG}:Product.size",
+            f"expired:{_PKG}:[size]Product.__init__",
+            f"expired:{_PKG}:[size]Product.__setstate__",
+        ]
+        assert data["gaps"]
+        assert all("remove_in" in gap["detail"] and "str(3.0)" in gap["detail"] for gap in data["gaps"])
+
+
+class TestStaticGapOutput:
+    """Pin the CLI gap text, ordering and JSON schema before the reader's gap seam changes."""
 
     @pytest.mark.parametrize("command", ["expiry", "policy"])
     def test_collection_lines(
