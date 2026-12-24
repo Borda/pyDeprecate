@@ -156,8 +156,8 @@ When a call using `args_mapping` passes both names, the new one wins and a user 
 Since v0.17, `deprecated_fields` handles the old constructor keyword, redirects instance reads, writes and deletes, and silently migrates named pickle state. When callers supply both keywords, the old one wins. Stack one decorator per schedule. The field decorator does not accept `as_exception=True`.
 
 - Each new name must be an annotated field or an explicit constructor parameter. Class attributes and Enum members raise a TypeError.
-- For keyword support, the constructor must explicitly accept the new name by keyword and omit the old one.
-- Remove a hand-written property with the old name, or keep it as a deprecated property with the same versions.
+- For keyword support, the constructor must explicitly accept the new name by keyword and omit the old one. A dataclass field with `init=False` gets no keyword support, even with a custom constructor.
+- Remove a hand-written property with the old name, or keep it as a deprecated property with the same versions. A kept property keeps its own behavior, so a read-only one stays read-only.
 - A subclass that defines `def __setstate__(self, state)` must call `super().__setstate__`, or its old pickles are not migrated.
 
 For a class attribute or an attribute of a wrapped object, use `attrs_mapping={"old": "new"}` on every release. The new name must exist there, and created instances are not covered.

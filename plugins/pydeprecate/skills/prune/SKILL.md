@@ -83,7 +83,7 @@ Preserve the source cross-checks and candidate confirmation above.
 
 Before you remove a `deprecated_fields` decorator, or a hand-written pickle migration (`def __setstate__`):
 
-- Ask the user whether pickles with the old names still exist. Finding none in the repository is not proof. Keep the migration until they are re-saved, by loading and dumping each one while it is in place, or until the user accepts the loss. After removal, old data loads without a warning, and the new field is missing or holds its default.
+- Ask the user whether pickles with the old names still exist. Finding none in the repository is not proof. Keep the migration until they are re-saved, by loading and dumping each one while it is in place, or until the user accepts the loss. Have the user check that the re-saved state holds the new names: a custom `def __getstate__` can still write the old ones, so update it first. After removal, old data loads without a warning, and the new field is missing or holds its default.
 - One decorator produces several expired rows. The rows that name the constructor and `def __setstate__` stand for its hooks: never delete the class's own methods.
 - Every row of a stack gives the line of the first decorator, which can be a live layer. Find the due decorator by `remove_in` and the old names in `args_mapping`.
 
