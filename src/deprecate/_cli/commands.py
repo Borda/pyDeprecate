@@ -78,7 +78,7 @@ from deprecate.audit import (
     PolicyRule,
     TableStyle,
 )
-from deprecate.audit._findings import _Check, _Finding, _Rule, _wrapper_findings
+from deprecate.audit._findings import _Check, _Finding, _id_symbol, _Rule, _wrapper_findings
 from deprecate.audit._lifecycle import _expiry_findings
 from deprecate.audit._policy import _build_policy_spec, _policy_findings
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
@@ -174,7 +174,7 @@ def _record_remove_in_gap(info: DeprecationWrapperInfo) -> None:
     _print_gap(
         _GapKind.REMOVE_IN_INVALID,
         f"{_invalid_version_subject(info, 'remove_in')} so its removal deadline was not checked.",
-        subject=(info.module, info.function),
+        subject=(info.module, _id_symbol(info.function, info._field_aliases)),
     )
 
 
@@ -186,23 +186,24 @@ def _record_grace_version_gap(info: DeprecationWrapperInfo, field_name: str) -> 
     wrapper, so the policy pass records the gap itself.
 
     """
+    subject = (info.module, _id_symbol(info.function, info._field_aliases))
     if field_name == "epoch":
         config = info.deprecated_info
         _print_gap(
             _GapKind.EPOCH_CHANGE,
             f"{_format_subject(info)} spans `{config.deprecated_in}` to `{config.remove_in}`; "
             "its `min-grace` grace window was not checked.",
-            subject=(info.module, info.function),
+            subject=subject,
         )
         return
     kind = _INVALID_VERSION_GAPS[field_name]
-    subject = _invalid_version_subject(info, field_name)
-    if _gap_recorded(kind, subject):
+    detail_prefix = _invalid_version_subject(info, field_name)
+    if _gap_recorded(kind=kind, detail_prefix=detail_prefix, subject=subject):
         return
     _print_gap(
         kind,
-        f"{subject} so its `{PolicyRule.MIN_GRACE.value}` grace window was not checked.",
-        subject=(info.module, info.function),
+        f"{detail_prefix} so its `{PolicyRule.MIN_GRACE.value}` grace window was not checked.",
+        subject=subject,
     )
 
 

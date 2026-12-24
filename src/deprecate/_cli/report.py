@@ -335,18 +335,23 @@ def _print_found_gaps(gaps: Iterable[_FoundGap]) -> None:
         _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules)
 
 
-def _gap_recorded(kind: _GapKind, detail_prefix: str) -> bool:
-    """Tell whether the run already recorded a *kind* gap for the scan path in progress whose detail starts so.
+def _gap_recorded(kind: _GapKind, detail_prefix: str, *, subject: tuple[str, str]) -> bool:
+    """Tell whether the run already recorded the same reason for the same wrapper on the current scan path.
 
     Lets a second check that skips the same wrapper for the same reason (``all`` runs ``expiry`` and ``policy`` on one
-    scan) leave the gap the first check printed as the only one. Without an active run record nothing was recorded.
+    scan) leave the gap the first check printed as the only one. Alias-qualified subjects distinguish layers sharing the
+    same hook and detail. Without an active run record nothing was recorded.
 
     """
     record = _RUN_RECORD.get()
     if record is None:
         return False
+    # Match the wrapper identity as well as the reason and current scan path.
     return any(
-        gap.kind is kind and gap.path == record.current_path and gap.detail.startswith(detail_prefix)
+        gap.kind is kind
+        and gap.path == record.current_path
+        and gap.subject == subject
+        and gap.detail.startswith(detail_prefix)
         for gap in record.gaps
     )
 
@@ -444,8 +449,8 @@ class _Reporter:
     def policy(violations: list[str], *, advisory: bool = False) -> None:
         """Report wrappers that break one of the deprecation-governance policy rules.
 
-        ``advisory=True`` reports the same lines as a ``[WARNING]`` — how ``all`` reports violations it does not fail
-        on — so a reader can tell it from the ``[ERROR]`` of the gating ``policy`` subcommand.
+        ``advisory=True`` reports the same lines as a ``[WARNING]`` — how ``all`` reports violations it does not fail on
+        — so a reader can tell it from the ``[ERROR]`` of the gating ``policy`` subcommand.
 
         """
         prefix = "[WARNING]" if advisory else "[ERROR]"

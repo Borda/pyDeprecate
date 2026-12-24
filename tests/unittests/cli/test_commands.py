@@ -1544,6 +1544,32 @@ def new_fn(x: int) -> int:
 def old_fn(x: int) -> int:
     pass
 """
+#: A renamed dataclass field with the given version keywords; its hooks share one schedule.
+_FIELD_RENAME_INIT = """\
+from dataclasses import dataclass
+
+from deprecate import deprecated_fields
+
+
+@deprecated_fields({{"weight": "mass"}}, {versions})
+@dataclass
+class Parcel:
+    mass: float = 0.0
+"""
+#: Separate field renames with the same invalid version and different hook finding IDs.
+_STACKED_FIELD_RENAME_INIT = """\
+from dataclasses import dataclass
+
+from deprecate import deprecated_fields
+
+
+@deprecated_fields({"weight": "mass"}, deprecated_in="first", remove_in="2.0")
+@deprecated_fields({"length": "span"}, deprecated_in="first", remove_in="2.0")
+@dataclass
+class Parcel:
+    mass: float = 0.0
+    span: float = 0.0
+"""
 # Per mistyped version field: the wrapper's version keywords and the gap kind its skip is recorded as.
 _MISTYPED_VERSIONS = [
     pytest.param('deprecated_in="1.0", remove_in="next-release"', "remove_in not PEP 440", id="remove_in"),
@@ -2394,6 +2420,71 @@ class TestStaleBaselineScope:
                 0,
                 id="static-binding-in-an-import-cycle",
             ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="next"')},
+                cmd_expiry,
+                {"version": "2.0"},
+                [
+                    "expired:gappkg:[weight]Parcel.__init__",
+                    "expired:gappkg:[weight]Parcel.__setstate__",
+                    "expired:gappkg:Parcel.weight",
+                ],
+                0,
+                id="field-rename-remove_in-not-pep440",
+            ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="first", remove_in="2.0"')},
+                cmd_policy,
+                {},
+                [
+                    "min-grace:gappkg:[weight]Parcel.__init__",
+                    "min-grace:gappkg:[weight]Parcel.__setstate__",
+                    "min-grace:gappkg:Parcel.weight",
+                    "message-required:gappkg:[weight]Parcel.__init__",
+                ],
+                1,
+                id="field-rename-deprecated_in-not-pep440",
+            ),
+            pytest.param(
+                {"__init__.py": _STACKED_FIELD_RENAME_INIT},
+                cmd_policy,
+                {},
+                [
+                    "min-grace:gappkg:[weight]Parcel.__init__",
+                    "min-grace:gappkg:[weight]Parcel.__setstate__",
+                    "min-grace:gappkg:Parcel.weight",
+                    "min-grace:gappkg:[length]Parcel.__init__",
+                    "min-grace:gappkg:[length]Parcel.__setstate__",
+                    "min-grace:gappkg:Parcel.length",
+                    "min-grace:gappkg:removed_wrapper",
+                ],
+                1,
+                id="stacked-field-renames-same-invalid-version",
+            ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="1!2.0"')},
+                cmd_policy,
+                {},
+                [
+                    "min-grace:gappkg:[weight]Parcel.__init__",
+                    "min-grace:gappkg:[weight]Parcel.__setstate__",
+                    "min-grace:gappkg:Parcel.weight",
+                ],
+                0,
+                id="field-rename-epoch-change",
+            ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in=str(2.0)')},
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg:[weight]Parcel.__init__",
+                    "expired:gappkg:[weight]Parcel.__setstate__",
+                    "expired:gappkg:Parcel.weight",
+                ],
+                0,
+                id="field-rename-static-unsettled-setting",
+            ),
         ],
     )
     def test_ids_of_a_wrapper_a_gap_skipped_are_not_stale(
@@ -2411,7 +2502,8 @@ class TestStaleBaselineScope:
         whose setting or binding ``--static`` cannot read from the source is left out of the rule that needs it; the
         run names it in a gap. Its accepted finding had no chance to match, so telling the team to regenerate the
         baseline would drop an id the next run fails on again. ``message-required`` still runs on a wrapper whose
-        version is mistyped, so its unmatched id stays stale.
+        version is mistyped, so its unmatched id stays stale. A field rename adds the old field names to the ids of its
+        hooks, and the gap must name the hooks the same way.
 
         """
         pkg = _pkg_with_files(tmp_path / "gappkg", files)
@@ -2420,6 +2512,32 @@ class TestStaleBaselineScope:
             result = command(path=str(pkg), baseline=str(baseline), **kwargs)
         assert result == 0
         assert run.baseline_unmatched == stale
+
+    @pytest.mark.parametrize(
+        ("static", "remove_in"),
+        [
+            pytest.param(False, '"next"', id="import-invalid-removal"),
+            pytest.param(True, "str(2.0)", id="static-unresolved-removal"),
+        ],
+    )
+    def test_expiry_keeps_overdue_sibling_with_surrogate_alias(
+        self, static: bool, remove_in: str, tmp_path: Path
+    ) -> None:
+        """A skipped field alias with a lone surrogate leaves unrelated expiry findings intact.
+
+        A package using an escaped alias has a field removal deadline the audit cannot check. A separate function
+        is already overdue, so the audit must still report it and return a failing exit code.
+
+        """
+        field_rename = _FIELD_RENAME_INIT.format(versions=f'deprecated_in="1.0", remove_in={remove_in}')
+        pkg = _pkg_with_files(
+            tmp_path / "gappkg", {"__init__.py": field_rename.replace('"weight"', r'"weight\udcff"') + _REMOVED_IN_TWO}
+        )
+        with _record_run() as run:
+            result = cmd_expiry(path=str(pkg), version="3.0", static=static)
+        assert result == 1
+        assert [finding.id for finding in run.findings] == ["expired:gappkg:old_fn"]
+        assert ("gappkg", "[weight%ED%B3%BF]Parcel.__init__") in {gap.subject for gap in run.gaps}
 
     def test_skipped_check_of_one_path_keeps_its_ids(self, tmp_path: Path) -> None:
         """Ids of a path whose expiry check was skipped stay expected-free, although another path ran the check.

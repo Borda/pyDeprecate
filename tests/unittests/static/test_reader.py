@@ -1,10 +1,12 @@
 """Unit tests for the static source reader."""
 
+import ast
 import sys
 import warnings
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from typing import Callable
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -1163,6 +1165,31 @@ class TestShapeParity:
         wrappers, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
         assert wrappers == []
         assert any("unrecognized use of `deprecated_module`" in item.detail for item in gaps)
+
+
+class TestStarImportWork:
+    """Reading a star-imported module costs the same however many of its names a consumer uses."""
+
+    @patch.object(ast, "walk", wraps=ast.walk)
+    def test_module_walks_do_not_grow_with_used_names(self, walk: MagicMock, tmp_path: Path) -> None:
+        """A consumer using forty star-imported names walks no more module trees than one using two.
+
+        A package star-imports a large implementation module and passes its names around, as ``yaml`` and ``numpy``
+        do. Walking a module tree again for every used name made their static scan take minutes. Both consumers must
+        still find the one expired wrapper, so skipping the star import is no way to pass.
+
+        """
+        exporter = _DEP + "".join(f"name{i} = {i}\n" for i in range(40))
+        rows, walks = [], []
+        for used in (2, 40):
+            consumer = f"from .exporter import *\n@{_EXPIRED}\ndef old():\n    pass\n"
+            consumer += "".join(f"consume(name{i})\n" for i in range(used))
+            pkg = _write(tmp_path / str(used), {"__init__.py": "", "exporter.py": exporter, "consumer.py": consumer})
+            walk.reset_mock()
+            rows.append(_rows(_read_package(pkg)[0]))
+            walks.append(sum(isinstance(call.args[0], ast.Module) for call in walk.call_args_list))
+        assert rows == [[f"{_PKG}.consumer:old"]] * 2
+        assert walks[1] == walks[0]
 
 
 class TestNoSilentMiss:
