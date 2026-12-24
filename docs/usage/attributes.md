@@ -5,7 +5,108 @@ description: Selective attribute deprecation for classes, Enums, and dataclasses
 
 # Attributes
 
-Use selective attribute deprecation when only particular names need migration; see [Classes](classes.md) for whole-class deprecation.
+Use `deprecated_fields` for an *instance field* and [selective attribute deprecation](#selective-attribute-deprecation) for names accessed on the class itself.
+
+## Rename a dataclass field
+
+Suppose a shipping label used to store its destination as `zip_code`. You now ship internationally and want to call it `postal_code`. Since v0.17, `@deprecated_fields` keeps the **original class** and lets callers migrate the constructor keyword and instance attribute together. Put it **above `@dataclass`** so it sees the generated initializer. Declare only the new field.
+
+```python
+import dataclasses
+
+from deprecate import deprecated_fields
+
+
+# NEW API — store postal codes as strings to keep leading zeros
+# DEPRECATED API — zip_code is now postal_code
+@deprecated_fields({"zip_code": "postal_code"}, deprecated_in="2.0", remove_in="3.0", num_warns=-1)
+@dataclasses.dataclass
+class ShippingLabel:
+    postal_code: str
+
+
+label = ShippingLabel(zip_code="02108")  # warns: FutureWarning
+print(label.zip_code)  # warns: FutureWarning
+label.zip_code = "10001"  # warns: FutureWarning
+copy = dataclasses.replace(label, zip_code="94105")  # warns: FutureWarning
+print(label.postal_code, copy.postal_code)
+```
+
+<details>
+  <summary>Output: <code>label.zip_code; label.postal_code, copy.postal_code</code></summary>
+
+```
+02108
+10001 94105
+```
+
+</details>
+
+The **old keyword wins** when both keywords are present. That lets your edit override the current value that `dataclasses.replace` supplies automatically. Passing the new value positionally together with the old keyword raises `TypeError`. So does passing two old keywords for the same field.
+
+Reading, writing or deleting `label.zip_code` acts on `label.postal_code`. New names never warn. By default, `num_warns=1` allows one warning per declaring class, old name and operation (keyword, read, write or delete). Subclasses share those budgets. The example uses `-1` so both constructor calls warn.
+
+### Choose between a field and a class proxy
+
+Plain classes work too. For keyword remapping, your `__init__` must explicitly accept the new name by keyword and omit the old one. A catch-all `**kwargs` alone is insufficient. A dataclass field with `init=False` gets only the attribute alias. Subclasses with eligible initializers inherit the rename, including dataclasses that generate their own `__init__`.
+
+Use [`deprecated_class`](classes.md#class-deprecation) for whole-class deprecation, Enum members or class attributes. When a replacement class needs both mappings, use `deprecated_class(target=Replacement, attrs_mapping=..., args_mapping=...)`. The proxy replaces the class binding, so `isinstance(Cls, type)` is false. Subclasses bypass the proxy and lose its keyword rename.
+
+### Keep a typed property and separate deadlines
+
+`inspect.signature` shows only the real parameters. Type checkers see the new field and keyword. The old keyword stays invisible, but you can declare the old attribute as a **typed property**. Its getter must be deprecated, and every deprecated accessor must use the same `deprecated_in` and `remove_in` as the field rename. Your property keeps its own behavior and warning budget.
+
+Stack one decorator per deadline. Here the read-only `zip_code` property expires before the generated `country` alias.
+
+```python
+from dataclasses import dataclass
+
+from deprecate import deprecated, deprecated_fields
+
+
+# NEW API — addresses store a postal code and a country code
+# DEPRECATED API — zip_code and country retire in different releases
+@deprecated_fields({"country": "country_code"}, deprecated_in="2.1", remove_in="4.0")
+@deprecated_fields({"zip_code": "postal_code"}, deprecated_in="2.0", remove_in="3.0")
+@dataclass
+class Address:
+    postal_code: str
+    country_code: str
+
+    @deprecated(deprecated_in="2.0", remove_in="3.0", message_template="Use postal_code")  # type: ignore[prop-decorator]
+    @property
+    def zip_code(self) -> str:
+        return self.postal_code
+
+
+address = Address(postal_code="02108", country_code="US")
+print(address.zip_code)  # warns: FutureWarning
+print(address.country)  # warns: FutureWarning
+```
+
+<details>
+  <summary>Output: <code>address.zip_code; address.country</code></summary>
+
+```
+02108
+US
+```
+
+</details>
+
+### Load old pickles
+
+Old pickles load silently. The decorator migrates names in dictionary and slot state. If both names are stored, the **new value wins**. Re-save old files before the removal release. Removing a decorator ends pickle migration for its names, so retire one layer at a time and remove any matching hand-written property with it.
+
+### Known edges
+
+- A subclass that defines its own `__setstate__` without `super()` skips migration. An override that references `super().__setstate__` receives migrated keys even if the call is conditional. Keep custom handling for formats that store values by position.
+- On Python 3.10, construct one instance of a frozen slotted subclass before loading a protocol 0 or 1 pickle with old names.
+- A forwarding `__init__` or an overridden `__setattr__` in your code counts as the caller for the warning location.
+
+### Replace a hand-written migration
+
+The first release with `deprecated_fields` is v0.17. **Raise the lower bound and any upper cap** on your pyDeprecate requirement, for example from `pyDeprecate>=0.15,<0.17` to `pyDeprecate>=0.17,<0.18`. Once your environments have the new version, replace the metaclass that rewrites keywords, the manual `__signature__` and the key rename in `__setstate__` with the decorator. Keep unrelated custom behavior and test a saved file from before the rename.
 
 ## Selective attribute deprecation
 
@@ -370,6 +471,8 @@ Instantiation also forwards to `Config`: `LegacyConfig()` returns a `Config` ins
 
 ### Dataclass field renames
 
+For an instance field, [use `deprecated_fields`](#rename-a-dataclass-field). The example below covers the different case of a class alias.
+
 For dataclasses, `deprecated_class(attrs_mapping=...)` automatically covers two surfaces. Accessing mapped class attributes through the proxy and passing constructor kwargs (`DC(old_field=5)`) can emit `FutureWarning` using separate budgets for attribute access and each old constructor keyword. A call with a canonical keyword uses the call-level budget. Returned instances are **not wrapped**, so their attribute reads are not remapped.
 
 The proxy copies entries from `attrs_mapping` into `args_mapping` when the new name matches a named constructor parameter. Class-level access such as `OldPoint.px` works when the new name is available on the class, as it is for `x` with the default below.
@@ -412,7 +515,7 @@ print(pt.x)
 
 #### Instance reads and writes
 
-Reading `pt.px` raises `AttributeError`. On this ordinary mutable dataclass, **writing `pt.px = 9` silently creates a separate attribute**. The value of `pt.x` stays at `1.0`. Add a [deprecated property with a setter](properties.md#deprecated-property-alias-on-a-dataclass) to route both operations to `x`.
+Reading `pt.px` raises `AttributeError`. On this ordinary mutable dataclass, **writing `pt.px = 9` silently creates a separate attribute**. The value of `pt.x` stays at `1.0`. For instance access, [rename the field on the dataclass](#rename-a-dataclass-field).
 
 #### Copying a dataclass with changes
 
@@ -714,7 +817,7 @@ The inner proxy handles the attribute redirect first; the outer proxy then issue
 
 ### Real-world migration: ML training config
 
-This end-to-end example migrates a `TrainingConfig` dataclass with fields renamed across versions. Existing attribute names keep working while warnings guide users toward the canonical API.
+This example replaces `LegacyTrainingConfig` with a `TrainingConfig` dataclass. The proxy keeps old class attributes and a constructor keyword working. Instances use the new names.
 
 The migration makes these changes:
 

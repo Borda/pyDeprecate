@@ -247,7 +247,7 @@ print(depr_accuracy([1, 0, 1, 2], [0, 1, 1, 2], 1.23))
 
 !!! warning "Passing both old and new argument names at once"
 
-    If a caller supplies both the deprecated name and its replacement in one call, the explicit new-name value always wins. For example, this applies to `fn(val=5, new_val=6)`. The remapped old-name value is silently discarded.
+    With `args_mapping`, if a caller supplies both the deprecated name and its replacement in one call, the explicit new-name value always wins. For example, this applies to `fn(val=5, new_val=6)`. The remapped old-name value is silently discarded.
 
     To make this visible, pyDeprecate also emits a `UserWarning` alongside the regular `FutureWarning`:
 
@@ -652,7 +652,7 @@ print(skip_pow(2, 3))
 
 `as_exception=True` raises `DeprecatedError` *instead of* emitting the warning, carrying the same rendered message. The call is **refused**: the forwarding target is never invoked and the source body never runs. `TargetMode.NOTIFY` and `TargetMode.ARGS_REMAP` therefore stop instead of falling through to the body.
 
-This is the *middle* step of the warn → raise → delete lifecycle. It is available on every entry point: `@deprecated`, `deprecated_callable()`, `deprecated_class()`, `deprecated_instance()`, and `deprecated_module()`.
+This is the *middle* step of the warn → raise → delete lifecycle. The option is available on `@deprecated`, `deprecated_callable()`, `deprecated_class()`, `deprecated_instance()`, and `deprecated_module()`. For [`deprecated_fields`](attributes.md#rename-a-dataclass-field) (since v0.17), use `with as_exceptions():` or the global switch instead.
 
 **`num_warns` does not apply in fatal mode.** A fatal deprecation raises on *every* call. A budget would stop refusing after the first attempt, allowing a caller retrying inside `except` to sail through.
 

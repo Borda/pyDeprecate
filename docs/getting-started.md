@@ -109,6 +109,7 @@ Not sure which API to reach for? This table maps common scenarios to the right t
 | Renaming an argument within the same function | `@deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"})` |
 | Notice only — original body still runs        | `@deprecated(target=TargetMode.NOTIFY)`                                  |
 | Deprecating a class, Enum, or dataclass name  | `@deprecated_class(target=NewClass)`                                     |
+| Renaming an instance field                    | `@deprecated_fields({"zip_code": "postal_code"}, ...)` (since v0.17)     |
 | Deprecating a module-level constant or object | `deprecated_instance(obj, ...)`                                          |
 
 **All `@deprecated` parameters:**
@@ -140,7 +141,9 @@ All three decorators (`@deprecated`, `deprecated_callable()`, `deprecated_class(
 
 ### Parameter matrix across the API
 
-The matrix lists every parameter each factory accepts, with its default.
+For [field renames](usage/attributes.md#rename-a-dataclass-field) (since v0.17), `deprecated_fields` takes a required `mapping` of old names to new names. Its only other parameters are keyword-only and have the same defaults as `@deprecated` for `deprecated_in`, `remove_in`, `num_warns`, `stream` and `message_template`.
+
+The matrix lists the parameters and defaults for the other factories.
 
 - 🚫 marks a parameter the factory does **not** accept — passing it raises `TypeError`.
 - **required** marks a parameter with no default.
@@ -170,7 +173,7 @@ The matrix lists every parameter each factory accepts, with its default.
     - `deprecated_module` is the exception: omit `stream` to warn through `warnings.warn`. An explicit `stream=None` still warns there and emits a `FutureWarning` at the call. Starting in v1.0, an explicit `stream=None` will silence the module warning.
     - On `deprecated_instance`, the keyword-only `target`, `args_mapping` and `attrs_mapping` are available since v0.16.
     - `name` is a display label for `deprecated_instance`. For `deprecated_module`, it is the module's `__name__`, auto-detected from the caller when omitted.
-    - `message_template` is the custom-notice override on every factory. `template_mgs` is its **deprecated alias** (renamed in v0.12; emits a `FutureWarning`, removed in v1.0). Pass `message_template` instead.
+    - `message_template` is the custom-notice override on every factory. On the factories in the table, `template_mgs` is its **deprecated alias** (renamed in v0.12; emits a `FutureWarning`, removed in v1.0). Pass `message_template` instead.
     - The front door `@deprecated` exposes only the parameters common to `deprecated_callable` and `deprecated_class`. The proxy-only `attrs_mapping` is 🚫 there. Use `deprecated_class(attrs_mapping=...)` (or `deprecated_instance(obj, attrs_mapping=...)`) directly.
 
 ______________________________________________________________________
