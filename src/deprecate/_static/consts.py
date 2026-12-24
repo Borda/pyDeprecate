@@ -9,6 +9,7 @@ from enum import Enum
 from typing import Any
 
 from deprecate import TargetMode, deprecated, deprecated_callable, deprecated_class, deprecated_instance
+from deprecate._fields import deprecated_fields
 from deprecate.module import deprecated_module
 
 #: The settings each check reads; a wrapper with one of them unresolved is left out of that check, with a gap.
@@ -63,6 +64,7 @@ class _Factory(str, Enum):
     DEPRECATED = "deprecated"
     CALLABLE = "deprecated_callable"
     CLASS = "deprecated_class"
+    FIELDS = "deprecated_fields"
     INSTANCE = "deprecated_instance"
     MODULE = "deprecated_module"
     TARGET_MODE = "TargetMode"
@@ -74,6 +76,7 @@ _FACTORY_OBJECTS: tuple[tuple[Any, _Factory], ...] = (
     (deprecated, _Factory.DEPRECATED),
     (deprecated_callable, _Factory.CALLABLE),
     (deprecated_class, _Factory.CLASS),
+    (deprecated_fields, _Factory.FIELDS),
     (deprecated_instance, _Factory.INSTANCE),
     (deprecated_module, _Factory.MODULE),
     (TargetMode, _Factory.TARGET_MODE),
@@ -83,6 +86,7 @@ _DEPRECATE_MODULES = frozenset(
     {
         "deprecate",
         "deprecate.deprecation",
+        "deprecate._fields",
         "deprecate.routine",
         "deprecate.proxy",
         "deprecate.proxy.factories",

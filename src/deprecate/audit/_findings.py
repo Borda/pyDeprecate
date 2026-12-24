@@ -12,6 +12,7 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 import enum
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import quote
 
 from deprecate._types import TargetMode
 from deprecate.audit._wrappers import DeprecationWrapperInfo, _format_subject
@@ -92,11 +93,18 @@ class _Finding:
     remove_in: Optional[str] = None
     source_file: Optional[str] = None
     source_line: Optional[int] = None
+    _field_aliases: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
-        """Return the stable identity ``rule:module:symbol`` of the finding."""
-        return f"{self.rule.value}:{self.module}:{self.symbol}"
+        """Identify a finding by rule, module and symbol, qualifying shared field hooks by their aliases."""
+        prefix = f"{self.rule.value}:{self.module}:"
+        if not self._field_aliases:
+            return prefix + self.symbol
+        # Qualify the entire symbol so a literal alias such as "__init__[x]" cannot impersonate a hook.
+        # Quote punctuation in field names so distinct alias sets cannot collide or introduce an extra colon.
+        names = ",".join(quote(name, safe="") for name in self._field_aliases)
+        return f"{prefix}[{names}]{self.symbol}"
 
 
 def _make_finding(
@@ -127,6 +135,7 @@ def _make_finding(
         remove_in=config.remove_in or None,
         source_file=info.source_file,
         source_line=info.source_line,
+        _field_aliases=info._field_aliases,
     )
 
 

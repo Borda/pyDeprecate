@@ -174,6 +174,8 @@ class DeprecationWrapperInfo:
     # Each distinct schedule of a deeper stacked layer, outermost first; the expiry and grace-window gates check these
     # after ``deprecated_info`` (see :func:`_schedule_layers`).
     _inner_schedules: tuple[DeprecationConfig, ...] = field(default=(), repr=False, compare=False)
+    # A generated constructor or state hook can serve several independent field migrations.
+    _field_aliases: tuple[str, ...] = field(default=(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Derive ``empty_deprecated_in`` from ``deprecated_info`` and keep ``api_type`` a plain string."""
