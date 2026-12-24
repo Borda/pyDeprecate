@@ -485,6 +485,7 @@ class TestFieldRows:
                 3,
                 id="unrelated-subclass-slots",
             ),
+            pytest.param(_MODEL + "class D(C):\n    amount: int\n", True, 3, id="annotation-on-plain-subclass"),
             pytest.param(
                 _MODEL.replace("C:", "Order:") + _NESTED + "    setattr(Order, 'note', 0)\nOrder.note = 0\n",
                 True,

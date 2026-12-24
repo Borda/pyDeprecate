@@ -455,7 +455,7 @@ def _slot_names(cls: _PlainClass) -> Optional[set[str]]:
     return set(names) if len(names) == len(elements) else None
 
 
-def _field_layout_issue(cls: _PlainClass, inherited: Collection[str]) -> Optional[str]:
+def _field_layout_issue(cls: _PlainClass, inherited: Collection[str], is_dataclass: bool) -> Optional[str]:
     """Identify class attributes the ordinary member scan cannot rule out.
 
     A base the scan could not read is reported before this point, and one from the standard library holds no deprecated
@@ -469,7 +469,8 @@ def _field_layout_issue(cls: _PlainClass, inherited: Collection[str]) -> Optiona
             return f"slots of `{cls.own_name}` may define a field alias"
     if cls.metaclass_may_replace:
         return f"class `{cls.own_name}` may be replaced"
-    if not cls.field_names.isdisjoint(inherited):
+    # A bare annotation declares a field only where the class has, or inherits, a dataclass field table.
+    if is_dataclass and not cls.field_names.isdisjoint(inherited):
         return f"`{cls.own_name}` redeclares an inherited alias"
     return None
 
@@ -483,13 +484,14 @@ def _field_conflict(reader: _TreeReader, lineage: Sequence[_PlainClass]) -> Opti
     """Reject uncertain declarations and descriptor changes before claiming a private base."""
     renames: dict[str, Optional[str]] = {}
     for cls in reversed(lineage):
-        if issue := _field_layout_issue(cls=cls, inherited=renames.keys()):
+        # Its creation and its decorator saw only this class's own bases, not the ones a subclass adds beside it.
+        own: list[_PlainClass] = []
+        reader.class_members(info=cls, unaudited=[], lineage=own)
+        is_dataclass = any(base.is_dataclass for base in own)
+        if issue := _field_layout_issue(cls=cls, inherited=renames.keys(), is_dataclass=is_dataclass):
             return issue
         if not cls.field_layers:
             continue
-        # The decorator saw only this class's own bases, not the ones a subclass adds beside it.
-        own: list[_PlainClass] = []
-        reader.class_members(info=cls, unaudited=[], lineage=own)
         if issue := _field_issue(own):
             return issue
         for old, new in _field_renames(cls).items():

@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from dataclasses import dataclass
     from types import MappingProxyType
 
@@ -56,9 +57,9 @@ if TYPE_CHECKING:
     # Each ignore turns unused, and fails the run, when its parameter is widened or becomes positional.
     deprecated_fields(["width"])  # type: ignore[arg-type]
     deprecated_fields({"width": 1})  # type: ignore[dict-item]
-    deprecated_fields({}, "1.0")  # type: ignore[call-arg]
     deprecated_fields({}, deprecated_in=1)  # type: ignore[arg-type]
     deprecated_fields({}, remove_in=2)  # type: ignore[arg-type]
     deprecated_fields({}, num_warns="1")  # type: ignore[arg-type]
     deprecated_fields({}, stream=1)  # type: ignore[arg-type]
     deprecated_fields({}, message_template=1)  # type: ignore[arg-type]
+    _positional: Callable[[dict[str, str], str], object] = deprecated_fields  # type: ignore[assignment]
