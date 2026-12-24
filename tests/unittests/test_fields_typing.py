@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from dataclasses import dataclass
+    from types import MappingProxyType
 
     from typing_extensions import assert_type
 
@@ -42,7 +43,22 @@ if TYPE_CHECKING:
             """Read the current column count."""
             return self.columns
 
-    # The functional form also checks the decorator's return type directly.
+    # Only these functional-form checks see the return type: mypy discards what a class decorator returns.
     Renamed = _rename(WithProperty)
     assert_type(Renamed, type[WithProperty])
     assert_type(Renamed(columns=4).width, int)
+
+    # Pin the parameters: any read-only mapping, defaults for every keyword, and the widest accepted values.
+    deprecated_fields(MappingProxyType({"width": "columns"}))
+    deprecated_fields({}, deprecated_in="1.0", remove_in="2.0", num_warns=-1, stream=None, message_template=None)
+    deprecated_fields({}, stream=print, message_template="%(source_name)s")
+
+    # Each ignore turns unused, and fails the run, when its parameter is widened or becomes positional.
+    deprecated_fields(["width"])  # type: ignore[arg-type]
+    deprecated_fields({"width": 1})  # type: ignore[dict-item]
+    deprecated_fields({}, "1.0")  # type: ignore[call-arg]
+    deprecated_fields({}, deprecated_in=1)  # type: ignore[arg-type]
+    deprecated_fields({}, remove_in=2)  # type: ignore[arg-type]
+    deprecated_fields({}, num_warns="1")  # type: ignore[arg-type]
+    deprecated_fields({}, stream=1)  # type: ignore[arg-type]
+    deprecated_fields({}, message_template=1)  # type: ignore[arg-type]
