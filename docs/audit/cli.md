@@ -382,7 +382,7 @@ For tooling, `--report-json FILE` records the same run as JSON — every subcomm
 
 The usual `id` is `<rule>:<module>:<symbol>`. A deprecated module has an empty symbol, as in `expired:mypackage.oldmod:`. Moving code within a module, changing versions or rewording messages leaves the id unchanged.
 
-**Field renames** (since v0.17) add one set of rows per decorator with member checks enabled. Renaming `Parcel.weight` gives `Parcel.__init__`, `Parcel.__setstate__` and `Parcel.weight`. Each `@deprecated_fields` contributes its sorted old names in brackets to the finding IDs for `__init__` and `__setstate__`. Multiple names are comma-separated and individually percent-encoded. The expiry IDs for this example are `expired:shipping:[weight]Parcel.__init__`, `expired:shipping:[weight]Parcel.__setstate__` and `expired:shipping:Parcel.weight`. The property ID needs no brackets because it already ends in the old name.
+**Field renames** (since v0.17) add one set of rows per decorator with member checks enabled. Renaming `Parcel.weight` gives `Parcel.__init__`, `Parcel.__setstate__` and `Parcel.weight`. Each `@deprecated_fields` contributes its sorted old names in brackets to the finding IDs for `__init__` and `__setstate__`. The expiry IDs for this example are `expired:shipping:[weight]Parcel.__init__`, `expired:shipping:[weight]Parcel.__setstate__` and `expired:shipping:Parcel.weight`. The property already identifies the old name. Multiple names are comma-separated and individually percent-encoded.
 
 | Naming case                                                                                                              | Effect on the id                                                                                                  |
 | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
@@ -567,7 +567,7 @@ pydeprecate all src/mypackage --baseline=ci/pydeprecate-baseline.json      # lat
 
 Commas *always* separate entries. A character class holding a comma such as `[a,o]` is therefore never one glob; write the class without commas (`[ao]`). The rule slugs are those of the report (`expired`, `min-grace`, `chain`, …). The rule part takes one exact slug or `*`, never a glob: `min-*:pkg:old` exits `2`.
 
-For field renames, `--ignore` matches the **symbol**. For example, `expired:shipping:Parcel.__init__` accepts every expired rename on that constructor. A bracketed finding ID pasted into `--ignore` matches nothing, because `[` starts a character class. A baseline can distinguish the schedules of separate decorators.
+For field renames, `--ignore` matches the **symbol**. For example, `expired:shipping:Parcel.__init__` accepts every expired rename on that constructor. Leave out the bracketed part of a finding ID, because `--ignore` does not match it. A baseline can distinguish the schedules of separate decorators.
 
 #### Baselines and suppression
 
@@ -652,7 +652,7 @@ Static mode recognizes these forms:
 | `deprecated_module(...)`                           | It is recognized when called in the module it deprecates.                                                         |
 | A module-level `with` block                        | Code inside it is recognized.                                                                                     |
 
-For [field renames](index.md#scanning-a-package-for-deprecated-wrappers), pass a **literal dictionary** or a name bound once to one in the same module. Both old and new names must resolve to nonempty strings. An imported or computed mapping, an unknown destination or a possible overwrite of an alias leaves a gap. An empty dictionary adds no rows. Use `--no-include-members` to skip field renames.
+For [field renames](index.md#scanning-a-package-for-deprecated-wrappers), pass a **literal dictionary** or a name bound once to one in the same module. Both old and new names must resolve to nonempty strings. An imported or computed mapping, an unknown destination or a possible overwrite of an alias leaves a gap. A private class that module-level code may publish in an unread way, such as `Parcel = _Parcel or None`, also leaves a gap when no row covers its renames. An empty dictionary adds no rows. Use `--no-include-members` to skip field renames.
 
 Factory names are followed however they are imported. Examples include `import deprecate as d`, `from deprecate.proxy import deprecated_class`, `from deprecate import *`, or a project module that re-exports them. Rows are named and attributed as an import-mode scan does.
 

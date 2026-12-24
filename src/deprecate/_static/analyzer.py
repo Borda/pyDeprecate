@@ -4,7 +4,8 @@ import ast
 import builtins
 import inspect
 import os
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections import ChainMap
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
 from typing import Callable, NamedTuple, Optional, Union
@@ -88,6 +89,21 @@ _CLASS_PRESERVING_DECORATORS = frozenset(
         "warnings.deprecated",
     }
 )
+
+#: Calls that write or delete the attribute their second argument names on the class their first one gives.
+_CLASS_WRITERS = frozenset(
+    {
+        "setattr",
+        "delattr",
+        "builtins.setattr",
+        "builtins.delattr",
+        "type.__setattr__",
+        "type.__delattr__",
+    }
+)
+
+#: Calls that only test a class or name it in a type, so none of them can publish it.
+_CLASS_TESTS = frozenset({"isinstance", "issubclass", "typing.NewType", "typing.TypeVar"})
 
 #: Literal nodes that can never hold a version string: a constant and the list, tuple, set and dict displays.
 _NON_STRING_LITERALS = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)
@@ -195,6 +211,25 @@ def _local_base(base: ast.expr, members: Mapping[str, _Value]) -> Union[_PlainCl
     return "bound in the enclosing class body to no class the source settles"
 
 
+def _named_classes(node: ast.expr, values: Mapping[str, Sequence[_Value]]) -> Iterator[_PlainClass]:
+    """Follow a name, or a dotted path of nested classes, to a class for each value its first name may hold.
+
+    Examples:
+        >>> inner = _PlainClass("pkg", {}, [])
+        >>> values = {"Outer": [_PlainClass("pkg", {"Inner": inner}, []), None]}
+        >>> path = ast.parse("Outer.Inner", mode="eval").body
+        >>> [found is inner for found in _named_classes(node=path, values=values)]
+        [True]
+
+    """
+    root, *attributes = (_dotted(node) or "").split(".")
+    for value in values.get(root, ()):
+        for name in attributes:
+            value = value.members.get(name) if isinstance(value, _PlainClass) else None
+        if isinstance(value, _PlainClass):
+            yield value
+
+
 def _may_interrupt_execution(stmt: ast.stmt, *, deferred: bool = False) -> bool:
     """Detect calls or imports executed while a module-level statement runs, which may raise before later bindings.
 
@@ -300,6 +335,13 @@ class _ModuleAnalyzer:
         #: Every name the module ever bound to a configured factory, whose unconsumed uses are gaps.
         self.ever_configured: set[str] = set()
         self.lookup_gaps: list[str] = []
+        #: The class record of each class statement the reader read, or ``None`` where it keeps no record of the body.
+        self.class_records: dict[int, Optional[_PlainClass]] = {}
+        #: Ids of the statements and values whose class reads the reader follows, or already reports as a gap.
+        self.followed: set[int] = set()
+        #: Ids of the classes a rebinding gap names, and of the writes a class body resolved to its own nested class.
+        self.rebound_classes: set[int] = set()
+        self.placed_writes: set[int] = set()
         #: Unresolved expressions already reported as gaps, to avoid repeating them at every use.
         self.unfollowed: set[str] = set()
         self.module_wrapper: Optional[_SourceWrapper] = None
@@ -330,7 +372,8 @@ class _ModuleAnalyzer:
             if _namespace_respelled(list(_executed_nodes(self.parsed.tree, deferred=self.deferred, dead=dead))):
                 for name in [name for name in self.bindings if self._may_hold_wrapper(name=name)]:
                     self._set(name=name, value=None, conditional=True)
-        self._class_writes(dead=dead)
+        executed = _executed_nodes(self.parsed.tree, deferred=self.deferred, dead=dead)
+        self._class_writes(nodes=(node for node, _, _ in executed), values=self.history)
         unrecognized = self._unrecognized()
         return _ModuleFacts(
             bindings=self.bindings,
@@ -342,26 +385,83 @@ class _ModuleAnalyzer:
             positions=self.positions,
             history=self.history,
             uncertain_imports=self.uncertain_imports,
+            published=self._published_classes(dead=dead),
         )
 
-    def _class_writes(self, dead: set[int]) -> None:
-        """Track writes that can replace a field descriptor after decoration, including conditional writes."""
-        for node, _, _ in _executed_nodes(self.parsed.tree, deferred=self.deferred, dead=dead):
+    def _class_writes(self, nodes: Iterable[ast.AST], values: Mapping[str, Sequence[_Value]]) -> None:
+        """Track writes that can replace a field descriptor after decoration, including conditional writes.
+
+        *values* maps each name to every value it may hold at the write: a temporary alias may be rebound or deleted by
+        the end of the module, while a class body reads its own names as they stand.
+
+        """
+        for node in nodes:
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 owner, key = node.value, node.attr
-            # A computed name in setattr or delattr can affect any alias.
-            elif isinstance(node, ast.Call) and _dotted(node.func) in ("setattr", "delattr") and len(node.args) >= 2:
+            # a ``setattr`` or ``delattr`` in any spelling, as written or through the module's imports
+            elif (
+                isinstance(node, ast.Call)
+                and len(node.args) >= 2
+                and not _CLASS_WRITERS.isdisjoint((_dotted(node.func), self._qualified(node.func)))
+            ):
                 owner, attr = node.args[:2]
+                # A computed name can affect any alias.
                 key = attr.value if isinstance(attr, ast.Constant) and isinstance(attr.value, str) else None
             else:
                 continue
-            path = (_dotted(owner) or "").split(".")
-            # A temporary alias may have been rebound or deleted by the end of the module.
-            for value in self.history.get(path[0], ()):
-                for name in path[1:]:
-                    value = value.members.get(name) if isinstance(value, _PlainClass) else None
-                if isinstance(value, _PlainClass):
-                    value.changed_attrs.add(key)
+            for cls in _named_classes(owner, values) if id(node) not in self.placed_writes else ():
+                cls.changed_attrs.add(key)
+                self.placed_writes.add(id(node))
+
+    def _published_classes(self, dead: set[int]) -> list[tuple[_PlainClass, int]]:
+        """List the classes module-level code may publish in a way the reader does not follow, each with its line.
+
+        That is a class a module-level statement passes on, other than under a plain name or in a wrapper, and one a
+        class statement the reader skipped inherits from. Code in a function body, and any other read in a class body,
+        binds no public name by itself.
+
+        """
+        found: list[tuple[_PlainClass, int]] = []
+        # each node to visit, the values its names may hold, and whether only a class statement in it still counts
+        pending: list[tuple[ast.AST, Mapping[str, Sequence[_Value]], bool]] = [(self.parsed.tree, self.history, False)]
+        while pending:
+            node, values, in_class = pending.pop()
+            if id(node) in self.followed:
+                continue
+            if isinstance(node, ast.ClassDef):
+                if id(node) not in self.class_records:
+                    pending.extend((_base_expression(base)[0], values, False) for base in node.bases)
+                record = self.class_records.get(id(node))
+                members = record.members if record is not None else {}
+                own: dict[str, list[_Value]] = {name: [member] for name, member in members.items()}
+                scope = ChainMap(own, self.history)
+                pending.extend((stmt, scope, True) for stmt in node.body)
+                continue
+            if not in_class and isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+                found.extend((cls, node.lineno) for cls in _named_classes(node, values))
+            pending.extend((part, values, in_class) for part in self._passed_on(node, dead=dead))
+        return sorted((read for read in found if id(read[0]) not in self.rebound_classes), key=lambda read: read[1])
+
+    def _passed_on(self, node: ast.AST, dead: set[int]) -> list[ast.AST]:
+        """List the parts of *node* that may pass on a class they read.
+
+        A class that is called, subscripted or read for an attribute is used, not passed on. A function definition binds
+        only itself, and an annotation or a type test binds nothing.
+
+        """
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            return []
+        if isinstance(node, ast.If) and id(node) in dead:
+            return list(node.orelse)
+        if isinstance(node, ast.AnnAssign):
+            return [node.value] if node.value is not None else []
+        if not isinstance(node, (ast.Call, ast.Subscript, ast.Attribute)):
+            return list(ast.iter_child_nodes(node))
+        used = node.func if isinstance(node, ast.Call) else node.value
+        parts: list[ast.AST] = [] if _dotted(used) is not None else [used]
+        if isinstance(node, ast.Call) and self._qualified(used) not in _CLASS_TESTS:
+            parts += [*node.args, *(keyword.value for keyword in node.keywords)]
+        return parts
 
     def _set(self, name: str, value: _Value, *, conditional: bool = False) -> None:
         """Bind a module-level name to *value* at the current position, dropping any configured factory it held."""
@@ -439,7 +539,8 @@ class _ModuleAnalyzer:
                 # A context manager may suppress an exception before a binding, a literal namespace write included.
                 for name in _written_names(stmt=inner, deferred=self.deferred, module=self.parsed.name)[0]:
                     if skipped_publish or self._may_hold_wrapper(name=name):
-                        self.lookup_gaps.append(self._rebound_gap(stmt, name))
+                        self._report_rebound(stmt=stmt, name=name)
+                        self.followed.add(id(inner))
                 if isinstance(inner, ast.Raise):
                     break
                 if may_interrupt:
@@ -483,16 +584,15 @@ class _ModuleAnalyzer:
         names += [name for name in copied if name not in names]
         # targets of an assignment expression, keys of a ``setattr`` and names a star import copies, whose value may be
         # a wrapper the opaque binding would hide
-        published = (
-            {node.target.id for node in walrus if self._may_be_wrapper(value=node.value)}
-            | {key for key, value in stored if self._may_be_wrapper(value=value)}
-            | introduced
-        )
+        handed = [(node.target.id, node.value) for node in walrus] + stored
+        reported = [(key, value) for key, value in handed if self._may_be_wrapper(value=value)]
+        published = {key for key, _ in reported} | introduced
+        self.followed.update(id(value) for _, value in reported)
         unsettled = computed or isinstance(stmt, _CONDITIONAL_STATEMENTS)
         for name in names:
             conditional = unsettled or name in uncertain
             if (conditional and self._may_hold_wrapper(name=name)) or name in published:
-                self.lookup_gaps.append(self._rebound_gap(stmt, name))
+                self._report_rebound(stmt=stmt, name=name)
             self._set(name, None, conditional=conditional or skipped)
 
     def _reached_star_names(self, written: ast.AST) -> tuple[list[str], set[str]]:
@@ -562,6 +662,13 @@ class _ModuleAnalyzer:
                 return True
         return isinstance(value, (_SourceWrapper, _PlainClass, _ModuleRef))
 
+    def _report_rebound(self, stmt: ast.stmt, name: str) -> None:
+        """Record the gap for a module-level *name* that *stmt* may rebind, which covers a class it held so far."""
+        self.lookup_gaps.append(self._rebound_gap(stmt, name))
+        held = self.bindings.get(name)
+        if isinstance(held, _PlainClass):
+            self.rebound_classes.add(id(held))
+
     def _rebound_gap(self, stmt: ast.stmt, name: str) -> str:
         """Return the gap line for a deprecated *name* the conditional statement *stmt* may rebind."""
         cause = f"`{type(stmt).__name__.lower()}` statement"
@@ -587,6 +694,9 @@ class _ModuleAnalyzer:
         result: _Value = None
         if configured is None:
             result = self._assigned_value(value)
+        # a value bound to plain names only is followed, and one that settles to nothing already has a gap
+        if not isinstance(result, _PlainValue) and all(self._assignment_name(target=target) for target in targets):
+            self.followed.add(id(value))
         for target in targets:
             name = self._assignment_name(target=target)
             if name is not None:
@@ -1082,6 +1192,7 @@ class _ModuleAnalyzer:
         self, node: ast.ClassDef, *, outer: Optional[_PlainClass], shadow: Mapping[str, list]
     ) -> Union[_SourceWrapper, _PlainClass, None]:
         """Return the proxy a class decorator builds, else the class with its own member bindings."""
+        self.class_records[id(node)] = None
         decorators: list[ast.expr] = []
         layers: list[_SourceWrapper] = []
         wrapper = None
@@ -1132,6 +1243,7 @@ class _ModuleAnalyzer:
     ) -> _PlainClass:
         """Read members shared by ordinary classes and proxies that retain the original class."""
         info = self._class_header(node=node, decorators=decorators)
+        self.class_records[id(node)] = info
         if outer is not None:
             # Base expressions run in the enclosing class before the new name is assigned, so a name that body already
             # binds shadows the module-level one even when it holds no class the source settles.
@@ -1165,6 +1277,11 @@ class _ModuleAnalyzer:
             is_dataclass=_is_dataclass(node=node, qualify=self._qualified),  # carries a dataclass decorator
             own_name=node.name,
             definition=node,
+            # unpacked keywords may hold a metaclass too; any other keyword goes to ``__init_subclass__``
+            metaclass_may_replace=any(
+                keyword.arg is None or (keyword.arg == "metaclass" and self._qualified(keyword.value) != "abc.ABCMeta")
+                for keyword in node.keywords
+            ),
         )
         # Later imports can replace a module binding without changing the existing subclass.
         for base in node.bases:
@@ -1230,6 +1347,11 @@ class _ModuleAnalyzer:
             for inner in branch:
                 self._class_statement(info, inner, body_scope, accessors)
             return
+        # A write to a class this body binds reaches the binding held so far. A nested class body does not see it.
+        nested = {name: [member] for name, member in info.members.items() if isinstance(member, _PlainClass)}
+        if nested:
+            executed = _executed_nodes(stmt, deferred=self.deferred)
+            self._class_writes(nodes=(node for node, own_scope, _ in executed if own_scope), values=nested)
         # a ``vars()`` or ``locals()`` change in a value, a default or a decorator runs before the statement binds
         self._class_namespace_change(info=info, stmt=stmt)
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):

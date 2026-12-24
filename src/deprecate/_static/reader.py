@@ -66,6 +66,8 @@ class _TreeReader:
         self.source = source
         self.root_package = source.name if source.kind == "package" else None
         self.gaps: list[_FoundGap] = []
+        #: Ids of the classes whose field renames have their rows or a gap, so no later gap repeats them.
+        self.settled_fields: set[int] = set()
         self._parsed: dict[str, Optional[_ParsedModule]] = {}
         #: Why a module's source could not be read or analyzed, collected once as a ``module not audited`` gap.
         self._errors: dict[str, str] = {}
@@ -737,17 +739,19 @@ class _TreeReader:
 
         Each member resolves through the method resolution order, so a plain member of an earlier base hides a
         deprecated one of a later base, as at runtime. A base the source does not show to be a class of the tree is
-        added to *unaudited* unless it comes from the standard library, which holds no deprecated member.
+        added to *unaudited* unless it comes from the standard library, which holds no deprecated member. *lineage*
+        collects every class of the resolution order that is read, also one after such a base.
 
         """
         merged: dict[str, Union[_SourceWrapper, _PlainClass, None]] = {}
         unknown: dict[tuple[str, str], _PlainClass] = {}
         conditional: set[str] = set()
-        for cls in self._mro(info, unaudited, unknown, depth=0):
+        order = self._mro(info, unaudited, unknown, depth=0)
+        if lineage is not None:
+            lineage.extend(cls for cls in order if cls not in unknown.values())
+        for cls in order:
             if cls in unknown.values():
                 break  # an unread base may hide any member of a later base
-            if lineage is not None:
-                lineage.append(cls)
             for attr, wrapper in cls.members.items():
                 if attr in merged:
                     continue

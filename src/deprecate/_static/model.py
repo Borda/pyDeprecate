@@ -218,6 +218,8 @@ class _PlainClass:
     field_layers: list[_SourceWrapper] = field(default_factory=list)
     #: A property may have several schedules even though the ordinary scan reports only one.
     properties: dict[str, dict[str, Optional[_SourceWrapper]]] = field(default_factory=dict)
+    #: Any metaclass but ``ABCMeta`` can make the class statement build another object.
+    metaclass_may_replace: bool = False
     #: Attribute writes after class creation can replace a generated descriptor.
     changed_attrs: set[Optional[str]] = field(default_factory=set)
 
@@ -274,6 +276,8 @@ class _ModuleFacts:
     history: dict[str, list[_Value]] = field(default_factory=dict)
     #: Names imported from the module's own package whose value at import time the source does not settle.
     uncertain_imports: dict[str, _ImportRef] = field(default_factory=dict)
+    #: Each class a module-level statement may publish in a way the reader does not follow, with the line that reads it.
+    published: list[tuple[_PlainClass, int]] = field(default_factory=list)
 
 
 class _ParsedModule(NamedTuple):
