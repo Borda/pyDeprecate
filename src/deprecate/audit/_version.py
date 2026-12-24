@@ -253,24 +253,25 @@ def _literal_all(tree: ast.Module) -> Union[set[str], None, str]:
     return _ALL_UNREADABLE
 
 
-def _star_exports(tree: ast.Module, name: str) -> Optional[bool]:
+def _star_exports(exports: Union[set[str], None, str], name: str) -> Optional[bool]:
     r"""Tell whether ``from <module> import *`` binds *name*: listed in a literal ``__all__``, else any public name.
 
-    ``None`` when the module's ``__all__`` is not one literal list (:func:`_literal_all`), so what the star import
-    binds is not known.
+    *exports* is what :func:`_literal_all` read from the module, so a caller asking for many names reads it once.
+    ``None`` when the module's ``__all__`` is not one literal list, so what the star import binds is not known.
 
     Examples:
-        >>> _star_exports(ast.parse("__all__ = ['__version__']"), "__version__")
+        >>> _star_exports(_literal_all(ast.parse("__all__ = ['__version__']")), "__version__")
         True
-        >>> _star_exports(ast.parse("__version__ = '1.0'"), "__version__")
+        >>> _star_exports(_literal_all(ast.parse("__version__ = '1.0'")), "__version__")
         False
-        >>> _star_exports(ast.parse("__all__ = ['a']\n__all__ += ['__version__']"), "__version__") is None
+        >>> exports = _literal_all(ast.parse("__all__ = ['a']\n__all__ += ['__version__']"))
+        >>> _star_exports(exports, "__version__") is None
         True
-        >>> _star_exports(ast.parse("__all__ = []\n__all__.append('__version__')"), "__version__") is None
+        >>> exports = _literal_all(ast.parse("__all__ = []\n__all__.append('__version__')"))
+        >>> _star_exports(exports, "__version__") is None
         True
 
     """
-    exports = _literal_all(tree)
     if isinstance(exports, str):
         return None
     return name in exports if exports is not None else not name.startswith("_")
@@ -350,7 +351,7 @@ def _module_string(
         tree = ast.parse(source.read_bytes(), filename=str(source))
     except (OSError, SyntaxError, ValueError, RecursionError, MemoryError):
         return None
-    exported = _star_exports(tree, name) if via_star else True
+    exported = _star_exports(_literal_all(tree), name) if via_star else True
     if exported is None:
         return None  # an ``__all__`` the source does not settle: the star import may rebind it
     if not exported:
