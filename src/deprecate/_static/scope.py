@@ -941,6 +941,17 @@ def _single(events: Mapping[str, list[_NameBinding]], name: str) -> Optional[_Na
     return found[0] if len(found) == 1 else None
 
 
+def _dataclass_decorators(node: ast.ClassDef, qualify: Callable[[ast.expr], Optional[str]]) -> list[ast.expr]:
+    """List the decorators of a class that *qualify* resolves to a ``dataclass``, called or not."""
+    found: list[ast.expr] = []
+    for decorator in node.decorator_list:
+        name = qualify(decorator.func if isinstance(decorator, ast.Call) else decorator)
+        # the stdlib decorator, or a look-alike such as ``pydantic.dataclasses.dataclass``
+        if name is not None and (name == _DATACLASS or name.endswith(f".{_DATACLASS}")):
+            found.append(decorator)
+    return found
+
+
 def _is_dataclass(node: ast.ClassDef, qualify: Callable[[ast.expr], Optional[str]]) -> bool:
     r"""Tell whether a class definition carries a ``dataclasses.dataclass`` decorator (called or not).
 
@@ -955,9 +966,24 @@ def _is_dataclass(node: ast.ClassDef, qualify: Callable[[ast.expr], Optional[str
         (True, False)
 
     """
-    for decorator in node.decorator_list:
-        name = qualify(decorator.func if isinstance(decorator, ast.Call) else decorator)
-        # the stdlib decorator, or a look-alike such as ``pydantic.dataclasses.dataclass``
-        if name is not None and (name == _DATACLASS or name.endswith(f".{_DATACLASS}")):
-            return True
-    return False
+    return bool(_dataclass_decorators(node=node, qualify=qualify))
+
+
+def _generates_init(node: ast.ClassDef, qualify: Callable[[ast.expr], Optional[str]]) -> bool:
+    r"""Tell whether any dataclass decorator of a class may write an initializer, so not one spelling ``init=False``.
+
+    Examples:
+        >>> sources = ["@record", "@record(init=False)", "@record\n@record(init=False)", "@record(init=FLAG)"]
+        >>> nodes = [ast.parse(f"{source}\nclass C: ...").body[0] for source in sources]
+        >>> [_generates_init(node, lambda _: "dataclasses.dataclass") for node in nodes]
+        [True, False, True, True]
+
+    """
+    return any(
+        not isinstance(decorator, ast.Call)
+        or not any(
+            keyword.arg == "init" and isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+            for keyword in decorator.keywords
+        )
+        for decorator in _dataclass_decorators(node=node, qualify=qualify)
+    )

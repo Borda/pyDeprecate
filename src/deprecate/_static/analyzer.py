@@ -52,6 +52,7 @@ from deprecate._static.scope import (
     _dynamic_namespace,
     _escaped_names,
     _executed_nodes,
+    _generates_init,
     _is_dataclass,
     _is_memberless_module,
     _is_namespace,
@@ -1275,6 +1276,7 @@ class _ModuleAnalyzer:
             members={},
             bases=list(node.bases),
             is_dataclass=_is_dataclass(node=node, qualify=self._qualified),  # carries a dataclass decorator
+            generates_init=_generates_init(node=node, qualify=self._qualified),
             own_name=node.name,
             definition=node,
             # unpacked keywords may hold a metaclass too; any other keyword goes to ``__init_subclass__``

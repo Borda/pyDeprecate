@@ -206,6 +206,8 @@ class _PlainClass:
     bases: list[ast.expr]
     is_dataclass: bool = False
     own_name: str = ""
+    #: ``@dataclass(init=False)`` leaves the initializer of a base in place.
+    generates_init: bool = False
     #: Bases captured at class definition, including bindings from the enclosing class body.
     local_bases: dict[ast.expr, Union["_PlainClass", str]] = field(default_factory=dict)
     #: Names whose first local assignment might leave an inherited member visible.
