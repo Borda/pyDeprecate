@@ -58,7 +58,7 @@ class _TargetClassifier:
         if isinstance(node, ast.Constant) and (node.value is None or isinstance(node.value, bool)):
             return _SettingValue(("const", node.value))
         member = self.aliases.target_mode(node)
-        if member is not None:
+        if member is not None and self._mode_visible(node, shadow):
             return _SettingValue(("const", member))
         if isinstance(node, ast.Lambda):
             return _SettingValue(("replacement", ast.unparse(node), "def"))
@@ -73,6 +73,16 @@ class _TargetClassifier:
             return _SettingValue(("data", text), f"`target` is `{text}`, not a literal or a name")
         return _SettingValue(("expr", text), f"`target` is `{text}`, not a literal or a name")
 
+    def _mode_visible(self, node: ast.expr, shadow: Mapping[str, list]) -> bool:
+        """Check that the imported mode or package alias still names pyDeprecate at this use."""
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        if not isinstance(node, ast.Name) or node.id in shadow or _mangled(node.id, shadow):
+            return False
+        event = self.binding(node)
+        # A pyDeprecate star import supplies a mode without an explicit binding.
+        return event is None or event.kind == "import"
+
     def _constructs_object(self, node: ast.expr, shadow: Mapping[str, list]) -> bool:
         """Tell whether *node* builds an object of a class the source binds, which is plain data without ``__call__``.
 
@@ -85,7 +95,7 @@ class _TargetClassifier:
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
             return False
         name = node.func.id
-        event = _single(shadow, name) if name in shadow else self.binding(node.func)
+        event = self._binding_at_use(node.func, shadow)
         if event is None:
             return False
         if event.kind == "class":
@@ -102,12 +112,32 @@ class _TargetClassifier:
         read = self.imported(origin, source)
         return read is not None and read.reason is None and read.value[0] == "replacement" and read.value[2] == "class"
 
+    def _binding_at_use(self, node: ast.Name, shadow: Mapping[str, list]) -> Optional[_NameBinding]:
+        """Leave class bindings after the use and module aliases shadowed in the class unsettled."""
+        if node.id in shadow:
+            event = _single(shadow, node.id)
+            value = event.value if event is not None else None
+            use = (node.lineno, node.col_offset)
+            if isinstance(value, (ast.stmt, ast.expr)) and (value.lineno, value.col_offset) >= use:
+                return _NameBinding("other")
+            return event
+        event = self.binding(node)
+        # A module alias captured its source outside the class namespace.
+        if (
+            shadow
+            and event is not None
+            and isinstance(event.value, ast.expr)
+            and any(isinstance(part, ast.Name) and part.id in shadow for part in ast.walk(event.value))
+        ):
+            return _NameBinding("other")
+        return event
+
     def _classify_name(self, node: ast.Name, shadow: Mapping[str, list], depth: int) -> _SettingValue:
         """Classify a ``target`` given by name, from how the class body or the module binds it."""
         if _mangled(node.id, shadow):
             return _SettingValue(("expr", node.id), f"`target` is `{node.id}`, a private class name")
         local = node.id in shadow
-        event = _single(shadow, node.id) if local else self.binding(node)
+        event = self._binding_at_use(node, shadow)
         if event is None and not local:  # a builtin or a name the module never binds
             return _SettingValue(("replacement", node.id, "other"))
         # a name the module never binds itself can only come from a star import the reader cannot list
@@ -122,7 +152,7 @@ class _TargetClassifier:
             return self._imported(node, event)
         # Bound recursion so a cyclic alias is reported unresolved rather than looping.
         if event.kind == "assign" and depth < 16 and isinstance(event.value, ast.expr):
-            read = self.classify(event.value, shadow if local else {}, depth + 1)
+            read = self.classify(event.value, shadow, depth + 1)
             if read.reason is None:
                 return read if read.value[0] == "const" else _SettingValue(("replacement", node.id, read.value[2]))
             unsettled = f"`target` is `{node.id}`, which is not bound to a literal or a definition"

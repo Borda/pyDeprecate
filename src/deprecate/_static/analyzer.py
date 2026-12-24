@@ -5,6 +5,7 @@ import builtins
 import os
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
+from functools import cached_property
 from typing import Callable, NamedTuple, Optional, Union
 
 from deprecate._static.consts import (
@@ -254,7 +255,6 @@ class _ModuleAnalyzer:
         imported_configured: Callable[[str, str], _Lookup],
         imported_target: Callable[[str, str], Optional[_SettingValue]],
         setting_binding: Callable[[ast.Name], Optional[_NameBinding]],
-        setting_literal: Callable[[ast.Name], ast.expr],
         star_names: Optional[Callable[[str], Union[list[str], str]]],
         class_members: Optional[Callable[[_PlainClass, list[str]], dict[str, Union[_SourceWrapper, _PlainClass]]]],
     ) -> None:
@@ -276,9 +276,8 @@ class _ModuleAnalyzer:
         self.escaped = _escaped_names(parsed.tree, lambda func: aliases.kind(func) not in (None, _Factory.TARGET_MODE))
         #: Whether a star import may bind names the reader cannot list (pyDeprecate's own star imports aside).
         self.foreign_star = module_scope.foreign_star
-        #: Reads a ``target`` from how this module binds the names it uses, following in-tree imports.
         self.setting_binding = setting_binding
-        self.setting_literal = setting_literal
+        #: Only targets follow explicit in-tree imports.
         self.targets = _TargetClassifier(parsed, aliases, module_scope, in_tree, imported_target, setting_binding)
         self.consumed: set[int] = set()
         self.bindings: dict[str, _Value] = {}
@@ -1124,6 +1123,15 @@ class _ModuleAnalyzer:
             self._class_statement(info, stmt, body_scope, accessors)
         return info
 
+    @cached_property
+    def _module_stars(self) -> list[tuple[int, int]]:
+        """Locate possible module-level star imports once, including those inside compound statements."""
+        return [
+            (node.lineno, node.col_offset)
+            for node, module_scope, _ in _executed_nodes(self.parsed.tree, deferred=self.deferred)
+            if module_scope and isinstance(node, ast.ImportFrom) and node.names[0].name == "*"
+        ]
+
     def _class_branch(
         self, info: _PlainClass, stmt: ast.If, body_scope: Mapping[str, list]
     ) -> Optional[list[ast.stmt]]:
@@ -1136,13 +1144,15 @@ class _ModuleAnalyzer:
         if not info.bases:
             return None
         if isinstance(flag, ast.Name) and flag.id not in info.members:
-            event = self.setting_binding(flag)
-            # Only a preceding, unconditional module assignment supplies a known flag.
-            if event is None or event.kind != "assign" or event.value not in self._direct_kind_values:
+            literal = self._literal(flag, body_scope)
+            if flag.id not in self.bindings or not isinstance(literal, ast.Constant):
                 return None
-            if flag.id not in self.bindings or not isinstance(event.value, ast.Constant):
+            # Keep conditional overrides unsettled across any intervening star import.
+            assigned = (literal.lineno, literal.col_offset)
+            use = (flag.lineno, flag.col_offset)
+            if any(assigned < star < use for star in self._module_stars):
                 return None
-            flag = event.value
+            flag = literal
         if isinstance(flag, ast.Constant) and isinstance(flag.value, bool):
             return stmt.body if flag.value else stmt.orelse
         return None
@@ -1883,7 +1893,9 @@ class _ModuleAnalyzer:
     def _literal(self, node: ast.expr, shadow: Mapping[str, list]) -> ast.expr:
         """Read a module setting only when a class body cannot shadow or mangle its name."""
         if isinstance(node, ast.Name) and node.id not in shadow and not _mangled(node.id, shadow):
-            return self.setting_literal(node)
+            event = self.setting_binding(node)
+            if event is not None and event.kind == "assign" and isinstance(event.value, ast.expr):
+                return event.value
         return node
 
     def _setting(self, args: _FactoryCallArgs, name: str) -> Optional[ast.expr]:

@@ -2645,11 +2645,11 @@ Yes, for removal deadlines and policy rules. Since `v0.16.0`, `pydeprecate expir
 
 The `pydeprecate-expiry-static` and `pydeprecate-policy-static` pre-commit hooks use the same approach. Neither runtime dependencies nor your package's import-time code run.
 
-Recognized wrappers can be checked when the required settings are statically resolvable. Supported settings include literals, module-level names bound once to literals, and values splatted from a module-level dict literal.
+For `deprecated_in`, `remove_in`, `message_template` and mapping entries, use literals or assign each name once to a string literal at module level **in the same file**. You can share an unchanged local dict with `**`. Importing a constant, even through a re-export in your package, leaves its value unresolved.
 
 !!! info "Static coverage has limits"
 
-    A recognized wrapper with unresolved settings prints `pydeprecate gap: not statically resolvable: <file>:<line>: <reason>`. This does not change the exit code unless strict mode is enabled. Read the gaps and spell settings literally where gating matters.
+    If an enabled rule needs an unresolved setting, the CLI prints `pydeprecate gap: not statically resolvable: <file>:<line>: <reason>`. For example, `message-required` needs the keys of `args_mapping` and `attrs_mapping`. An unknown destination alone leaves no gap. A gap changes the exit code only in strict mode.
 
     A loop or `if` block that calls `deprecated` prints an `unrecognized use` gap, and a computed `globals()` or `setattr(sys.modules[...])` write leaves every wrapper of that module unresolved. These forms are invisible and produce no gap:
 

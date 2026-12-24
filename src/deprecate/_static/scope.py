@@ -202,31 +202,6 @@ def _direct_bindings(body: Sequence[ast.stmt]) -> set[ast.AST]:
     }
 
 
-def _binding_before(
-    events: Sequence[_NameBinding], direct: set[ast.AST], use: Optional[tuple[int, int]]
-) -> tuple[Optional[_NameBinding], Optional[tuple[int, int]]]:
-    """Find a single preceding binding and the position a star must follow to replace it.
-
-    An imported value is read at the end of its module (no use position). Repeated explicit bindings remain unsettled,
-    but a subsequent star may still replace them all.
-
-    """
-    latest = (0, 0)
-    found = None
-    for event in events:
-        value = event.value
-        if not isinstance(value, (ast.stmt, ast.expr)):
-            # A namespace write or another opaque store has no position relative to the stars.
-            return _NameBinding("other"), None
-        position = (value.lineno, value.col_offset)
-        if use is not None and position >= use:
-            continue
-        latest = max(latest, position)
-        # A guarded store may never run, leaving an earlier star's value in place.
-        found = event if found is None and value in direct else _NameBinding("other")
-    return found, latest
-
-
 def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[ast.AST]:
     """Record the bindings *node* itself makes in its scope and return the child nodes still to visit.
 
@@ -252,6 +227,11 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
     if isinstance(node, ast.comprehension):
         # A comprehension's loop variable is local, even when it reuses a deleted module name.
         return [node.iter, *node.ifs]
+    # Pattern captures store their names as strings, without a Name(Store) child.
+    if sys.version_info >= (3, 10) and isinstance(node, (ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
+        captured = node.rest if isinstance(node, ast.MatchMapping) else node.name
+        if captured:
+            events[captured].append(_NameBinding("other"))
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         _import_events(node, events)
     # a name stored or deleted anywhere else (loop target, ``with ... as``, walrus, ``del``) binds it opaquely
@@ -276,6 +256,9 @@ def _assignment_events(node: Union[ast.Assign, ast.AnnAssign], events: dict[str,
 
     """
     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    if len(targets) > 1 and isinstance(node.value, ast.Dict):
+        # A chained assignment shares a mutable dictionary even without a later read of its first name.
+        return [*targets, node.value]
     rest: list[ast.AST] = [node.value] if node.value is not None else []
     if isinstance(node, ast.AnnAssign):
         rest.append(node.annotation)

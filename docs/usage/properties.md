@@ -191,6 +191,8 @@ The strict `property` is a subclass of the builtin, so `isinstance(obj, property
 
 When a dataclass field is renamed, define a property with the old name that delegates to the new field in its accessor body. `@deprecated` adds a `FutureWarning` to each accessor — the delegation itself is *plain Python* in the method body, not something the library provides.
 
+If the property and constructor share a removal version, define `REMOVE_IN = "2.0"` once at module level in the same file. [Static mode](../audit/cli.md#readable-settings-and-forms) can then read `remove_in=REMOVE_IN` on both decorators. Importing the version leaves a gap in the expiry check.
+
 **Read-only alias (warns on read only):**
 
 ```python

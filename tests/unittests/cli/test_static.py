@@ -1382,11 +1382,20 @@ class TestNoSilentMiss:
             ),
             pytest.param(
                 {
-                    "m.py": f"{_DEP}from extlib import *\n\n"
+                    "consts.py": "REPL = None\n",
+                    "m.py": f"{_DEP}from .consts import *\n\n"
                     "@deprecated(target=REPL, deprecated_in='1.0', remove_in='2.0')\ndef old():\n    pass\n",
                 },
                 "`target` is `REPL`, which a star import may bind",
                 id="target-from-a-star-import",
+            ),
+            pytest.param(
+                {
+                    "m.py": f"{_DEP}from extlib import *\n\n"
+                    "@deprecated(target=REPL, deprecated_in='1.0', remove_in='2.0')\ndef old():\n    pass\n",
+                },
+                "`target` is `REPL`, which a star import may bind",
+                id="target-from-external-star-import",
             ),
             pytest.param(
                 {
