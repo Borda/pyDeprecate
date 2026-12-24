@@ -134,9 +134,10 @@ Before v0.13 report that the policy was applied by hand and could not be machine
 | Class rename | `deprecated_class(target=Replacement, ...)` | Compare the constructor defaults first, see below |
 | Class without a single replacement | `deprecated_class(target=TargetMode.NOTIFY, message_template=..., ...)` | Keep the class working; the template names the choices |
 | Object alias | `deprecated_instance(...)`; `deprecated_instance(old_obj, target=new_obj, ...)` to serve the replacement under the old name (since v0.16; on older releases wrap the replacement itself: `deprecated_instance(new_obj, name="OLD_NAME", ...)`) | Inspect proxy behavior needed by callers; type checks and writes follow the replacement |
-| Attribute-only migration | `deprecated_class(target=TargetMode.ATTRS_REMAP, attrs_mapping=..., ...)` | Preserve unaffected class behavior |
+| Rename an instance field | `@deprecated_fields({"old": "new"}, deprecated_in=..., remove_in=...)` (since v0.17). Before v0.17 use the separate steps below | Keep the class and the new field. Place above `@dataclass` when present |
+| Class attribute only | `deprecated_class(target=TargetMode.ATTRS_REMAP, attrs_mapping=..., ...)` | Preserve unaffected class behavior |
 | Module moved | `import new_module as _new`, then `from new_module import * # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)` | The star import re-exports typed bindings but copies each value once; when the replacement rebinds module globals at runtime, put it under `if TYPE_CHECKING:` so runtime reads forward to the replacement, at the cost of forwarded names missing from the module's directory listing. On releases without derived module exports, define the old module's `__all__` explicitly; with the type-checking-only star import there, list only public names the replacement already binds at runtime, since those releases skip underscore names and do not load an unimported submodule. Patch the binding the caller reads on the shim, the replacement, or the consumer. |
-| Final release before removal | add `as_exception=True` (since v0.14) to the existing wrapper | Body unreachable — the call raises |
+| Final release before removal | add `as_exception=True` (since v0.14) where supported | Body unreachable — the call raises |
 
 Use explicit modes, never legacy `target=True` / `target=None` sentinels. Attribute mappings belong on `deprecated_class`, not `deprecated`. Keep old calling conventions, including positional arguments, defaults and keyword conflicts; a rename must not silently change binding.
 
@@ -150,9 +151,11 @@ With a callable `target`:
 
 With `TargetMode.ARGS_REMAP`, the old argument name stays in the signature until removal. Give the old position to the new name and add the old one as a keyword-only parameter with a default, such as `def func(new_arg=1, *, old_arg=None)`. That default is enough: the wrapper moves the caller's value to the new name before the body runs. If the signature drops the old name, `pydeprecate check` reports an invalid mapping.
 
-When a call passes both names, the new one wins and a user warning says so. A hand-written helper may have let the old one win: report that difference, it does not block the conversion.
+When a call using `args_mapping` passes both names, the new one wins and a user warning says so. A hand-written helper may have let the old one win: report that difference, it does not block the conversion.
 
-A renamed attribute has up to three uses, and each needs its own form:
+Since v0.17, `deprecated_fields` handles the old constructor keyword, redirects instance reads, writes and deletes, and silently migrates named pickle state. For keyword support, the constructor must explicitly accept the new name by keyword and omit the old one. When callers supply both keywords, the old one wins. Stack one decorator per schedule. The field decorator does not accept `as_exception=True` (since v0.14 on other wrappers).
+
+Before v0.17, or for a class attribute or wrapped object, cover each applicable use separately:
 
 - On the class or on a wrapped object: `attrs_mapping={"old": "new"}`. The new name must exist there, and created instances are not covered.
 - On created instances: a property with the old name on the class itself, under `@deprecated(target=TargetMode.NOTIFY, message_template=..., ...)`.

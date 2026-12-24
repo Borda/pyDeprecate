@@ -76,6 +76,7 @@ Preserve the source cross-checks and candidate confirmation above.
 | Obsolete forwarding function/class/object alias | Remove old entry point and obsolete exports; preserve replacement |
 | `ARGS_REMAP` on a surviving function or constructor | Remove due mapping/decorator and obsolete parameter/fallback; retain live callable and new signature |
 | `ATTRS_REMAP` on a surviving class | Remove due alias/mapping; preserve class, new attributes and unrelated proxy behavior |
+| `deprecated_fields` (since v0.17, separate wrappers before v0.17) | Confirm stored pickles have been re-saved with the new names first. Remove one expired decorator at a time. This retires its old constructor keywords, generated instance aliases and pickle migration together. Remove a matching hand-written alias explicitly. Keep the new fields and later layers |
 | Stacked wrappers with different deadlines | Remove only due layer; retain later layers and valid decorator order |
 | Warn-only function, property or class | Determine whether symbol is retired; migrate owned callers — those inside the step 1 package/source scope — before removing it |
 | Deprecated module | Preserve needed implementation in replacement; remove obsolete module/export/import path only within scope |
