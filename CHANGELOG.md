@@ -10,6 +10,7 @@
 
 **Audit API**
 
+- **`audit_deprecations` runs the whole audit from Python.** `deprecate.audit.audit_deprecations` evaluates every rule of `pydeprecate all` in one import scan and returns an `AuditResult`: typed `Finding` records with the `id` the CLI report and baselines use, and a gap for every part it could not check, such as a submodule that fails to import in a package that silences warnings. `FindingRule` lists the rules. ([#307](https://github.com/Borda/pyDeprecate/pull/307))
 - **`pydeprecate status --include-pep702` lists symbols deprecated only with PEP 702.** The inventory table then also shows functions and classes marked with `warnings.deprecated` or `typing_extensions.deprecated`, with no version schedule, including runs over several paths and inventories that contain only PEP 702 rows. The gating subcommands do not take the flag, because they evaluate a schedule those symbols lack. ([#283](https://github.com/Borda/pyDeprecate/pull/283))
 - **`min-grace` takes a window per kind of deprecated API.** `pydeprecate policy` and `validate_deprecation_policy(min_grace=...)` accept a table keyed by `function`, `class`, `instance` or `module`, such as `min-grace = { module = "1.0", class = "0.5" }`, so a module removal can need a longer window than a function removal. A kind left out keeps the `0.3` default, `false` (`None` in Python) switches that kind off, and any other key raises `ValueError`. The single-window spelling and the `--min-grace` flag are unchanged. ([#281](https://github.com/Borda/pyDeprecate/pull/281))
 
@@ -52,6 +53,8 @@
 - **Static audits read string constants defined in the same module** as keys and values in `**` dictionaries, `args_mapping` and `attrs_mapping`. Imported and re-exported settings stay unresolved. ([#302](https://github.com/Borda/pyDeprecate/pull/302))
 - **Static wrapper discovery reuses each star-imported module's export list across name lookups.** Audit gaps also preserve accepted baseline entries for skipped field-renaming hooks, including stacked layers. A field alias containing a lone surrogate no longer interrupts expiry checks for other wrappers. ([#306](https://github.com/Borda/pyDeprecate/pull/306))
 - **Audits refuse a function passed as the module.** `find_deprecation_wrappers`, `generate_deprecation_table` and the `validate_deprecation_*` scans raise `TypeError`; before, they returned an empty result that read as clean. ([#307](https://github.com/Borda/pyDeprecate/pull/307))
+- **A single string is one `exclude` pattern** in `find_deprecation_wrappers`, `find_deprecation_wrappers_static` and the `validate_*` functions. Before, it was read letter by letter, so `"*.tests"` left out the whole package and the audit looked clean. ([#307](https://github.com/Borda/pyDeprecate/pull/307))
+- **Baseline entries stay when a `--static` gap names their class.** Accepted findings of a class whose field mapping, decorator or base class the source reader could not follow were counted as stale, with advice to regenerate the baseline. ([#307](https://github.com/Borda/pyDeprecate/pull/307))
 - **An invalid version is reported as written.** `--version=not-a-version` no longer shows `not-a0-version` in the error. ([#307](https://github.com/Borda/pyDeprecate/pull/307))
 
 ## [0.16.0] — 2026-11-23 — Import-free static audit, SARIF reports, & multi-path CI gates

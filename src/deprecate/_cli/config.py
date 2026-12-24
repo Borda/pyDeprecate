@@ -23,32 +23,6 @@ if TYPE_CHECKING:
     from deprecate.audit._policy import _PolicySpec
 
 
-def _is_missing_packaging_import_error(error: ImportError) -> bool:
-    """Return True when an ImportError was caused by a missing packaging dependency.
-
-    Args:
-        error: The ImportError raised while trying to inspect expiry information.
-
-    Returns:
-        True if the error indicates that the ``packaging`` library is unavailable.
-
-    Examples:
-        >>> _is_missing_packaging_import_error(ModuleNotFoundError("No module named 'packaging'", name="packaging"))
-        True
-        >>> _is_missing_packaging_import_error(ImportError("cannot import name 'x'", name="other"))
-        False
-
-    """
-    for exc in (error, getattr(error, "__cause__", None)):
-        if exc is None:
-            continue
-        name = getattr(exc, "name", None)
-        # the failed import is `packaging` itself or one of its submodules
-        if isinstance(name, str) and (name == "packaging" or name.startswith("packaging.")):
-            return True
-    return "No module named 'packaging'" in str(error)
-
-
 def _validate_user_version(version: Optional[str]) -> Optional[int]:
     """Reject a malformed user-supplied ``--version`` before any subcommand does real scan work.
 

@@ -7,7 +7,7 @@ description: "Scan Python deprecations, validate wrappers, detect chains and map
 
 See [policy enforcement](policy.md), [CI integration](ci-integration.md), and [testing deprecated code](../integrations/testing.md) for the companion guides.
 
-Audit tools catch four common problems before they reach users:
+Audit tools catch five common problems before they reach users:
 
 | Problem                 | Detection API                   | Example                                                                         |
 | ----------------------- | ------------------------------- | ------------------------------------------------------------------------------- |
@@ -15,6 +15,7 @@ Audit tools catch four common problems before they reach users:
 | Chained deprecations.   | `validate_deprecation_chains()` | A wrapper targets another deprecated function and emits two notices.            |
 | Misconfigured wrappers. | `find_deprecation_wrappers()`   | An `args_mapping` key has a typo and silently does nothing.                     |
 | Policy violations.      | `validate_deprecation_policy()` | Removal follows announcement by one patch, or the warning names no replacement. |
+| Unaudited code.         | `audit_deprecations()`          | A submodule fails to import, so the audit covers only part of the package.      |
 
 ??? info "Version changes: v0.6, v0.8, v0.13"
 
@@ -41,6 +42,48 @@ Audit tools catch four common problems before they reach users:
     | `isinstance(func.__deprecated__, DeprecationConfig)` | `get_deprecation_config(func) is not None`   |
 
     Every wrapper kind is affected — functions, methods, class proxies, instance proxies, and modules. See the [v0.12-to-v0.13 migration guide](../migration/index.md) for the full list.
+
+## Auditing everything in one call
+
+`deprecate.audit.audit_deprecations()` (since v0.17) evaluates **every rule** in one import scan, as `pydeprecate all` does. It returns a frozen `AuditResult`:
+
+| Field       | Value                                                                             |
+| ----------- | --------------------------------------------------------------------------------- |
+| `.findings` | One `Finding` per rule and wrapper, sorted by its `id`.                           |
+| `.gaps`     | One `"<kind>: <detail>"` string for each part of the audit that did not run.      |
+| `.version`  | The version the deadlines were compared with; `None` when that check did not run. |
+
+```python
+from deprecate.audit import FindingRule, audit_deprecations
+
+# For testing purposes, we use the test module; normally you would import your own package
+from tests.collections import policy as my_package
+
+result = audit_deprecations(my_package, current_version="1.5", rules=[FindingRule.EXPIRED, FindingRule.MIN_GRACE])
+for finding in result.findings:
+    print(finding.id)
+print(f"not checked: {result.gaps}")
+```
+
+<details>
+  <summary>Output: <code>finding.id</code> and <code>result.gaps</code></summary>
+
+```
+expired:tests.collections.policy:short_minor_runway
+min-grace:tests.collections.policy:no_grace_window
+min-grace:tests.collections.policy:removed_at_patch
+min-grace:tests.collections.policy:short_minor_runway
+not checked: ()
+```
+
+</details>
+
+- **Check `gaps` as well as `findings`.** A submodule that fails to import, a version that cannot be detected or a missing `packaging` library is a gap here, so it never hides the other findings. The `validate_*` functions raise an error for a missing version or library, and a broken submodule only warns.
+- **Accept a known finding by its `id`**, the same string the CLI report and its baselines use. See [the pytest example](ci-integration.md#pytest-integration).
+- **Pass settings as arguments.** `rules` selects the rules, *all ten* by default, and `min_grace` sets the grace window. The function reads no `pyproject.toml`, ignore list or baseline.
+- **Match on `id` or `rule`, not on text.** Ids, rule values and field names are stable; the wording of messages and gaps may change.
+
+The function imports the package, so it does not accept a `StaticScanResult`. Pass that to the validators below instead.
 
 ## Scanning from Python without importing
 
@@ -288,6 +331,7 @@ The following scanning functions accept the same scope options:
 - `validate_deprecation_chains()` detects deprecated targets.
 - `validate_mapping_compatibility()` reports positional-only mappings.
 - `generate_deprecation_table()` generates reports.
+- `audit_deprecations()` evaluates every rule (since v0.17).
 
 Their keyword-only `exclude` argument accepts glob patterns over full dotted module names, such as `exclude=["my_package.tests", "*._legacy*"]`.
 
@@ -295,7 +339,7 @@ The scan *never* imports a matching package or descends into it. Another module 
 
 Use exclusions to omit test fixtures or a frozen legacy tree from every audit. The CLI reads the same list from `--exclude` or `[tool.pydeprecate]` in `pyproject.toml`. See [project configuration](cli.md#project-configuration-in-pyprojecttoml).
 
-These six functions also accept `include_members`, which defaults to `True`.
+These seven functions also accept `include_members`, which defaults to `True`.
 
 | Setting                 | Scope                                                                                                                      |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |

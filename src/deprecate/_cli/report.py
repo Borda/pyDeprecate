@@ -335,25 +335,13 @@ def _print_found_gaps(gaps: Iterable[_FoundGap]) -> None:
         _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules)
 
 
-def _gap_recorded(kind: _GapKind, detail_prefix: str, *, subject: tuple[str, str]) -> bool:
-    """Tell whether the run already recorded the same reason for the same wrapper on the current scan path.
-
-    Lets a second check that skips the same wrapper for the same reason (``all`` runs ``expiry`` and ``policy`` on one
-    scan) leave the gap the first check printed as the only one. Alias-qualified subjects distinguish layers sharing the
-    same hook and detail. Without an active run record nothing was recorded.
-
-    """
+def _recorded_gaps() -> list[_FoundGap]:
+    """Return the gaps recorded on the current scan path, none without an active run record."""
     record = _RUN_RECORD.get()
     if record is None:
-        return False
-    # Match the wrapper identity as well as the reason and current scan path.
-    return any(
-        gap.kind is kind
-        and gap.path == record.current_path
-        and gap.subject == subject
-        and gap.detail.startswith(detail_prefix)
-        for gap in record.gaps
-    )
+        return []
+    gaps = (gap for gap in record.gaps if gap.path == record.current_path)
+    return [_FoundGap(gap.kind, gap.detail, gap.subject, gap.rules) for gap in gaps]
 
 
 def _report_nested_files(directory: Path) -> None:
@@ -586,11 +574,10 @@ def _report_location(finding: _Finding, root: Path) -> Optional[dict[str, Any]]:
 
 def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root: Path) -> dict[str, Any]:
     """Return the report record of one finding at the level it has in this run, located relative to *root*."""
-    # Keep the finding even if a decorator supplied a non-string version that schema 1 cannot represent.
     return {
         "id": finding.id,
         "rule": finding.rule.value,
-        "check": finding.check.value,
+        "check": str(finding.check),
         "level": level.value,
         "message": finding.message,
         "details": list(finding.details),
@@ -600,9 +587,8 @@ def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root:
             "api_type": finding.api_type,
             "label": finding.label,
         },
-        # the type itself, since ``isinstance`` would read a ``__class__`` the audited package defines
-        "deprecated_in": finding.deprecated_in if issubclass(type(finding.deprecated_in), str) else None,
-        "remove_in": finding.remove_in if issubclass(type(finding.remove_in), str) else None,
+        "deprecated_in": finding.deprecated_in,
+        "remove_in": finding.remove_in,
         "location": _report_location(finding, root),
         "path": path,
     }

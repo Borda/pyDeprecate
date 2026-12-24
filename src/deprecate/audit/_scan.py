@@ -1549,7 +1549,7 @@ def find_deprecation_wrappers(
             descends into a matching package (another module importing it still loads it), and no wrapper whose
             reported ``module`` matches is included (on a
             ``recursive=False`` package scan a re-export is attributed to the package itself, so it stays).
-            ``None`` (default) excludes nothing.
+            ``None`` (default) excludes nothing; a single string is one pattern.
         include_pep702: If True, also report functions, classes, methods and property getters deprecated **only**
             with ``warnings.deprecated`` / ``typing_extensions.deprecated`` (PEP 702). Their rows classify
             ``api_type`` by shape like any other row (``callable``, ``class``, ``class method``, ...) and hold the
@@ -1621,7 +1621,8 @@ def find_deprecation_wrappers(
     # skipping re-exports would silently drop them.  For single-file modules or recursive package
     # scans the old behaviour (attribute re-exports to their defining submodule) is preserved.
     _is_package = hasattr(module, "__path__")
-    patterns = list(exclude or ())
+    # a single pattern is a string too, which would otherwise be read letter by letter
+    patterns = [exclude] if isinstance(exclude, str) else list(exclude or ())
     visited = {module.__name__}
     results.extend(
         _scan_module(

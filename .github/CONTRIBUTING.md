@@ -442,10 +442,11 @@ pyDeprecate/
 │   ├── module.py               # Module-level deprecation: deprecated_module()
 │   ├── audit/                  # Audit tools subpackage — public surface re-exported from __init__.py
 │   │   ├── _wrappers.py        # DeprecationWrapperInfo, validate_deprecation_wrapper(), subject formatters
-│   │   ├── _findings.py        # Finding records (rule, wrapper, message) the CLI gates on
+│   │   ├── _findings.py        # FindingRule, Finding: the typed records behind audit_deprecations() and the CLI gates
 │   │   ├── _scan.py            # find_deprecation_wrappers() walk + chain/mapping filters
 │   │   ├── _lifecycle.py       # PEP 440 parsing, package version, DeprecationStatus, validate_deprecation_expiry()
 │   │   ├── _policy.py          # PolicyRule, VersionBump, GraceWindow, GraceWindowSpec, validate_deprecation_policy()
+│   │   ├── _evaluate.py        # audit_deprecations(), AuditResult; expiry and policy evaluation shared with the CLI
 │   │   ├── _version.py         # Package version resolution shared with the CLI (pyproject, metadata, __version__)
 │   │   └── _report.py          # TableStyle, generate_deprecation_table()
 │   ├── utils.py                # Low-level helpers: void(), assert_no_warnings()
@@ -530,6 +531,7 @@ pyDeprecate/
 │   │   ├── audit/                       # Audit tooling end to end: Python API, CLI and GitHub Action; _helpers.py runs the CLI
 │   │   │   ├── test_action.py           # GitHub Action: runner subprocess runs and action.yml parity
 │   │   │   ├── test_audit.py            # Audit functions end to end
+│   │   │   ├── test_audit_deprecations.py # audit_deprecations(): parity with the CLI report, gaps and invalid calls
 │   │   │   ├── test_cli.py              # CLI via real subprocess invocations: subcommands, options and exit codes
 │   │   │   ├── test_cli_report.py       # CLI subprocess runs: --report-json and the findings it records
 │   │   │   ├── test_cli_scan.py         # CLI subprocess runs: scan targets, several paths and --static

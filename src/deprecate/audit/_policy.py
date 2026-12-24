@@ -31,7 +31,8 @@ class PolicyRule(str, enum.Enum):
 
     Each member's value is the slug that prefixes the rule's violation messages, so a CI log can be grouped or
     filtered by rule. Every rule is switched by its own keyword argument, mirrored by a ``pydeprecate policy``
-    flag of the same name.
+    flag of the same name. :class:`~deprecate.audit.FindingRule` lists the same two rules next to those of the other
+    checks.
 
     Attributes:
         MIN_GRACE: ``remove_in`` must be one clean bump of a single version component beyond ``deprecated_in``,

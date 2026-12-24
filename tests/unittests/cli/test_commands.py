@@ -2514,6 +2514,36 @@ class TestStaleBaselineScope:
         assert run.baseline_unmatched == stale
 
     @pytest.mark.parametrize(
+        ("readable", "unreadable"),
+        [
+            pytest.param('{"weight": "mass"}', 'dict(weight="mass")', id="computed-mapping"),
+            pytest.param("@deprecated_fields", "@_register\n@deprecated_fields", id="class-may-be-replaced"),
+            pytest.param("class Parcel:", "class Parcel(_make_base()):", id="gap-without-subject"),
+        ],
+    )
+    def test_ids_of_a_class_static_cannot_read_are_not_stale(
+        self, readable: str, unreadable: str, tmp_path: Path
+    ) -> None:
+        """Accepted ids of every hook and field stay when ``--static`` names only their class as unreadable.
+
+        A team accepts an overdue field rename from an import scan, then gates with ``--static``. The source reader
+        cannot follow the class, so none of its ids can match; calling them stale would make the team drop them.
+        Entries of a removed function and of a class with a similar name still count as stale.
+
+        """
+        init = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(readable, unreadable)
+        hooks = [f"expired:gappkg:{symbol}" for symbol in ("[weight]Parcel.__init__", "[weight]Parcel.__setstate__")]
+        gone = ["expired:gappkg:removed_fn", "expired:gappkg:[weight]ParcelBox.__init__"]
+        ids = [*hooks, "expired:gappkg:Parcel.weight", *gone]
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": init})
+        with _record_run() as run:
+            result = cmd_expiry(
+                str(pkg), version="3.0", static=True, baseline=str(_write_baseline(tmp_path / "b", ids))
+            )
+        assert result == 0
+        assert run.baseline_unmatched == len(gone)
+
+    @pytest.mark.parametrize(
         ("static", "remove_in"),
         [
             pytest.param(False, '"next"', id="import-invalid-removal"),

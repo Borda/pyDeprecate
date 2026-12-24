@@ -64,7 +64,9 @@ def _scan_static_source(
         if resolve_version
         else None
     )
-    wrappers, gaps = _read_static(source, recursive=recursive, include_members=include_members, exclude=exclude or ())
+    # a single pattern is a string too, which would otherwise be read letter by letter
+    patterns = [exclude] if isinstance(exclude, str) else exclude or ()
+    wrappers, gaps = _read_static(source, recursive=recursive, include_members=include_members, exclude=patterns)
     return _StaticScan(source, version, wrappers, gaps)
 
 

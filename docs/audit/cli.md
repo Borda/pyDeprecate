@@ -542,7 +542,7 @@ The full name takes priority because a dotted component can have a separately ve
 
 **Lookup boundaries.** An unresolved version does not fall through to an ancestor project. A bare module *name* skips the `pyproject.toml` lookup, so it cannot pick up an unrelated project's version from your current working directory.
 
-The Python API (`validate_deprecation_expiry()`, `generate_deprecation_table()`) resolves the module's top-level package through this chain without the `pyproject.toml` step. It receives a module, never a path.
+The Python API (`validate_deprecation_expiry()`, `generate_deprecation_table()`) resolves the module's top-level package through this chain without the `pyproject.toml` step. It receives a module, never a path. `audit_deprecations()` skips that step too, but first looks for a distribution named like the module itself, as the CLI does.
 
 Only a genuinely unresolved version skips the expiry check with a `version not resolved` gap and exit `0`, or exit `1` under `--strict`. Pass `--version` to supply it explicitly.
 
@@ -587,7 +587,7 @@ A finding an ignore entry suppressed is not carried over: delete the ignore entr
 An unmatched baseline entry is reported once on stderr when all these conditions hold:
 
 - It matches no finding of a check that ran on its wrapper.
-- No gap such as `remove_in not PEP 440` or `not statically resolvable` names the wrapper for that rule. A gap skips only the rules it affects, so another rule's entry for the same wrapper can still be reported stale.
+- No gap such as `remove_in not PEP 440` or `not statically resolvable` names the wrapper, or its class, for that rule. A gap skips only the rules it affects, so another rule's entry for the same wrapper can still be reported stale. With `--static`, a gap that names only a file and line, such as a decorator inside an `if` block, protects no entry; keep those entries when you regenerate the baseline.
 - Its module was audited: it was inside a scanned package, not excluded, and imported without error.
 
 The diagnostic is `… baseline entries match no finding of this run (stale, or outside a narrowed scan); regenerate the baseline from a full-scope run.`

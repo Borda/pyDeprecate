@@ -655,6 +655,8 @@ def test_no_expired_deprecations():
     assert not expired, "\n".join(expired)
 ```
 
+`deprecate.audit.audit_deprecations(my_package)` (since v0.17) evaluates every audit rule in one scan and returns findings with stable ids, together with the parts it could not check.
+
 `find_deprecation_wrappers(my_package)` lists discovered wrappers and their configurations. `generate_deprecation_table(my_package)` renders the release-planning table. Import and static scans include methods of classes deprecated in place and follow **one level of public nested classes**, including inherited methods. Check deeper classes separately.
 
 For CI, `pydeprecate all --gate=policy --strict src/` makes policy violations and recorded gaps fail the run. Plain `all` treats policy as advisory. Review recorded gaps: check an inner deadline of a stacked decorator by hand only when the scan could not read that layer, or use the import scan on trusted code. Inspect Python subdirectories without `__init__.py`. See [audit scope](https://borda.github.io/pyDeprecate/stable/audit/index.html#scanning-a-package-for-deprecated-wrappers).

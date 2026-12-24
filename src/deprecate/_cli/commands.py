@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Protocol, Union
+from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Union
 
 from deprecate._cli._pkg import _safe_module_name
 from deprecate._cli.config import (
@@ -25,7 +25,6 @@ from deprecate._cli.config import (
     _ConfigBool,
     _ConfigFlag,
     _ConfigList,
-    _is_missing_packaging_import_error,
     _load_pydeprecate_config,
     _resolve_exclude,
     _resolve_gate,
@@ -47,15 +46,15 @@ from deprecate._cli.report import (
     _RUN_RECORD,
     _ensure_run_record,
     _Gap,
-    _gap_recorded,
     _join_tables,
     _print,
-    _print_gap,
+    _print_found_gaps,
     _record_findings,
     _record_options,
     _record_scan,
     _record_scanned_path,
     _record_table,
+    _recorded_gaps,
     _Reporter,
     _RunRecord,
     _ScanRecord,
@@ -78,133 +77,28 @@ from deprecate.audit import (
     PolicyRule,
     TableStyle,
 )
-from deprecate.audit._findings import _Check, _Finding, _id_symbol, _Rule, _wrapper_findings
+from deprecate.audit._evaluate import _evaluate_expiry, _evaluate_policy, _GapLog, _PolicyFindings
+from deprecate.audit._findings import _Check, _Finding, _Rule, _wrapper_findings
 from deprecate.audit._lifecycle import _expiry_findings
-from deprecate.audit._policy import _build_policy_spec, _policy_findings
+from deprecate.audit._policy import _policy_findings
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
 from deprecate.audit._scan import _is_excluded
-from deprecate.audit._wrappers import _format_subject
 
 if TYPE_CHECKING:
-    from deprecate.audit._policy import _OnUnparsableVersion, _PolicySpec
+    from deprecate.audit._policy import _PolicySpec
 
 #: The ``path`` argument of every subcommand: one path, or several scanned in one run; a direct call may pass a
 #: :class:`pathlib.Path` (or any ``os.PathLike``) wherever a string is accepted.
 _PathArg = Union[str, "os.PathLike[str]", Sequence[Union[str, "os.PathLike[str]"]]]
 
 
-class _PolicyFindings(Protocol):
-    """How a ``policy`` run evaluates scanned wrappers: :func:`_policy_findings`, or the per-rule static variant."""
-
-    def __call__(
-        self,
-        wrappers: list[DeprecationWrapperInfo],
-        spec: "_PolicySpec",
-        /,
-        *,
-        on_unparsable: Optional["_OnUnparsableVersion"] = None,
-    ) -> list[_Finding]:
-        """Return the policy findings of *wrappers*, handing each version the grace rule skipped to *on_unparsable*."""
-
-
-def _do_expiry_prescanned(wrappers: list[DeprecationWrapperInfo], version: Optional[str]) -> Optional[list[_Finding]]:
-    """Derive expired wrapper messages from an already-scanned wrapper list, without rescanning.
-
-    Used by both ``cmd_expiry`` and ``cmd_all`` after their single scan. Every way this can fail is advisory: an
-    explicit ``--version`` is validated up front (exit 2), so only an auto-detected version reaches here, and
-    neither an unresolvable nor an unparsable one is a usage error the user can be blamed for, so the expiry gate
-    is skipped with a message instead of failing the run.
-
-    A wrapper whose own ``remove_in`` is not PEP 440 is skipped by the check, which only warns about it. The check
-    hands each such wrapper back to :func:`_record_remove_in_gap`, which records it as a
-    :attr:`_GapKind.REMOVE_IN_INVALID` gap, since the warning can be silenced by the audited package; the expired list
-    and the exit code are unchanged.
-
-    Args:
-        wrappers: Pre-scanned wrapper list to compare against *version*.
-        version: Resolved package version, or None when it could not be resolved at all.
-
-    Returns:
-        One ``expired`` finding per overdue wrapper (may be empty), or None when the check could not run
-        (advisory — the reason is already printed to stderr).
-
-    """
-    if version is None:
-        _print_gap(_GapKind.VERSION_UNRESOLVED, "Cannot check expiry: version not resolved. Pass --version explicitly.")
-        return None
-    try:
-        # The audit layer only warns about a `remove_in` it skips and hands the wrapper back, so the gap is recorded
-        # here and the audit layer stays free of CLI imports. An unusable `version` fails before any wrapper is read,
-        # so it is reported once (below) and never as a per-wrapper gap.
-        return _expiry_findings(wrappers, version, on_unparsable=_record_remove_in_gap)
-    except ImportError:
-        _print_gap(
-            _GapKind.PACKAGING_MISSING,
-            "The 'expiry' subcommand requires the 'packaging' library.\n"
-            "Install it with: `pip install 'pyDeprecate[audit]'`",
-        )
-        return None
-    except ValueError:
-        # Only an auto-detected version reaches here — an explicit one is rejected up front with exit 2.
-        # A package whose own metadata version is not PEP 440 is not a usage error, so the check degrades
-        # to an advisory skip rather than aborting the run with an unhandled parse failure.
-        _print_gap(
-            _GapKind.VERSION_INVALID,
-            f"Cannot check expiry: the auto-detected version `{version}` is not a valid PEP 440 version "
-            "string. Pass `--version` explicitly for a definitive check.",
-        )
-        return None
-
-
-#: Gap kind of each wrapper version field that a check skips when it is not PEP 440.
-_INVALID_VERSION_GAPS: dict[str, _GapKind] = {
-    "deprecated_in": _GapKind.DEPRECATED_IN_INVALID,
-    "remove_in": _GapKind.REMOVE_IN_INVALID,
-}
-
-
-def _invalid_version_subject(info: DeprecationWrapperInfo, field_name: str) -> str:
-    """Name the wrapper and its version *field_name* that is not PEP 440: the opening of every such gap's detail."""
-    value = getattr(info.deprecated_info, field_name)
-    return f"{_format_subject(info)} has `{field_name}` `{value}`, which is not a valid PEP 440 version string,"
-
-
-def _record_remove_in_gap(info: DeprecationWrapperInfo) -> None:
-    """Record a wrapper whose ``remove_in`` is not PEP 440 as a gap: its removal deadline was never checked."""
-    _print_gap(
-        _GapKind.REMOVE_IN_INVALID,
-        f"{_invalid_version_subject(info, 'remove_in')} so its removal deadline was not checked.",
-        subject=(info.module, _id_symbol(info.function, info._field_aliases)),
-    )
-
-
-def _record_grace_version_gap(info: DeprecationWrapperInfo, field_name: str) -> None:
-    """Record an invalid version or forward epoch change that left the grace window unchecked.
-
-    ``all`` runs the expiry check first on the same scan, and it already names a wrapper whose ``remove_in`` it skipped;
-    the policy pass then adds no second gap for it. When the expiry check did not run (no usable version), it named no
-    wrapper, so the policy pass records the gap itself.
-
-    """
-    subject = (info.module, _id_symbol(info.function, info._field_aliases))
-    if field_name == "epoch":
-        config = info.deprecated_info
-        _print_gap(
-            _GapKind.EPOCH_CHANGE,
-            f"{_format_subject(info)} spans `{config.deprecated_in}` to `{config.remove_in}`; "
-            "its `min-grace` grace window was not checked.",
-            subject=subject,
-        )
-        return
-    kind = _INVALID_VERSION_GAPS[field_name]
-    detail_prefix = _invalid_version_subject(info, field_name)
-    if _gap_recorded(kind=kind, detail_prefix=detail_prefix, subject=subject):
-        return
-    _print_gap(
-        kind,
-        f"{detail_prefix} so its `{PolicyRule.MIN_GRACE.value}` grace window was not checked.",
-        subject=subject,
-    )
+#: The shared evaluation prints each gap as a ``pydeprecate gap:`` line and names the command-line options.
+_CLI_GAPS = _GapLog(
+    lambda gap: _print_found_gaps((gap,)),
+    _recorded_gaps,
+    version_option="--version",
+    expiry_name="The 'expiry' subcommand",
+)
 
 
 def _save_table(markdown: str, output: str) -> None:
@@ -222,40 +116,6 @@ def _save_table(markdown: str, output: str) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(markdown, encoding="utf-8")
     _print(f"→ Saved to: {out_path}", stderr=True)
-
-
-def _policy_violations_without_packaging(
-    wrappers: list[DeprecationWrapperInfo], spec: "_PolicySpec", findings: Optional[_PolicyFindings] = None
-) -> Optional[list[_Finding]]:
-    """Handle a missing-``packaging`` failure from :func:`_policy_findings`.
-
-    Prints an advisory naming the version-dependent rule *spec* had enabled (``min_grace``) — it is skipped.
-    ``message_required`` needs no version parsing, so when it is enabled it is re-run standalone and its
-    violations still gate the exit code; only the fully-disabled case falls through to an advisory no-op.
-
-    Args:
-        wrappers: Pre-scanned wrapper list to re-check for ``message_required`` alone.
-        spec: The originally requested (unsatisfiable) policy configuration.
-        findings: The policy evaluation to re-run, :func:`_static_policy_findings` for a ``--static`` scan; ``None``
-            runs :func:`_policy_findings`, looked up at call time.
-
-    Returns:
-        The ``message_required``-only violations list, or ``None`` when ``message_required`` is disabled and there
-        is nothing left to check.
-
-    """
-    # ``min-grace`` is the only version-dependent policy rule, so it is the one skipped without ``packaging``.
-    _print_gap(
-        _GapKind.PACKAGING_MISSING,
-        f"The `packaging` library is required for the `{PolicyRule.MIN_GRACE.value}` policy rule; skipping it.\n"
-        "Install it with: `pip install 'pyDeprecate[audit]'`",
-    )
-    if not spec.message_required:
-        return None
-    # `message_required` needs no version parsing at all, so a spec with the grace-window rule switched off keeps
-    # the version machinery — and with it the ImportError just handled — out of this second pass entirely.
-    evaluate = findings if findings is not None else _policy_findings
-    return evaluate(wrappers, _build_policy_spec(None, True))
 
 
 #: The checks whose error findings fail each gate subcommand, as the report's ``options.gates`` lists them; ``all``
@@ -652,21 +512,36 @@ _SKIPPED_WRAPPER_RULES: dict[_GapKind, frozenset[str]] = {
 }
 
 
-def _skipped_wrapper_ids(gaps: list[_Gap]) -> set[str]:
-    """Return the finding ids the gaps naming one wrapper kept from being derived: each skipped rule of that wrapper.
+def _is_left_unchecked(finding_id: str, gaps: list[_Gap]) -> bool:
+    """Tell whether one of *gaps* kept the finding of *finding_id* from being derived.
+
+    A gap that names one wrapper skipped each of its rules on that wrapper. A gap the source reader itself found has no
+    rule list and may name a class; the ids of that class, its members and its field hooks could not match either.
 
     Examples:
         >>> grace = _Gap(_GapKind.DEPRECATED_IN_INVALID, "...", subject=("pkg", "old"))
-        >>> _skipped_wrapper_ids([grace, _Gap(_GapKind.VERSION_UNRESOLVED, "...")])
-        {'min-grace:pkg:old'}
+        >>> _is_left_unchecked("min-grace:pkg:old", [grace]), _is_left_unchecked("expired:pkg:old", [grace])
+        (True, False)
+        >>> unread = _Gap(_GapKind.STATIC_UNRESOLVED, "pkg.Box: `mapping` is not a literal", subject=("pkg", "Box"))
+        >>> _is_left_unchecked("expired:pkg:[old]Box.__init__", [unread]), _is_left_unchecked("expired:pkg:f", [unread])
+        (True, False)
 
     """
-    return {
-        f"{rule}:{gap.subject[0]}:{gap.subject[1]}"
-        for gap in gaps
-        if gap.subject is not None
-        for rule in (gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ()))
-    }
+    rule, _, wrapper = finding_id.partition(":")
+    module, _, symbol = wrapper.partition(":")
+    # a hook's id opens with its quoted field names, which cannot hold a bracket: `[old]Box.__init__` is `Box.__init__`
+    qualified = f"{module}.{symbol.rpartition(']')[2]}"
+    for gap in gaps:
+        if rule not in (gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ())):
+            continue
+        if gap.subject == (module, symbol):
+            return True
+        # the reader opens its detail with the dotted name it could not follow, also in a gap without a subject
+        unread = gap.detail.partition(": ")[0] if gap.kind is _GapKind.STATIC_UNRESOLVED and gap.rules is None else ""
+        # a name below the id's module, so a gap about the module itself does not cover every id in it
+        if unread.startswith(f"{module}.") and _covers(unread, qualified):
+            return True
+    return False
 
 
 def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: str) -> None:
@@ -699,9 +574,10 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
         )
         entries |= {entry.text for entry in plan.suppressor.ignore}
         used_entries |= plan.suppressor.used_entries
-        expected_ids |= plan.suppressor.evaluated_baseline(
+        expected = plan.suppressor.evaluated_baseline(
             evaluated - skipped, partial(plan.audits, not_audited=not_audited)
-        ) - _skipped_wrapper_ids(own_gaps)
+        )
+        expected_ids |= {item for item in expected if not _is_left_unchecked(item, own_gaps)}
         used_ids |= plan.suppressor.used_ids
     record.ignore_unmatched = len(entries - used_entries)
     record.baseline_unmatched = len(expected_ids - used_ids)
@@ -817,7 +693,7 @@ def _expiry_derive(
 
     """
     checked = _resolved(wrappers, _EXPIRY_KEYWORDS) if static else wrappers
-    derived = _do_expiry_prescanned(checked, version)
+    derived = _evaluate_expiry(checked, version, _CLI_GAPS, derive=_expiry_findings)
     if derived is None:
         return None
     if static:
@@ -851,8 +727,8 @@ def _policy_derive(
     """Record and return the active policy violations, or ``None`` when no rule could run (gap printed).
 
     A wrapper the ``min-grace`` rule skips because its ``deprecated_in`` or ``remove_in`` is not PEP 440 is recorded as
-    a gap (:func:`_record_grace_version_gap`), as is a forward epoch change that cannot be measured; strict mode then
-    fails the run on it. An unset version is a deliberate choice and records nothing.
+    a gap, as is a forward epoch change that cannot be measured; strict mode then fails the run on it. An unset
+    version is a deliberate choice and records nothing.
 
     Args:
         wrappers: The scanned wrappers of one path.
@@ -862,17 +738,9 @@ def _policy_derive(
             :func:`_policy_findings`, looked up at call time.
 
     """
-    try:
-        evaluate = findings if findings is not None else _policy_findings
-        violations = evaluate(wrappers, spec, on_unparsable=_record_grace_version_gap)
-    except ImportError as exc:
-        if not _is_missing_packaging_import_error(exc):
-            raise
-        fallback = _policy_violations_without_packaging(wrappers, spec, findings)
-        if fallback is None:
-            return None
-        violations = fallback
-    return _record_findings(violations)
+    derive = findings if findings is not None else _policy_findings
+    violations = _evaluate_policy(wrappers, spec, _CLI_GAPS, derive=derive)
+    return None if violations is None else _record_findings(violations)
 
 
 def _policy_render(violations: list[_Finding], *, advisory: bool) -> None:

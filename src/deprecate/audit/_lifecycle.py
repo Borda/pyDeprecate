@@ -199,6 +199,20 @@ def _parse_version(version_string: str) -> "Version":
         ) from err
 
 
+def _check_current_version(current_version: str) -> None:
+    """Raise a ``ValueError`` that names *current_version* when it is not PEP 440, before anything is scanned.
+
+    Raises:
+        ImportError: If the ``packaging`` library is not installed.
+        ValueError: If *current_version* is not a valid PEP 440 version.
+
+    """
+    try:
+        _parse_version(current_version)
+    except ValueError as err:
+        raise ValueError(f"Invalid current_version '{current_version}': {err}") from err
+
+
 def _get_package_version(package_name: str) -> str:
     """Auto-detect the version of a package for the audit API, raising when it cannot be determined.
 
@@ -452,11 +466,7 @@ def validate_deprecation_expiry(
         current_version = _get_package_version(package_name)
 
     # Validate current_version upfront for fail-fast feedback before the module scan.
-    try:
-        _parse_version(current_version)
-    except ValueError as err:
-        raise ValueError(f"Invalid current_version '{current_version}': {err}") from err
-
+    _check_current_version(current_version)
     return _check_expiry_for_callables(
         static_rows
         if static_rows is not None

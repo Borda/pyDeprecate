@@ -3,6 +3,11 @@
 This module provides several complementary utilities for verifying the health of deprecated callables across a
 codebase, from pytest or a CI script. Discovery supports imported packages and import-free source scans.
 
+**Whole audit in one call** (:func:`~deprecate.audit.audit_deprecations`, since v0.17):
+    Evaluate every rule below on one scan, as ``pydeprecate all`` does. The returned
+    :class:`~deprecate.audit.AuditResult` holds one :class:`~deprecate.audit.Finding` per
+    :class:`~deprecate.audit.FindingRule` and wrapper, with a stable ``id``, and a gap for every part that did not run.
+
 **Import-free discovery** (:func:`~deprecate.audit.find_deprecation_wrappers_static`):
     Read source without executing the scanned package. The returned :class:`~deprecate.audit.StaticScanResult`
     carries approximate rows, an optional version, and gaps callers must inspect. Expiry, policy, and table APIs
@@ -43,9 +48,9 @@ codebase, from pytest or a CI script. Discovery supports imported packages and i
     rows. See the "Static type checkers (PEP 702)" section of the functions guide for the stacking guidance.
 
 The package is split by concern — ``_wrappers`` (single-wrapper inspection), ``_scan`` (discovery and the
-chain/mapping filters), ``_lifecycle`` (version arithmetic and expiry), ``_policy`` (governance rules), ``_report``
-(markdown output) — and this module re-exports the public surface, so ``deprecate.audit.<name>`` is the only path to
-import from.
+chain/mapping filters), ``_findings`` (typed records), ``_lifecycle`` (version arithmetic and expiry), ``_policy``
+(governance rules), ``_evaluate`` (all rules on one scan), ``_report`` (markdown output) — and this module re-exports
+the public surface, so ``deprecate.audit.<name>`` is the only path to import from.
 
 Results are returned as :class:`~deprecate.audit.DeprecationWrapperInfo` dataclasses, which carry both
 identification info and structured validation results for programmatic processing.
@@ -53,7 +58,8 @@ identification info and structured validation results for programmatic processin
 !!! note
     :func:`~deprecate.audit.validate_deprecation_expiry` requires the ``packaging`` library for PEP 440 version
     comparison. :func:`~deprecate.audit.validate_deprecation_policy` requires it only for its version-dependent
-    ``min_grace`` rule — ``message_required`` runs without it.
+    ``min_grace`` rule — ``message_required`` runs without it. :func:`~deprecate.audit.audit_deprecations` reports
+    the rules it could not run without the library as gaps.
     Install with: ``pip install pyDeprecate[audit]``
 
 Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
@@ -62,6 +68,8 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 
 from typing import Any, Callable, Union
 
+from deprecate.audit._evaluate import AuditResult, audit_deprecations
+from deprecate.audit._findings import Finding, FindingRule
 from deprecate.audit._lifecycle import DeprecationStatus, validate_deprecation_expiry
 from deprecate.audit._policy import GraceWindow, GraceWindowSpec, PolicyRule, VersionBump, validate_deprecation_policy
 from deprecate.audit._report import TableStyle, generate_deprecation_table
@@ -72,16 +80,20 @@ from deprecate.deprecation import deprecated
 from deprecate.proxy import deprecated_class
 
 __all__ = [
+    "AuditResult",
     "ChainType",
     "DeprecatedCallableInfo",
     "DeprecationStatus",
     "DeprecationWrapperInfo",
+    "Finding",
+    "FindingRule",
     "GraceWindow",
     "GraceWindowSpec",
     "PolicyRule",
     "StaticScanResult",
     "TableStyle",
     "VersionBump",
+    "audit_deprecations",
     "find_deprecated_callables",
     "find_deprecation_wrappers",
     "find_deprecation_wrappers_static",
