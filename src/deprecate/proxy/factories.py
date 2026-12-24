@@ -18,7 +18,8 @@ from deprecate._frames import _caller_stacklevel
 from deprecate._types import DeprecationProxy, TargetMode, get_deprecation_config
 from deprecate.docstring.inject import _update_docstring_with_deprecation
 from deprecate.messaging import _resolve_message_template_alias, _validate_stream, deprecation_warning
-from deprecate.proxy.core import _DeprecatedProxy, _proxy_type_for, _ProxySpec, _register_class_instance_reducer
+from deprecate.proxy.core import _DeprecatedProxy, _proxy_type_for, _ProxySpec
+from deprecate.proxy.pickling import _register_class_instance_reducer
 from deprecate.proxy.resolve import _get_static_attr_owner
 
 __all__ = ["deprecated_class", "deprecated_instance"]
@@ -42,10 +43,10 @@ class _ClassDecorator(Protocol):
     """Decorator returned by :func:`deprecated_class` when no replacement class is given: the source keeps its type.
 
     At runtime every input comes back wrapped in a :class:`_DeprecatedProxy`. For a class input the static type stays
-    ``type[Cls]`` because the proxy is a truthful stand-in for it — ``isinstance`` (``__instancecheck__``), subclassing
-    (``__mro_entries__``), construction, and attribute access all forward to the class — and it matches what type
-    checkers (mypy, which ignores a class decorator's return type) infer for the ``@deprecated_class(...)`` decorator
-    form. An already-wrapped proxy (stacking) keeps its concrete proxy type.
+    ``type[Cls]`` because the proxy is a truthful stand-in for it — ``isinstance`` (``__instancecheck__``),
+    subclassing (``__mro_entries__``), construction, and attribute access all forward to the class — and it matches
+    what type checkers (mypy, which ignores a class decorator's return type) infer for the ``@deprecated_class(...)``
+    decorator form. An already-wrapped proxy (stacking) keeps its concrete proxy type.
 
     """
 
@@ -62,8 +63,8 @@ class _RedirectDecorator(Protocol[_NewT_co]):
     A redirecting proxy does not stand in for the class it wraps — ``isinstance``, construction, and attribute access
     all resolve against *target*, so ``deprecated_class(target=NewCls)(OldCls)`` is statically ``type[NewCls]``, never
     ``type[OldCls]`` (``OldCls`` instances are not instances of the alias).  The wrapped class is not part of the result
-    type, so it may be any class — including a bare ``type`` — and need not be related to *target*.  A source that is
-    already a proxy (stacking) keeps its concrete proxy type.
+    type, so it may be any class — including a bare ``type`` — and need not be related to *target*.  A source that
+    is already a proxy (stacking) keeps its concrete proxy type.
 
     """
 
