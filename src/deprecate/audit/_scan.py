@@ -17,7 +17,7 @@ import string
 import types
 import warnings
 import weakref
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -1353,28 +1353,19 @@ def _status(path: Path) -> Optional[os.stat_result]:
         raise
 
 
-def _is_file(path: Path) -> bool:
-    """Return whether *path* leads to a regular file, raising an access error.
+def _has_kind(path: Path, kind: Callable[[int], bool]) -> bool:
+    """Return whether *path* leads to an entry of *kind*, a mode predicate of :mod:`stat`, raising an access error.
 
     Examples:
-        >>> _is_file(Path(inspect.__file__)), _is_file(Path(inspect.__file__).parent)
+        >>> module = Path(inspect.__file__)
+        >>> _has_kind(module, kind=stat.S_ISREG), _has_kind(module.parent, kind=stat.S_ISREG)
         (True, False)
-
-    """
-    status = _status(path)
-    return status is not None and stat.S_ISREG(status.st_mode)
-
-
-def _is_directory(path: Path) -> bool:
-    """Return whether *path* leads to a directory, raising an access error.
-
-    Examples:
-        >>> _is_directory(Path(inspect.__file__)), _is_directory(Path(inspect.__file__).parent)
+        >>> _has_kind(module, kind=stat.S_ISDIR), _has_kind(module.parent, kind=stat.S_ISDIR)
         (False, True)
 
     """
     status = _status(path)
-    return status is not None and stat.S_ISDIR(status.st_mode)
+    return status is not None and kind(status.st_mode)
 
 
 def _is_regular_child(directory: Path, name: str) -> bool:
@@ -1392,7 +1383,8 @@ def _is_regular_child(directory: Path, name: str) -> bool:
     """
     # a package initializer inside the child, or a module file named like it, in any supported suffix
     return any(
-        _is_file(directory / name / f"__init__{suffix}") or _is_file(directory / f"{name}{suffix}")
+        _has_kind(directory / name / f"__init__{suffix}", kind=stat.S_ISREG)
+        or _has_kind(directory / f"{name}{suffix}", kind=stat.S_ISREG)
         for suffix in all_suffixes()
     )
 
@@ -1472,7 +1464,7 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
     """Identify namespace children with importable modules missed by regular package traversal."""
     try:
         # a package path entry can be missing, or a zip archive, which holds no directory to list
-        children = sorted(directory.iterdir()) if _is_directory(directory) else []
+        children = sorted(directory.iterdir()) if _has_kind(directory, kind=stat.S_ISDIR) else []
     except OSError as exc:
         _report_omission(subject=f"{package}.*: {directory}", reason=f"cannot inspect package path: {exc!r}")
         return
@@ -1482,7 +1474,7 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
             continue
         # A failed stat or recursive listing must not cost the remaining siblings their inspection.
         try:
-            if not _is_directory(child) or _is_regular_child(directory=directory, name=child.name):
+            if not _has_kind(child, kind=stat.S_ISDIR) or _is_regular_child(directory=directory, name=child.name):
                 continue
             if _holds_module(child=child, package=name, exclude=exclude):
                 yield name

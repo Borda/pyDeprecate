@@ -641,20 +641,6 @@ _MESSAGE_REQUIRED_DEFAULT_REMEDY = (
 )
 
 
-def _message_required_remedy(api_type: str) -> str:
-    """Name the arguments a wrapper of ``api_type`` can be given so that its warning names a replacement.
-
-    Examples:
-        >>> print(_message_required_remedy("data"))  # doctest: +NORMALIZE_WHITESPACE
-        configure a custom `message_template`, an `attrs_mapping`, or,
-        for a callable object, an `args_mapping` or a callable `target`
-        >>> _message_required_remedy("callable")
-        'configure a `target`, an `args_mapping`/`attrs_mapping`, or a custom `message_template`'
-
-    """
-    return _MESSAGE_REQUIRED_REMEDIES.get(api_type, _MESSAGE_REQUIRED_DEFAULT_REMEDY)
-
-
 def _layer_grace_finding(
     layer: DeprecationWrapperInfo,
     subject: str,
@@ -717,9 +703,10 @@ def _policy_violations_for_wrapper(
                 reported = True
 
     if spec.message_required and not _has_migration_guidance(info):
+        remedy = _MESSAGE_REQUIRED_REMEDIES.get(info.api_type, _MESSAGE_REQUIRED_DEFAULT_REMEDY)
         message = (
             f"[{PolicyRule.MESSAGE_REQUIRED.value}] {_format_subject(info)} warns without naming a replacement;"
-            f" {_message_required_remedy(info.api_type)} so callers learn what to migrate to."
+            f" {remedy} so callers learn what to migrate to."
         )
         violations.append(_make_finding(info, _Rule.MESSAGE_REQUIRED, _Check.POLICY, message))
 

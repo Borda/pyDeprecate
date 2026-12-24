@@ -291,17 +291,6 @@ for _method in (__enter__, __exit__, __aenter__, __aexit__, __aiter__, __anext__
 # ----------------------------------------------------------------------
 
 
-def _unwrap_operand(value: Any) -> Any:  # noqa: ANN401
-    """Return the active object behind a proxy operand, leaving non-proxy operands untouched.
-
-    Example:
-        >>> _unwrap_operand(3)
-        3
-
-    """
-    return _innermost_active(value)
-
-
 def _make_binary_forward(op_name: str, *, warn: bool) -> Callable[..., Any]:
     """Build a binary-operator dunder that forwards to the active object.
 
@@ -322,7 +311,8 @@ def _make_binary_forward(op_name: str, *, warn: bool) -> Callable[..., Any]:
         impl = getattr(type(active), op_name, None)
         if impl is None:
             return NotImplemented
-        result = impl(active, _unwrap_operand(other), *(_unwrap_operand(e) for e in extra))
+        # a proxy operand is replaced by its active object; any other operand passes through untouched
+        result = impl(active, _innermost_active(other), *(_innermost_active(e) for e in extra))
         if result is NotImplemented:
             return NotImplemented
         if warn and live:
@@ -360,7 +350,8 @@ def _make_inplace_forward(op_name: str) -> Callable[..., Any]:
         impl = getattr(type(active), op_name, None)
         if impl is None:
             return NotImplemented
-        result = impl(active, _unwrap_operand(other))
+        # a proxy operand is replaced by its active object; any other operand passes through untouched
+        result = impl(active, _innermost_active(other))
         if result is NotImplemented:
             return NotImplemented
         self._deliver(live)

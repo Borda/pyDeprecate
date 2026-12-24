@@ -46,6 +46,7 @@ from deprecate._types import (
     _WrapperState,
 )
 from deprecate.messaging import _consume_warn_budget, _emit, _format_deprecation_message, _validate_message_template
+from deprecate.utils import _is_dunder
 
 __all__ = ["deprecated_module"]
 
@@ -196,11 +197,6 @@ def _emit_module_warning(
         _emit(stream, warn_msg)
     else:
         warnings.warn(warn_msg, FutureWarning, stacklevel=_caller_stacklevel())
-
-
-def _is_dunder(name: str) -> bool:
-    """Tell whether a name is reserved for ordinary module lookup."""
-    return name.startswith("__") and name.endswith("__")
 
 
 def _installed_module_config(module_dict: dict[str, Any]) -> Optional[DeprecationConfig]:

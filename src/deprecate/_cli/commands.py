@@ -780,9 +780,10 @@ def _worker_findings(scan: _ScanRecord, check: str) -> Optional[list[_Finding]]:
     return _record_findings(findings)
 
 
-def _check_derive(wrappers: list[DeprecationWrapperInfo]) -> list[_Finding]:
-    """Record and return the active configuration findings of already-scanned wrappers."""
-    return _record_findings([finding for info in wrappers for finding in _wrapper_findings(info)])
+def _check_derive(wrappers: list[DeprecationWrapperInfo], *, rule: Optional[_Rule] = None) -> list[_Finding]:
+    """Record and return the active configuration findings of already-scanned wrappers, or only those of *rule*."""
+    found = [finding for info in wrappers for finding in _wrapper_findings(info)]
+    return _record_findings([finding for finding in found if rule is None or finding.rule is rule])
 
 
 def _run_check(record: _RunRecord, scanned: list[tuple[_PathPlan, _ScanRecord]]) -> None:
@@ -921,20 +922,15 @@ def _run_policy(record: _RunRecord, scanned: list[tuple[_PathPlan, _ScanRecord]]
         _policy_render(advisory, advisory=True)
 
 
-def _chain_derive(wrappers: list[DeprecationWrapperInfo]) -> list[_Finding]:
-    """Record and return the active ``chain`` findings of already-scanned wrappers."""
-    return _record_findings(
-        [finding for info in wrappers for finding in _wrapper_findings(info) if finding.rule is _Rule.CHAIN]
-    )
-
-
 def _run_chains(record: _RunRecord, scanned: list[tuple[_PathPlan, _ScanRecord]]) -> None:
     """Derive the deprecation chains of every scanned path and print them as one section."""
     chains = _derive_each(
         record,
         scanned,
         lambda _plan, scan: (
-            _worker_findings(scan, "chains") if scan.worker is not None else _chain_derive(scan.wrappers)
+            _worker_findings(scan, "chains")
+            if scan.worker is not None
+            else _check_derive(scan.wrappers, rule=_Rule.CHAIN)
         ),
     )
     if not chains:

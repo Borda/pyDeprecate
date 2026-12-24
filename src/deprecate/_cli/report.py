@@ -199,11 +199,6 @@ def _ensure_run_record() -> Iterator[_RunRecord]:
         yield record
 
 
-def _run_active() -> bool:
-    """Tell whether a CLI run is already being recorded, i.e. this ``cli()`` call is nested inside another one."""
-    return _RUN_RECORD.get() is not None
-
-
 def _record_scan(scan: _ScanRecord) -> None:
     """Keep a scan a standalone gate ran; ``all`` and ``status`` record their rendered table instead."""
     record = _RUN_RECORD.get()
@@ -449,8 +444,8 @@ class _Reporter:
     def policy(violations: list[str], *, advisory: bool = False) -> None:
         """Report wrappers that break one of the deprecation-governance policy rules.
 
-        ``advisory=True`` reports the same lines as a ``[WARNING]`` — how ``all`` reports violations it does not fail on
-        — so a reader can tell it from the ``[ERROR]`` of the gating ``policy`` subcommand.
+        ``advisory=True`` reports the same lines as a ``[WARNING]`` — how ``all`` reports violations it does not fail
+        on — so a reader can tell it from the ``[ERROR]`` of the gating ``policy`` subcommand.
 
         """
         prefix = "[WARNING]" if advisory else "[ERROR]"

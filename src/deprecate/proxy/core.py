@@ -54,7 +54,7 @@ from deprecate.proxy.resolve import (
     _resolve_proxy_target,
     _validate_attrs_mapping,
 )
-from deprecate.utils import _remap_kwargs, _SigFacts, _signature_facts
+from deprecate.utils import _is_dunder, _remap_kwargs, _SigFacts, _signature_facts
 
 __all__: list[str] = []
 
@@ -79,17 +79,6 @@ _MUTATING_METHOD_NAMES = frozenset(
         "symmetric_difference_update",
     }
 )
-
-
-def _is_dunder(name: str) -> bool:
-    """Return whether *name* is a dunder attribute name (``__x__``) — introspection machinery, not user API.
-
-    Example:
-        >>> _is_dunder("__wrapped__"), _is_dunder("_private"), _is_dunder("__mangled")
-        (True, False, False)
-
-    """
-    return name.startswith("__") and name.endswith("__")
 
 
 #: Default of :meth:`_DeprecatedProxy.__new__`'s *obj*: copy and pickle reconstruction allocate without a source.

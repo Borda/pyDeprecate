@@ -34,6 +34,7 @@ from deprecate.audit import DeprecationWrapperInfo, find_deprecation_wrappers
 from deprecate.audit._scan import _collect_skipped_modules, _is_excluded
 from deprecate.audit._static import _scan_static_source
 from deprecate.audit._version import (
+    _is_dotted_name,
     _is_package_dir,
     _managed_sys_path,
     _own_distribution,
@@ -63,17 +64,6 @@ def _names_missing_module(error: Exception, path: str) -> bool:
     if Path(path).exists() or not isinstance(error, ModuleNotFoundError) or error.name is None:
         return False
     return path == error.name or path.startswith(f"{error.name}.")
-
-
-def _is_module_name(path: str) -> bool:
-    """Tell whether *path* is spelled as an absolute dotted module name, the only kind a scan can import.
-
-    Examples:
-        >>> _is_module_name("pkg.sub"), _is_module_name("./pkg"), _is_module_name(".pkg")
-        (True, False, False)
-
-    """
-    return all(part.isidentifier() for part in path.split("."))
 
 
 def _top_level_spec(name: str) -> Optional[ModuleSpec]:
@@ -151,7 +141,7 @@ def _check_target(path: str) -> Optional[_ScanTarget]:
         return _ScanTarget(path, package_dir.name, package_dir.name, package_dir)
     if Path(path).exists():
         return _ScanTarget(path, None, None, Path(path).resolve())
-    if not _is_module_name(path) or not _top_level_findable(path):
+    if not _is_dotted_name(path) or not _top_level_findable(path):
         # `./typo` or `.pkg` is no path and no module name; importing it would fail as a relative import
         _print(f"No such path or importable module: {path!r}", stderr=True)
         return None
@@ -773,7 +763,7 @@ def _scan_for_command(
     if resolved_exclude is None:
         return None
     # *path* is no package, no existing path and not spelled as a dotted module name: nothing to scan
-    if package_dir is None and not Path(path).exists() and not _is_module_name(path):
+    if package_dir is None and not Path(path).exists() and not _is_dotted_name(path):
         # `./typo` or `.pkg` is no path and no module name; importing it would fail as a relative import
         _print(f"No such path or importable module: {path!r}", stderr=True)
         return None
