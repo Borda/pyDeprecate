@@ -1368,15 +1368,16 @@ class TestStarImportWork:
         still find the one expired wrapper, so skipping the star import is no way to pass.
 
         """
-        exporter = f"{_DEP}@{_EXPIRED}\ndef old():\n    pass\n" + "".join(f"name{i} = {i}\n" for i in range(40))
+        exporter = _DEP + "".join(f"name{i} = {i}\n" for i in range(40))
         rows, walks = [], []
         for used in (2, 40):
-            consumer = "from .exporter import *\n" + "".join(f"consume(name{i})\n" for i in range(used))
+            consumer = f"from .exporter import *\n@{_EXPIRED}\ndef old():\n    pass\n"
+            consumer += "".join(f"consume(name{i})\n" for i in range(used))
             pkg = _write(tmp_path / str(used), {"__init__.py": "", "exporter.py": exporter, "consumer.py": consumer})
             walk.reset_mock()
             rows.append(_rows(_read_package(pkg)[0]))
             walks.append(sum(isinstance(call.args[0], ast.Module) for call in walk.call_args_list))
-        assert rows == [[f"{_PKG}.exporter:old"]] * 2
+        assert rows == [[f"{_PKG}.consumer:old"]] * 2
         assert walks[1] == walks[0]
 
 

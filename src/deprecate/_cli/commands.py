@@ -186,23 +186,24 @@ def _record_grace_version_gap(info: DeprecationWrapperInfo, field_name: str) -> 
     wrapper, so the policy pass records the gap itself.
 
     """
+    subject = (info.module, _id_symbol(info.function, info._field_aliases))
     if field_name == "epoch":
         config = info.deprecated_info
         _print_gap(
             _GapKind.EPOCH_CHANGE,
             f"{_format_subject(info)} spans `{config.deprecated_in}` to `{config.remove_in}`; "
             "its `min-grace` grace window was not checked.",
-            subject=(info.module, _id_symbol(info.function, info._field_aliases)),
+            subject=subject,
         )
         return
     kind = _INVALID_VERSION_GAPS[field_name]
-    subject = _invalid_version_subject(info, field_name)
-    if _gap_recorded(kind, subject):
+    detail_prefix = _invalid_version_subject(info, field_name)
+    if _gap_recorded(kind=kind, detail_prefix=detail_prefix, subject=subject):
         return
     _print_gap(
         kind,
-        f"{subject} so its `{PolicyRule.MIN_GRACE.value}` grace window was not checked.",
-        subject=(info.module, _id_symbol(info.function, info._field_aliases)),
+        f"{detail_prefix} so its `{PolicyRule.MIN_GRACE.value}` grace window was not checked.",
+        subject=subject,
     )
 
 
