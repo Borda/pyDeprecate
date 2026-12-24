@@ -9,7 +9,7 @@ Use `deprecated_fields` for an *instance field* and [selective attribute depreca
 
 ## Rename a dataclass field
 
-Suppose a shipping label used to store its destination as `zip_code`. You now ship internationally and want to call it `postal_code`. Since v0.17, `@deprecated_fields` keeps the **original class** and lets callers migrate the constructor keyword and instance attribute together. Put it **above `@dataclass`** so it sees the generated initializer. Declare only the new field.
+Suppose a shipping label used to store its destination as `zip_code`. You now ship internationally and want to call it `postal_code`. Since v0.17, `@deprecated_fields` keeps the **original class** and lets callers migrate the constructor keyword and instance attribute together. Put it **above `@dataclass`** so it checks your mapping against the finished dataclass. Declare only the new field.
 
 ```python
 import dataclasses
@@ -48,7 +48,7 @@ Reading, writing or deleting `label.zip_code` acts on `label.postal_code`. New n
 
 ### Choose between a field and a class proxy
 
-Plain classes work too. For keyword remapping, your `__init__` must explicitly accept the new name by keyword and omit the old one. A catch-all `**kwargs` alone is insufficient. A dataclass field with `init=False` gets only the attribute alias. Subclasses with eligible initializers inherit the rename, including dataclasses that generate their own `__init__`.
+Plain classes work too. For keyword remapping, your `__init__` must explicitly accept the new name by keyword and omit the old one. A catch-all `**kwargs` alone is insufficient: the old keyword then lands in it untranslated, with no warning. A dataclass field with `init=False` gets only the attribute alias. A subclass inherits the rename when its initializer meets the same rule, including dataclasses that generate their own `__init__`.
 
 Use [`deprecated_class`](classes.md#class-deprecation) for whole-class deprecation, Enum members or class attributes. When a replacement class needs both mappings, use `deprecated_class(target=Replacement, attrs_mapping=..., args_mapping=...)`. The proxy replaces the class binding, so `isinstance(Cls, type)` is false. Subclasses bypass the proxy and lose its keyword rename.
 
@@ -102,6 +102,7 @@ Old pickles load silently. The decorator migrates names in dictionary and slot s
 
 - A subclass that defines its own `__setstate__` without `super()` skips migration. An override that references `super().__setstate__` receives migrated keys even if the call is conditional. Keep custom handling for formats that store values by position.
 - On Python 3.10, construct one instance of a frozen slotted subclass before loading a protocol 0 or 1 pickle with old names.
+- Reading the old name on the class itself, such as `ShippingLabel.zip_code`, returns the property object without a warning. Before the rename it returned the field's default, if there was one.
 - A forwarding `__init__` or an overridden `__setattr__` in your code counts as the caller for the warning location.
 
 ### Replace a hand-written migration
