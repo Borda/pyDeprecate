@@ -10,6 +10,7 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 """
 
 import enum
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import quote
@@ -61,6 +62,24 @@ _RULE_CHECKS: dict[_Rule, _Check] = {
 }
 
 
+def _id_symbol(symbol: str, field_aliases: Sequence[str]) -> str:
+    """Name a wrapper as its finding ids do, so a gap that skips the wrapper matches the ids it kept from being derived.
+
+    Examples:
+        >>> _id_symbol("Parcel.old", ())
+        'Parcel.old'
+        >>> _id_symbol("Parcel.__init__", ("size", "weight"))
+        '[size,weight]Parcel.__init__'
+
+    """
+    if not field_aliases:
+        return symbol
+    # Qualify the entire symbol so a literal alias such as "__init__[x]" cannot impersonate a hook.
+    # Quote punctuation in field names so distinct alias sets cannot collide or introduce an extra colon.
+    names = ",".join(quote(name, safe="") for name in field_aliases)
+    return f"[{names}]{symbol}"
+
+
 @dataclass(frozen=True)
 class _Finding:
     """One problem found in one deprecated wrapper.
@@ -98,13 +117,7 @@ class _Finding:
     @property
     def id(self) -> str:
         """Identify a finding by rule, module and symbol, qualifying shared field hooks by their aliases."""
-        prefix = f"{self.rule.value}:{self.module}:"
-        if not self._field_aliases:
-            return prefix + self.symbol
-        # Qualify the entire symbol so a literal alias such as "__init__[x]" cannot impersonate a hook.
-        # Quote punctuation in field names so distinct alias sets cannot collide or introduce an extra colon.
-        names = ",".join(quote(name, safe="") for name in self._field_aliases)
-        return f"{prefix}[{names}]{self.symbol}"
+        return f"{self.rule.value}:{self.module}:{_id_symbol(self.symbol, self._field_aliases)}"
 
 
 def _make_finding(

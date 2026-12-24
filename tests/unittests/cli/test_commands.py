@@ -1543,6 +1543,18 @@ def new_fn(x: int) -> int:
 def old_fn(x: int) -> int:
     pass
 """
+#: A renamed dataclass field with the given version keywords; its hooks share one schedule.
+_FIELD_RENAME_INIT = """\
+from dataclasses import dataclass
+
+from deprecate import deprecated_fields
+
+
+@deprecated_fields({{"weight": "mass"}}, {versions})
+@dataclass
+class Parcel:
+    mass: float = 0.0
+"""
 # Per mistyped version field: the wrapper's version keywords and the gap kind its skip is recorded as.
 _MISTYPED_VERSIONS = [
     pytest.param('deprecated_in="1.0", remove_in="next-release"', "remove_in not PEP 440", id="remove_in"),
@@ -3071,6 +3083,55 @@ class TestStaleBaselineScope:
                 0,
                 id="static-binding-in-an-import-cycle",
             ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="next"')},
+                cmd_expiry,
+                {"version": "2.0"},
+                [
+                    "expired:gappkg:[weight]Parcel.__init__",
+                    "expired:gappkg:[weight]Parcel.__setstate__",
+                    "expired:gappkg:Parcel.weight",
+                ],
+                0,
+                id="field-rename-remove_in-not-pep440",
+            ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="first", remove_in="2.0"')},
+                cmd_policy,
+                {},
+                [
+                    "min-grace:gappkg:[weight]Parcel.__init__",
+                    "min-grace:gappkg:[weight]Parcel.__setstate__",
+                    "min-grace:gappkg:Parcel.weight",
+                    "message-required:gappkg:[weight]Parcel.__init__",
+                ],
+                1,
+                id="field-rename-deprecated_in-not-pep440",
+            ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="1!2.0"')},
+                cmd_policy,
+                {},
+                [
+                    "min-grace:gappkg:[weight]Parcel.__init__",
+                    "min-grace:gappkg:[weight]Parcel.__setstate__",
+                    "min-grace:gappkg:Parcel.weight",
+                ],
+                0,
+                id="field-rename-epoch-change",
+            ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in=str(2.0)')},
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg:[weight]Parcel.__init__",
+                    "expired:gappkg:[weight]Parcel.__setstate__",
+                    "expired:gappkg:Parcel.weight",
+                ],
+                0,
+                id="field-rename-static-unsettled-setting",
+            ),
         ],
     )
     def test_ids_of_a_wrapper_a_gap_skipped_are_not_stale(
@@ -3088,7 +3149,8 @@ class TestStaleBaselineScope:
         whose setting or binding ``--static`` cannot read from the source is left out of the rule that needs it; the
         run names it in a gap. Its accepted finding had no chance to match, so telling the team to regenerate the
         baseline would drop an id the next run fails on again. ``message-required`` still runs on a wrapper whose
-        version is mistyped, so its unmatched id stays stale.
+        version is mistyped, so its unmatched id stays stale. A field rename adds the old field names to the ids of its
+        hooks, and the gap must name the hooks the same way.
 
         """
         pkg = _pkg_with_files(tmp_path / "gappkg", files)
