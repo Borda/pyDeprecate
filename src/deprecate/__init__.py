@@ -20,6 +20,10 @@ Core Components:
       raises :class:`TypeError` when applied to a class
     - :func:`~deprecate.utils.void`: Silences IDE and mypy warnings about unused parameters in deprecated stubs
 
+**Instance fields**:
+    - :func:`~deprecate.deprecated_fields`: Rename constructor keywords, instance attributes and saved pickle
+      keys while keeping the original class (since v0.17)
+
 **Fatal deprecations** (:mod:`deprecate._fatal`):
     - :class:`~deprecate._fatal.DeprecatedError`: Raised instead of a warning when a deprecation is fatal
     - :func:`~deprecate._fatal.as_exceptions`: Context manager and decorator that makes deprecations fatal for one
@@ -93,6 +97,7 @@ from typing import TYPE_CHECKING, Any
 
 from deprecate.__about__ import *  # noqa: F403
 from deprecate._fatal import DeprecatedError, _env_as_exceptions, as_exceptions
+from deprecate._fields import deprecated_fields
 
 # Opt-in strict ``property`` replacement: ``from deprecate import property`` shadows the builtin
 # in the importing module only, rejecting inner-order ``@property @deprecated`` at class-body time.
@@ -135,6 +140,7 @@ __all__ = [
     "deprecated",
     "deprecated_callable",
     "deprecated_class",
+    "deprecated_fields",
     "deprecated_instance",
     "deprecated_module",
     "find_deprecation_wrappers",
