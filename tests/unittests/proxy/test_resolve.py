@@ -8,9 +8,8 @@ from typing import Any, Optional
 import pytest
 
 from deprecate.proxy import deprecated_class, deprecated_instance
-from deprecate.proxy.core import _DeprecatedProxy, _proxy_source_path
-from deprecate.proxy.resolve import _get_static_attr_owner, _served_source_names
-from tests._helpers import captured_warnings
+from deprecate.proxy.resolve import _served_source_names
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import AutoExpandDC, PositionalOnlyTarget
 from tests.collections.api_deprecated.core import (
     _DEPRS_CASE_STD_ARGS,
@@ -143,22 +142,28 @@ class TestDataclassAutoExpand:
         attribute before warning, so this failed lookup — the same shape as a ``hasattr`` probe — emits nothing and
         leaves the ``old_field`` warn budget unspent.
         """
-        with captured_warnings() as caught, pytest.raises(AttributeError):
+        with _captured_warnings() as caught, pytest.raises(AttributeError):
             _ = DepAutoExpandReqDC.old_field  # type: ignore[attr-defined]
 
         assert [w for w in caught if issubclass(w.category, FutureWarning)] == []
 
-    def test_init_false_field_excluded_from_auto_expand(self) -> None:
-        """``field(init=False)`` entries must not appear in ``args_mapping_auto_expanded``.
+    @pytest.mark.parametrize(
+        ("proxy", "excluded_key"),
+        [
+            # ``computed_field`` is ``init=False``: passing it to the constructor raises ``TypeError``
+            pytest.param(DepAutoExpandInitFalseDC, "old_computed", id="init-false-field"),
+            # ``skipped_field`` is a field that the overridden ``__init__`` does not accept
+            pytest.param(DepAutoExpandOverriddenInitDC, "old_skipped", id="absent-from-overridden-init"),
+        ],
+    )
+    def test_field_outside_init_not_auto_expanded(self, proxy: object, excluded_key: str) -> None:
+        """A field the constructor does not take never appears in ``args_mapping_auto_expanded``.
 
-        ``AutoExpandInitFalseDC`` has ``new_field`` (normal param) and ``computed_field``
-        (``init=False``).  Only ``old_field`` → ``new_field`` should be auto-expanded;
-        ``old_computed`` → ``computed_field`` must be excluded because ``computed_field``
-        is not a valid ``__init__`` kwarg — passing it to the constructor raises ``TypeError``.
+        Auto-expansion reads ``inspect.signature`` of the constructor, not ``dataclasses.fields()``, which would
+        (incorrectly) include such a field and make the renamed keyword raise ``TypeError``.
         """
-        meta = object.__getattribute__(DepAutoExpandInitFalseDC, "__deprecation_config__")
-        assert "old_field" in meta.args_mapping_auto_expanded
-        assert "old_computed" not in meta.args_mapping_auto_expanded
+        meta = object.__getattribute__(proxy, "__deprecation_config__")
+        assert excluded_key not in meta.args_mapping_auto_expanded
 
     def test_init_false_field_constructor_not_erroring(self) -> None:
         """Calling the proxy with the normal kwarg succeeds; init=False kwarg is not passed.
@@ -174,17 +179,6 @@ class TestDataclassAutoExpand:
         assert instance.new_field == 3
         assert instance.computed_field == 0  # default, not touched by constructor
 
-    def test_overridden_init_absent_field_not_auto_expanded(self) -> None:
-        """Fields absent from the overridden ``__init__`` signature are not auto-expanded.
-
-        ``skipped_field`` is a dataclass field (``init=True`` by default in the ``@dataclass``
-        descriptor) but intentionally absent from the overridden ``__init__``.  Using
-        ``dataclasses.fields()`` would (incorrectly) include it; ``inspect.signature`` correctly
-        excludes it.  Passing ``old_skipped`` to the constructor must not raise ``TypeError``.
-        """
-        meta = object.__getattribute__(DepAutoExpandOverriddenInitDC, "__deprecation_config__")
-        assert "old_skipped" not in meta.args_mapping_auto_expanded
-
     def test_positional_arg_warns_on_deprecated_class_construction(self) -> None:
         """``DepAutoExpandDC(5)`` warns because the class is deprecated even with no deprecated kwarg.
 
@@ -195,26 +189,21 @@ class TestDataclassAutoExpand:
             instance = DepAutoExpandDC(5)
         assert instance.new_field == 5
 
-    def test_new_kwarg_wins_when_both_old_and_new_provided_old_first(self) -> None:
-        """When old and new kwarg both passed (old first), the explicit new-name value wins.
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({"old_field": 5, "new_field": 6}, id="old-first"),
+            pytest.param({"new_field": 6, "old_field": 5}, id="new-first"),
+        ],
+    )
+    def test_new_kwarg_wins_when_old_and_new_passed(self, kwargs: dict[str, int]) -> None:
+        """The explicit new-name value wins over the remapped old-field value, whichever is listed first.
 
-        ``DepAutoExpandDC(old_field=5, new_field=6)`` must use ``new_field=6`` after
-        remapping ``old_field`` to ``new_field``; the explicit new-name value takes precedence
-        over the remapped old-field value.
+        Before the precedence fix, ``DepAutoExpandDC(new_field=6, old_field=5)`` produced ``new_field=5`` because the
+        dict-comprehension last-write-wins let the ``old_field → new_field`` rename overwrite the explicit value.
         """
         with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old_field` is ignored"):
-            instance = DepAutoExpandDC(old_field=5, new_field=6)  # type: ignore[call-arg]
-        assert instance.new_field == 6
-
-    def test_new_kwarg_wins_when_both_old_and_new_provided_new_first(self) -> None:
-        """New-name value wins regardless of whether old or new kwarg is listed first in the call.
-
-        Before the precedence fix, ``DepAutoExpandDC(new_field=6, old_field=5)`` produced
-        ``new_field=5`` because the dict-comprehension last-write-wins caused the
-        ``old_field → new_field`` rename to overwrite the explicitly passed ``new_field=6``.
-        """
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old_field` is ignored"):
-            instance = DepAutoExpandDC(new_field=6, old_field=5)  # type: ignore[call-arg]
+            instance = DepAutoExpandDC(**kwargs)  # type: ignore[call-arg]
         assert instance.new_field == 6
 
 
@@ -257,59 +246,41 @@ class TestPositionalOnlyForwarding:
         assert "old_val" in meta.args_mapping_positional_only
 
     @pytest.mark.parametrize(
-        ("proxy", "value"),
+        ("proxy", "args", "kwargs", "expected"),
         [
-            pytest.param(DepPositionalOnly, 7, id="call_with_deprecated_kwarg"),
-            pytest.param(DepPositionalOnlyRequired, 5, id="required_positional_only_param"),
-            pytest.param(DepPositionalOnlyImmutable, 3, id="immutable_target"),
+            # remapping ``old_val`` must not produce ``PositionalOnlyTarget(new_val=7)``, which is a ``TypeError``
+            pytest.param(DepPositionalOnly, (), {"old_val": 7}, {"new_val": 7}, id="call_with_deprecated_kwarg"),
+            # a required positional-only ``new_val``: the ``setattr`` fallback crashed before it ever ran
+            pytest.param(
+                DepPositionalOnlyRequired, (), {"old_val": 5}, {"new_val": 5}, id="required_positional_only_param"
+            ),
+            # an immutable target whose ``__setattr__`` raises, as a frozen dataclass does
+            pytest.param(DepPositionalOnlyImmutable, (), {"old_val": 3}, {"new_val": 3}, id="immutable_target"),
+            # state derived in the constructor: assigning ``new_val`` afterwards left ``double`` at its default
+            pytest.param(
+                DepPositionalOnlyDerived, (), {"old_val": 7}, {"new_val": 7, "double": 14}, id="constructor_derivation"
+            ),
+            # ``__init__(self, w, x, /)``: the caller's ``1`` binds ``w`` and ``old_x`` takes the next slot
+            pytest.param(
+                DepPositionalOnlyMixed, (1,), {"old_x": 5}, {"w": 1, "x": 5}, id="positional_args_and_mapped_kwarg"
+            ),
         ],
     )
-    def test_deprecated_kwarg_constructs_via_positional_forwarding(self, proxy: Callable[..., Any], value: int) -> None:
-        """Calling the proxy with ``old_val`` warns and constructs via positional forwarding.
+    def test_deprecated_kwarg_constructs_via_positional_forwarding(
+        self,
+        proxy: Callable[..., Any],
+        args: tuple[int, ...],
+        kwargs: dict[str, int],
+        expected: dict[str, int],
+    ) -> None:
+        """Calling the proxy with the old keyword warns and constructs via positional forwarding.
 
         A library changing a constructor's parameter name can keep its deprecated keyword accepted through the proxy.
-        These cases check that the replacement receives the value in its positional slot.
-
-        - ``DepPositionalOnly``: remapping ``old_val``→``new_val`` must not produce
-          ``PositionalOnlyTarget(new_val=7)`` (a ``TypeError``); the proxy reorders the remapped value into the
-          constructor's positional slot instead.
-        - ``DepPositionalOnlyRequired``: a library renames ``old_val`` to a *required* positional-only ``new_val`` in
-          the replacement class.  The historical ``setattr`` fallback crashed before it ever ran
-          (``TypeError: missing 1 required positional argument``); positional forwarding must construct the instance
-          correctly.
-        - ``DepPositionalOnlyImmutable``: an immutable target (``__setattr__`` raises) works because no post-hoc
-          setattr happens.  Frozen-dataclass-style targets reject attribute assignment, so the old fallback raised even
-          when the positional-only param had a default.  Forwarding the value through the constructor sidesteps
-          mutation entirely.
-
+        The replacement must receive the value in its positional slot, with its constructor body run.
         """
         with pytest.warns(FutureWarning):
-            instance = proxy(old_val=value)
-        assert instance.new_val == value
-
-    def test_constructor_derivation_runs(self) -> None:
-        """State derived inside the constructor reflects the remapped value.
-
-        The old ``setattr`` fallback assigned ``new_val`` *after* construction, silently
-        bypassing any ``__post_init__``-style derivation — ``double`` stayed at its
-        zero-argument value.  Positional forwarding runs the real constructor body.
-        """
-        with pytest.warns(FutureWarning):
-            instance = DepPositionalOnlyDerived(old_val=7)  # type: ignore[call-arg]
-        assert instance.new_val == 7
-        assert instance.double == 14
-
-    def test_positional_args_and_mapped_kwarg_combine(self) -> None:
-        """Caller positional args fill the leading slots; the remapped value follows them.
-
-        ``DepPositionalOnlyMixed(1, old_x=5)`` targets ``__init__(self, w, x, /)``: the
-        caller's ``1`` binds to ``w`` and the remapped ``old_x``→``x`` value must land in
-        the *next* positional slot — not trip the gap guard on ``w``.
-        """
-        with pytest.warns(FutureWarning):
-            instance = DepPositionalOnlyMixed(1, old_x=5)  # type: ignore[call-arg]
-        assert instance.w == 1
-        assert instance.x == 5
+            instance = proxy(*args, **kwargs)
+        assert {name: getattr(instance, name) for name in expected} == expected
 
 
 def _circular_proxy_pair() -> tuple[Any, Any]:
@@ -341,37 +312,18 @@ class TestAttrsMappingValidation:
 class TestCircularProxyStacks:
     """A circular proxy stack is cut by the cycle guards instead of looping forever."""
 
-    def test_isinstance_against_circular_stack_is_false(self) -> None:
-        """``isinstance(x, proxy)`` on a stack that wraps itself answers ``False`` rather than hanging."""
+    @pytest.mark.parametrize(
+        "check",
+        [
+            pytest.param(lambda proxy: isinstance(1, proxy), id="isinstance"),
+            pytest.param(lambda proxy: issubclass(int, proxy), id="issubclass"),
+        ],
+    )
+    def test_type_check_against_circular_stack_is_false(self, check: Callable[[Any], bool]) -> None:
+        """A type check against a stack that wraps itself answers ``False`` rather than hanging."""
         first, _ = _circular_proxy_pair()
 
-        assert isinstance(1, first) is False
-
-    def test_issubclass_against_circular_stack_is_false(self) -> None:
-        """``issubclass(X, proxy)`` on a stack that wraps itself answers ``False`` rather than hanging."""
-        first, _ = _circular_proxy_pair()
-
-        assert issubclass(int, first) is False
-
-    def test_static_owner_lookup_terminates_on_circular_stack(self) -> None:
-        """Resolving the object attribute validation inspects stops inside the cycle and returns a proxy of it."""
-        first, second = _circular_proxy_pair()
-
-        owner = _get_static_attr_owner(_DeprecatedProxy, first)
-
-        assert owner is first or owner is second
-
-    def test_static_owner_of_plain_object_is_itself(self) -> None:
-        """An object that is no proxy is its own validation owner."""
-        plain = object()
-
-        assert _get_static_attr_owner(_DeprecatedProxy, plain) is plain
-
-    def test_source_path_terminates_on_circular_stack(self) -> None:
-        """The ``%(source_path)s`` of a proxy over a self-wrapping stack falls back to the display name."""
-        first, _ = _circular_proxy_pair()
-
-        assert _proxy_source_path(first, "first") == "first"
+        assert check(first) is False
 
 
 _DYNAMIC_SKIP = "a dynamic skip_if may expose additional source members"

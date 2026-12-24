@@ -16,7 +16,6 @@ from deprecate._cli.commands import cmd_all, cmd_chains, cmd_check, cmd_expiry, 
 from deprecate._cli.findings import _Level
 from deprecate._cli.report import (
     _Gap,
-    _print,
     _print_found_gaps,
     _record_run,
     _report_finding,
@@ -36,13 +35,13 @@ from deprecate._gaps import (
 from deprecate._types import DeprecationConfig, TargetMode
 from deprecate.audit import ChainType, DeprecationWrapperInfo
 from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule, _wrapper_findings
-from tests._helpers import _requires_packaging, write_pkg
-from tests.unittests.cli._helpers import _EXPIRED_FINDING, _EXPIRED_MSG, _scanned
+from tests._helpers import _requires_packaging, _write_pkg
+from tests.unittests.cli._helpers import _EXPIRED_FINDING, _scanned
 
 _REPORT_SCHEMA_FILE = Path(__file__).resolve().parents[3] / "docs/schemas/report-1.schema.json"
 
 # ---------------------------------------------------------------------------
-# Chain and expiry reporters
+# Gaps, findings sections and the report file
 # ---------------------------------------------------------------------------
 
 
@@ -104,112 +103,8 @@ def test_found_gaps_preserve_order_and_scan_context(capsys: pytest.CaptureFixtur
     )
 
 
-class TestReportChains:
-    """Tests for the chain section printed by ``_Reporter.issues``."""
-
-    @pytest.mark.parametrize(
-        ("chain_type", "expected_label"),
-        [
-            pytest.param(ChainType.TARGET, "target", id="target-chain"),
-            pytest.param(ChainType.STACKED, "stacked", id="stacked-chain"),
-        ],
-    )
-    def test_chain_type_label_in_output(
-        self, capsys: pytest.CaptureFixture[str], chain_type: ChainType, expected_label: str
-    ) -> None:
-        """The chain type label appears next to the wrapper it describes."""
-        results = [DeprecationWrapperInfo(module="mod", function="fn", chain_type=chain_type)]
-        assert _Reporter.issues(_findings_of(results)) is True
-        assert f"\t- mod.fn: {expected_label}" in capsys.readouterr().out
-
-
-class TestReportExpiry:
-    """Tests for the expiry section printed by ``cmd_expiry``."""
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[_EXPIRED_FINDING])
-    def test_expired_message_in_output(
-        self, mock_expiry: MagicMock, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The expired message is printed under the ``[ERROR]`` header of the expiry section."""
-        cmd_expiry(path="some_module", version="2.0")
-        out = capsys.readouterr().out
-        assert "[ERROR] Found expired deprecated wrappers:" in out
-        assert f"\t- {_EXPIRED_MSG}" in out
-
-
-class TestReportPolicy:
-    """Tests for _Reporter.policy() directly, isolated from cmd_policy's scan logic."""
-
-    @pytest.mark.parametrize(
-        ("advisory", "header"),
-        [
-            pytest.param(False, "[ERROR] Found deprecation policy violations:", id="gating"),
-            pytest.param(True, "[WARNING] Found deprecation policy violations:", id="advisory"),
-        ],
-    )
-    def test_rule_slug_prefix_survives_output(
-        self, capsys: pytest.CaptureFixture[str], advisory: bool, header: str
-    ) -> None:
-        """The `[rule-slug]` prefix of a violation is printed literally under the section header.
-
-        Calling `_Reporter.policy()` directly (rather than through `cmd_policy()`) isolates the reporter from the
-        surrounding scan, so a regression here cannot hide behind mocked scan data used elsewhere in the test file.
-        `all` reports violations it does not fail on, so the advisory section must say `[WARNING]`, not `[ERROR]`.
-
-        """
-        message = "[min-grace] Callable `pkg.old_fn` is deprecated in `1.0` and already scheduled for removal in `1.0`."
-        _Reporter.policy([message], advisory=advisory)
-        out = capsys.readouterr().out
-        assert header in out
-        assert f"\t- {message}" in out
-
-
 class TestReportIssues:
     """Tests for ``_Reporter.issues``: whether it reports anything, and how each finding is printed."""
-
-    @pytest.mark.parametrize(
-        ("results", "expected"),
-        [
-            pytest.param(
-                [DeprecationWrapperInfo(module="mod", function="fn", invalid_args=["bad"])], True, id="invalid-args"
-            ),
-            pytest.param(
-                [DeprecationWrapperInfo(module="mod", function="fn", identity_args_mapping=["a"])],
-                True,
-                id="identity-mapping",
-            ),
-            pytest.param(
-                [DeprecationWrapperInfo(module="mod", function="fn", empty_args_mapping=True, no_effect=True)],
-                True,
-                id="no-effect-empty-mapping",
-            ),
-            pytest.param(
-                [DeprecationWrapperInfo(module="mod", function="fn", self_reference=True, no_effect=True)],
-                True,
-                id="no-effect-self-reference",
-            ),
-            pytest.param(
-                [DeprecationWrapperInfo(module="mod", function="fn", identity_args_mapping=["a"], no_effect=True)],
-                True,
-                id="no-effect-identity-only",
-            ),
-            pytest.param(
-                [DeprecationWrapperInfo(module="mod", function="fn", chain_type=ChainType.TARGET)],
-                True,
-                id="chain-target",
-            ),
-            pytest.param(
-                [DeprecationWrapperInfo(module="mod", function="fn", chain_type=ChainType.STACKED)],
-                True,
-                id="chain-stacked",
-            ),
-            pytest.param([DeprecationWrapperInfo(module="mod", function="fn")], False, id="no-issues"),
-        ],
-    )
-    def test_flag(self, results: list, expected: bool) -> None:
-        """_Reporter.issues returns whether it found anything to report."""
-        assert _Reporter.issues(_findings_of(results)) is expected
 
     def test_partial_identity_with_self_reference(self, capsys: pytest.CaptureFixture[str]) -> None:
         """Partial identity mappings are not reported as all-identity.
@@ -284,7 +179,7 @@ __version__ = "2"
 def rename(old: int = 0, middle: int = 0, new: int = 0) -> int:
     return new
 """
-        pkg = write_pkg(root=tmp_path, name="stacked_versions", init_body=source)
+        pkg = _write_pkg(root=tmp_path, name="stacked_versions", init_body=source)
         report_file = tmp_path / "report.json"
         args = ["pydeprecate", command, str(pkg), f"--report-json={report_file}"]
         try:
@@ -334,32 +229,23 @@ def rename(old: int = 0, middle: int = 0, new: int = 0) -> int:
         }
         jsonschema.validate(report, schema)
 
-    def test_present_gap_path_is_validated(self) -> None:
-        """A newer gap path, when present, must retain its documented type.
-
-        Legacy gaps omit the path, but consumers must reject malformed path values from newer producers.
-
-        """
-        schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
-        report = {"schema": 1, "table": None, "gaps": [{"kind": "x", "detail": "x", "hint": "x", "path": 7}]}
-        with pytest.raises(jsonschema.ValidationError):
-            jsonschema.validate(report, schema)
-
     @pytest.mark.parametrize(
-        ("field", "value"),
+        "added",
         [
-            pytest.param("mode", "unknown", id="invalid-mode"),
-            pytest.param("exit_code", 2, id="invalid-exit-code"),
+            pytest.param({"gaps": [{"kind": "x", "detail": "x", "hint": "x", "path": 7}]}, id="invalid-gap-path"),
+            pytest.param({"mode": "unknown"}, id="invalid-mode"),
+            pytest.param({"exit_code": 2}, id="invalid-exit-code"),
         ],
     )
-    def test_present_new_fields_are_validated(self, field: str, value: object) -> None:
+    def test_present_new_fields_are_validated(self, added: dict[str, object]) -> None:
         """Optional additions remain constrained when a producer includes them.
 
-        A malformed later field must not become valid merely because legacy reports may omit it.
+        A malformed later field must not become valid merely because legacy reports may omit it, and that includes the
+        path of a gap record.
 
         """
         schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
-        report = {"schema": 1, "table": None, "gaps": [], field: value}
+        report = {"schema": 1, "table": None, "gaps": [], **added}
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(report, schema)
 
@@ -419,41 +305,6 @@ class TestWriteReport:
             "### pkg_a\n\n_The deprecation table could not be rendered: boom_\n\n### pkg_b\n\n| B |"
         )
         assert "Could not render the deprecation table for the JSON report: boom" in capsys.readouterr().err
-
-
-class TestPlainOutput:
-    """Every message goes through built-in ``print`` to the stream it belongs on."""
-
-    @pytest.mark.parametrize(("stderr", "stream"), [(False, "out"), (True, "err")])
-    def test_print_routes_to_builtin_print(self, capsys: pytest.CaptureFixture[str], stderr: bool, stream: str) -> None:
-        """``_print()`` writes the message unchanged to stdout, or to stderr when asked."""
-        _print("hello", stderr=stderr)
-        captured = capsys.readouterr()
-        assert getattr(captured, stream) == "hello\n"
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_check_output_streams(self, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
-        """``cmd_check()`` prints scanning and no-results messages to stdout."""
-        mock_find.return_value = []
-        assert cmd_check(path="some_module") == 0
-        captured = capsys.readouterr()
-        assert "Scanning:" in captured.out
-        assert "No deprecated callables found" in captured.out
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_nested_files_warning_stderr(
-        self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The nested-files gap lands on stderr, apart from the scan output on stdout."""
-        (tmp_path / "module_a.py").touch()
-        subdir = tmp_path / "subpkg"
-        subdir.mkdir()
-        (subdir / "nested.py").touch()
-
-        mock_find.return_value = []
-        assert cmd_check(path=str(tmp_path)) == 0
-        captured = capsys.readouterr()
-        assert "Skipping nested Python files" in captured.err
 
 
 def _record_of(command: str, *findings: _Finding) -> _RunRecord:

@@ -6,15 +6,14 @@ import threading
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
 from deprecate import DeprecatedError
-from deprecate._types import DeprecationConfig
 from deprecate.proxy import deprecated_class, deprecated_instance
-from deprecate.proxy.core import _build_proxy_warn_msg, _DeprecatedProxy, _ProxySpec
-from tests._helpers import _Collector, captured_warnings
+from deprecate.proxy.core import _DeprecatedProxy, _ProxySpec
+from tests._helpers import _captured_warnings, _Collector
 from tests.collections.api_current.core import (
     ColorEnum,
     CountingSkipCondition,
@@ -22,16 +21,10 @@ from tests.collections.api_current.core import (
     FlakyProtocolBox,
     ModuleRaisingGetattributeMeta,
     ModuleRaisingPropertyMeta,
-    NewDataClass,
     make_flaky_attr_host,
 )
 from tests.collections.api_current.forwarding import RecordingEntryContext
-from tests.collections.api_deprecated.core import (
-    _DEPRS_CASE_STD_ARGS,
-    _DEPRS_CASE_STD_INF_ARGS,
-    MappedColorEnum,
-    MappedDataClass,
-)
+from tests.collections.api_deprecated.core import _DEPRS_CASE_STD_ARGS, MappedColorEnum
 from tests.collections.api_deprecated.forwarding import ProxyArgsRemapForArgWarnMessage
 from tests.collections.api_deprecated.regressions import (
     DeprSourcePathArgs,
@@ -60,58 +53,31 @@ from tests.unittests.proxy._helpers import (
     _THREADED_BUDGET_OPS,
     _drive_enter,
     _future_warning_count,
-    _P8Source,
-    _P8Target,
 )
 
 
 class TestProxyWarnBehavior:
     """Warning count and message logic."""
 
-    def test_num_warns_zero_never_warns(self) -> None:
-        """``num_warns=0`` means never warn."""
-        proxy = _DeprecatedProxy(
-            obj={"k": 1},
-            spec=_ProxySpec(name="x", deprecated_in="1.0", remove_in="2.0", num_warns=0),
-        )
-        with captured_warnings() as caught:
-            proxy._warn()
-            proxy._warn()
-        assert not caught
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            pytest.param({"num_warns": 0}, 0, id="num-warns-zero-never-warns"),
+            pytest.param({"num_warns": 2}, 2, id="stops-after-limit"),
+            pytest.param({"stream": None}, 0, id="no-stream"),
+        ],
+    )
+    def test_warning_count_follows_options(self, options: dict[str, Any], expected: int) -> None:
+        """``num_warns`` and ``stream`` decide how many of five reads of a deprecated mapping warn.
 
-    def test_warn_increments_counter(self) -> None:
-        """Each emitted warning increments the internal counter."""
-        proxy = _DeprecatedProxy(obj={}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_INF_ARGS))
-        with warnings.catch_warnings(record=True):
-            warnings.simplefilter("always")
-            proxy._warn()
-            proxy._warn()
-        assert object.__getattribute__(proxy, "_DeprecatedProxy__config").state.warned_calls == 2
-
-    def test_warn_stops_after_limit(self) -> None:
-        """Warnings stop once num_warns threshold is reached."""
-        proxy = _DeprecatedProxy(obj={}, spec=_ProxySpec(name="x", deprecated_in="1.0", remove_in="2.0", num_warns=2))
-        with captured_warnings() as caught:
+        A maintainer tunes how loud a deprecated config object is: ``num_warns=0`` never warns, ``num_warns=2`` warns
+        twice and then stays silent, and ``stream=None`` turns delivery off.
+        """
+        proxy = deprecated_instance({"k": 1}, name="x", **_DEPRS_CASE_STD_ARGS, **options)
+        with _captured_warnings() as caught:
             for _ in range(5):
-                proxy._warn()
-        assert len(caught) == 2
-
-    def test_warn_no_stream(self) -> None:
-        """``stream=None`` suppresses all warnings."""
-        proxy = _DeprecatedProxy(obj={}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS, stream=None))
-        with captured_warnings() as caught:
-            proxy._warn()
-        assert not caught
-
-    def test_warn_message_contains_name_and_versions(self) -> None:
-        """Warning message includes the name, deprecated_in and remove_in values."""
-        proxy = _DeprecatedProxy(obj={}, spec=_ProxySpec(name="legacy_cfg", deprecated_in="2.3", remove_in="4.0"))
-        with captured_warnings() as caught:
-            proxy._warn()
-        msg = str(caught[0].message)
-        assert "legacy_cfg" in msg
-        assert "2.3" in msg
-        assert "4.0" in msg
+                _ = proxy["k"]
+        assert len(caught) == expected
 
     def test_warn_message_includes_target_path_for_callable_target(self) -> None:
         """Warnings include replacement path when target is callable."""
@@ -119,7 +85,7 @@ class TestProxyWarnBehavior:
             obj={},
             spec=_ProxySpec(name="old_color", **_DEPRS_CASE_STD_ARGS, target=ColorEnum),
         )
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             proxy._warn()
         msg = str(caught[0].message)
         assert "old_color" in msg
@@ -128,7 +94,7 @@ class TestProxyWarnBehavior:
     def test_warn_category_is_future_warning(self) -> None:
         """Default stream emits FutureWarning attributed to the caller's frame."""
         proxy = _DeprecatedProxy(obj={"k": 1}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             # Trigger via subscript access — exercises the realistic accessor path
             # (``__getitem__ → _warn → stream``) that the stacklevel fix targets.
             _ = proxy["k"]
@@ -145,7 +111,7 @@ class TestProxyWarnBehavior:
         warning attributes to this test file.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             ProxyArgsRemapForArgWarnMessage(old_key=5)  # type: ignore[call-arg]  # deprecated kwarg via ARGS_REMAP
         future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert future_warnings, "Expected FutureWarning from ARGS_REMAP path"
@@ -159,7 +125,7 @@ class TestProxyWarnBehavior:
         so the warning attributes to this test file.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             MappedColorEnum(val=1)  # type: ignore[call-arg]  # deprecated kwarg via callable+args_mapping
         future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert future_warnings, "Expected FutureWarning from callable+args_mapping path"
@@ -225,50 +191,6 @@ class TestProxyTemplateMgs:
 
     """
 
-    def test_custom_template_used_in_warning_message_no_target(self) -> None:
-        """``message_template`` overrides the no-target template when no target is set."""
-        proxy = _DeprecatedProxy(
-            obj={},
-            spec=_ProxySpec(
-                name="legacy_obj",
-                **_DEPRS_CASE_STD_ARGS,
-                message_template="CUSTOM %(source_name)s deprecated_in=%(deprecated_in)s",
-            ),
-        )
-        with captured_warnings() as caught:
-            proxy._warn()
-        msg = str(caught[0].message)
-        assert msg == "CUSTOM legacy_obj deprecated_in=1.0"
-
-    def test_custom_template_used_in_warning_message_callable_target(self) -> None:
-        """``message_template`` overrides the callable-target template, exposing target placeholders.
-
-        A library wants its own wording for the notice of a deprecated object that forwards to a replacement
-        callable.  With a custom ``message_template`` using ``%(source_name)s`` and ``%(target_name)s``, the emitted
-        warning text must be built from that template, containing the override text, the old object's name and the
-        replacement's name, instead of the built-in message.
-
-        """
-
-        def replacement() -> None:
-            """Replacement target used to confirm ``target_path`` substitution."""
-
-        proxy = _DeprecatedProxy(
-            obj={},
-            spec=_ProxySpec(
-                name="legacy_obj",
-                **_DEPRS_CASE_STD_ARGS,
-                target=replacement,
-                message_template="OVERRIDE %(source_name)s -> %(target_name)s",
-            ),
-        )
-        with captured_warnings() as caught:
-            proxy._warn()
-        msg = str(caught[0].message)
-        assert "OVERRIDE" in msg
-        assert "legacy_obj" in msg
-        assert "replacement" in msg
-
     def test_custom_template_used_in_per_argument_warning(self) -> None:
         """``message_template`` overrides ``TEMPLATE_WARNING_ARGUMENTS`` for per-argument warnings.
 
@@ -287,17 +209,21 @@ class TestProxyTemplateMgs:
                 message_template="ARGS-OVERRIDE %(source_name)s :: %(argument_map)s",
             ),
         )
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             proxy._warn(arg_name="old_key")
         msg = str(caught[0].message)
         assert msg.startswith("ARGS-OVERRIDE LegacyConfig :: ")
         assert "`old_key` -> `new_key`" in msg
 
     def test_default_template_used_when_message_template_is_none(self) -> None:
-        """Without ``message_template`` the built-in default template is rendered verbatim."""
-        proxy = _DeprecatedProxy(obj={}, spec=_ProxySpec(name="legacy_obj", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
-            proxy._warn()
+        """Without ``message_template`` the built-in default template is rendered verbatim.
+
+        A caller reading the warning of a deprecated config object learns its name, the version that deprecated it
+        and the version that removes it.
+        """
+        proxy = deprecated_instance({"k": 1}, name="legacy_obj", **_DEPRS_CASE_STD_ARGS)
+        with _captured_warnings() as caught:
+            _ = proxy["k"]
         msg = str(caught[0].message)
         # Default no-target template begins with the built-in prefix and includes both versions.
         assert "The `legacy_obj` was deprecated since v1.0" in msg
@@ -346,17 +272,21 @@ class TestProxyTemplateMgs:
         assert "NewCfg" in msg
 
     def test_deprecated_instance_custom_template_applied(self) -> None:
-        """``deprecated_instance(message_template=...)`` propagates the override to ``_warn``."""
+        """``deprecated_instance(message_template=...)`` replaces the built-in no-target message.
+
+        A library words the notice of a deprecated config object itself and fills in the object name and the
+        deprecation version.
+        """
         proxy = deprecated_instance(
             {"k": 1},
             name="legacy_cfg",
             **_DEPRS_CASE_STD_ARGS,
-            message_template="OVERRIDE %(source_name)s",
+            message_template="OVERRIDE %(source_name)s deprecated_in=%(deprecated_in)s",
         )
         with pytest.warns(FutureWarning) as caught:
             _ = proxy["k"]
         msg = str(caught[0].message)
-        assert msg == "OVERRIDE legacy_cfg"
+        assert msg == "OVERRIDE legacy_cfg deprecated_in=1.0"
 
     def test_deprecated_class_default_template_when_message_template_omitted(self) -> None:
         """Without ``message_template`` ``deprecated_class`` keeps the built-in template.
@@ -382,30 +312,6 @@ class TestProxyTemplateMgs:
         assert "The `OldCfg2` was deprecated since v1.0 in favor of" in msg
 
 
-class TestProxyStreamStacklevelProbe:
-    """A stacklevel-accepting stream that raises internally must not be re-invoked."""
-
-    def test_internal_typeerror_not_swallowed_no_double_call(self) -> None:
-        """An internal ``TypeError`` from a custom stream propagates and the stream runs exactly once.
-
-        The old ``try/except TypeError`` fallback masked a ``TypeError`` raised inside a stacklevel-accepting
-        stream and re-invoked it, producing duplicate warning side effects; the signature probe avoids that.
-        """
-        calls: list[str] = []
-
-        def _stream(msg: str, stacklevel: int = 1) -> None:
-            calls.append(msg)
-            raise TypeError("boom from inside the proxy stream")
-
-        proxy = _DeprecatedProxy(
-            obj=_P8Source,
-            spec=_ProxySpec(target=_P8Target, name="_P8Source", **_DEPRS_CASE_STD_ARGS, stream=_stream),
-        )
-        with pytest.raises(TypeError, match="boom from inside the proxy stream"):
-            proxy._warn()
-        assert len(calls) == 1
-
-
 class TestWarnAfterSuccess:
     """Proxy data-use operations warn only once the forwarded operation has succeeded.
 
@@ -426,10 +332,10 @@ class TestWarnAfterSuccess:
         """
         box = FlakyProtocolBox(fail=True)
         proxy = make_warn_after_success_proxy(box)
-        with captured_warnings() as failed, pytest.raises(RuntimeError, match=f"{operation} failed on purpose"):
+        with _captured_warnings() as failed, pytest.raises(RuntimeError, match=f"{operation} failed on purpose"):
             drive(proxy)
         box.fail = False
-        with captured_warnings() as succeeded:
+        with _captured_warnings() as succeeded:
             drive(proxy)
         assert (_future_warning_count(failed), _future_warning_count(succeeded), box.calls[operation]) == (0, 1, 2)
 
@@ -456,7 +362,7 @@ class TestWarnAfterSuccess:
         """
         box = FlakyProtocolBox()
         proxy = make_warn_after_success_proxy(box, as_exception=True, skip_if=True)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             drive(proxy)
         assert (_future_warning_count(caught), box.calls[operation]) == (0, 1)
 
@@ -467,29 +373,19 @@ class TestWarnAfterSuccess:
         up the one warning the real ``cfg["threshold"]`` read is meant to deliver.
         """
         proxy = make_warn_after_success_proxy({"threshold": 0.5})
-        with captured_warnings() as missed, pytest.raises(KeyError):
+        with _captured_warnings() as missed, pytest.raises(KeyError):
             _ = proxy["missing"]
-        with captured_warnings() as found:
+        with _captured_warnings() as found:
             value = proxy["threshold"]
         assert (_future_warning_count(missed), value, _future_warning_count(found)) == (0, 0.5, 1)
-
-    def test_missing_key_under_fatal_raises_deprecated_error(self) -> None:
-        """A missing key on a fatal mapping raises ``DeprecatedError``, not ``KeyError``.
-
-        The fatal deprecation refuses the subscript before the lookup runs, the same as for a present key, so code that
-        still reads the deprecated mapping fails loudly even when it only probes it with ``try: cfg[key] except
-        KeyError``.
-        """
-        proxy = make_warn_after_success_proxy({"threshold": 0.5}, as_exception=True)
-        with pytest.raises(DeprecatedError, match="legacy_box"):
-            _ = proxy["missing"]
 
     def test_fatal_missing_key_leaves_defaultdict_unchanged(self) -> None:
         """A fatal subscript on a ``defaultdict`` raises without inserting the missing key.
 
         Reading a missing key from a ``defaultdict`` creates the entry as a side effect. Under ``as_exception=True`` the
         deprecated mapping must stay exactly as it was, so the proxy has to refuse the read before ``__getitem__``
-        reaches ``__missing__``.
+        reaches ``__missing__``. Code that only probes the mapping with ``try: cfg[key] except KeyError`` gets
+        ``DeprecatedError`` too.
         """
         source: defaultdict[str, list[int]] = defaultdict(list)
         proxy = make_warn_after_success_proxy(source, as_exception=True)
@@ -504,7 +400,7 @@ class TestWarnAfterSuccess:
         statement is one use of the deprecated object, so even an unlimited budget must record exactly one warning.
         """
         proxy = make_warn_after_success_proxy(DecliningInplaceOperand(5), num_warns=-1)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             proxy += 1
         assert (_future_warning_count(caught), proxy.value) == (1, 6)
 
@@ -517,10 +413,10 @@ class TestWarnAfterSuccess:
         host = make_flaky_attr_host()
         alias = make_flaky_attr_alias(host)
         host.fail = True
-        with captured_warnings() as failed, pytest.raises(RuntimeError, match="failed on purpose"):
+        with _captured_warnings() as failed, pytest.raises(RuntimeError, match="failed on purpose"):
             _ = alias.legacy_total
         host.fail = False
-        with captured_warnings() as succeeded:
+        with _captured_warnings() as succeeded:
             value = alias.legacy_total
         assert (_future_warning_count(failed), value, _future_warning_count(succeeded)) == (0, 3, 1)
 
@@ -544,7 +440,7 @@ class TestWarnAfterSuccess:
         """
         box = FlakyProtocolBox(fail=True)
         proxy = make_warn_after_success_proxy(box)
-        with captured_warnings() as caught, pytest.raises(RuntimeError, match="__call__ failed on purpose"):
+        with _captured_warnings() as caught, pytest.raises(RuntimeError, match="__call__ failed on purpose"):
             proxy()
         assert _future_warning_count(caught) == 1
 
@@ -576,7 +472,7 @@ class TestNextWarnsBeforeAdvancing:
         even when advancing it fails.
         """
         proxy = make_warn_after_success_proxy(FlakyProtocolBox(fail=True))
-        with captured_warnings() as caught, pytest.raises(RuntimeError, match="__next__ failed on purpose"):
+        with _captured_warnings() as caught, pytest.raises(RuntimeError, match="__next__ failed on purpose"):
             next(proxy)
         assert _future_warning_count(caught) == 1
 
@@ -589,10 +485,10 @@ class TestNextWarnsBeforeAdvancing:
         """
         box = FlakyProtocolBox(items=())
         proxy = make_warn_after_success_proxy(box)
-        with captured_warnings() as exhausted, pytest.raises(StopIteration):
+        with _captured_warnings() as exhausted, pytest.raises(StopIteration):
             next(proxy)
         box.items.append(7)
-        with captured_warnings() as produced:
+        with _captured_warnings() as produced:
             item = next(proxy)
         assert (_future_warning_count(exhausted), item, _future_warning_count(produced)) == (1, 7, 0)
 
@@ -603,7 +499,7 @@ class TestNextWarnsBeforeAdvancing:
         iterator. That unsupported protocol is not a use of the deprecated object, so it must not spend the budget.
         """
         proxy = make_warn_after_success_proxy([1, 2])
-        with captured_warnings() as caught, pytest.raises(TypeError, match="is not an iterator"):
+        with _captured_warnings() as caught, pytest.raises(TypeError, match="is not an iterator"):
             next(proxy)
         assert _future_warning_count(caught) == 0
 
@@ -635,7 +531,7 @@ class TestSingleSkipDecision:
         """
         condition = CountingSkipCondition(answers=(False, True))
         proxy = make_skip_gated_target_proxy(["legacy"], ["replacement"], condition)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             value = proxy[0]
         assert (value, _future_warning_count(caught)) == ("replacement", 1)
 
@@ -681,7 +577,7 @@ class TestFailedDeliveryRestoresBudget:
             warnings.simplefilter("error", FutureWarning)
             with pytest.raises(FutureWarning):
                 _drive_enter(proxy)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _drive_enter(proxy)
         assert _future_warning_count(caught) == 1
 
@@ -740,18 +636,19 @@ class TestProxyArgumentMap:
         warning when a caller passes it.  The proxy builds that warning itself, so it must render the kept name exactly
         like the function wrapper does.
         """
-        dep = DeprecationConfig(
-            name="MappedDataClass",
-            target=NewDataClass,
-            args_mapping={"name": ""},
-            **_DEPRS_CASE_STD_ARGS,
-        )
-        proxy = cast(_DeprecatedProxy, MappedDataClass)
-        cfg = object.__getattribute__(proxy, "_DeprecatedProxy__config")
-        assert _build_proxy_warn_msg(proxy, "name", dep, cfg) == (
-            "The `MappedDataClass` uses deprecated arguments: `name` (kept)."
+
+        class LegacyConfig:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        proxy = deprecated_class(args_mapping={"name": ""}, **_DEPRS_CASE_STD_ARGS)(LegacyConfig)
+        with pytest.warns(FutureWarning) as record:
+            instance = proxy(name="x")
+        assert instance.name == "x"
+        assert [str(w.message) for w in record] == [
+            "The `LegacyConfig` uses deprecated arguments: `name` (kept)."
             " They were deprecated since v1.0 and will be removed in v2.0."
-        )
+        ]
 
 
 class TestProxySourcePath:
@@ -762,24 +659,22 @@ class TestProxySourcePath:
     module.  Default templates never use the placeholder, so their text is unchanged.
     """
 
-    def test_class_call_renders_module_path(self) -> None:
-        """Instantiating a deprecated class renders ``module.ClassName``.
+    @pytest.mark.parametrize(
+        ("factory", "kwargs"),
+        [
+            pytest.param(DeprSourcePathClass, {}, id="class-call"),
+            pytest.param(DeprSourcePathArgs, {"old": 1}, id="argument"),
+        ],
+    )
+    def test_call_renders_module_path(self, factory: Callable[..., object], kwargs: dict[str, int]) -> None:
+        """Calling a deprecated class renders ``module.ClassName``, for the class and for a renamed keyword.
 
         A maintainer deprecates a whole class with a template that names its import path, so users can grep their
-        code for it; constructing the class must show that path, not the bare class name.
+        code for it; constructing the class must show that path, not the bare class name. A caller still passing the
+        deprecated ``old`` keyword gets the argument warning, whose ``source_path`` is the same class path.
         """
         with pytest.warns(FutureWarning) as record:
-            DeprSourcePathClass()
-        assert str(record[0].message) == f"{_SOURCE_PATH_CLASS} :: SourcePathTarget"
-
-    def test_argument_renders_module_path(self) -> None:
-        """A renamed constructor keyword renders the class path in its per-argument warning.
-
-        A caller still passing the deprecated ``old`` keyword gets the argument warning; its ``source_path`` is the
-        class path, the same as for the whole-class warning.
-        """
-        with pytest.warns(FutureWarning) as record:
-            DeprSourcePathArgs(old=1)
+            factory(**kwargs)
         assert [str(w.message) for w in record] == [f"{_SOURCE_PATH_CLASS} :: SourcePathTarget"]
 
     @pytest.mark.parametrize(

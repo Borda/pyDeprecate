@@ -13,7 +13,7 @@ from typing import Any, Callable
 
 import pytest
 
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_deprecated.core import loc_stack_notify_over_callable, loc_stack_remap_over_notify
 from tests.collections.api_deprecated.forwarding import (
     deprecated_gapped_positional_only_source,
@@ -92,6 +92,13 @@ class TestNotifyCallShape:
             pytest.param(
                 shape_notify_wraps_chain, 2, "wraps_chain_outer", 4, id="wraps_forwarder_receives_positionals"
             ),
+            pytest.param(
+                shape_notify_raw_signature,
+                1,
+                "raw_signature_patched",
+                ((1,), {}),
+                id="signature_patched_source_receives_positionals",
+            ),
         ],
     )
     def test_positional_only_consumer_keeps_positional_value(
@@ -101,13 +108,17 @@ class TestNotifyCallShape:
 
         A ``functools.singledispatch`` source still dispatches on the type of its first positional argument.
         Libraries deprecate generic functions built with ``singledispatch``; the dispatcher needs the first argument
-        positionally.  Today the wrapper converts ``(3,)`` into ``shape=3`` and ``singledispatch`` raises
-        ``TypeError`` because it received no positional argument at all.
+        positionally: converting ``(3,)`` into ``shape=3`` would make ``singledispatch`` raise ``TypeError`` because it
+        received no positional argument at all.
 
         A ``functools.wraps`` forwarder that accepts positionals only still receives the caller's positional value.
         User code often stacks a hand-written ``functools.wraps`` decorator under the deprecation; ``inspect.signature``
-        follows ``__wrapped__`` and reports named parameters, so today the wrapper passes ``value=2`` as a keyword and
-        the forwarder raises ``TypeError``.
+        follows ``__wrapped__`` and reports named parameters, so passing ``value=2`` as a keyword would make the
+        forwarder raise ``TypeError``.
+
+        A ``__signature__``-patched ``(*args, **kwargs)`` source (C-accelerated wrappers, argument-clinic shims)
+        advertises a signature that differs from its real call shape.  It returns what it received, so the result shows
+        the forwarded shape directly: the caller's ``((1,), {})``, not ``((), {"x": 1})``.
 
         """
         with pytest.warns(FutureWarning, match=f"`{warned_name}` was deprecated"):
@@ -115,48 +126,34 @@ class TestNotifyCallShape:
 
         assert result == expected
 
-    def test_signature_patched_source_receives_positionals(self) -> None:
-        """A ``__signature__``-patched ``(*args, **kwargs)`` source receives the caller's positional arguments.
-
-        C-accelerated wrappers and argument-clinic shims advertise a signature that differs from their real call
-        shape.  The source returns what it received, so the result shows the forwarded shape directly; today it is
-        ``((), {"x": 1})`` instead of the caller's ``((1,), {})``.
-
-        """
-        with pytest.warns(FutureWarning, match="`raw_signature_patched` was deprecated"):
-            result = shape_notify_raw_signature(1)
-
-        assert result == ((1,), {})
-
-    def test_duplicate_argument_raises_like_undecorated(self) -> None:
-        """A value passed both positionally and by keyword raises Python's own ``TypeError`` after the notice.
+    @pytest.mark.parametrize(
+        ("source", "args", "kwargs", "error"),
+        [
+            pytest.param(shape_notify_two_params, (1,), {"a": 2}, "multiple values for argument 'a'", id="duplicate"),
+            pytest.param(
+                shape_notify_positional_only,
+                (),
+                {"x": 1},
+                "positional-only arguments passed as keyword",
+                id="positional-only-by-keyword",
+            ),
+        ],
+    )
+    def test_bad_call_raises_like_undecorated(
+        self, source: Callable[..., object], args: tuple[int, ...], kwargs: dict[str, int], error: str
+    ) -> None:
+        """A call the source rejects raises Python's own ``TypeError`` after the notice.
 
         The source receives the caller's arguments as made, so ``old(1, a=2)`` fails exactly as the undecorated
-        function would instead of silently dropping one of the two values.  The deprecation notice is emitted once,
-        before the source is called.
+        function would instead of silently dropping one of the two values, and a positional-only parameter passed by
+        keyword (``positional_only_target(x, /, y=0)`` given ``x=1``) is not silently rebound to the positional slot.
+        The deprecation notice is emitted once, before the source is called.
 
         """
-        with captured_warnings() as caught, pytest.raises(TypeError, match="multiple values for argument 'a'"):
-            shape_notify_two_params(1, a=2)  # type: ignore[misc]
+        with _captured_warnings() as caught, pytest.raises(TypeError, match=error):
+            source(*args, **kwargs)
 
-        warned_calls = shape_notify_two_params._state.warned_calls  # type: ignore[attr-defined]
-        assert ([record.category for record in caught], warned_calls) == ([FutureWarning], 1)
-
-    def test_positional_only_by_keyword_raises_like_undecorated(self) -> None:
-        """A positional-only parameter passed by keyword raises Python's own ``TypeError`` after the notice.
-
-        ``positional_only_target(x, /, y=0)`` rejects ``x=1`` when undecorated.  The warn-only wrapper forwards the
-        call as made, so the caller gets the same ``TypeError`` instead of a call silently rebound to the positional
-        slot.  The deprecation notice is emitted once, before the source is called.
-
-        """
-        with (
-            captured_warnings() as caught,
-            pytest.raises(TypeError, match="positional-only arguments passed as keyword"),
-        ):
-            shape_notify_positional_only(x=1)  # type: ignore[call-arg]
-
-        warned_calls = shape_notify_positional_only._state.warned_calls  # type: ignore[attr-defined]
+        warned_calls = source._state.warned_calls  # type: ignore[attr-defined]
         assert ([record.category for record in caught], warned_calls) == ([FutureWarning], 1)
 
 
@@ -223,7 +220,7 @@ class TestArgsRemapCallShape:
         report the collision exactly once, clear the old slot and preserve the caller's options.
         """
         options = {"new": 4}
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = shape_move_prefix(8, 9, **options)
         assert result == (None, (9,), 4)
         assert options == {"new": 4}
@@ -264,58 +261,63 @@ class TestArgsRemapCallShape:
         implementation, and no warning is due.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = _result_or_type_error(shape_remap_area_dispatch, 3)
 
         assert (result, _warning_lines(caught)) == ("int:3", [])
 
-    def test_args_extra_still_injected_for_migrated_caller(self) -> None:
-        """``args_extra`` is still merged into the call when the caller already uses the new argument name.
-
-        ``args_extra`` adds keywords the source must receive on every call, so a wrapper carrying it cannot pass the
-        caller's arguments through unchanged even when no deprecated name is used: the source has to see the injected
-        ``flag=True`` next to the caller's ``new=1``, without any warning.
-
-        """
-        with captured_warnings() as caught:
-            result = shape_remap_with_extra(new=1)
-
-        assert (result, _warning_lines(caught)) == ((None, 1, True), [])
-
     @pytest.mark.parametrize(
-        ("kwargs", "expected_warnings"),
+        ("source", "args", "kwargs", "expected", "expected_warnings"),
         [
-            pytest.param({"new": 3}, [], id="migrated-caller"),
-            pytest.param({"old": 3}, [_VAR_POSITIONAL_RENAME_WARNING], id="old-name-caller"),
+            # Keyword-only source, caller already on the new name.
+            pytest.param(shape_remap_with_extra, (), {"new": 1}, (None, 1, True), [], id="migrated-caller"),
+            # ``*args`` source that also renames ``old`` to ``new``: only the old-name caller warns.
+            pytest.param(
+                shape_remap_var_positional_with_extra,
+                (1, 2),
+                {"new": 3},
+                ((1, 2), None, 3, True),
+                [],
+                id="var-positional-migrated-caller",
+            ),
+            pytest.param(
+                shape_remap_var_positional_with_extra,
+                (1, 2),
+                {"old": 3},
+                ((1, 2), None, 3, True),
+                [_VAR_POSITIONAL_RENAME_WARNING],
+                id="var-positional-old-name-caller",
+            ),
+            # ``f(1, 2)`` fills ``new`` by position, so the injected ``new=5`` replaces that slot instead of being
+            # passed a second time, which Python rejects with "multiple values for argument".
+            pytest.param(
+                shape_remap_var_positional_extra_fills_slot,
+                (1, 2),
+                {},
+                (5, (2,), {}),
+                [],
+                id="overrides-positionally-filled-name",
+            ),
         ],
     )
-    def test_args_extra_injected_for_var_positional_source(
-        self, kwargs: dict[str, Any], expected_warnings: list[str]
+    def test_args_extra_reaches_source(
+        self,
+        source: Callable[..., object],
+        args: tuple[int, ...],
+        kwargs: dict[str, Any],
+        expected: tuple[object, ...],
+        expected_warnings: list[str],
     ) -> None:
-        """``args_extra`` reaches a source declaring ``*args`` whether or not the caller uses the deprecated name.
+        """``args_extra`` is merged into every call, whether or not the caller uses the deprecated name.
 
-        A library renames ``old`` to ``new`` on a function that also collects a ``*values`` tail, and injects
-        ``flag=True`` through ``args_extra``.  The injected keyword belongs to every call, so a caller already on the
-        new spelling, ``f(1, 2, new=3)``, must reach the source with ``flag=True`` next to its positional tail exactly
-        like a caller still passing ``old=3``; only the latter warns.
+        ``args_extra`` adds keywords the source must receive on every call, so a wrapper carrying it cannot pass the
+        caller's arguments through unchanged even when no deprecated name is used.
 
         """
-        with captured_warnings() as caught:
-            result = shape_remap_var_positional_with_extra(1, 2, **kwargs)
+        with _captured_warnings() as caught:
+            result = source(*args, **kwargs)
 
-        assert (result, _warning_lines(caught)) == (((1, 2), None, 3, True), expected_warnings)
-
-    def test_args_extra_overrides_positionally_filled_name(self) -> None:
-        """``args_extra`` wins over a value the caller passed positionally, as it does for a source without ``*args``.
-
-        A library injects ``new=5`` into a function that takes ``new`` first and then collects a ``*values`` tail.
-        ``f(1, 2)`` fills ``new`` by position, so the injected value replaces that positional slot instead of being
-        passed a second time, which Python rejects with "multiple values for argument".
-        """
-        with captured_warnings() as caught:
-            result = shape_remap_var_positional_extra_fills_slot(1, 2)
-
-        assert (result, _warning_lines(caught)) == ((5, (2,), {}), [])
+        assert (result, _warning_lines(caught)) == (expected, expected_warnings)
 
     def test_positional_value_wins_over_renamed_keyword(self) -> None:
         """A value passed by position beats the deprecated keyword that renames to the same parameter.
@@ -324,7 +326,7 @@ class TestArgsRemapCallShape:
         once ``old`` is renamed.  The positional value wins, as the collision warning says ("``old`` is ignored"),
         and the call reaches the source instead of failing with "multiple values for argument".
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = shape_remap_var_positional_rename_fills_slot(8, 9, old=7)
 
         assert (result, [line.split(":")[0] for line in _warning_lines(caught)]) == (
@@ -356,7 +358,7 @@ class TestArityError:
 
         """
         message = "shape_notify_two_params() takes 1 to 2 positional argument(s) but got 3 positional argument(s)"
-        with captured_warnings() as caught, pytest.raises(TypeError, match=re.escape(message)):
+        with _captured_warnings() as caught, pytest.raises(TypeError, match=re.escape(message)):
             shape_notify_two_params(1, 2, 3)  # type: ignore[call-arg]
 
         assert (caught, shape_notify_two_params._state.warned_calls) == ([], 0)  # type: ignore[attr-defined]
@@ -449,7 +451,7 @@ class TestStackedCallShape:
         still forward, rename and warn exactly as it did when it received keywords.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = wrapper(*args, **kwargs)
 
         assert (result, _warning_lines(caught)) == expected

@@ -7,12 +7,11 @@ import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Optional
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from deprecate._cli.commands import (
-    _status_table,
     cmd_all,
     cmd_chains,
     cmd_check,
@@ -20,14 +19,14 @@ from deprecate._cli.commands import (
     cmd_policy,
     cmd_status,
 )
-from deprecate._cli.config import _FROM_PYPROJECT, _POLICY_DEFAULTS, _ConfigFlag
-from deprecate._cli.report import _REPORT_SCHEMA, _build_report, _record_run, _ScanRecord
+from deprecate._cli.config import _FROM_PYPROJECT, _ConfigFlag
+from deprecate._cli.report import _REPORT_SCHEMA, _build_report, _record_run
 from deprecate._cli.scan import _ScanError
 from deprecate._gaps import _GapKind
 from deprecate._types import DeprecationConfig, TargetMode
-from deprecate.audit import ChainType, DeprecationWrapperInfo, PolicyRule, TableStyle, validate_deprecation_policy
-from tests._helpers import _requires_packaging, write_pkg
-from tests.unittests.cli._helpers import _EXPIRED_FINDING, _MESSAGE_REQUIRED_FINDING, _POLICY_VIOLATION, _scanned
+from deprecate.audit import ChainType, DeprecationWrapperInfo, validate_deprecation_policy
+from tests._helpers import _requires_packaging, _write_pkg
+from tests.unittests.cli._helpers import _EXPIRED_FINDING, _POLICY_VIOLATION, _scanned
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +55,12 @@ _STACKED_CHAIN = DeprecationWrapperInfo(module="mod", function="fn2", chain_type
 
 
 _INVALID_ARGS = DeprecationWrapperInfo(module="mod", function="fn", invalid_args=["bad"])
+
+
+# Scheduled for removal in 2.0, so overdue from that version on.
+_OVERDUE = DeprecationWrapperInfo(
+    module="mod", function="fn", deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="2.0")
+)
 
 
 # Forwarding wrapper with no scheduled removal — clean under every default policy rule.
@@ -118,62 +123,101 @@ class TestCmdCheckScanning:
         captured = capsys.readouterr()
         assert "Skipping nested Python files" in captured.err
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_scan_directory_with_scan_error(self, mock_find: MagicMock, tmp_path: Path) -> None:
-        """Per-file scan errors in plain directory are caught as warnings; exits 0."""
+    @patch("deprecate._cli.scan.find_deprecation_wrappers", side_effect=Exception("import error"))
+    def test_scan_directory_with_scan_error(
+        self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A file of a plain directory that fails to scan is reported as a gap, and the run exits 0.
+
+        One script of a ``scripts/`` directory needs a dependency the job did not install. The rest is still audited,
+        and the user is told which file was not, so a clean verdict is not read as covering it.
+
+        """
         (tmp_path / "bad_module.py").touch()
 
-        mock_find.side_effect = Exception("import error")
         assert cmd_check(path=str(tmp_path)) == 0
+        assert "pydeprecate gap: module not audited: bad_module: " in capsys.readouterr().err
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_found_issues(self, mock_find: MagicMock) -> None:
-        """Invalid arg mappings cause exit 1."""
-        info = DeprecationWrapperInfo(module="test_mod", function="test_func", invalid_args=["bad_arg"])
-        mock_find.return_value = [info]
+    @pytest.mark.parametrize(
+        ("info", "kwargs", "report"),
+        [
+            # An identity mapping (``arg`` -> ``arg``) is worth a warning, never a failure.
+            pytest.param(
+                DeprecationWrapperInfo(
+                    module="test_mod",
+                    function="test_func",
+                    identity_args_mapping=["arg"],
+                    all_identity=True,
+                    no_effect=True,
+                ),
+                {},
+                "[WARNING] Found functions with identity argument mappings (arg -> arg):\n\t- test_mod.test_func: arg",
+                id="found-warnings-only",
+            ),
+            # An empty ``args_mapping`` is named as the reason the wrapper has no effect.
+            pytest.param(
+                DeprecationWrapperInfo(
+                    module="test_mod", function="test_func", empty_args_mapping=True, no_effect=True
+                ),
+                {},
+                "\t- test_mod.test_func: Empty mapping",
+                id="no-effect-empty-args-mapping",
+            ),
+            # A wrapper that targets itself is named as a self reference.
+            pytest.param(
+                DeprecationWrapperInfo(module="test_mod", function="test_func", self_reference=True, no_effect=True),
+                {},
+                "\t- test_mod.test_func: Self reference",
+                id="no-effect-self-reference",
+            ),
+            pytest.param(
+                DeprecationWrapperInfo(module="test_mod", function="test_func"),
+                {},
+                "All deprecated wrappers look correct!",
+                id="all-correct",
+            ),
+            # ``--exit-zero`` still prints the error it does not fail on.
+            pytest.param(
+                DeprecationWrapperInfo(module="test_mod", function="test_func", invalid_args=["bad_arg"]),
+                {"exit_zero": True},
+                "[ERROR] Found functions with invalid argument mappings:\n\t- test_mod.test_func: bad_arg",
+                id="exit-zero",
+            ),
+        ],
+    )
+    def test_passing_check_reports_what_it_found(
+        self, info: DeprecationWrapperInfo, kwargs: dict, report: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A run that exits 0 still says what it found about the wrapper.
 
-        assert cmd_check(path="some_module") == 1
+        A maintainer reading a green CI log has to see the advisory findings, or they are never fixed; only a clean
+        package may be told that all its wrappers look correct.
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_found_warnings_only(self, mock_find: MagicMock) -> None:
-        """Identity mapping (warning only) exits 0."""
-        info = DeprecationWrapperInfo(
-            module="test_mod", function="test_func", identity_args_mapping=["arg"], no_effect=True
-        )
-        mock_find.return_value = [info]
+        """
+        with patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[info]):
+            assert cmd_check(path="some_module", **kwargs) == 0
+        assert report in capsys.readouterr().out
 
-        assert cmd_check(path="some_module") == 0
+    @pytest.mark.parametrize(
+        ("error", "match"),
+        [
+            pytest.param(Exception("Boom"), "could not import 'some_module': Exception: Boom", id="error-scanning"),
+            # A ``ModuleNotFoundError`` for another module: the package exists but failed to import.
+            pytest.param(
+                ModuleNotFoundError("No module named 'numpy'", name="numpy"), "numpy", id="missing-dependency"
+            ),
+        ],
+    )
+    def test_failed_import_is_scan_error(self, error: Exception, match: str) -> None:
+        """A package that fails to import raises ``_ScanError``, which ``cli()`` turns into exit 3.
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_no_effect_empty_args_mapping(self, mock_find: MagicMock) -> None:
-        """Empty mapping reported as no-effect reason; exits 0."""
-        info = DeprecationWrapperInfo(module="test_mod", function="test_func", empty_args_mapping=True, no_effect=True)
-        mock_find.return_value = [info]
+        CI has to tell a package that could not be audited from one that was audited and failed.
 
-        assert cmd_check(path="some_module") == 0
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_no_effect_self_reference(self, mock_find: MagicMock) -> None:
-        """Self-reference reported as no-effect reason; exits 0."""
-        info = DeprecationWrapperInfo(module="test_mod", function="test_func", self_reference=True, no_effect=True)
-        mock_find.return_value = [info]
-
-        assert cmd_check(path="some_module") == 0
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_all_correct(self, mock_find: MagicMock) -> None:
-        """Correctly configured wrappers exit 0."""
-        info = DeprecationWrapperInfo(module="test_mod", function="test_func")
-        mock_find.return_value = [info]
-
-        assert cmd_check(path="some_module") == 0
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_error_scanning(self, mock_find: MagicMock) -> None:
-        """A package that fails to import raises ``_ScanError``, which cli() turns into exit 3."""
-        mock_find.side_effect = Exception("Boom")
-
-        with pytest.raises(_ScanError, match="could not import 'some_module': Exception: Boom"):
+        """
+        with (
+            patch("deprecate._cli.scan.find_deprecation_wrappers", side_effect=error),
+            pytest.raises(_ScanError, match=match),
+        ):
             cmd_check(path="some_module")
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
@@ -187,13 +231,6 @@ class TestCmdCheckScanning:
         mock_find.side_effect = ModuleNotFoundError("No module named 'some_module'", name="some_module")
         assert cmd_check(path="some_module") == 2
         assert "No such path or importable module: 'some_module'" in capsys.readouterr().err
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_missing_dependency_is_a_scan_error(self, mock_find: MagicMock) -> None:
-        """A ``ModuleNotFoundError`` for another module means the package exists but failed to import."""
-        mock_find.side_effect = ModuleNotFoundError("No module named 'numpy'", name="numpy")
-        with pytest.raises(_ScanError, match="numpy"):
-            cmd_check(path="some_module")
 
     @pytest.mark.parametrize(
         ("info", "header", "line"),
@@ -235,14 +272,6 @@ class TestCmdCheckScanning:
         assert line in out
         assert "All deprecated wrappers look correct!" not in out
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_exit_zero(self, mock_find: MagicMock) -> None:
-        """exit_zero=True returns 0 even with invalid args."""
-        info = DeprecationWrapperInfo(module="test_mod", function="test_func", invalid_args=["bad_arg"])
-        mock_find.return_value = [info]
-
-        assert cmd_check(path="some_module", exit_zero=True) == 0
-
     def test_file_path_rejected(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """A file path is a usage error: exit 2 with the refusal on stderr, before anything is scanned."""
         fpath = tmp_path / "module.py"
@@ -251,7 +280,12 @@ class TestCmdCheckScanning:
         assert "File paths are not supported" in capsys.readouterr().err
 
     def test_absolute_path_package_outside_cwd(self, tmp_path: Path) -> None:
-        """sys.path is fully restored after scanning an absolute package path."""
+        """``sys.path`` is fully restored after scanning an absolute package path.
+
+        A script or test suite calls ``cmd_check`` on a checkout elsewhere on disk; the scan must not leave that
+        checkout importable for whatever runs next in the same process.
+
+        """
         pkg = tmp_path / "isolated_testpkg"
         pkg.mkdir()
         (pkg / "__init__.py").write_text('"""Minimal test package with no deprecations."""\n')
@@ -280,7 +314,7 @@ class TestCmdExclude:
         A project keeps its fixture packages out of every audit by listing them once; each subcommand must apply
         that list without a flag and say so, or a reader cannot tell a clean scan from a skipped one.
         """
-        write_pkg(tmp_path, "mypkg", "")
+        _write_pkg(tmp_path, "mypkg", "")
         (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate]\nexclude = ["mypkg.tests"]\n')
         assert cmd_check(path=str(tmp_path / "mypkg")) == 0
         assert mock_find.call_args.kwargs["exclude"] == ["mypkg.tests"]
@@ -293,7 +327,7 @@ class TestCmdExclude:
         Fire hands a single string over; splitting on commas lets a shell one-liner name several packages
         without Python list syntax, and the typed value must win over the file like every other setting.
         """
-        write_pkg(tmp_path, "mypkg", "")
+        _write_pkg(tmp_path, "mypkg", "")
         (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate]\nexclude = ["mypkg.tests"]\n')
         assert cmd_check(path=str(tmp_path / "mypkg"), exclude="mypkg.a, *.b") == 0
         assert mock_find.call_args.kwargs["exclude"] == ["mypkg.a", "*.b"]
@@ -314,7 +348,7 @@ class TestCmdExclude:
         Silently coercing a number would exclude nothing while the author believes a package is skipped; the
         value is rejected before any scan starts and the message names where it came from.
         """
-        write_pkg(tmp_path, "mypkg", "")
+        _write_pkg(tmp_path, "mypkg", "")
         (tmp_path / "pyproject.toml").write_text(body)
         assert cmd_check(path=str(tmp_path / "mypkg"), exclude=flag) == 2
         assert "`exclude`" in capsys.readouterr().err
@@ -329,7 +363,7 @@ class TestCmdExclude:
         the excluded packages and report their fixtures as findings. The scan never starts, and the message names
         the file so the reader fixes the right thing.
         """
-        write_pkg(tmp_path, "mypkg", "")
+        _write_pkg(tmp_path, "mypkg", "")
         broken = tmp_path / "pyproject.toml"
         broken.write_text("[tool.pydeprecate\nexclude = oops\n")
         assert cmd_check(path=str(tmp_path / "mypkg")) == 2
@@ -341,7 +375,7 @@ class TestCmdExclude:
         self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """An unrecognised key directly under ``[tool.pydeprecate]`` is reported, not ignored in silence."""
-        write_pkg(tmp_path, "mypkg", "")
+        _write_pkg(tmp_path, "mypkg", "")
         (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate]\nexcludes = ["mypkg.tests"]\n')
         assert cmd_check(path=str(tmp_path / "mypkg")) == 0
         assert "`excludes`" in capsys.readouterr().err
@@ -357,7 +391,7 @@ class TestCmdExclude:
         ``all`` hands the loaded configuration to ``policy``; re-reading the file there would repeat every
         unknown-key advisory and make the log look like two separate problems.
         """
-        write_pkg(tmp_path, "mypkg", "")
+        _write_pkg(tmp_path, "mypkg", "")
         (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate]\nexclude = ["mypkg.tests"]\ntypo = 1\n')
         assert cmd_all(path=str(tmp_path / "mypkg")) == 0
         captured = capsys.readouterr()
@@ -400,8 +434,8 @@ class TestCmdCheck:
         """Chain issues are included in check output."""
         mock_find.return_value = [_TARGET_CHAIN]
         cmd_check(path="some_module")
-        captured = capsys.readouterr()
-        assert "chain" in captured.out.lower()
+        out = capsys.readouterr().out
+        assert "[WARNING] Found deprecated wrappers forming deprecation chains:\n\t- mod.fn: target" in out
 
 
 # ---------------------------------------------------------------------------
@@ -412,23 +446,22 @@ class TestCmdCheck:
 class TestCmdExpiry:
     """Tests for cmd_expiry() subcommand: one scan, then the expired-wrapper derivation."""
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    def test_no_expired_exits_zero(self, mock_check: MagicMock, mock_scan: MagicMock) -> None:
-        """No expired wrappers → exit 0."""
-        assert cmd_expiry(path="some_module", version="1.0") == 0
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({}, 1, id="overdue-wrapper-fails-gate"),
+            pytest.param({"exit_zero": True}, 0, id="expired-exit-zero-exits-zero"),
+        ],
+    )
+    def test_overdue_wrapper_decides_exit_code(self, kwargs: dict[str, Any], expected: int) -> None:
+        """A wrapper whose ``remove_in`` equals the current version fails the gate, unless ``exit_zero`` is set.
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[_EXPIRED_FINDING])
-    def test_expired_found_exits_one(self, mock_check: MagicMock, mock_scan: MagicMock) -> None:
-        """Expired wrappers found → exit 1."""
-        assert cmd_expiry(path="some_module", version="2.0") == 1
+        The release job runs the gate at the version a removal was promised for; a team that only wants the report
+        passes ``--exit-zero``.
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[_EXPIRED_FINDING])
-    def test_expired_exit_zero_exits_zero(self, mock_check: MagicMock, mock_scan: MagicMock) -> None:
-        """exit_zero=True overrides exit code to 0 even when expired wrappers found."""
-        assert cmd_expiry(path="some_module", version="2.0", exit_zero=True) == 0
+        """
+        with _scanned([_OVERDUE], "2.0"):
+            assert cmd_expiry(path="some_module", version="2.0", **kwargs) == expected
 
     def test_invalid_version_exits_two(self, capsys: pytest.CaptureFixture[str]) -> None:
         """A malformed explicit version is a usage error before the expiry scan starts.
@@ -439,51 +472,42 @@ class TestCmdExpiry:
         assert cmd_expiry(path="some_module", version="not-a-version") == 2
         assert "Invalid `--version`" in capsys.readouterr().err
 
-    @patch("deprecate._cli.commands._expiry_findings")
-    def test_auto_detected_unparsable_version_skips_check(
-        self, mock_expiry: MagicMock, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An auto-detected version that is not PEP 440 skips the check rather than aborting the run.
-
-        ``all`` resolves one version for its whole run and forwards it here, so a project stamped with
-        something like a ``2024.06-nightly`` build number fails the parse deep inside the check. That is a
-        fact about the scanned package, not a flag the user typed: blaming ``--version`` would mislead and
-        letting the parse error escape would take the other checks' results down with it, so the gate
-        degrades to an advisory skip naming the version it could not read.
-        """
-        mock_expiry.side_effect = ValueError("Invalid version: '2024.06-nightly'")
-        with _scanned([DeprecationWrapperInfo(module="mod", function="fn")], "2024.06-nightly"):
-            result = cmd_expiry(path="some_module")
-        assert result == 0
-        assert "2024.06-nightly" in capsys.readouterr().err
-
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({}, id="packaging-missing-exits-zero"),
+            pytest.param({"exit_zero": True}, id="packaging-missing-exit-zero-exits-zero"),
+        ],
+    )
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     @patch(
         "deprecate._cli.commands._expiry_findings",
         side_effect=ImportError("No module named 'packaging'", name="packaging"),
     )
-    def test_packaging_missing_exits_zero(
-        self, mock_check: MagicMock, mock_scan: MagicMock, capsys: pytest.CaptureFixture[str]
+    def test_packaging_missing_is_advisory(
+        self, mock_check: MagicMock, mock_scan: MagicMock, kwargs: dict, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """ImportError from missing packaging library → install hint on stderr + returns 0 (advisory)."""
-        assert cmd_expiry(path="some_module", version="2.0") == 0
+        """A missing ``packaging`` library prints the install hint and exits 0, with or without ``exit_zero``.
+
+        A CI job that installed the base package without the ``audit`` extra cannot compare versions; it is told
+        what to add rather than failing on a check it never ran.
+
+        """
+        assert cmd_expiry(path="some_module", version="2.0", **kwargs) == 0
         assert "pyDeprecate[audit]" in capsys.readouterr().err
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch(
-        "deprecate._cli.commands._expiry_findings",
-        side_effect=ImportError("No module named 'packaging'", name="packaging"),
-    )
-    def test_packaging_missing_exit_zero_exits_zero(self, mock_check: MagicMock, mock_scan: MagicMock) -> None:
-        """ImportError with exit_zero=True → returns 0 (missing packaging is always advisory)."""
-        assert cmd_expiry(path="some_module", version="2.0", exit_zero=True) == 0
+    @patch("deprecate._cli.scan.find_deprecation_wrappers")
+    def test_version_passed_through(self, mock_scan: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
+        """An explicit version is the one the scanned wrappers are compared against.
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    def test_version_passed_through(self, mock_check: MagicMock, mock_scan: MagicMock) -> None:
-        """An explicit version is the one the scanned wrappers are compared against."""
-        cmd_expiry(path="some_module", version="3.0")
-        mock_check.assert_called_once_with([], "3.0", on_unparsable=ANY)
+        A release job passes the version it is about to publish, which nothing in the environment reports yet; a
+        removal promised for that version must already count as overdue.
+
+        """
+        config = DeprecationConfig(deprecated_in="1.0", remove_in="3.0")
+        mock_scan.return_value = [DeprecationWrapperInfo(module="mod", function="fn", deprecated_info=config)]
+        assert cmd_expiry(path="some_module", version="3.0") == 1
+        assert "still exists in version 3.0" in capsys.readouterr().out
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     @patch("deprecate._cli.commands._expiry_findings", return_value=[])
@@ -494,29 +518,30 @@ class TestCmdExpiry:
             "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
         )
 
-    @patch("deprecate._cli.scan._scan_directory", return_value=[])
-    def test_plain_directory_scanned(self, mock_scan_dir: MagicMock, tmp_path: Path) -> None:
-        """A plain directory without ``__init__.py`` is scanned module by module, as ``check`` and ``all`` do."""
+    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[_OVERDUE])
+    def test_plain_directory_scanned(self, mock_scan: MagicMock, tmp_path: Path) -> None:
+        """A plain directory without ``__init__.py`` is scanned module by module, as ``check`` and ``all`` do.
+
+        A ``scripts/`` directory holds an overdue wrapper; the gate has to reach it and fail.
+
+        """
         (tmp_path / "module_a.py").touch()
-        assert cmd_expiry(path=str(tmp_path), version="1.0") == 0
-        mock_scan_dir.assert_called_once()
+        assert cmd_expiry(path=str(tmp_path), version="2.0") == 1
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     @patch("deprecate._cli.commands._expiry_findings", return_value=[_EXPIRED_FINDING])
     def test_expired_reported_plain(
         self, mock_check: MagicMock, mock_scan: MagicMock, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Expired messages appear in plain-text output."""
-        cmd_expiry(path="some_module", version="2.0")
-        assert "expired" in capsys.readouterr().out.lower()
+        """Expired messages appear in plain-text output with their count.
 
-    def test_overdue_wrapper_fails_the_gate(self) -> None:
-        """A scanned wrapper whose ``remove_in`` equals the current version fails the expiry gate with exit 1."""
-        config = DeprecationConfig(deprecated_in="1.0", remove_in="2.0")
-        wrapper = DeprecationWrapperInfo(module="mod", function="fn", deprecated_info=config)
-        with _scanned([wrapper], "2.0"):
-            result = cmd_expiry(path="some_module", version="2.0")
-        assert result == 1
+        The maintainer reads from the CI log which callable to delete; the exit code alone does not say.
+
+        """
+        cmd_expiry(path="some_module", version="2.0")
+        out = capsys.readouterr().out
+        assert f"\t- {_EXPIRED_FINDING.message}" in out
+        assert "1 expired wrapper(s) found." in out
 
     def test_unparsable_remove_in_recorded_as_gap(self, capsys: pytest.CaptureFixture[str]) -> None:
         """A wrapper whose ``remove_in`` is not PEP 440 is recorded as a gap, and the run still exits 0.
@@ -591,23 +616,27 @@ class TestCmdExpiry:
         assert result == 0
         assert record.gaps == []
 
-    def test_unusable_version_reports_no_remove_in_gap(self) -> None:
+    def test_unusable_version_reports_no_remove_in_gap(self, capsys: pytest.CaptureFixture[str]) -> None:
         """When the version itself cannot be used, only the version gap is recorded, not one per wrapper.
 
-        An auto-detected version that is not PEP 440 skips the whole expiry check, so no deadline was compared at all.
-        Adding a ``remove_in`` gap for every mistyped wrapper on top would report one cause several times; the version
-        gap already says nothing was checked.
+        A project stamped with a ``2024.06-nightly`` build number carries an auto-detected version that is not PEP
+        440. That is a fact about the package, not a flag the user typed, so the whole expiry check is skipped with a
+        gap naming the version, and ``--version`` is not blamed. Adding a ``remove_in`` gap for every mistyped wrapper
+        on top would report one cause several times.
         """
         typo = DeprecationWrapperInfo(
             module="mod",
             function="typo_fn",
             deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="next-release"),
         )
-        with _record_run() as record, _scanned([typo], "not-a-version"):
+        with _record_run() as record, _scanned([typo], "2024.06-nightly"):
             result = cmd_expiry(path="some_module")
 
         assert result == 0
         assert [gap.kind for gap in record.gaps] == [_GapKind.VERSION_INVALID]
+        err = capsys.readouterr().err
+        assert "2024.06-nightly" in err
+        assert "Invalid `--version`" not in err
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     @patch("deprecate._cli.scan._resolve_package_version", return_value=None)
@@ -636,29 +665,25 @@ class TestCmdExpiry:
 class TestCmdChains:
     """Tests for cmd_chains() subcommand."""
 
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_no_chains_exits_zero(self, mock_scan: MagicMock) -> None:
-        """No chains found → exit 0."""
-        mock_scan.return_value = []
-        assert cmd_chains(path="some_module") == 0
-
     @pytest.mark.parametrize(
-        ("kwargs", "expected"),
+        ("wrappers", "kwargs", "expected"),
         [
-            pytest.param({}, 1, id="chains-found-exits-one"),
-            pytest.param({"exit_zero": True}, 0, id="chains-exit-zero-exits-zero"),
+            pytest.param([], {}, 0, id="no-chains-exits-zero"),
+            pytest.param([_TARGET_CHAIN], {}, 1, id="chains-found-exits-one"),
+            pytest.param([_TARGET_CHAIN], {"exit_zero": True}, 0, id="chains-exit-zero-exits-zero"),
         ],
     )
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_exit_code_follows_exit_zero(self, mock_scan: MagicMock, kwargs: dict[str, Any], expected: int) -> None:
-        """Found chains fail the run unless ``exit_zero`` asks otherwise.
+    def test_exit_code_follows_chains_and_exit_zero(
+        self, wrappers: list[DeprecationWrapperInfo], kwargs: dict[str, Any], expected: int
+    ) -> None:
+        """Found chains fail the run unless ``exit_zero`` asks otherwise; a package without chains passes.
 
         Chains found exit 1, because the user explicitly asked for chain detection; ``exit_zero=True`` overrides the
         exit code to 0 even when chains are found.
 
         """
-        mock_scan.return_value = [_TARGET_CHAIN]
-        assert cmd_chains(path="some_module", **kwargs) == expected
+        with patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=wrappers):
+            assert cmd_chains(path="some_module", **kwargs) == expected
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_no_recursive_threads_flag(self, mock_scan: MagicMock) -> None:
@@ -669,33 +694,36 @@ class TestCmdChains:
             "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
         )
 
-    @patch("deprecate._cli.scan._scan_directory", return_value=[])
-    def test_plain_directory_scanned(self, mock_scan_dir: MagicMock, tmp_path: Path) -> None:
-        """A plain directory without ``__init__.py`` is scanned module by module, as ``check`` and ``all`` do."""
+    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[_TARGET_CHAIN])
+    def test_plain_directory_scanned(self, mock_scan: MagicMock, tmp_path: Path) -> None:
+        """A plain directory without ``__init__.py`` is scanned module by module, as ``check`` and ``all`` do.
+
+        A ``scripts/`` directory holds a chained wrapper; the gate has to reach it and fail.
+
+        """
         (tmp_path / "module_a.py").touch()
-        assert cmd_chains(path=str(tmp_path)) == 0
-        mock_scan_dir.assert_called_once()
+        assert cmd_chains(path=str(tmp_path)) == 1
 
     @pytest.mark.parametrize(
-        ("wrapper", "label"),
+        ("wrapper", "line"),
         [
-            pytest.param(_TARGET_CHAIN, "chain", id="chains-reported-plain"),
-            pytest.param(_STACKED_CHAIN, "stacked", id="stacked-chain-label"),
+            pytest.param(_TARGET_CHAIN, "\t- mod.fn: target", id="chains-reported-plain"),
+            pytest.param(_STACKED_CHAIN, "\t- mod.fn2: stacked", id="stacked-chain-label"),
         ],
     )
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_finding_named_in_output(
-        self, mock_scan: MagicMock, wrapper: DeprecationWrapperInfo, label: str, capsys: pytest.CaptureFixture[str]
+        self, mock_scan: MagicMock, wrapper: DeprecationWrapperInfo, line: str, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Plain-text output names the chain it found.
+        """Plain-text output names the wrapper in the chain and the kind of chain.
 
-        A target chain shows its chain message; a stacked chain shows the STACKED chain type label.
+        The maintainer fixes a target chain and stacked decorators in different ways, so the log has to tell them
+        apart and say where each one is.
 
         """
         mock_scan.return_value = [wrapper]
         cmd_chains(path="some_module")
-        captured = capsys.readouterr()
-        assert label in captured.out.lower()
+        assert line in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -711,21 +739,19 @@ class TestCmdAll:
     """Tests for cmd_all() subcommand — sequential three-check composition."""
 
     @pytest.mark.parametrize(
-        ("wrappers", "kwargs", "expected"),
+        ("wrappers", "expired", "kwargs", "expected"),
         [
-            pytest.param([], {}, 0, id="all-clean-exits-zero"),
-            pytest.param([_INVALID_ARGS], {}, 1, id="invalid-args-exits-one"),
-            pytest.param([_TARGET_CHAIN], {}, 1, id="chains-found-exits-one"),
-            pytest.param([_INVALID_ARGS], {"exit_zero": True}, 0, id="exit-zero-exits-zero"),
+            pytest.param([], [], {}, 0, id="all-clean-exits-zero"),
+            pytest.param([_INVALID_ARGS], [], {}, 1, id="invalid-args-exits-one"),
+            pytest.param([_TARGET_CHAIN], [], {}, 1, id="chains-found-exits-one"),
+            pytest.param([_INVALID_ARGS], [], {"exit_zero": True}, 0, id="exit-zero-exits-zero"),
+            pytest.param([_OVERDUE], [_EXPIRED_FINDING], {}, 1, id="expired-exits-one"),
         ],
     )
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_exit_code_follows_findings(
         self,
-        mock_find: MagicMock,
-        mock_expiry: MagicMock,
         wrappers: list[DeprecationWrapperInfo],
+        expired: list,
         kwargs: dict[str, Any],
         expected: int,
     ) -> None:
@@ -737,11 +763,15 @@ class TestCmdAll:
         - No issues in any check: exit 0.
         - Invalid args in the check phase: exit 1.
         - Chains detected from wrappers by the cmd_chains phase: exit 1.
+        - Expired wrappers found by the expiry phase: exit 1.
         - ``exit_zero=True`` overrides the invalid-args exit 1 to 0.
 
         """
-        mock_find.return_value = wrappers
-        assert cmd_all(path="some_module", version="1.0", **kwargs) == expected
+        with (
+            patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=wrappers),
+            patch("deprecate._cli.commands._expiry_findings", return_value=expired),
+        ):
+            assert cmd_all(path="some_module", version="1.0", **kwargs) == expected
 
     def test_invalid_version_exits_two(self, capsys: pytest.CaptureFixture[str]) -> None:
         """A malformed explicit version stops the aggregate command before its shared scan.
@@ -780,14 +810,6 @@ class TestCmdAll:
         assert "Invalid `--version`" not in captured.err
         assert "Could not render the deprecation table" not in captured.err
         assert "No deprecation policy violations found." in captured.out
-
-    @patch("deprecate._cli.commands._expiry_findings")
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_expired_exits_one(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
-        """Expired wrappers found → exit 1."""
-        mock_find.return_value = [DeprecationWrapperInfo(module="mod", function="fn")]
-        mock_expiry.return_value = [_EXPIRED_FINDING]
-        assert cmd_all(path="some_module", version="2.0") == 1
 
     @patch("deprecate._cli.commands._expiry_findings")
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
@@ -840,29 +862,19 @@ class TestCmdAll:
         cmd_all(path="some_module", version="1.0")
         assert mock_find.call_count == 1
 
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers")
-    def test_policy_violations_stay_advisory(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
-        """A policy violation is reported by ``all`` but never changes its exit code.
-
-        The policy defaults encode one project's release convention (a three-minor grace window on a clean
-        release boundary); folding them into ``all``'s exit code would break the CI of every repo that upgrades and does
-        not share that convention, so the dedicated ``policy`` subcommand is the only gate.
-        """
-        mock_find.return_value = [_POLICY_VIOLATION]
-        assert cmd_all(path="some_module", version="2.0") == 0
-
     @patch("deprecate._cli.commands._status_table", return_value="")
     @patch("deprecate._cli.commands._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[_POLICY_VIOLATION])
     def test_policy_violations_render_as_advisory(
         self, mock_find: MagicMock, mock_expiry: MagicMock, mock_status: MagicMock, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Inside ``all`` a policy violation prints as a ``[WARNING]`` with a trailer naming the gating command.
+        """Inside ``all`` a policy violation prints as a ``[WARNING]`` with a trailer and never changes the exit code.
 
-        The same table used to print as a bold-red ``[ERROR]`` and the run exited 0 — a reader saw an error the
-        pipeline ignored and could not tell whether the gate was broken or the finding was informational. The
-        warning register plus the trailer make the advisory status explicit, while the exit code stays 0.
+        The policy defaults encode one project's release convention (a three-minor grace window on a clean release
+        boundary); folding them into ``all``'s exit code would break the CI of every repo that upgrades and does not
+        share that convention, so the dedicated ``policy`` subcommand is the only gate. The same table used to print as
+        a bold-red ``[ERROR]`` and the run exited 0 — a reader saw an error the pipeline ignored and could not tell
+        whether the gate was broken or the finding was informational.
         """
         result = cmd_all(path="some_module", version="2.0")
         captured = capsys.readouterr()
@@ -891,7 +903,7 @@ class TestCmdAll:
         dedicated gate. A usage error is not a violation: it stops the run before the chain check and the status
         table, and ``--exit-zero`` — which downgrades findings, not mistakes — leaves it at 2.
         """
-        pkg = write_pkg(tmp_path, "mypkg", "")
+        pkg = _write_pkg(tmp_path, "mypkg", "")
         (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate.policy]\nmin-grace = "abc"\n')
         assert cmd_all(path=str(pkg), version="1.0", exit_zero=exit_zero) == 2
         assert "min_grace" in capsys.readouterr().err
@@ -906,7 +918,7 @@ class TestCmdAll:
         The file may carry both the ``exclude`` list and the policy table; scanning without either and reporting
         the outcome as clean is the silent loosening the strict reader exists to prevent.
         """
-        pkg = write_pkg(tmp_path, "mypkg", "")
+        pkg = _write_pkg(tmp_path, "mypkg", "")
         broken = tmp_path / "pyproject.toml"
         broken.write_text("[tool.pydeprecate\nexclude = oops\n")
         assert cmd_all(path=str(pkg), version="1.0") == 2
@@ -939,36 +951,35 @@ class TestCmdAll:
         captured = capsys.readouterr()
         assert "Could not render the deprecation table" in captured.err
 
+    @pytest.mark.parametrize(
+        ("wrappers", "expected_code"),
+        [
+            pytest.param([], 0, id="gates-pass"),
+            pytest.param([_INVALID_ARGS], 1, id="gate-fails"),
+        ],
+    )
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
     @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
+    @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_output_writes_table_to_file(
-        self, mock_find: MagicMock, mock_expiry: MagicMock, mock_gen: MagicMock, tmp_path: Path
+        self,
+        mock_find: MagicMock,
+        mock_expiry: MagicMock,
+        mock_gen: MagicMock,
+        wrappers: list[DeprecationWrapperInfo],
+        expected_code: int,
+        tmp_path: Path,
     ) -> None:
-        """``all --output FILE`` saves the table it appends, as ``status --output`` does.
+        """``all --output FILE`` saves the table it appends, as ``status --output`` does, whatever the gates found.
 
-        A CI job running ``pydeprecate all --output DEPRECATIONS.md`` wants the table of the very scan it gated on
-        as a file to publish. With a clean scan the gates pass, and the file must hold exactly the rendered table.
+        A CI job running ``pydeprecate all --output DEPRECATIONS.md`` wants the table of the very scan it gated on as
+        a file to publish. Findings are exactly when the table is wanted: the file is written after the gates ran, and
+        the aggregate exit code stays the gates' own.
         """
+        mock_find.return_value = wrappers
         out_file = tmp_path / "DEPRECATIONS.md"
         result = cmd_all(path="some_module", version="1.0", output=str(out_file))
-        assert result == 0
-        assert out_file.read_text(encoding="utf-8") == _ALL_TABLE
-
-    @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[_INVALID_ARGS])
-    def test_output_writes_table_when_gate_fails(
-        self, mock_find: MagicMock, mock_expiry: MagicMock, mock_gen: MagicMock, tmp_path: Path
-    ) -> None:
-        """A failing gate (exit 1) still leaves the table file behind.
-
-        Findings are exactly when the table is wanted: the file is written after the gates ran, whatever they
-        found, and the aggregate exit code stays the gates' own.
-        """
-        out_file = tmp_path / "DEPRECATIONS.md"
-        result = cmd_all(path="some_module", version="1.0", output=str(out_file))
-        assert result == 1
+        assert result == expected_code
         assert out_file.read_text(encoding="utf-8") == _ALL_TABLE
 
     @pytest.mark.parametrize(
@@ -1026,7 +1037,7 @@ class TestCmdAll:
         The scan and the first gates have already run when the policy pass rejects ``min-grace = "abc"``; the
         usage error skips the appended table, so the ``--output`` file must not be created either.
         """
-        pkg = write_pkg(tmp_path, "mypkg", "")
+        pkg = _write_pkg(tmp_path, "mypkg", "")
         (tmp_path / "pyproject.toml").write_text('[tool.pydeprecate.policy]\nmin-grace = "abc"\n')
         out_file = tmp_path / "DEPRECATIONS.md"
         result = cmd_all(path=str(pkg), version="1.0", output=str(out_file))
@@ -1070,18 +1081,6 @@ class TestCmdStatus:
 
         assert result == 0
         assert "| A | B |" in capsys.readouterr().out
-
-    @patch("deprecate._cli.commands._render_deprecation_table", return_value="| A |")
-    def test_table_renders_the_given_wrappers(self, mock_gen: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
-        """The table helper renders exactly the wrappers it is handed, the ones of the caller's own scan.
-
-        ``all`` scans once and renders the table of that scan; rendering a re-scan instead could show wrappers the
-        gates never saw.
-        """
-        wrappers = [DeprecationWrapperInfo(module="m", function="f")]
-        _status_table(wrappers, "some_module", None, style=TableStyle("compact"), version_explicit=False)
-        mock_gen.assert_called_once()
-        assert mock_gen.call_args.args[0] == wrappers
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_invalid_version_exits_two(self, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1137,32 +1136,32 @@ class TestCmdStatus:
 class TestCmdPolicy:
     """Tests for cmd_policy() subcommand."""
 
-    def test_no_violations_exits_zero(self) -> None:
-        """A package whose wrappers all satisfy the policy exits 0.
+    @pytest.mark.parametrize(
+        ("wrappers", "kwargs", "expected"),
+        [
+            # The steady state after adopting the gate has to stay green, or the check gets removed from CI.
+            pytest.param([], {}, 0, id="no-violations-exits-zero"),
+            # A warning shipped without a replacement named: the PR that introduced it cannot merge.
+            pytest.param([_POLICY_VIOLATION], {}, 1, id="violations-exit-one"),
+            # Advisory-first adoption: see the backlog before making the gate blocking.
+            pytest.param([_POLICY_VIOLATION], {"exit_zero": True}, 0, id="exit-zero-downgrades-violations"),
+            # A project with other conventions switches both rules off.
+            pytest.param(
+                [_POLICY_VIOLATION], {"min_grace": None, "message_required": False}, 0, id="disabled-rules-pass-through"
+            ),
+        ],
+    )
+    def test_exit_code_follows_violations(
+        self, wrappers: list[DeprecationWrapperInfo], kwargs: dict[str, Any], expected: int
+    ) -> None:
+        """A rule violation fails the gate unless the run is advisory or the rules are switched off.
 
-        This is the steady state a team lives in after adopting the gate: the run has to stay quiet and green,
-        or the check gets removed from CI within a release.
+        The exit code is what a CI step acts on; a team adopts the gate through ``--exit-zero`` or by disabling a rule
+        its conventions do not share.
+
         """
-        with _scanned([]):
-            assert cmd_policy(path="some_module") == 0
-
-    def test_violations_exit_one(self) -> None:
-        """A wrapper breaking a rule fails the gate so the PR that introduced it cannot merge.
-
-        The message-required rule is the one a hurried deprecation trips most often — a warning shipped without
-        a replacement named, which reads as complete until a caller asks what to migrate to.
-        """
-        with _scanned([_POLICY_VIOLATION]):
-            assert cmd_policy(path="some_module") == 1
-
-    def test_exit_zero_downgrades_violations(self) -> None:
-        """``exit_zero=True`` reports the violations but never blocks the pipeline.
-
-        Teams adopting the gate on an existing codebase run it advisory-first to see the backlog before making
-        it blocking; without this the first run would fail every branch at once.
-        """
-        with _scanned([_POLICY_VIOLATION]):
-            assert cmd_policy(path="some_module", exit_zero=True) == 0
+        with _scanned(wrappers):
+            assert cmd_policy(path="some_module", **kwargs) == expected
 
     def test_invalid_grace_specification_exits_two(self, capsys: pytest.CaptureFixture[str]) -> None:
         """A malformed ``--min-grace`` reports the accepted format and exits 2 without scanning.
@@ -1185,38 +1184,6 @@ class TestCmdPolicy:
         err = capsys.readouterr().err
         assert "`0.0.1` (one patch)." in err
         assert "one-key table" not in err
-
-    @patch("deprecate._cli.commands._policy_findings")
-    def test_packaging_missing_exits_zero(self, mock_policy: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
-        """A missing ``packaging`` library prints the install hint and stays advisory (exit 0).
-
-        The version comparison needs the optional ``audit`` extra; a CI job that installed only the base package
-        should be told what to add rather than failing on a check it never ran.
-        """
-        mock_policy.side_effect = [ImportError("No module named 'packaging'", name="packaging"), []]
-        with _scanned([]):
-            assert cmd_policy(path="some_module") == 0
-        assert "pyDeprecate[audit]" in capsys.readouterr().err
-
-    @patch("deprecate._cli.commands._policy_findings")
-    def test_packaging_missing_keeps_message_required_blocking(
-        self, mock_policy: MagicMock, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A missing optional dependency skips the grace-window rule but not missing migration guidance.
-
-        A base-install CI job may lack ``packaging`` while still using the packaging-free message rule. Its
-        warning must name the skipped version rule, then fail with exit 1 when a wrapper omits a replacement.
-        """
-        mock_policy.side_effect = [
-            ImportError("No module named 'packaging'", name="packaging"),
-            [_MESSAGE_REQUIRED_FINDING],
-        ]
-
-        with _scanned([_POLICY_VIOLATION]):
-            assert cmd_policy(path="some_module") == 1
-        captured = capsys.readouterr()
-        assert "message-required" in captured.out
-        assert "min-grace" in captured.err
 
     @patch("deprecate._cli.commands._policy_findings")
     def test_unrelated_import_error_propagates(self, mock_policy: MagicMock) -> None:
@@ -1242,36 +1209,60 @@ class TestCmdPolicy:
         assert "[message-required]" in captured.out
         assert "advisory here" not in captured.out
 
-    def test_disabled_rules_pass_through(self) -> None:
-        """Disabling both rules leaves nothing to report, even for a wrapper that breaks both of them.
-
-        The flags are the escape hatch for a project whose conventions differ; if a disabled rule still fired,
-        the gate could not be adopted incrementally.
-        """
-        with _scanned([_POLICY_VIOLATION]):
-            result = cmd_policy(path="some_module", min_grace=None, message_required=False)
-        assert result == 0
-
     def test_header_names_built_in_source(self, capsys: pytest.CaptureFixture[str]) -> None:
         """Without flags or a ``pyproject.toml`` the header reports both rules as built-in defaults.
 
         A reader of a CI log has to know which convention the gate applied and where it came from before deciding
-        whether to change the code or the configuration.
+        whether to change the code or the configuration. The values are the ones ``validate_deprecation_policy``
+        defaults to, so the same project cannot pass in a test and fail in CI.
         """
+        defaults = inspect.signature(validate_deprecation_policy).parameters
+
         with _scanned([]):
             cmd_policy(path="some_module")
-        assert "min-grace=0.3 (built-in)" in capsys.readouterr().out
 
-    def test_pyproject_table_supplies_defaults(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        header = (
+            f"Policy: min-grace={defaults['min_grace'].default} (built-in)  "
+            f"message-required={defaults['message_required'].default} (built-in)"
+        )
+        assert header in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("config", "wrappers", "header"),
+        [
+            # A project versions its policy with the code and runs bare ``pydeprecate policy`` locally and in CI.
+            pytest.param(
+                "[tool.pydeprecate.policy]\nmessage-required = false\n",
+                [_POLICY_VIOLATION],
+                "message-required=False (pyproject.toml)",
+                id="table-supplies-defaults",
+            ),
+            # TOML has no null, so ``false`` mirrors the boolean rule and stands for the ``None`` a flag passes.
+            pytest.param(
+                "[tool.pydeprecate.policy]\nmin-grace = false\n",
+                [],
+                "min-grace=None (pyproject.toml)",
+                id="false-disables-grace-window",
+            ),
+        ],
+    )
+    def test_pyproject_table_replaces_built_in_rules(
+        self,
+        config: str,
+        wrappers: list[DeprecationWrapperInfo],
+        header: str,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
         """``[tool.pydeprecate.policy]`` next to the scanned package replaces the built-in defaults.
 
-        A project that wants its policy versioned with the code declares it once in ``pyproject.toml`` and every
-        bare ``pydeprecate policy`` invocation — local or CI — applies the same rules without flags.
+        The run passes under the file's rules and the header names the file as the source of the value.
+
         """
-        (tmp_path / "pyproject.toml").write_text("[tool.pydeprecate.policy]\nmessage-required = false\n")
-        with _scanned([_POLICY_VIOLATION]):
+        (tmp_path / "pyproject.toml").write_text(config)
+        with _scanned(wrappers):
             assert cmd_policy(path=str(tmp_path)) == 0
-        assert "message-required=False (pyproject.toml)" in capsys.readouterr().out
+        assert header in capsys.readouterr().out
 
     def test_flag_overrides_pyproject(self, tmp_path: Path) -> None:
         """An explicit flag wins over the ``pyproject.toml`` value for the same rule.
@@ -1282,17 +1273,6 @@ class TestCmdPolicy:
         (tmp_path / "pyproject.toml").write_text("[tool.pydeprecate.policy]\nmessage-required = false\n")
         with _scanned([_POLICY_VIOLATION]):
             assert cmd_policy(path=str(tmp_path), message_required=True) == 1
-
-    def test_pyproject_false_disables_grace_window(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """``min-grace = false`` in TOML stands in for the ``None`` a flag would pass.
-
-        TOML has no null, so the file needs its own spelling for "rule off"; ``false`` mirrors the boolean rule
-        and must reach the engine as a disabled window rather than as a malformed delta (exit 2).
-        """
-        (tmp_path / "pyproject.toml").write_text("[tool.pydeprecate.policy]\nmin-grace = false\n")
-        with _scanned([]):
-            assert cmd_policy(path=str(tmp_path)) == 0
-        assert "min-grace=None (pyproject.toml)" in capsys.readouterr().out
 
     @pytest.mark.parametrize(
         ("config", "fragments"),
@@ -1378,23 +1358,6 @@ class TestCmdPolicy:
         with _scanned([_POLICY_VIOLATION]):
             assert cmd_policy(path="some_module") == 1
         assert "(built-in)" in capsys.readouterr().out
-
-    @pytest.mark.parametrize(
-        ("rule", "parameter"),
-        [
-            pytest.param(PolicyRule.MIN_GRACE, "min_grace", id="min-grace"),
-            pytest.param(PolicyRule.MESSAGE_REQUIRED, "message_required", id="message-required"),
-        ],
-    )
-    def test_built_in_default_matches_library_signature(self, rule: PolicyRule, parameter: str) -> None:
-        """The CLI's built-in default for each rule is the value ``validate_deprecation_policy`` defaults to.
-
-        The two used to be spelled separately, so a library-side change of the default window would have left
-        ``pydeprecate policy`` enforcing the old one — the same project passing in a test and failing in CI. Both
-        now read one module-level constant; this pins that neither side re-inlines a literal.
-        """
-        signature = inspect.signature(validate_deprecation_policy)
-        assert _POLICY_DEFAULTS[rule.value] == signature.parameters[parameter].default
 
     @patch("deprecate._cli.config._is_package_available", return_value=False)
     def test_missing_toml_parser_warns(
@@ -1495,7 +1458,7 @@ class TestInvalidExcludeExitsTwo:
     ) -> None:
         """``policy`` rejects an ``exclude`` in ``[tool.pydeprecate]`` that is not a list of strings with exit 2."""
         (tmp_path / "pyproject.toml").write_text("[tool.pydeprecate]\nexclude = [1, 2]\n")
-        pkg = write_pkg(tmp_path, "mypkg", "")
+        pkg = _write_pkg(tmp_path, "mypkg", "")
 
         assert cmd_policy(path=str(pkg)) == 2
         assert "Invalid `exclude` value" in capsys.readouterr().err
@@ -1504,8 +1467,45 @@ class TestInvalidExcludeExitsTwo:
 class TestPolicyWithoutPackaging:
     """``policy`` without the optional ``packaging`` library skips the grace rule instead of failing."""
 
-    @patch.dict(sys.modules, {"packaging.version": None})
-    def test_grace_only_policy_is_advisory_exit_zero(self, capsys: pytest.CaptureFixture[str]) -> None:
+    @pytest.mark.parametrize(
+        ("wrapper", "expected", "report"),
+        [
+            pytest.param(
+                _POLICY_CLEAN, 0, "No deprecation policy violations found.", id="packaging-missing-exits-zero"
+            ),
+            pytest.param(
+                _POLICY_VIOLATION, 1, "[message-required]", id="packaging-missing-keeps-message-required-blocking"
+            ),
+        ],
+    )
+    def test_message_required_still_runs(
+        self,
+        wrapper: DeprecationWrapperInfo,
+        expected: int,
+        report: str,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A missing optional dependency skips the grace-window rule but not missing migration guidance.
+
+        A base-install CI job lacks ``packaging`` while still using the packaging-free message rule. It is told which
+        version rule was skipped and what to install, and still fails when a wrapper names no replacement.
+
+        """
+        monkeypatch.setitem(sys.modules, "packaging.version", None)
+
+        with _scanned([wrapper]):
+            result = cmd_policy(path="some_module")
+
+        captured = capsys.readouterr()
+        assert result == expected
+        assert report in captured.out
+        assert "`min-grace`" in captured.err
+        assert "pyDeprecate[audit]" in captured.err
+
+    def test_grace_only_policy_is_advisory_exit_zero(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """With ``message_required`` off, the only rule left needs ``packaging``: it is skipped, exit 0, gap printed.
 
         A base-install CI job (no ``pyDeprecate[audit]``) running ``policy --no-message-required`` has nothing it can
@@ -1518,6 +1518,7 @@ class TestPolicyWithoutPackaging:
             function="fn",
             deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="1.1", target=TargetMode.NOTIFY),
         )
+        monkeypatch.setitem(sys.modules, "packaging.version", None)
 
         with _scanned([wrapper]):
             result = cmd_policy(path="some_module", message_required=False)
@@ -1552,7 +1553,7 @@ _MISTYPED_VERSIONS = [
 
 def _pkg_with_versions(tmp_path: Path, versions: str) -> Path:
     """Create ``versionpkg`` holding one forwarding wrapper declared with the keyword arguments *versions*."""
-    return write_pkg(tmp_path, "versionpkg", _VERSIONED_WRAPPER_INIT.format(versions=versions))
+    return _write_pkg(tmp_path, "versionpkg", _VERSIONED_WRAPPER_INIT.format(versions=versions))
 
 
 @_requires_packaging
@@ -1714,7 +1715,7 @@ def mid_fn(x: int) -> int:
 
 def _pkg_with_two_expired(tmp_path: Path, pyproject: str = "") -> Path:
     """Create ``mypkg`` with two expired wrappers, with an optional ``pyproject.toml`` beside it."""
-    pkg = write_pkg(tmp_path, "mypkg", _TWO_EXPIRED_INIT)
+    pkg = _write_pkg(tmp_path, "mypkg", _TWO_EXPIRED_INIT)
     if pyproject:
         (tmp_path / "pyproject.toml").write_text(pyproject)
     return pkg
@@ -1735,52 +1736,45 @@ _TWO_EXPIRED_IDS = ["expired:mypkg:old_fn", "expired:mypkg:mid_fn"]
 class TestSuppression:
     """``--ignore`` and ``--baseline`` accept known findings: not printed, counted or gated on, but reported."""
 
-    def test_ignore_flag_suppresses_one_finding(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    @pytest.mark.parametrize(
+        ("extra_source", "entry", "reported", "hidden"),
+        [
+            # A team accepts one overdue removal while it lands the migration, without excluding the whole module.
+            pytest.param("", "expired:mypkg:mid_fn", "mypkg.old_fn", ("mypkg.mid_fn",), id="flag"),
+            # An alias added while a rename settles sorts before the wrapper's own name. It used to take over the
+            # finding id, so the entry silently stopped matching and an accepted finding failed the gate again.
+            pytest.param(
+                "\na_mid_alias = mid_fn\n",
+                "expired:mypkg:mid_fn",
+                "mypkg.old_fn",
+                ("mypkg.mid_fn", "mypkg.a_mid_alias"),
+                id="entry-survives-unrelated-alias",
+            ),
+            # ``[m]ypkg`` is a module glob that begins with ``[``; the guard refusing ``["a:b"]`` must accept it.
+            pytest.param("", "[m]ypkg:old_fn", "mypkg.mid_fn", ("mypkg.old_fn",), id="character-class-glob"),
+        ],
+    )
+    def test_ignore_entry_suppresses_one_finding(
+        self,
+        extra_source: str,
+        entry: str,
+        reported: str,
+        hidden: tuple[str, ...],
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
         """An ignored expired wrapper leaves the other one failing the gate and is counted as suppressed.
 
-        A team accepts one overdue removal while it lands the migration, without excluding the whole module.
+        The package holds two overdue wrappers and the ``ignore`` entry names one of them.
 
         """
-        pkg = _pkg_with_two_expired(tmp_path)
-        result = cmd_expiry(str(pkg), version="2.0", ignore=["expired:mypkg:mid_fn"])
+        pkg = _write_pkg(tmp_path, "mypkg", _TWO_EXPIRED_INIT + extra_source)
+        result = cmd_expiry(str(pkg), version="2.0", ignore=[entry])
         out = capsys.readouterr().out
         assert result == 1
-        assert "mypkg.old_fn" in out
-        assert "mypkg.mid_fn" not in out
+        assert reported in out
+        assert [name for name in hidden if name in out] == []
         assert "1 expired wrapper(s) found." in out
-        assert "1 finding(s) suppressed (ignore: 1, baseline: 0)." in out
-
-    def test_ignore_entry_survives_an_unrelated_alias(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """An alias added next to a wrapper neither renames its finding nor breaks the ignore entry that matches it.
-
-        A library adds ``a_mid_alias = mid_fn`` while a rename settles. The alias sorts before the wrapper's own name,
-        and it used to take over the finding id, so ``expired:mypkg:mid_fn`` silently stopped matching and an accepted
-        finding failed the gate again. The rows of the wrapper that has no alias read as before.
-
-        """
-        pkg = write_pkg(tmp_path, "mypkg", _TWO_EXPIRED_INIT + "\na_mid_alias = mid_fn\n")
-        result = cmd_expiry(str(pkg), version="2.0", ignore=["expired:mypkg:mid_fn"])
-        out = capsys.readouterr().out
-        assert result == 1
-        assert "mypkg.old_fn" in out
-        assert "mypkg.mid_fn" not in out
-        assert "mypkg.a_mid_alias" not in out
-        assert "1 finding(s) suppressed (ignore: 1, baseline: 0)." in out
-
-    def test_character_class_glob_entry_is_not_a_list_literal(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An entry whose module glob starts with a character class is still an entry, not a rejected list literal.
-
-        ``[m]ypkg:old_fn`` reads like the start of a list to a casual eye but is not one; the guard that refuses
-        ``["a:b"]`` must keep accepting a glob that merely begins with ``[``.
-
-        """
-        pkg = _pkg_with_two_expired(tmp_path)
-        result = cmd_expiry(str(pkg), version="2.0", ignore=["[m]ypkg:old_fn"])
-        out = capsys.readouterr().out
-        assert result == 1
-        assert "mypkg.mid_fn" in out
         assert "1 finding(s) suppressed (ignore: 1, baseline: 0)." in out
 
     @pytest.mark.parametrize(
@@ -2008,7 +2002,7 @@ _GATE_COMMANDS = [
 
 def _pkg_with_broken_submodule(tmp_path: Path, pyproject: str = "") -> Path:
     """Create ``mypkg`` whose ``broken`` submodule raises on import, with an optional ``pyproject.toml`` beside it."""
-    pkg = write_pkg(tmp_path, "mypkg", "")
+    pkg = _write_pkg(tmp_path, "mypkg", "")
     (pkg / "broken.py").write_text(_BROKEN_SUBMODULE)
     if pyproject:
         (tmp_path / "pyproject.toml").write_text(pyproject)
@@ -2019,62 +2013,58 @@ def _pkg_with_broken_submodule(tmp_path: Path, pyproject: str = "") -> Path:
 class TestStrictMode:
     """``--strict`` fails a gate run that recorded any gap; ``pyproject.toml`` can switch it on."""
 
+    @pytest.mark.parametrize(
+        ("strict_kwargs", "failures"),
+        [
+            pytest.param({"strict": True}, 1, id="strict"),
+            pytest.param({}, 0, id="not-strict"),
+        ],
+    )
     @pytest.mark.parametrize(("command", "kwargs"), _GATE_COMMANDS)
-    def test_gap_fails_strict_run(
-        self, command: Callable[..., int], kwargs: dict, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    def test_gap_fails_only_strict_run(
+        self,
+        command: Callable[..., int],
+        kwargs: dict,
+        strict_kwargs: dict[str, bool],
+        failures: int,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         """A submodule that cannot be imported fails a strict run with exit 1 and one ``Strict mode`` line.
 
         The CI job's environment lacks a dependency of one submodule, so the scan skipped it and found nothing wrong
         in the rest. The gate must not pass a partial audit in strict mode, also when the subcommand is called
-        directly rather than through ``cli()``: the skipped submodule is recorded as a gap of the scan itself.
+        directly rather than through ``cli()``: the skipped submodule is recorded as a gap of the scan itself. Without
+        strict mode the gap is reported and the run passes, so upgrading never turns a green gate red on its own.
 
         """
         pkg = _pkg_with_broken_submodule(tmp_path)
-        result = command(str(pkg), strict=True, **kwargs)
+        result = command(str(pkg), **strict_kwargs, **kwargs)
         err = capsys.readouterr().err
-        assert result == 1
+        assert result == failures
         assert "pydeprecate gap: module not audited: mypkg.broken: RuntimeError(" in err
-        assert err.count("Strict mode: 1 gap(s) fail this run.") == 1
+        assert err.count("Strict mode: 1 gap(s) fail this run.") == failures
+        assert err.count("Strict mode") == failures
 
-    @pytest.mark.parametrize(("command", "kwargs"), _GATE_COMMANDS)
-    def test_gap_passes_without_strict(
-        self, command: Callable[..., int], kwargs: dict, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize(
+        ("kwargs", "failures"),
+        [
+            # A project declares its gate once, so the pre-commit hook and the CI step need no ``--strict``.
+            pytest.param({}, 1, id="pyproject-switches-strict-on"),
+            # An advisory CI step of that project switches it off for one run.
+            pytest.param({"strict": False}, 0, id="no-strict-overrides-pyproject"),
+        ],
+    )
+    def test_pyproject_strict_applies_until_overridden(
+        self, kwargs: dict, failures: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """Without strict mode the same skipped submodule is reported as a gap and the run still passes.
-
-        Gaps stay advisory by default, so upgrading never turns an existing green gate red on its own.
-
-        """
-        pkg = _pkg_with_broken_submodule(tmp_path)
-        result = command(str(pkg), **kwargs)
+        """``strict = true`` in ``[tool.pydeprecate]`` makes a run strict unless ``--no-strict`` is typed."""
+        pkg = _pkg_with_broken_submodule(tmp_path, "[tool.pydeprecate]\nstrict = true\n")
+        result = cmd_check(str(pkg), **kwargs)
         err = capsys.readouterr().err
-        assert result == 0
-        assert "pydeprecate gap: module not audited: mypkg.broken" in err
-        assert "Strict mode" not in err
-
-    def test_pyproject_switches_strict_on(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """``strict = true`` in ``[tool.pydeprecate]`` makes every run of the project strict without a flag.
-
-        A project declares its gate policy once in ``pyproject.toml``, so the pre-commit hook and the CI step both
-        fail on a partial audit without repeating ``--strict`` in each.
-
-        """
-        pkg = _pkg_with_broken_submodule(tmp_path, "[tool.pydeprecate]\nstrict = true\n")
-        result = cmd_check(str(pkg))
-        assert result == 1
-        assert "Strict mode: 1 gap(s) fail this run." in capsys.readouterr().err
-
-    def test_no_strict_overrides_pyproject(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """``--no-strict`` switches off a strict mode that ``pyproject.toml`` switched on, for one run.
-
-        An advisory CI step in a project that declares ``strict = true`` reports its gaps without failing.
-
-        """
-        pkg = _pkg_with_broken_submodule(tmp_path, "[tool.pydeprecate]\nstrict = true\n")
-        result = cmd_check(str(pkg), strict=False)
-        assert result == 0
-        assert "Strict mode" not in capsys.readouterr().err
+        assert result == failures
+        assert err.count("Strict mode: 1 gap(s) fail this run.") == failures
+        assert err.count("Strict mode") == failures
 
     def test_clean_strict_run_passes(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """A strict run that recorded no gap passes and prints no ``Strict mode`` line.
@@ -2082,7 +2072,7 @@ class TestStrictMode:
         Strict mode adds a failure reason; it never fails a complete audit that found nothing.
 
         """
-        pkg = write_pkg(tmp_path, "mypkg", "")
+        pkg = _write_pkg(tmp_path, "mypkg", "")
         result = cmd_check(str(pkg), strict=True)
         assert result == 0
         assert "Strict mode" not in capsys.readouterr().err
@@ -2181,118 +2171,8 @@ def formatted_removal(x: int) -> int:
 def looked_up_target(x: int) -> int:
     return x
 """
-_REMOVAL_GAP = "`remove_in` is `f'{_MAJOR}.0'`, not a literal"
-_TARGET_GAP = "`target` is `_REPLACEMENTS['new']`, not a literal or a name"
-
-
-class TestStaticUnsettledGaps:
-    """A ``--static`` gap names a wrapper "not checked" only when the rule that needs its setting ran on the others."""
-
-    @pytest.mark.parametrize(
-        ("version_line", "gap_kind"),
-        [
-            pytest.param("", "version not resolved", id="version-unresolved"),
-            pytest.param("__version__ = 'next'\n", "version not PEP 440", id="version-invalid"),
-        ],
-    )
-    def test_expiry_prints_no_unsettled_gap_when_version_unusable(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], version_line: str, gap_kind: str
-    ) -> None:
-        """``expiry --static`` without a usable version skips the whole check and names no wrapper "not checked".
-
-        The package's source holds no ``__version__``, or one that is not PEP 440, and no ``--version`` is given, so
-        no removal deadline is compared with anything. The one gap saying so is the truth; an extra line per
-        unsettled wrapper would imply that the other wrappers were checked.
-
-        """
-        pkg = write_pkg(tmp_path, "unsettledpkg", version_line + _UNSETTLED_PKG)
-
-        result = cmd_expiry(path=str(pkg), static=True)
-
-        captured = capsys.readouterr()
-        assert result == 0
-        assert f"pydeprecate gap: {gap_kind}: " in captured.err
-        assert "not statically resolvable" not in captured.err
-
-    def test_expiry_prints_no_unsettled_gap_without_packaging(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``expiry --static`` without ``packaging`` skips the check and names no wrapper "not checked".
-
-        A base-install hook cannot compare versions at all. It is told so once, with the install hint, rather than
-        also being told that one wrapper was left out of a comparison that never happened.
-
-        """
-        pkg = write_pkg(tmp_path, "unsettledpkg", _UNSETTLED_PKG)
-        monkeypatch.setitem(sys.modules, "packaging.version", None)
-
-        result = cmd_expiry(path=str(pkg), version="3.0", static=True)
-
-        captured = capsys.readouterr()
-        assert result == 0
-        assert "pydeprecate gap: packaging missing: " in captured.err
-        assert "not statically resolvable" not in captured.err
-
-    @_requires_packaging
-    def test_expiry_names_the_wrapper_it_left_out(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """``expiry --static`` that ran names the one wrapper whose ``remove_in`` the source did not settle.
-
-        With a version to compare against, the wrapper with a literal ``remove_in`` is judged (and is expired at
-        ``3.0``) and the f-string one is the single gap, so the report stays complete once the check has run.
-
-        """
-        pkg = write_pkg(tmp_path, "unsettledpkg", _UNSETTLED_PKG)
-
-        result = cmd_expiry(path=str(pkg), version="3.0", static=True)
-
-        captured = capsys.readouterr()
-        assert result == 1
-        assert captured.err.count("pydeprecate gap: not statically resolvable: ") == 1
-        assert f"{_REMOVAL_GAP} (" in captured.err
-        assert "formatted_removal` not checked" in captured.err
-
-    @_requires_packaging
-    def test_policy_names_the_wrappers_each_rule_left_out(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``policy --static`` with both rules running names the wrapper each of them left out.
-
-        ``min-grace`` cannot read the f-string ``remove_in`` and ``message-required`` cannot read the subscripted
-        ``target``; each rule ran on the wrapper it could read, so each unsettled setting is reported once.
-
-        """
-        pkg = write_pkg(tmp_path, "unsettledpkg", _UNSETTLED_PKG)
-
-        cmd_policy(path=str(pkg), static=True)
-
-        captured = capsys.readouterr()
-        assert _REMOVAL_GAP in captured.err
-        assert _TARGET_GAP in captured.err
-
-    def test_policy_prints_no_grace_gap_without_packaging(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``policy --static`` without ``packaging`` names no wrapper "not checked" for the skipped ``min-grace``.
-
-        The grace-window rule is skipped for every wrapper, so the one that also had an unreadable ``remove_in`` is not
-        special. ``message-required`` still runs, gates the exit code and names the wrapper whose ``target`` it could
-        not read — the gap of a rule that ran stays, the gap of a rule that did not is gone.
-
-        """
-        pkg = write_pkg(tmp_path, "unsettledpkg", _UNSETTLED_PKG)
-        monkeypatch.setitem(sys.modules, "packaging.version", None)
-
-        result = cmd_policy(path=str(pkg), static=True)
-
-        captured = capsys.readouterr()
-        assert result == 1
-        assert "pydeprecate gap: packaging missing: " in captured.err
-        assert _TARGET_GAP in captured.err
-        assert _REMOVAL_GAP not in captured.err
-
-
 # ---------------------------------------------------------------------------
-# Several paths in one run, and `all --gate`
+# `all --gate` and the baseline over several paths
 # ---------------------------------------------------------------------------
 
 # One wrapper scheduled for removal in 2.0, so whether it is expired depends on the version of its own package.
@@ -2313,569 +2193,12 @@ def old_fn(x: int) -> int:
 def _project(root: Path, name: str, *, pyproject: str = "", body: str = "", broken: bool = False) -> Path:
     """Create a project directory *root* holding package *name*, optionally a ``pyproject.toml`` and a broken module."""
     root.mkdir(parents=True)
-    pkg = write_pkg(root, name, body)
+    pkg = _write_pkg(root, name, body)
     if broken:
         (pkg / "broken.py").write_text(_BROKEN_SUBMODULE)
     if pyproject:
         (root / "pyproject.toml").write_text(pyproject)
     return pkg
-
-
-#: A ``[tool.pydeprecate]`` table that leaves the top-level ``util`` module out of a plain-directory scan.
-_EXCLUDE_UTIL = '[tool.pydeprecate]\nexclude = ["util"]\n'
-
-
-def _plain_dir(root: Path, main: str, pyproject: str) -> Path:
-    """Create the plain directory *root* holding ``util.py``, ``<main>.py`` and a ``pyproject.toml`` of *pyproject*."""
-    root.mkdir()
-    (root / "util.py").write_text("")
-    (root / f"{main}.py").write_text("")
-    (root / "pyproject.toml").write_text(pyproject)
-    return root
-
-
-class TestMultiPath:
-    """Several paths in one run: one preflight before any import, one scan each, one exit code over all of them."""
-
-    @_requires_packaging
-    def test_each_path_expires_against_its_own_version(self, tmp_path: Path) -> None:
-        """Two packages of a monorepo released at different versions are each checked against their own version.
-
-        ``pkg_a`` is at 1.0 and ``pkg_b`` at 3.0, and both carry a wrapper scheduled for removal in 2.0. Only the one in
-        ``pkg_b`` is overdue; a run that took the first package's version for both would miss it.
-
-        """
-        pkg_a = _project(tmp_path / "a", "pkg_a", pyproject='[project]\nversion = "1.0"\n', body=_REMOVED_IN_TWO)
-        pkg_b = _project(tmp_path / "b", "pkg_b", pyproject='[project]\nversion = "3.0"\n', body=_REMOVED_IN_TWO)
-        with _record_run() as run:
-            result = cmd_expiry(path=[str(pkg_a), str(pkg_b)])
-        assert result == 1
-        assert [(finding.id, path) for finding, path in zip(run.findings, run.finding_paths)] == [
-            ("expired:pkg_b:old_fn", str(pkg_b))
-        ]
-        assert [(item.package, item.version) for item in run.scanned] == [("pkg_a", "1.0"), ("pkg_b", "3.0")]
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_malformed_config_of_second_path_stops_before_first_scan(
-        self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A broken ``pyproject.toml`` of the second path exits 2 before the first path is imported.
-
-        Scanning the first package and then failing on the second would leave a half-audited run that a CI log could
-        mistake for a pass; every path's configuration is read before the first import.
-
-        """
-        pkg_a = _project(tmp_path / "a", "pkg_a")
-        pkg_b = _project(tmp_path / "b", "pkg_b", pyproject="[tool.pydeprecate\nexclude = oops\n")
-        result = cmd_check(path=[str(pkg_a), str(pkg_b)])
-        captured = capsys.readouterr()
-        assert result == 2
-        assert "Cannot read" in captured.err
-        assert "Scanning:" not in captured.out
-        mock_find.assert_not_called()
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_same_import_name_from_two_places_exits_two(
-        self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Two checkouts of ``mypkg`` cannot share one run: the second scan would get the first copy.
-
-        Both directories import as ``mypkg``, and ``sys.modules`` keeps the first one imported, so the second scan would
-        audit the wrong files while reporting them under the second path.
-
-        """
-        first = _project(tmp_path / "x", "mypkg")
-        second = _project(tmp_path / "y", "mypkg")
-        result = cmd_check(path=[str(first), str(second)])
-        assert result == 2
-        assert f"{first} and {second} both import as mypkg; scan them in separate runs" in capsys.readouterr().err
-        mock_find.assert_not_called()
-
-    @pytest.mark.parametrize(
-        "second",
-        [
-            pytest.param("{pkg}", id="same-path"),
-            pytest.param("{pkg}/sub", id="own-subpackage"),
-        ],
-    )
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_covered_path_is_scanned_once(
-        self, mock_find: MagicMock, second: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A path given twice, or a package together with its own subpackage, is scanned once with one note.
-
-        A pre-commit ``args`` list and the hook's own default can name the same package twice; the recursive scan of a
-        package already covers its subpackages, so a second scan would only duplicate every finding.
-
-        """
-        pkg = _project(tmp_path / "a", "mypkg")
-        write_pkg(pkg, "sub", "")
-        result = cmd_check(path=[str(pkg), second.format(pkg=pkg)])
-        captured = capsys.readouterr()
-        assert result == 0
-        assert mock_find.call_count == 1
-        assert captured.out.count("Scanning:") == 1
-        assert captured.err.count("scanning it once") == 1
-
-    @pytest.mark.parametrize("dynamic", [False, True])
-    @pytest.mark.parametrize("via_bridge", [False, True])
-    def test_expiry_refreshes_modules_bound_to_an_earlier_path(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via_bridge: bool, dynamic: bool
-    ) -> None:
-        """A later package uses its own dependency even if it or an intermediary was imported earlier.
-
-        The first checkout supplies a later removal version. The second checkout supplies an expired version. A target
-        or an installed intermediary imported during the first scan must not retain the first checkout's binding.
-
-        """
-        first = tmp_path / "first"
-        second = tmp_path / "second"
-        site = tmp_path / "site"
-        site.mkdir()
-        first.mkdir()
-        second.mkdir()
-        (first / "scan_common.py").write_text('REMOVE_IN = "4.0"\n')
-        (second / "scan_common.py").write_text('REMOVE_IN = "2.0"\n')
-        (site / "scan_bridge.py").write_text("from scan_common import REMOVE_IN\n")
-        source = "scan_bridge" if via_bridge else "scan_common"
-        body = f"from {source} import REMOVE_IN\n" + _REMOVED_IN_TWO.replace('remove_in="2.0"', "remove_in=REMOVE_IN")
-        beta = write_pkg(second, "scan_beta", body)
-        imported = "scan_bridge" if via_bridge else "scan_beta"
-        alpha_body = f"import importlib\nimportlib.import_module({imported!r})\n" if dynamic else f"import {imported}\n"
-        alpha = write_pkg(first, "scan_alpha", alpha_body)
-        monkeypatch.syspath_prepend(str(site))
-        monkeypatch.syspath_prepend(str(second))
-
-        assert cmd_expiry(path=[str(alpha), str(beta)], version="3.0") == 1
-
-    def test_persistent_import_path_initializes_per_scan_process(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A package available on the persistent import path is initialized in each isolated scan process.
-
-        A later module imports the first package from the same persistent path. Each scan runs in a fresh interpreter,
-        so package initialization and its externally visible side effects occur once per process.
-
-        """
-        counter = tmp_path / "count.txt"
-        body = (
-            f"from pathlib import Path\np = Path({str(counter)!r})\n"
-            'p.write_text(str(int(p.read_text()) + 1) if p.exists() else "1")\n'
-        )
-        alpha = write_pkg(tmp_path, "persistent_alpha", body)
-        (tmp_path / "persistent_gamma.py").write_text("import persistent_alpha\n")
-        monkeypatch.syspath_prepend(str(tmp_path))
-
-        assert cmd_check(path=[str(alpha), "persistent_gamma"]) == 0
-        assert counter.read_text() == "2"
-
-    def test_excluded_leaf_is_not_covered_by_discarded_intermediate(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A discarded intermediate cannot hide an explicitly requested leaf excluded by the retained parent.
-
-        The parent project excludes the leaf, while dotted paths have no project-specific exclusions. The intermediate
-        is covered by the parent, but it is not itself scanned and therefore cannot cover the explicitly named leaf.
-
-        """
-        pkg = write_pkg(tmp_path, "coveragepkg", "")
-        sub = write_pkg(pkg, "sub", "")
-        write_pkg(sub, "leaf", _REMOVED_IN_TWO)
-        (pkg / "pyproject.toml").write_text('[tool.pydeprecate]\nexclude = ["coveragepkg.sub.leaf"]\n')
-        monkeypatch.chdir(tmp_path)
-        monkeypatch.syspath_prepend(str(tmp_path))
-
-        with _record_run() as run:
-            result = cmd_check(path=[str(pkg), "coveragepkg.sub", "coveragepkg.sub.leaf"])
-
-        assert result == 0
-        assert [scan.path for scan in run.scans] == [str(pkg), "coveragepkg.sub.leaf"]
-        assert capsys.readouterr().err.count("scanning it once") == 1
-
-    @pytest.mark.parametrize("strict", [False, True])
-    @pytest.mark.parametrize("child_first", [False, True])
-    def test_covered_broken_module_retains_root_import_error(
-        self, strict: bool, child_first: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """An explicitly named broken child remains a root import error when its parent covers it.
-
-        A recursive parent scan treats failed child imports as advisory gaps, but a caller who explicitly requests the
-        child must receive the same root import error regardless of path order or strict mode.
-
-        """
-        pkg = write_pkg(tmp_path, "coveredpkg", "")
-        (pkg / "broken.py").write_text("raise RuntimeError('broken import')\n")
-        monkeypatch.syspath_prepend(str(tmp_path))
-        paths = ["coveredpkg.broken", "coveredpkg"] if child_first else ["coveredpkg", "coveredpkg.broken"]
-        with (
-            pytest.warns(UserWarning, match="audit: skipped coveredpkg.broken"),
-            pytest.raises(_ScanError, match="broken import"),
-        ):
-            cmd_check(path=paths, strict=strict)
-
-    def test_covered_broken_ancestor_names_requested_module(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A covered target's error identifies the requested descendant when its ancestor fails.
-
-        A user may request a nested module while the parent walk fails before reaching it; the diagnostic should name
-        both the failed ancestor and the explicitly requested descendant.
-
-        """
-        pkg = write_pkg(tmp_path, "coveredancestor", "")
-        child = pkg / "broken"
-        child.mkdir()
-        (child / "__init__.py").write_text("raise RuntimeError('broken ancestor')\n")
-        (child / "nested.py").write_text("")
-        monkeypatch.syspath_prepend(str(tmp_path))
-        with (
-            pytest.warns(UserWarning, match="audit: skipped coveredancestor.broken"),
-            pytest.raises(_ScanError, match="explicitly requested module 'coveredancestor.broken.nested'"),
-        ):
-            cmd_check(path=["coveredancestor", "coveredancestor.broken.nested"])
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_covered_path_with_own_settings_exits_two(
-        self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A subpackage with its own ``[tool.pydeprecate]`` settings cannot be folded into its parent's scan.
-
-        The parent's recursive scan already audits the subpackage, but with the parent's settings; dropping the
-        subpackage's own ``strict`` or ``ignore`` silently would gate it differently from what its owner configured.
-
-        """
-        pkg = _project(tmp_path / "a", "mypkg", pyproject="[tool.pydeprecate]\nexclude = []\n")
-        sub = write_pkg(pkg, "sub", "")
-        (sub / "pyproject.toml").write_text("[tool.pydeprecate]\nstrict = true\n")
-        result = cmd_check(path=[str(pkg), str(sub)])
-        assert result == 2
-        assert "has its own `[tool.pydeprecate]` settings" in capsys.readouterr().err
-        mock_find.assert_not_called()
-
-    @pytest.mark.parametrize(
-        ("covered", "exclude"),
-        [
-            pytest.param("data/sub", _FROM_PYPROJECT, id="under-plain-directory"),
-            pytest.param("sub", "mypkg.sub", id="excluded-by-cover"),
-        ],
-    )
-    def test_subpackage_the_walk_skips_keeps_own_scan(
-        self,
-        covered: str,
-        exclude: _ConfigFlag,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """A subpackage the package's recursive walk never imports is scanned on its own instead of being dropped.
-
-        The walk enters only package directories and skips what the package's ``exclude`` names, so ``data/sub`` under
-        a ``data`` directory without ``__init__.py``, or a subpackage the package excludes, would be audited zero times
-        if the run dropped it as covered while its stderr note claimed the opposite.
-
-        """
-        pkg = _project(tmp_path / "a", "mypkg")
-        write_pkg(pkg, "sub", "")
-        (pkg / "data").mkdir()
-        write_pkg(pkg / "data", "sub", "")
-        with _record_run() as run:
-            result = cmd_check(path=[str(pkg), str(pkg / covered)], exclude=exclude)
-        captured = capsys.readouterr()
-        assert result == 0
-        assert [scan.path for scan in run.scans] == [str(pkg), str(pkg / covered)]
-        assert captured.out.count("Scanning:") == 2
-        assert "already audited" not in captured.err
-
-    def test_missing_submodule_beside_its_package_exits_two(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``pkg pkg.nosuch`` reports the misspelt submodule instead of folding it into the package's scan.
-
-        Listed alone, ``pkg.nosuch`` exits 2 as no importable module. Next to its parent package it was dropped as
-        already audited, so a typo in a CI command line passed with exit 0 and audited nothing it named.
-
-        """
-        write_pkg(tmp_path, "parentpkg", "")
-        monkeypatch.syspath_prepend(str(tmp_path))
-        result = cmd_check(path=["parentpkg", "parentpkg.nosuch"])
-        captured = capsys.readouterr()
-        assert result == 2
-        assert "No such path or importable module: 'parentpkg.nosuch'" in captured.err
-        assert "already audited" not in captured.err
-
-    @_requires_packaging
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_src_layout_subpackage_inherits_root_settings(
-        self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A subpackage of a src-layout package is folded into the package's scan, not refused for settings it lacks.
-
-        The only ``pyproject.toml`` sits at the repository root, two levels above ``src/mypkg`` but three above
-        ``src/mypkg/sub``, so the subpackage's own lookup finds no settings and no version. Both are the root
-        project's, which the package's scan applies to the subpackage anyway.
-
-        """
-        root_pyproject = '[project]\nversion = "1.0"\n\n[tool.pydeprecate]\nexclude = []\n'
-        pkg = _project(tmp_path / "repo" / "src", "mypkg")
-        (tmp_path / "repo" / "pyproject.toml").write_text(root_pyproject)
-        write_pkg(pkg, "sub", "")
-        result = cmd_expiry(path=[str(pkg), str(pkg / "sub")])
-        captured = capsys.readouterr()
-        assert result == 0
-        assert mock_find.call_count == 1
-        assert captured.err.count("scanning it once") == 1
-
-    @pytest.mark.parametrize(
-        ("command", "kwargs", "expected", "scans"),
-        [
-            pytest.param(cmd_expiry, {}, 2, 0, id="expiry-auto-version"),
-            pytest.param(cmd_status, {}, 2, 0, id="status-auto-version"),
-            pytest.param(cmd_expiry, {"version": "3.0"}, 0, 1, id="expiry-typed-version"),
-            pytest.param(cmd_check, {}, 0, 1, id="check-uses-no-version"),
-        ],
-    )
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_nested_project_keeps_its_own_version(
-        self,
-        mock_find: MagicMock,
-        command: Callable[..., int],
-        kwargs: dict[str, str],
-        expected: int,
-        scans: int,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """A subpackage released as its own project is not judged at its parent's version, nor silently dropped.
-
-        ``mypkg`` is at 1.0 and ``mypkg/component`` has its own ``[project]`` at 3.0, without settings of its own. A
-        run that auto-detects each path's version refuses to fold the component into the parent's scan, which would
-        check it against 1.0; a typed version, or a check without a version, loses nothing by scanning it once.
-
-        """
-        pkg = _project(tmp_path / "repo", "mypkg", pyproject='[project]\nversion = "1.0"\n')
-        component = write_pkg(pkg, "component", "")
-        (component / "pyproject.toml").write_text('[project]\nversion = "3.0"\n')
-        result = command(path=[str(pkg), str(component)], **kwargs)
-        err = capsys.readouterr().err
-        assert result == expected
-        assert ("has its own version" in err) is (expected == 2)
-        assert mock_find.call_count == scans
-
-    @pytest.mark.parametrize(
-        ("distribution", "expected"),
-        [
-            pytest.param("ownpkg-component", 2, id="own-distribution"),
-            pytest.param("other-dist", 0, id="none"),
-        ],
-    )
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_dotted_component_with_own_distribution_is_refused(
-        self,
-        mock_find: MagicMock,
-        distribution: str,
-        expected: int,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """``pkg pkg.component`` is refused when ``pkg.component`` is installed as a distribution of its own.
-
-        The version resolver reads the ``pkg-component`` distribution first for the dotted name, so scanned alone the
-        component is checked against its own release; folded into ``pkg``'s scan it would be checked against ``pkg``'s.
-
-        """
-        pkg = write_pkg(tmp_path, "ownpkg", "")
-        write_pkg(pkg, "component", "")
-        dist_info = tmp_path / f"{distribution.replace('-', '_')}-3.0.dist-info"
-        dist_info.mkdir()
-        (dist_info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {distribution}\nVersion: 3.0\n")
-        monkeypatch.syspath_prepend(str(tmp_path))
-        result = cmd_expiry(path=["ownpkg", "ownpkg.component"])
-        err = capsys.readouterr().err
-        assert result == expected
-        assert ("has its own version (from the distribution 'ownpkg-component')" in err) is (expected == 2)
-
-    @_requires_packaging
-    @pytest.mark.parametrize(
-        "order",
-        [
-            pytest.param(("c/src/gamma", "b/common"), id="checkout-sibling-first"),
-            pytest.param(("b/common", "c/src/gamma"), id="checkout-sibling-last"),
-            pytest.param(("g/gamma", "b/common"), id="installed-copy-first"),
-            pytest.param(("b/common", "g/gamma"), id="installed-copy-last"),
-        ],
-    )
-    def test_verdict_does_not_depend_on_path_order(
-        self,
-        order: tuple[str, str],
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """A package that imports ``common`` and a checkout of ``common`` give the same verdict in either order.
-
-        ``gamma`` imports ``common`` from its own checkout (``c/src``) or from an installed copy (``site``), and the
-        checkout ``b/common`` holds an expired wrapper. One interpreter runs both scans, so the copy one scan imported
-        must not be handed to the other: the expired wrapper is found, and no other copy is audited, in both orders.
-
-        """
-        _project(tmp_path / "c" / "src", "gamma", pyproject='[project]\nversion = "1.0"\n', body="import common\n")
-        write_pkg(tmp_path / "c" / "src", "common", "")
-        _project(tmp_path / "g", "gamma", pyproject='[project]\nversion = "1.0"\n', body="import common\n")
-        (tmp_path / "site").mkdir()
-        write_pkg(tmp_path / "site", "common", "")
-        _project(tmp_path / "b", "common", pyproject='[project]\nversion = "3.0"\n', body=_REMOVED_IN_TWO)
-        monkeypatch.syspath_prepend(str(tmp_path / "site"))
-        with _record_run() as run:
-            result = cmd_expiry(path=[str(tmp_path / order[0]), str(tmp_path / order[1])])
-        assert result == 1
-        assert [finding.id for finding in run.findings] == ["expired:common:old_fn"]
-        assert "other copy audited" not in capsys.readouterr().err
-
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_plain_directories_sharing_a_file_name_exit_two(
-        self, mock_find: MagicMock, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Two plain directories that each hold ``util.py`` cannot share a run.
-
-        A plain directory imports its top-level files by bare name, so the second directory's ``util`` would resolve to
-        the first one's module from ``sys.modules`` and its own wrappers would never be audited.
-
-        """
-        for name in ("da", "db"):
-            (tmp_path / name).mkdir()
-            (tmp_path / name / "util.py").write_text("")
-        result = cmd_check(path=[str(tmp_path / "da"), str(tmp_path / "db")])
-        assert result == 2
-        assert "both import as util; scan them in separate runs" in capsys.readouterr().err
-        mock_find.assert_not_called()
-
-    @pytest.mark.parametrize(
-        ("exclude", "pyproject_a", "pyproject_b", "scans"),
-        [
-            pytest.param("util", "", "", 2, id="flag"),
-            pytest.param(_FROM_PYPROJECT, _EXCLUDE_UTIL, _EXCLUDE_UTIL, 2, id="both-pyprojects"),
-            pytest.param(_FROM_PYPROJECT, _EXCLUDE_UTIL, "", 3, id="one-pyproject"),
-        ],
-    )
-    def test_excluded_shared_file_name_does_not_collide(
-        self,
-        exclude: _ConfigFlag,
-        pyproject_a: str,
-        pyproject_b: str,
-        scans: int,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        """Two plain directories that both hold ``util.py`` share a run once ``util`` is left out of a scan.
-
-        A directory scan imports only the files its ``exclude`` keeps, so a ``util`` that at most one of the two scans
-        imports binds no name twice; refusing the run anyway blocked a valid combined audit of the other modules.
-
-        """
-        first = _plain_dir(tmp_path / "da", "a_main", pyproject_a)
-        second = _plain_dir(tmp_path / "db", "b_main", pyproject_b)
-        counter = tmp_path / "imports.txt"
-        body = f"from pathlib import Path\np = Path({str(counter)!r})\nwith p.open('a') as f: f.write('x')\n"
-        (first / "a_main.py").write_text(body)
-        (first / "util.py").write_text(body)
-        (second / "b_main.py").write_text(body)
-        (second / "util.py").write_text(body)
-        result = cmd_check(path=[str(first), str(second)], exclude=exclude)
-        assert result == 0
-        assert "both import as" not in capsys.readouterr().err
-        assert len(counter.read_text()) == scans
-
-    def test_excluded_helper_imported_by_siblings_resolves_per_path(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """Each directory's scanned module imports its own excluded ``helper``, not the one the other path loaded.
-
-        Both script directories exclude ``helper.py``, so the run accepts them together, but a scanned sibling in each
-        still imports ``helper``. The second directory's ``b_main`` needs a name only its own ``helper`` defines; handed
-        the first directory's copy, it would fail to import and go unaudited.
-
-        """
-        (tmp_path / "da").mkdir()
-        (tmp_path / "db").mkdir()
-        (tmp_path / "da" / "helper.py").write_text("")
-        (tmp_path / "da" / "a_main.py").write_text("import helper\n")
-        (tmp_path / "db" / "helper.py").write_text("def new_fn(x: int) -> int:\n    return x\n")
-        (tmp_path / "db" / "b_main.py").write_text("from helper import new_fn\n")
-        result = cmd_check(path=[str(tmp_path / "da"), str(tmp_path / "db")], exclude="helper")
-        assert result == 0
-        assert "module not audited" not in capsys.readouterr().err
-
-    @pytest.mark.parametrize(
-        ("broken", "expected"),
-        [
-            pytest.param("a", 1, id="gap-of-strict-path-fails"),
-            pytest.param("b", 0, id="gap-of-other-path-passes"),
-        ],
-    )
-    @pytest.mark.filterwarnings("ignore:audit. skipped pkg_.\\.broken:UserWarning")
-    def test_strict_mode_applies_per_path(
-        self, broken: str, expected: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """``strict = true`` in one package's ``pyproject.toml`` fails the run on that package's gaps only.
-
-        In a monorepo one team may have opted into strict audits while another has not. An unimportable module of the
-        strict package fails the run; the same gap in the other package is reported and leaves the exit code alone.
-
-        """
-        pkg_a = _project(tmp_path / "a", "pkg_a", pyproject="[tool.pydeprecate]\nstrict = true\n", broken=broken == "a")
-        pkg_b = _project(tmp_path / "b", "pkg_b", broken=broken == "b")
-        result = cmd_check(path=[str(pkg_a), str(pkg_b)])
-        err = capsys.readouterr().err
-        assert result == expected
-        assert "pydeprecate gap: module not audited:" in err
-
-    @pytest.mark.parametrize(
-        ("select", "scanned"),
-        [
-            pytest.param(lambda pkg_a, pkg_b: pkg_a, ["pkg_a"], id="one-path"),
-            pytest.param(lambda pkg_a, pkg_b: [pkg_a, str(pkg_b)], ["pkg_a", "pkg_b"], id="mixed-list"),
-        ],
-    )
-    def test_pathlib_paths_are_scanned(
-        self, select: Callable[[Path, Path], object], scanned: list[str], tmp_path: Path
-    ) -> None:
-        """A direct call may pass ``pathlib.Path`` objects, alone or in a list beside strings, as it passes strings.
-
-        ``deprecate._cli`` documents direct ``cmd_*`` calls, and a script building its paths with ``pathlib`` once
-        crashed with ``TypeError: 'PosixPath' object is not iterable`` instead of scanning the package it named.
-
-        """
-        pkg_a = _project(tmp_path / "a", "pkg_a")
-        pkg_b = _project(tmp_path / "b", "pkg_b")
-        with _record_run() as run:
-            result = cmd_check(path=select(pkg_a, pkg_b))  # type: ignore[arg-type]
-        assert result == 0
-        assert [path.package for path in run.scanned] == scanned
-
-    @patch("deprecate._cli.commands._worker_scan")
-    def test_unrendered_table_keeps_its_heading(self, mock_worker: MagicMock, tmp_path: Path) -> None:
-        """``all`` over two packages saves a note under the heading of a table it could not render.
-
-        The first package's table raises, the second renders. The ``--output`` file and the run's table (the report's
-        ``table`` and the Action's job summary) must keep both headings, or the surviving table would read as the only
-        package of the run and the missing one would not show.
-
-        """
-        pkg_a = _project(tmp_path / "a", "pkg_a")
-        pkg_b = _project(tmp_path / "b", "pkg_b")
-        out_file = tmp_path / "DEPRECATIONS.md"
-        phases = {name: {"stdout": "", "stderr": ""} for name in ("expiry", "policy", "chains", "table")}
-        payload = {"wrapper_count": 0, "checks": {"expiry": [], "policy": [], "chains": []}, "phases": phases}
-        mock_worker.side_effect = [
-            _ScanRecord(str(pkg_a), [], "1.0", worker={**payload, "table": None, "table_error": "boom"}),
-            _ScanRecord(str(pkg_b), [], "1.0", worker={**payload, "table": _ALL_TABLE, "table_error": None}),
-        ]
-        with _record_run() as run:
-            result = cmd_all(path=[str(pkg_a), str(pkg_b)], version="1.0", output=str(out_file))
-        expected = f"### pkg_a\n\n_The deprecation table could not be rendered: boom_\n\n### pkg_b\n\n{_ALL_TABLE}"
-        assert result == 0
-        assert run.table == expected
-        assert out_file.read_text(encoding="utf-8") == expected
 
 
 class TestAllGate:

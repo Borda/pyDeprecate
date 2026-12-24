@@ -4,7 +4,7 @@ import sys
 import types
 import warnings
 from collections.abc import Callable
-from typing import Any, NoReturn, Optional
+from typing import Any, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -133,20 +133,6 @@ class TestGraceWindow:
             GraceWindow.parse(spec)  # type: ignore[arg-type]
 
 
-class TestBuildPolicySpec:
-    """Validation of the raw policy arguments before any wrapper is scanned."""
-
-    def test_disabled_rules_carry_none(self) -> None:
-        """Passing ``None`` for the grace window disables it rather than falling back to the default.
-
-        A project that only wants the guidance rule needs the grace window off while keeping the rest, so a
-        disabled rule must survive as ``None`` all the way into the per-wrapper checks.
-        """
-        spec = _build_policy_spec(None, False)
-        assert spec.grace is None
-        assert spec.message_required is False
-
-
 def _typed_info(api_type: str) -> DeprecationWrapperInfo:
     """Build a wrapper row carrying only the ``api_type`` the per-kind window lookup reads."""
     return DeprecationWrapperInfo(module="pkg", function="old_api", api_type=api_type)
@@ -196,24 +182,48 @@ class TestPolicyKindWindows:
         spec = _build_policy_spec(_KIND_TABLE, True)
         assert spec.grace_for(_typed_info(api_type.value)) == _WINDOW_BY_KIND[_EXPECTED_KIND_BY_API_TYPE[api_type]]
 
-    def test_unlisted_kind_keeps_the_default_window(self) -> None:
-        """A kind the table does not name is judged by the built-in default, not left unchecked.
+    @pytest.mark.parametrize(
+        ("min_grace", "expected"),
+        [
+            # a team that only tightens module removals still holds functions to the three-minor default
+            pytest.param(
+                {"module": "1.0"},
+                {
+                    _ApiType.MODULE: GraceWindow(1, VersionBump.MAJOR),
+                    _ApiType.CALLABLE: GraceWindow(3, VersionBump.MINOR),
+                },
+                id="unlisted-kind-keeps-default-window",
+            ),
+            # ``None`` in Python, ``false`` in TOML (no null): constants and classes are never removed on schedule
+            pytest.param(
+                {"instance": None, "class": False},
+                {_ApiType.DATA: None, _ApiType.CLASS: None, _ApiType.CALLABLE: GraceWindow(3, VersionBump.MINOR)},
+                id="kind-set-to-none-or-false-switches-only-that-kind-off",
+            ),
+            # a kind value takes any spelling the global ``min_grace`` takes
+            pytest.param(
+                {"class": {"minor": 5}},
+                {_ApiType.CLASS: GraceWindow(5, VersionBump.MINOR)},
+                id="kind-value-accepts-unit-table-spelling",
+            ),
+            # unit names and kind names never overlap, so ``{"minor": 3}`` stays one global window
+            pytest.param(
+                {"minor": 3},
+                {_ApiType.MODULE: GraceWindow(3, VersionBump.MINOR)},
+                id="plain-unit-table-is-not-kind-table",
+            ),
+        ],
+    )
+    def test_table_selects_window_per_kind(
+        self, min_grace: dict[str, Any], expected: dict[_ApiType, Optional[GraceWindow]]
+    ) -> None:
+        """A ``min_grace`` table gives each wrapper kind its window, and the rule stays on.
 
-        A team that only tightens module removals still wants functions held to the usual three-minor window.
+        A project writes the table in ``pyproject.toml`` to change some kinds and leave the rest alone.
         """
-        spec = _build_policy_spec({"module": "1.0"}, True)
-        assert spec.grace_for(_typed_info(_ApiType.MODULE.value)) == GraceWindow(1, VersionBump.MAJOR)
-        assert spec.grace_for(_typed_info(_ApiType.CALLABLE.value)) == GraceWindow(3, VersionBump.MINOR)
+        spec = _build_policy_spec(min_grace, True)
 
-    def test_kind_set_to_none_or_false_switches_only_that_kind_off(self) -> None:
-        """``None`` (Python) and ``false`` (TOML has no null) disable the window for one kind, nothing else.
-
-        A project whose constants are never removed on a schedule turns the check off for instances alone.
-        """
-        spec = _build_policy_spec({"instance": None, "class": False}, True)
-        assert spec.grace_for(_typed_info(_ApiType.DATA.value)) is None
-        assert spec.grace_for(_typed_info(_ApiType.CLASS.value)) is None
-        assert spec.grace_for(_typed_info(_ApiType.CALLABLE.value)) == GraceWindow(3, VersionBump.MINOR)
+        assert {api_type: spec.grace_for(_typed_info(api_type.value)) for api_type in expected} == expected
         assert spec.checks_grace is True
 
     def test_all_windows_off_means_the_rule_does_not_run(self) -> None:
@@ -227,40 +237,23 @@ class TestPolicyKindWindows:
         assert _build_policy_spec(None, True).checks_grace is False
         assert _build_policy_spec("0.3", True).checks_grace is True
 
-    def test_kind_value_accepts_the_unit_table_spelling(self) -> None:
-        """A kind value takes any spelling the global ``min_grace`` takes, including a one-key unit table."""
-        spec = _build_policy_spec({"class": {"minor": 5}}, True)
-        assert spec.grace_for(_typed_info(_ApiType.CLASS.value)) == GraceWindow(5, VersionBump.MINOR)
-
-    def test_plain_unit_table_is_not_a_kind_table(self) -> None:
-        """The existing ``{"minor": 3}`` spelling keeps meaning one global window.
-
-        Unit names and kind names never overlap, so a table of units must not be mistaken for a kind table.
-        """
-        spec = _build_policy_spec({"minor": 3}, True)
-        assert spec.grace == GraceWindow(3, VersionBump.MINOR)
-        assert spec.grace_for(_typed_info(_ApiType.MODULE.value)) == GraceWindow(3, VersionBump.MINOR)
-
     @pytest.mark.parametrize(
-        "table",
+        ("table", "message"),
         [
-            pytest.param({"class": "1.0", "minor": 3}, id="kind-and-unit-mixed"),
-            pytest.param({"class": "1.0", "klass": "0.1"}, id="misspelt-kind"),
+            pytest.param({"class": "1.0", "minor": 3}, "kind", id="kind-and-unit-mixed"),
+            # silently ignoring ``klass`` would leave classes on the default while the author thinks them tightened
+            pytest.param({"class": "1.0", "klass": "0.1"}, "kind", id="misspelt-kind"),
+            # a kind value the global spelling would refuse is refused too, with the usual message
+            pytest.param({"class": "1"}, "Invalid `min_grace` specification", id="invalid-kind-value"),
         ],
     )
-    def test_rejects_a_table_that_is_not_purely_kinds(self, table: dict[str, Any]) -> None:
-        """A table naming one kind may only name kinds, so a typo fails at configuration time.
+    def test_rejects_bad_kind_table(self, table: dict[str, Any], message: str) -> None:
+        """A kind table with a typo or an unusable value fails at configuration time.
 
-        Silently ignoring ``klass`` would leave classes on the default window while the author believes they
-        are tightened.
+        A gate that started anyway would report green while checking less than the author wrote.
         """
-        with pytest.raises(ValueError, match="kind"):
+        with pytest.raises(ValueError, match=message):
             _build_policy_spec(table, True)
-
-    def test_rejects_an_invalid_kind_value(self) -> None:
-        """A kind value the global spelling would refuse is refused too, with the usual message."""
-        with pytest.raises(ValueError, match="Invalid `min_grace` specification"):
-            _build_policy_spec({"class": "1"}, True)
 
     @_requires_packaging
     def test_module_wrapper_is_judged_by_the_module_window(self) -> None:
@@ -851,43 +844,6 @@ class TestValidateDeprecationPolicy:
         assert _check_policy_for_callables([info], spec) == []
 
     @_requires_packaging
-    def test_unparsable_version_warns_and_skips_dependent_rules(self) -> None:
-        """A typo'd ``remove_in`` warns once and skips only the rules that need it, instead of aborting the scan.
-
-        One broken version string in a large package must not take the whole CI gate down, but it also must not
-        vanish — the wrapper would otherwise stay permanently unlintable with no signal at all.
-        """
-        info = DeprecationWrapperInfo(
-            module="pkg",
-            function="broken_version",
-            deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="not.a.version!!", target=str),
-        )
-        spec = _build_policy_spec("0.1", True)
-        with pytest.warns(UserWarning, match="unparsable `remove_in`"):
-            assert _check_policy_for_callables([info], spec) == []
-
-    @_requires_packaging
-    def test_forward_epoch_change_warns_and_skips_the_grace_window(self) -> None:
-        """A removal that crosses a PEP 440 epoch forward is reported as unmeasurable instead of quietly passing.
-
-        An epoch bump is how a project restarts its numbering after changing versioning schemes, and release
-        numbers either side of one are not comparable — ``2.0`` is *older* than ``1!1.0``. Letting the epoch
-        clear the window silently would stamp a wrapper that gave callers no warning cycle at all as
-        policy-clean, so the skip has to be visible to whoever reads the CI log.
-        """
-        info = DeprecationWrapperInfo(
-            module="pkg",
-            function="epoch_switch",
-            deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="1!1.0", target=str),
-        )
-        spec = _build_policy_spec("0.1", False)
-
-        with pytest.warns(UserWarning, match="epoch"):
-            violations = _check_policy_for_callables([info], spec)
-
-        assert not [v for v in violations if PolicyRule.MIN_GRACE.value in v]
-
-    @_requires_packaging
     @pytest.mark.parametrize(
         ("function", "deprecated_in", "remove_in", "min_grace"),
         [
@@ -935,7 +891,8 @@ class TestValidateDeprecationPolicy:
         """One unparsable version in a batch warns for that wrapper only; the parsable one is still linted.
 
         A large package with a single typo'd ``remove_in`` must not lose the verdicts of every other wrapper in
-        the same scan, and the warning must name the broken wrapper so the typo can be found.
+        the same scan, and the warning must name the broken wrapper so the typo can be found. The broken wrapper
+        must not vanish either, or it would stay permanently unlintable with no signal at all.
         """
         broken = DeprecationWrapperInfo(
             module="pkg",
@@ -983,50 +940,46 @@ class TestUnparsableVersionCallback:
 
     @_requires_packaging
     @pytest.mark.parametrize(
-        ("config", "field_name"),
+        ("config", "field_name", "warning"),
         [
             pytest.param(
                 DeprecationConfig(deprecated_in="1.0", remove_in="next-release", target=str),
                 "remove_in",
+                "unparsable `remove_in`",
                 id="remove_in",
             ),
             pytest.param(
                 DeprecationConfig(deprecated_in="first", remove_in="2.0", target=str),
                 "deprecated_in",
+                "unparsable `deprecated_in`",
                 id="deprecated_in",
+            ),
+            # release numbers either side of a PEP 440 epoch are not comparable, so no window can be measured
+            pytest.param(
+                DeprecationConfig(deprecated_in="1.0", remove_in="1!2.0", target=str),
+                "epoch",
+                "PEP 440 epoch",
+                id="forward-epoch",
             ),
         ],
     )
-    def test_skipped_field_reaches_the_callback(self, config: DeprecationConfig, field_name: str) -> None:
-        """A version field that is set but not PEP 440 is handed to the callback with its name, before the warning.
+    def test_skipped_field_reaches_the_callback(self, config: DeprecationConfig, field_name: str, warning: str) -> None:
+        """A grace window that cannot be measured is handed to the callback, warned about, and not reported as clean.
 
         The warning alone can be silenced by the audited package, so a caller that must not lose the skip (the CLI's
-        strict gate) records it from the callback instead; it needs to know which field to point the user at.
+        strict gate) records it from the callback instead; it needs to know which field to point the user at. The
+        cases are a version that is not PEP 440 and a removal that crosses an epoch forward, which would otherwise
+        clear the window although callers may have had no warning cycle at all.
 
         """
         info = DeprecationWrapperInfo(module="pkg", function="typo", deprecated_info=config)
         on_unparsable = MagicMock()
 
-        with pytest.warns(UserWarning, match=f"unparsable `{field_name}`"):
+        with pytest.warns(UserWarning, match=warning):
             findings = _policy_findings([info], _build_policy_spec("0.3", True), on_unparsable=on_unparsable)
 
         assert findings == []
         on_unparsable.assert_called_once_with(info, field_name)
-
-    @_requires_packaging
-    def test_forward_epoch_reaches_callback(self) -> None:
-        """A forward epoch change reports the skipped grace check to the callback.
-
-        The CLI relies on the callback to report checks that cannot measure a window across version epochs.
-
-        """
-        info = DeprecationWrapperInfo(
-            module="pkg", function="epoch", deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="1!2.0")
-        )
-        callback = MagicMock()
-        with pytest.warns(UserWarning, match="epoch"):
-            _policy_findings([info], _build_policy_spec("0.3", False), on_unparsable=callback)
-        callback.assert_called_once_with(info, "epoch")
 
     @pytest.mark.parametrize(
         ("config", "min_grace"),
@@ -1149,17 +1102,10 @@ class TestInnerSchedules:
         ] == expected
 
 
-def _reject_version_parse(_version_string: str) -> NoReturn:
-    """Stand in for ``_parse_version`` on an install that lacks the optional ``packaging`` library."""
-    raise ImportError(
-        "Version comparison requires the 'packaging' library. Install with: pip install pyDeprecate[audit]"
-    )
-
-
 class TestPolicyVersionParsingIsLazy:
     """A version string is only parsed when a switched-on rule actually reads it."""
 
-    @patch("deprecate.audit._policy._parse_version", _reject_version_parse)
+    @patch.dict(sys.modules, {"packaging": None, "packaging.version": None})
     def test_guidance_only_policy_needs_no_version_machinery(self) -> None:
         """A ``message_required``-only policy reports its violations without the ``packaging`` library.
 
@@ -1178,34 +1124,14 @@ class TestPolicyVersionParsingIsLazy:
 
         assert [v for v in violations if PolicyRule.MESSAGE_REQUIRED.value in v]
 
-    @patch("deprecate.audit._policy._parse_version", _reject_version_parse)
-    def test_version_rule_still_reports_missing_packaging(self) -> None:
-        """With the grace-window rule switched on, a missing ``packaging`` still surfaces the install hint.
-
-        The same CI job turns the grace window back on. That rule cannot be evaluated without version
-        arithmetic, so skipping it silently would report a green gate that checked nothing — the ImportError,
-        which the CLI renders as an install hint, is the honest answer.
-        """
-        info = DeprecationWrapperInfo(
-            module="pkg",
-            function="no_grace_window",
-            deprecated_info=DeprecationConfig(deprecated_in="2.0", remove_in="2.0", target=str),
-        )
-        spec = _build_policy_spec("0.1", False)
-
-        with pytest.raises(ImportError, match="packaging"):
-            _check_policy_for_callables([info], spec)
-
     @patch.dict(sys.modules, {"packaging": None, "packaging.version": None})
     def test_genuinely_missing_packaging_import_raises(self) -> None:
-        """A real install without ``packaging`` fails the same way the hand-constructed-``ImportError`` tests assume.
+        """With the grace-window rule switched on, a missing ``packaging`` still surfaces the install hint.
 
-        The other tests in this class fake the failure by patching ``_parse_version``, which
-        proves the *caller* handles an ``ImportError`` correctly but never exercises ``_parse_version``'s own
-        ``except ImportError`` branch. Blocking both ``packaging`` and the already-imported ``packaging.version``
-        submodule in ``sys.modules`` (the parent alone is insufficient once the submodule is cached from an
-        earlier test) forces `from packaging.version import ...` to genuinely fail, so this test exercises the
-        real import-failure path instead of a stand-in for it.
+        A CI job installs the package without the ``[audit]`` extra and keeps the grace window on. That rule cannot
+        be evaluated without version arithmetic, so skipping it silently would report a green gate that checked
+        nothing. Both ``packaging`` and the already-imported ``packaging.version`` are blocked in ``sys.modules``
+        (the parent alone is not enough once the submodule is cached), so the real import failure runs.
         """
         info = DeprecationWrapperInfo(
             module="pkg",

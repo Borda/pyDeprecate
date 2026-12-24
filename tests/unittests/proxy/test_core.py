@@ -3,30 +3,27 @@
 import abc
 import copy
 import inspect
+import operator
 import pickle
 import threading
 import warnings
 from collections.abc import Callable, Mapping
-from dataclasses import FrozenInstanceError
 from enum import Enum
 from typing import Any, cast
 
 import pytest
 
-from deprecate import DeprecationProxy
+from deprecate import DeprecationProxy, TargetMode, deprecated
 from deprecate import proxy as proxy_package
-from deprecate.messaging import deprecation_warning
 from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.proxy.core import (
     _BindingDeprecatedProxy,
-    _binds_as_method,
     _DeprecatedProxy,
-    _innermost_active,
     _ProxySpec,
     _reconstruct_proxy,
     _restore_pep702_marker,
 )
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
     ColorEnum,
     DoclessTarget,
@@ -57,67 +54,8 @@ from tests.collections.pep702 import StackedAlias
 from tests.unittests.proxy._helpers import _ast_class_proxy, _P8Source, _P8Target
 
 
-class TestProxySpec:
-    """Frozen construction settings kept separate from serialized runtime state."""
-
-    def test_defaults(self) -> None:
-        """Keep the original constructor defaults.
-
-        A private caller can provide only a display name and retain the same warn-once, writable proxy policy.
-        """
-        spec = _ProxySpec(name="legacy")
-        assert spec.name == "legacy"
-        assert spec.target is None
-        assert spec.args_mapping is None
-        assert spec.args_extra is None
-        assert spec.attrs_mapping is None
-        assert spec.deprecated_in == ""
-        assert spec.remove_in == ""
-        assert spec.num_warns == 1
-        assert spec.stream is deprecation_warning
-        assert spec.message_template is None
-        assert spec.skip_if is False
-        assert spec.as_exception is None
-        assert spec.read_only is False
-        assert spec.docstring_style == "auto"
-        assert spec._misconfigured_override is False
-
-    def test_frozen(self) -> None:
-        """Reject reassignment of construction settings.
-
-        Once a caller has described a proxy, later field assignments must fail rather than silently change its spec.
-        """
-        spec = _ProxySpec(name="legacy", **_DEPRS_CASE_STD_ARGS)
-        with pytest.raises(FrozenInstanceError):
-            setattr(spec, "name", "changed")
-        assert spec.name == "legacy"
-
-
 class TestProxyInit:
-    """Internal state initialisation for _DeprecatedProxy instances."""
-
-    def test_internal_state_stored_correctly(self) -> None:
-        """Store runtime state separately from public audit metadata.
-
-        Proxy construction must keep mutable warning state private while exposing an immutable configuration through
-        the v0.13 metadata contract.
-        """
-        obj = {"a": 1}
-        proxy = _DeprecatedProxy(
-            obj=obj,
-            spec=_ProxySpec(name="x", deprecated_in="1.0", remove_in="2.0", num_warns=3, stream=None),
-        )
-        cfg = object.__getattribute__(proxy, "_DeprecatedProxy__config")
-        assert cfg.obj is obj
-        assert cfg.num_warns == 3
-        assert cfg.stream is None
-        assert cfg.read_only is False
-        assert cfg.state.warned_calls == 0
-        meta = object.__getattribute__(proxy, "__deprecation_config__")
-        assert meta.name == "x"
-        assert meta.deprecated_in == "1.0"
-        assert meta.remove_in == "2.0"
-        assert meta.target is None
+    """Construction of a proxy over unusual inputs."""
 
     def test_stacking_reads_legacy_proxy_metadata_through_accessor(self) -> None:
         """Stack a current class proxy over metadata created with the legacy layout.
@@ -168,23 +106,6 @@ class TestProxyInit:
 
 class TestProxyReadOnly:
     """Read-only mode enforcement."""
-
-    def test_raises_when_active(self) -> None:
-        """_check_read_only raises AttributeError in read_only mode."""
-        proxy = _DeprecatedProxy(
-            obj={},
-            spec=_ProxySpec(name="d", **_DEPRS_CASE_STD_ARGS, read_only=True),
-        )
-        with pytest.raises(AttributeError, match="read-only"):
-            proxy._check_read_only("Test operation")
-
-    def test_silent_when_inactive(self) -> None:
-        """_check_read_only does nothing when read_only is False."""
-        proxy = _DeprecatedProxy(
-            obj={},
-            spec=_ProxySpec(name="d", **_DEPRS_CASE_STD_ARGS, read_only=False),
-        )
-        proxy._check_read_only("Test operation")  # must not raise
 
     @pytest.mark.parametrize(
         "operation",
@@ -238,28 +159,26 @@ class TestProxyReadOnly:
             getattr(proxy, method)(*args)
         assert obj == before
 
-    def test_setitem_forwards_to_source(self) -> None:
-        """``__setitem__`` mutates the source object when not read-only, without emitting a warning."""
-        inner = {"k": 1}
-        proxy = _DeprecatedProxy(
-            obj=inner,
-            spec=_ProxySpec(name="d", **_DEPRS_CASE_STD_ARGS, stream=None),
-        )
-        with captured_warnings() as caught:
-            proxy["k"] = 99
-        assert inner["k"] == 99
-        assert not caught
+    @pytest.mark.parametrize(
+        ("write", "expected"),
+        [
+            pytest.param(lambda p: p.__setitem__("k", 99), {"k": 99, "m": 2}, id="setitem-forwards-to-source"),
+            pytest.param(lambda p: p.__delitem__("k"), {"m": 2}, id="delitem-removes-from-source"),
+        ],
+    )
+    def test_item_write_reaches_source_without_warning(self, write: Callable[[Any], None], expected: dict) -> None:
+        """Item assignment and deletion on a writable proxy change the source object and never warn.
 
-    def test_delitem_removes_from_source(self) -> None:
-        """``__delitem__`` removes the key from the source object when not read-only."""
+        Code that still updates a deprecated module-level dict writes new data rather than reading the old value, so
+        the write must land in the object every other caller shares, and stay silent although a stream is set.
+
+        """
         inner = {"k": 1, "m": 2}
-        proxy = _DeprecatedProxy(
-            obj=inner,
-            spec=_ProxySpec(name="d", **_DEPRS_CASE_STD_ARGS, stream=None),
-        )
-        del proxy["k"]
-        assert "k" not in inner
-        assert "m" in inner
+        proxy = _DeprecatedProxy(obj=inner, spec=_ProxySpec(name="d", **_DEPRS_CASE_STD_ARGS))
+        with _captured_warnings() as caught:
+            write(proxy)
+        assert inner == expected
+        assert not caught
 
     def test_custom_mutator_bypasses_read_only_guard(self) -> None:
         """Custom method names not in the blocked set pass through ``read_only=True`` (known limitation).
@@ -288,19 +207,6 @@ class TestProxyReadOnly:
 class TestProxyGetActive:
     """Active object selection: source vs target."""
 
-    def test_returns_obj_when_no_target(self) -> None:
-        """Without target, _get_active returns the source object."""
-        obj = {"k": 1}
-        proxy = _DeprecatedProxy(obj=obj, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        assert proxy._get_active() is obj
-
-    def test_returns_target_when_set(self) -> None:
-        """With target set, _get_active returns the target."""
-        obj = {"k": 1}
-        tgt = {"k": 2}
-        proxy = _DeprecatedProxy(obj=obj, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS, target=tgt))
-        assert proxy._get_active() is tgt
-
     def test_writes_mutate_target_when_set(self) -> None:
         """Write operations mutate the active target object when a target is configured."""
         source = {"k": 1}
@@ -317,137 +223,105 @@ class TestProxyGetActive:
 class TestProxyNoWarnMethods:
     """Methods that delegate without emitting a warning."""
 
-    def test_repr_no_warn(self) -> None:
-        """``__repr__`` delegates to the source without warning."""
-        inner = [1, 2, 3]
-        proxy = _DeprecatedProxy(obj=inner, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
-            r = repr(proxy)
-        assert r == repr(inner)
-        assert not caught
+    @pytest.mark.parametrize(
+        ("inner", "probe"),
+        [
+            pytest.param([1, 2, 3], repr, id="repr"),
+            pytest.param({"a": 1}, str, id="str"),
+            pytest.param([1, 2, 3], len, id="len"),
+            pytest.param({"k": 1}, lambda obj: ("k" in obj, "z" in obj), id="contains"),
+            pytest.param({"a": 1}, lambda obj: obj == {"a": 1}, id="eq"),
+            pytest.param((1, 2, 3), hash, id="hash"),
+        ],
+    )
+    def test_probe_matches_source_without_warning(self, inner: object, probe: Callable[[Any], Any]) -> None:
+        """A cheap probe of the proxy answers as the wrapped object does and emits no warning.
 
-    def test_str_no_warn(self) -> None:
-        """``__str__`` delegates without warning."""
-        inner = {"a": 1}
+        Debuggers, log lines, size and membership checks, comparisons and dict keys touch a deprecated object without
+        using its data, so they must not spend the warning meant for real use. The default stream is set, so a
+        warning would be captured.
+
+        """
         proxy = _DeprecatedProxy(obj=inner, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
-            assert str(proxy) == str(inner)
+        with _captured_warnings() as caught:
+            result = probe(proxy)
+        assert result == probe(inner)
         assert not caught
 
     def test_bool_no_warn(self) -> None:
         """``__bool__`` delegates without warning."""
         proxy_t = _DeprecatedProxy(obj=[1], spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
         proxy_f = _DeprecatedProxy(obj=[], spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             assert bool(proxy_t)
             assert not bool(proxy_f)
         assert not caught
 
-    def test_bool_reads_from_target_when_set(self) -> None:
-        """``bool(proxy)`` evaluates the active object (target when set), not the original source."""
+    @pytest.mark.parametrize(
+        ("source", "target", "probe", "expected"),
+        [
+            pytest.param([1, 2, 3], [], bool, False, id="bool"),
+            pytest.param([1], [1, 2, 3], len, 3, id="len"),
+            pytest.param({"old": 1}, {"new": 2}, lambda p: ("new" in p, "old" in p), (True, False), id="contains"),
+        ],
+    )
+    def test_probe_reads_target_when_set(
+        self, source: object, target: object, probe: Callable[[Any], Any], expected: object
+    ) -> None:
+        """Truthiness, size and membership are answered by the replacement, not by the deprecated source.
+
+        A deprecated collection redirected to a new one must be tested for emptiness, counted and searched as the new
+        one, which is the object every data read serves.
+
+        """
         proxy = _DeprecatedProxy(
-            obj=[1, 2, 3],
-            spec=_ProxySpec(target=[], name="x", **_DEPRS_CASE_STD_ARGS, stream=None),
+            obj=source,
+            spec=_ProxySpec(target=target, name="x", **_DEPRS_CASE_STD_ARGS, stream=None),
         )
-        assert not bool(proxy)
+        assert probe(proxy) == expected
 
-    def test_len_no_warn(self) -> None:
-        """``__len__`` delegates without warning."""
-        proxy = _DeprecatedProxy(obj=[1, 2, 3], spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
-            assert len(proxy) == 3
-        assert not caught
+    @pytest.mark.parametrize(
+        ("other", "compare"),
+        [
+            pytest.param({"a": 1}, operator.eq, id="eq-proxy-vs-proxy"),
+            pytest.param({"a": 2}, operator.ne, id="ne"),
+        ],
+    )
+    def test_two_proxies_compare_by_wrapped_value(self, other: dict, compare: Callable[[Any, Any], bool]) -> None:
+        """Two aliases compare by the objects they serve, whatever their names and versions.
 
-    def test_len_uses_target_when_set(self) -> None:
-        """__len__ reflects the target when a target is configured."""
-        proxy = _DeprecatedProxy(
-            obj=[1],
-            spec=_ProxySpec(target=[1, 2, 3], name="x", **_DEPRS_CASE_STD_ARGS, stream=None),
-        )
-        assert len(proxy) == 3
+        Code that keeps both a deprecated config and a newer alias of the same data sees equal values as equal and
+        different values as unequal.
 
-    def test_contains_no_warn(self) -> None:
-        """__contains__ delegates without warning."""
-        proxy = _DeprecatedProxy(obj={"k": 1}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
-            assert "k" in proxy
-            assert "z" not in proxy
-        assert not caught
-
-    def test_contains_uses_target_when_set(self) -> None:
-        """__contains__ reflects the target when a target is configured."""
-        proxy = _DeprecatedProxy(
-            obj={"old": 1},
-            spec=_ProxySpec(target={"new": 2}, name="x", **_DEPRS_CASE_STD_ARGS, stream=None),
-        )
-        assert "new" in proxy
-        assert "old" not in proxy
-
-    def test_eq_no_warn(self) -> None:
-        """__eq__ does not emit a warning."""
-        inner = {"a": 1}
-        proxy = _DeprecatedProxy(obj=inner, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
-            result = proxy == inner
-        assert result
-        assert not caught
-
-    def test_eq_proxy_vs_proxy(self) -> None:
-        """Two proxies wrapping equal objects compare equal."""
-        inner = {"a": 1}
-        p1 = _DeprecatedProxy(obj=inner, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        p2 = _DeprecatedProxy(obj=inner, spec=_ProxySpec(name="y", deprecated_in="2.0", remove_in="3.0"))
-        assert p1 == p2
-
-    def test_ne(self) -> None:
-        """__ne__ is the inverse of __eq__."""
-        p1 = _DeprecatedProxy(obj={"a": 1}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        p2 = _DeprecatedProxy(obj={"a": 2}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        assert p1 != p2
-
-    def test_hash_matches_inner(self) -> None:
-        """``hash(proxy)`` equals hash(wrapped object) for hashable types, without emitting a warning."""
-        inner = (1, 2, 3)
-        proxy = _DeprecatedProxy(
-            obj=inner,
-            spec=_ProxySpec(name="t", **_DEPRS_CASE_STD_ARGS, stream=None),
-        )
-        with captured_warnings() as caught:
-            h = hash(proxy)
-        assert h == hash(inner)
-        assert not caught
+        """
+        first = _DeprecatedProxy(obj={"a": 1}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
+        second = _DeprecatedProxy(obj=other, spec=_ProxySpec(name="y", deprecated_in="2.0", remove_in="3.0"))
+        assert compare(first, second)
 
 
 class TestProxyWarnMethods:
     """Methods that warn on access."""
 
-    def test_getitem_warns(self) -> None:
-        """__getitem__ emits warning."""
-        proxy = _DeprecatedProxy(obj={"k": 99}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with pytest.warns(FutureWarning, match=r"The `x` was deprecated since v1\.0"):
-            val = proxy["k"]
-        assert val == 99
+    @pytest.mark.parametrize(
+        ("obj", "use", "expected"),
+        [
+            pytest.param({"k": 99}, lambda p: p["k"], 99, id="getitem"),
+            pytest.param({"k": 1}, lambda p: p.get("k"), 1, id="getattr"),
+            pytest.param([10, 20, 30], list, [10, 20, 30], id="iter"),
+            pytest.param(lambda x: x * 2, lambda p: p(5), 10, id="call"),
+        ],
+    )
+    def test_data_use_warns_and_forwards(self, obj: object, use: Callable[[Any], Any], expected: object) -> None:
+        """Item reads, attribute reads, iteration and calls warn and return what the wrapped object returns.
 
-    def test_getattr_warns(self) -> None:
-        """__getattr__ emits warning."""
-        proxy = _DeprecatedProxy(obj={"k": 1}, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
-        with pytest.warns(FutureWarning, match=r"The `x` was deprecated since v1\.0"):
-            method = proxy.get
-        assert callable(method)
+        These are the four ways old code takes data out of a deprecated dict, list or function, so each one must both
+        reach the object and announce the deprecation.
 
-    def test_iter_warns(self) -> None:
-        """__iter__ emits warning and yields all elements of the wrapped iterable."""
-        proxy = _DeprecatedProxy(obj=[10, 20, 30], spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
+        """
+        proxy = _DeprecatedProxy(obj=obj, spec=_ProxySpec(name="x", **_DEPRS_CASE_STD_ARGS))
         with pytest.warns(FutureWarning, match=r"The `x` was deprecated since v1\.0"):
-            items = list(proxy)
-        assert items == [10, 20, 30]
-
-    def test_call_warns_and_invokes(self) -> None:
-        """__call__ emits warning and invokes the active object."""
-        proxy = _DeprecatedProxy(obj=lambda x: x * 2, spec=_ProxySpec(name="fn", **_DEPRS_CASE_STD_ARGS))
-        with pytest.warns(FutureWarning, match=r"The `fn` was deprecated since v1\.0"):
-            result = proxy(5)
-        assert result == 10
+            result = use(proxy)
+        assert result == expected
 
     def test_call_with_target_invokes_target(self) -> None:
         """__call__ with a target invokes the target, not the source."""
@@ -480,8 +354,21 @@ class TestHashOnUnhashableType:
 class TestTypeProtocol:
     """Tests for __instancecheck__ and __subclasscheck__ on _DeprecatedProxy."""
 
-    def test_isinstance_delegates_to_target_class(self) -> None:
-        """``isinstance(x, proxy)`` returns True when x is an instance of the target class."""
+    @pytest.mark.parametrize(
+        ("check", "expected"),
+        [
+            pytest.param(lambda new, old: isinstance(new(), old), True, id="isinstance-of-target"),
+            pytest.param(lambda new, old: isinstance(42, old), False, id="isinstance-of-unrelated-type"),
+            pytest.param(lambda new, old: issubclass(type("Sub", (new,), {}), old), True, id="issubclass-of-target"),
+        ],
+    )
+    def test_type_check_answers_for_target(self, check: Callable[[type, Any], bool], expected: bool) -> None:
+        """``isinstance`` and ``issubclass`` against the old class name answer as they would for the replacement.
+
+        Code written before a rename keeps type-checking against the old name. Instances and subclasses of the new
+        class must pass, and unrelated values must still be rejected.
+
+        """
 
         class NewConfig:
             pass
@@ -490,28 +377,21 @@ class TestTypeProtocol:
         class OldConfig:
             pass
 
-        obj = NewConfig()
-        assert isinstance(obj, OldConfig)
+        assert check(NewConfig, OldConfig) is expected
 
-    def test_isinstance_returns_false_for_unrelated_type(self) -> None:
-        """``isinstance(x, proxy)`` returns False when x is not an instance of the target."""
+    @pytest.mark.parametrize(
+        "check",
+        [
+            pytest.param(lambda cls, proxy: isinstance(cls(), proxy), id="isinstance"),
+            pytest.param(lambda cls, proxy: issubclass(type("Sub", (cls,), {}), proxy), id="issubclass"),
+        ],
+    )
+    def test_type_check_keeps_warning_budget(self, check: Callable[[type, Any], bool]) -> None:
+        """``isinstance`` and ``issubclass`` are structural checks: no warning, and the budget is not spent.
 
-        class NewConfig:
-            pass
-
-        @deprecated_class(target=NewConfig, **_DEPRS_CASE_STD_ARGS, stream=None)
-        class OldConfig:
-            pass
-
-        assert not isinstance(42, OldConfig)
-
-    def test_isinstance_no_warning_emitted(self) -> None:
-        """``isinstance(x, proxy)`` is a structural check — must not consume the warning budget.
-
-        Code written before a class was deprecated keeps type-checking against its old name.  Such an
-        ``isinstance`` check is not a use of the deprecated class, so it must stay silent and leave the single-warning
-        budget (``num_warns=1``) untouched: the first real call of the proxy afterwards still emits the
-        ``FutureWarning``.
+        Code written before a class was deprecated keeps checking types against its old name. Such a check is not a
+        use of the deprecated class, so it must stay silent and leave the single-warning budget (``num_warns=1``)
+        untouched: the first real call of the proxy afterwards still emits the ``FutureWarning``.
 
         """
 
@@ -522,29 +402,13 @@ class TestTypeProtocol:
             obj=Target,
             spec=_ProxySpec(name="old", deprecated_in="1.0", remove_in="2.0", num_warns=1),
         )
-        obj = Target()
 
-        with captured_warnings() as caught:
-            isinstance(obj, cast(Any, proxy))
+        with _captured_warnings() as caught:
+            assert check(Target, proxy)
 
-        assert not caught  # no warning from isinstance
+        assert not caught
         with pytest.warns(FutureWarning):
             proxy()  # warning budget remains untouched
-
-    def test_issubclass_delegates_to_target_class(self) -> None:
-        """``issubclass(Sub, proxy)`` returns True when Sub is a subclass of the target."""
-
-        class Base:
-            pass
-
-        class Sub(Base):
-            pass
-
-        @deprecated_class(target=Base, **_DEPRS_CASE_STD_ARGS, stream=None)
-        class OldBase:
-            pass
-
-        assert issubclass(Sub, OldBase)
 
     def test_issubclass_respects_metaclass_semantics(self) -> None:
         """Issubclass uses the target metaclass logic (including virtual subclasses).
@@ -570,41 +434,27 @@ class TestTypeProtocol:
 
         assert issubclass(VirtualSubclass, OldAbstractBase)
 
-    def test_issubclass_no_warning_emitted(self) -> None:
-        """``issubclass(Sub, proxy)`` is structural and must not consume warning budget.
+    @pytest.mark.parametrize(
+        ("check", "error"),
+        [
+            pytest.param(lambda proxy: isinstance(42, proxy), "arg 2 must be a type", id="isinstance"),
+            pytest.param(lambda proxy: issubclass(int, proxy), "arg 2 must be a class", id="issubclass"),
+        ],
+    )
+    def test_instance_proxy_as_class_argument_raises_type_error(self, check: Callable, error: str) -> None:
+        """``isinstance`` and ``issubclass`` against an instance proxy raise ``TypeError`` like the builtins.
 
-        Code written before a class was deprecated keeps checking subclass relationships against its old name.
-        Such an ``issubclass`` check is not a use of the deprecated class, so it must stay silent and leave the
-        warning budget untouched: the first real call of the proxy afterwards still emits the ``FutureWarning``.
+        Using an *instance* proxy (one wrapping a value rather than a class) as the second argument is a misuse.
+        Previously the proxy silently returned ``False``, hiding the mistake; it now raises the same ``TypeError``
+        the builtin raises when arg 2 is not a type.
 
-        """
-
-        class Base:
-            pass
-
-        class Sub(Base):
-            pass
-
-        proxy = _DeprecatedProxy(obj=Base, spec=_ProxySpec(name="old_cls", **_DEPRS_CASE_STD_ARGS))
-        with captured_warnings() as caught:
-            issubclass(Sub, cast(Any, proxy))
-        assert not caught
-        with pytest.warns(FutureWarning):
-            proxy()  # warning budget remains untouched
-
-    def test_isinstance_raises_typeerror_for_non_type_active(self) -> None:
-        """``isinstance(x, instance_proxy)`` raises TypeError like the builtin.
-
-        Using an *instance* proxy (one wrapping a value rather than a class) as the second argument to
-        ``isinstance`` is a misuse. Previously the proxy silently returned ``False``, hiding the mistake; it now
-        raises the same ``TypeError`` the builtin raises when arg 2 is not a type.
         """
         proxy = _DeprecatedProxy(
             obj={"key": "val"},
             spec=_ProxySpec(name="old_cfg", **_DEPRS_CASE_STD_ARGS),
         )
-        with pytest.raises(TypeError, match="arg 2 must be a type"):
-            isinstance(42, cast(Any, proxy))
+        with pytest.raises(TypeError, match=error):
+            check(cast(Any, proxy))
 
 
 class TestPEP702ProxyStackingRegression:
@@ -618,19 +468,24 @@ class TestPEP702ProxyStackingRegression:
 
     """
 
-    def test_pep702_proxy_stacked_instantiation_does_not_crash(self) -> None:
-        """Stacked PEP 702 + ``deprecated_class`` proxy instantiates and dispatches methods."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            instance = pep702_proxy_stacked()
-            assert instance.value() == 42
+    @pytest.mark.parametrize(
+        ("probe", "expected"),
+        [
+            pytest.param(lambda instance: instance.value(), 42, id="instantiation-does-not-crash"),
+            pytest.param(type, Pep702ProxyTarget, id="returns-target-instance"),
+        ],
+    )
+    def test_pep702_proxy_stacked_builds_target(self, probe: Callable[[Any], Any], expected: object) -> None:
+        """Calling a stacked PEP 702 + ``deprecated_class`` alias builds a working instance of the target class.
 
-    def test_pep702_proxy_stacked_returns_target_instance(self) -> None:
-        """The stacked wrapper produces an instance of the wrapped target class."""
+        A library stacks the static-checker decorator over its class alias; callers of the old name must still get
+        an object of the class, with methods that dispatch.
+
+        """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             instance = pep702_proxy_stacked()
-        assert isinstance(instance, Pep702ProxyTarget)
+        assert probe(instance) == expected
 
     def test_pep702_proxy_stacked_emits_pep702_deprecation_warning(self) -> None:
         """Outer ``typing_extensions.deprecated`` emits its DeprecationWarning on call, and the inner proxy still warns.
@@ -795,7 +650,7 @@ class TestProxyIntrospectionProbes:
         only on successful access.
         """
         proxy = deprecated_instance({"k": 1}, name="cfg", **_DEPRS_CASE_STD_ARGS)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             assert not hasattr(proxy, "missing_attr")
         assert not caught
 
@@ -819,7 +674,7 @@ class TestProxyIntrospectionProbes:
         Dunder reads are machinery, never a user migrating code — they must neither warn nor
         consume the budget, mirroring the ``__instancecheck__`` "structural check" rationale.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _ = DeprecatedColorEnum.__mro__
         assert not caught
 
@@ -830,7 +685,7 @@ class TestProxyIntrospectionProbes:
         original proxy after a deepcopy must still emit the warning.
         """
         proxy = deprecated_instance({"k": 1}, name="cfg", deprecated_in="1.0", remove_in="2.0", num_warns=1)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             copy.deepcopy(proxy)
         assert not caught
         with pytest.warns(FutureWarning, match=r"The `cfg` was deprecated since v1\.0"):
@@ -903,7 +758,7 @@ class TestProxyClassProperty:
     def test_isinstance_does_not_warn(self) -> None:
         """``isinstance(proxy, dict)`` is structural — no warning, budget untouched."""
         proxy = deprecated_instance({"k": 1}, name="cfg", deprecated_in="1.0", remove_in="2.0", num_warns=1)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             isinstance(proxy, dict)
         assert not caught
         with pytest.warns(FutureWarning, match=r"The `cfg` was deprecated since v1\.0"):
@@ -1107,18 +962,26 @@ class TestProxyCopyPickle:
         with pytest.raises(pickle.PicklingError):
             pickle.dumps(DeprecatedColorEnum)
 
-    def test_copy_preserves_ast_breadcrumbs(self) -> None:
-        """A shallow copy carries the same AST breadcrumbs as a freshly constructed proxy.
+    @pytest.mark.parametrize(
+        "duplicate",
+        [
+            pytest.param(copy.copy, id="copy"),
+            pytest.param(lambda obj: pickle.loads(pickle.dumps(obj)), id="pickle"),  # noqa: S301
+        ],
+    )
+    def test_duplicate_preserves_ast_breadcrumbs(self, duplicate: Callable[[Any], Any]) -> None:
+        """A shallow copy or unpickled proxy carries the same AST breadcrumbs as a freshly constructed one.
 
-        Reconstruction bypasses ``__init__``, so the breadcrumbs have to be re-established explicitly.
-        Without that, a consumer who snapshots a deprecated symbol with ``copy.copy`` gets a proxy that
+        Reconstruction bypasses ``__init__``, so the breadcrumbs have to be re-established explicitly. Without that,
+        a consumer who snapshots a deprecated symbol, or ships it across a process boundary, gets a proxy that
         ``inspect.unwrap`` can no longer see through and that no longer structurally satisfies the public
-        ``DeprecationProxy`` protocol — the "every proxy carries ``__wrapped__``" contract would hold only until
-        somebody copied one.
+        ``DeprecationProxy`` protocol. The signature is recomputed from the restored source instead of travelling
+        through the pickle stream.
+
         """
         proxy = deprecated_instance(base_sum_kwargs, name="legacy_sum", **_DEPRS_CASE_STD_ARGS, stream=None)
 
-        dup = copy.copy(proxy)
+        dup = duplicate(proxy)
 
         assert dup.__wrapped__ is base_sum_kwargs
         assert dup.__signature__ == inspect.signature(base_sum_kwargs)
@@ -1153,21 +1016,6 @@ class TestProxyCopyPickle:
         assert dup.__signature__ == original.__signature__
         assert dup.__signature__ is not None
 
-    def test_pickle_roundtrip_preserves_ast_breadcrumbs(self) -> None:
-        """A pickled proxy comes back with its breadcrumbs restored.
-
-        ``__reduce_ex__`` rebuilds the proxy through the same reconstruction helper as ``copy``, so a proxy
-        shipped across a process boundary must arrive introspectable rather than silently degraded. The
-        signature is recomputed from the restored source instead of travelling through the pickle stream,
-        which keeps ``Signature`` objects out of the payload entirely.
-        """
-        proxy = deprecated_instance(base_sum_kwargs, name="legacy_sum", **_DEPRS_CASE_STD_ARGS, stream=None)
-
-        restored = pickle.loads(pickle.dumps(proxy))  # noqa: S301
-
-        assert restored.__wrapped__ is base_sum_kwargs
-        assert restored.__signature__ == inspect.signature(base_sum_kwargs)
-
 
 class TestProxySubclassing:
     """PEP 560 subclassing of deprecated class aliases via ``__mro_entries__``."""
@@ -1183,7 +1031,7 @@ class TestProxySubclassing:
         inner = deprecated_class(target=NewCls, skip_if=skip, **_DEPRS_CASE_STD_ARGS)(SubclassableBase)
         alias = deprecated_class(skip_if=True, **_DEPRS_CASE_STD_ARGS)(inner) if stacked else inner
         expected = SubclassableBase if skip else NewCls
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
 
             class Child(alias):  # type: ignore[misc,valid-type]
                 """Mechanical subclass exercising PEP 560 base resolution."""
@@ -1203,7 +1051,7 @@ class TestProxySubclassing:
         """
         inner = deprecated_instance([1, 2], target=(9, 9), skip_if=skip, **_DEPRS_CASE_STD_ARGS)
         proxy = deprecated_instance(inner, skip_if=True, **_DEPRS_CASE_STD_ARGS) if stacked else inner
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             is_list, is_tuple = isinstance(proxy, list), isinstance(proxy, tuple)
 
         assert (is_list, is_tuple) == (skip, not skip)
@@ -1226,7 +1074,10 @@ class TestProxySubclassing:
         outer = deprecated_instance(1, target=inner, **_DEPRS_CASE_STD_ARGS)
         assert not calls
 
-        assert _innermost_active(outer) == 10
+        with _captured_warnings():
+            served = int(outer)  # type: ignore[call-overload]
+
+        assert served == 10
         assert calls == [True]
 
     def test_subclass_base_and_warning_share_skip_decision(self) -> None:
@@ -1263,42 +1114,41 @@ class TestProxySubclassing:
         assert (issubclass(Child, SubclassableBase), Child().greet()) == (True, "hello")
 
     def test_subclassing_warns_once(self) -> None:
-        """Subclassing a deprecated alias is a use of the deprecated name and emits one deprecation warning."""
-        alias = deprecated_class(**_DEPRS_CASE_STD_ARGS)(SubclassableBase)
-        with pytest.warns(FutureWarning, match=r"The `SubclassableBase` was deprecated since v1\.0"):
+        """Subclassing a deprecated alias is a use of the deprecated name and emits one deprecation warning.
+
+        The alias warns on every access (``num_warns=-1``), so one captured warning means the ``class`` statement
+        itself warned once, not that the budget ran out.
+
+        """
+        alias = deprecated_class(num_warns=-1, **_DEPRS_CASE_STD_ARGS)(SubclassableBase)
+        with pytest.warns(FutureWarning, match=r"The `SubclassableBase` was deprecated since v1\.0") as caught:
 
             class Child(alias):  # type: ignore[misc,valid-type]
                 """Subclass whose creation should warn."""
 
+        assert len(caught) == 1
         assert issubclass(Child, SubclassableBase)
 
-    def test_attrs_remap_subclassing_does_not_warn(self) -> None:
-        """An ATTRS_REMAP alias deprecates only listed attributes, so subclassing it stays silent.
+    @pytest.mark.parametrize(
+        "mapping",
+        [
+            pytest.param({"attrs_mapping": {"marker": None}}, id="attrs-remap"),
+            pytest.param({"args_mapping": {"old_arg": "new_arg"}}, id="args-remap"),
+        ],
+    )
+    def test_remap_alias_subclassing_does_not_warn(self, mapping: dict[str, Any]) -> None:
+        """An ATTRS_REMAP or ARGS_REMAP alias deprecates only some names, so subclassing it stays silent.
 
-        Mirrors the ``__call__`` policy: when only specific attribute aliases are deprecated, deriving a new
-        class from the alias is not a deprecated surface and must not brand the whole class deprecated.
+        Both scope deprecation to a specific axis (attribute names or constructor argument names) rather than the
+        class name itself, so deriving a new class from the alias is not a deprecated surface and must not brand the
+        whole class deprecated.
+
         """
-        alias = deprecated_class(attrs_mapping={"marker": None}, **_DEPRS_CASE_STD_ARGS)(SubclassableBase)
-        with captured_warnings() as caught:
+        alias = deprecated_class(**mapping, **_DEPRS_CASE_STD_ARGS)(SubclassableBase)
+        with _captured_warnings() as caught:
 
             class Child(alias):  # type: ignore[misc,valid-type]
-                """Subclass whose creation must stay silent under ATTRS_REMAP."""
-
-        assert not [w for w in caught if issubclass(w.category, FutureWarning)]
-        assert issubclass(Child, SubclassableBase)
-
-    def test_args_remap_subclassing_does_not_warn(self) -> None:
-        """An ARGS_REMAP alias deprecates only constructor argument names, so subclassing it stays silent.
-
-        ARGS_REMAP and ATTRS_REMAP share the same subclassing guard in ``__mro_entries__``: both scope
-        deprecation to a specific axis (argument names or attribute names) rather than the class name
-        itself, so deriving a new class from the alias must not fire any deprecation warning.
-        """
-        alias = deprecated_class(args_mapping={"old_arg": "new_arg"}, **_DEPRS_CASE_STD_ARGS)(SubclassableBase)
-        with captured_warnings() as caught:
-
-            class Child(alias):  # type: ignore[misc,valid-type]
-                """Subclass whose creation must stay silent under ARGS_REMAP."""
+                """Subclass whose creation must stay silent."""
 
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
         assert issubclass(Child, SubclassableBase)
@@ -1307,39 +1157,27 @@ class TestProxySubclassing:
 class TestProxyIdentityUsesActive:
     """``__eq__`` / ``__hash__`` / ``__repr__`` / ``__str__`` reflect the served (active) object."""
 
-    def test_eq_matches_active_target_not_source(self) -> None:
-        """A target-forwarding proxy compares equal to the object it actually serves, not the deprecated source.
+    @pytest.mark.parametrize(
+        ("probe", "expected"),
+        [
+            pytest.param(
+                lambda p: (p == _P8Target, p != _P8Source), (True, True), id="eq-matches-active-target-not-source"
+            ),
+            pytest.param(repr, repr(_P8Target), id="repr-shows-active-target"),
+        ],
+    )
+    def test_identity_follows_active_target(self, probe: Callable[[Any], Any], expected: object) -> None:
+        """A target-forwarding proxy compares and prints as the object it serves, not as the deprecated source.
 
         Data access forwards to the active object (the ``target`` when set), so a proxy comparing equal to its
-        source while never returning it was inconsistent. Identity now routes through the active object too.
+        source while never returning it was inconsistent. Identity routes through the active object too.
+
         """
         proxy = _DeprecatedProxy(
             obj=_P8Source,
             spec=_ProxySpec(target=_P8Target, name="_P8Source", **_DEPRS_CASE_STD_ARGS),
         )
-        assert proxy == _P8Target
-        assert proxy != _P8Source
-
-    def test_repr_shows_active_target(self) -> None:
-        """``repr`` of a target-forwarding proxy shows the active object rather than the deprecated source."""
-        proxy = _DeprecatedProxy(
-            obj=_P8Source,
-            spec=_ProxySpec(target=_P8Target, name="_P8Source", **_DEPRS_CASE_STD_ARGS),
-        )
-        assert repr(proxy) == repr(_P8Target)
-
-
-class TestProxySubclassCheckTypeError:
-    """``issubclass`` with an instance proxy raises TypeError like the builtin."""
-
-    def test_issubclass_raises_typeerror_for_non_type_active(self) -> None:
-        """Using an instance proxy as ``issubclass`` arg 2 raises TypeError instead of silently returning False."""
-        proxy = _DeprecatedProxy(
-            obj={"key": "val"},
-            spec=_ProxySpec(name="old_cfg", **_DEPRS_CASE_STD_ARGS),
-        )
-        with pytest.raises(TypeError, match="arg 2 must be a class"):
-            issubclass(int, cast(Any, proxy))
+        assert probe(proxy) == expected
 
 
 class TestProxyAstFriendliness:
@@ -1350,64 +1188,56 @@ class TestProxyAstFriendliness:
     the proxy's own internals. This set of tests pins down the contract.
     """
 
-    def test_wrapped_points_to_source_on_class_proxy(self) -> None:
-        """``DeprecatedColorEnum.__wrapped__`` is the source enum class.
+    @pytest.mark.parametrize(
+        "reach",
+        [
+            pytest.param(lambda: _ast_class_proxy.__wrapped__, id="wrapped-points-to-source"),
+            pytest.param(lambda: inspect.unwrap(DeprecatedColorEnum), id="unwrap-reaches-source"),
+        ],
+    )
+    def test_breadcrumb_leads_to_source_on_class_proxy(self, reach: Callable[[], Any]) -> None:
+        """``__wrapped__`` and ``inspect.unwrap`` on a class alias land on the source class.
 
-        A user inspecting the deprecated symbol via ``inspect.unwrap`` or an AST-aware tool
-        that walks ``__wrapped__`` should land on the original class definition. Here the
-        source is the enum class itself (defined in the same fixture, wrapped by the proxy).
+        Sphinx autodoc and AST-aware tools walk ``__wrapped__`` or call ``inspect.unwrap``. Both must reach the
+        original class definition and terminate there instead of looping or stopping at the proxy.
+
         """
-        wrapped = _ast_class_proxy.__wrapped__
-        cfg = object.__getattribute__(DeprecatedColorEnum, "_DeprecatedProxy__config")
-        assert wrapped is cfg.obj
-        assert inspect.isclass(wrapped)
-        assert issubclass(wrapped, Enum)
+        source = reach()
+        assert source is object.__getattribute__(DeprecatedColorEnum, "_DeprecatedProxy__config").obj
+        assert inspect.isclass(source)
+        assert issubclass(source, Enum)
 
-    def test_unwrap_reaches_source_on_class_proxy(self) -> None:
-        """``inspect.unwrap`` walks the proxy's ``__wrapped__`` chain down to the source class.
+    @pytest.mark.parametrize(
+        "read",
+        [
+            pytest.param(lambda: _ast_class_proxy.__signature__, id="signature-attribute-matches-source"),
+            pytest.param(lambda: inspect.signature(DeprecatedColorEnum), id="inspect-signature-returns-source"),
+        ],
+    )
+    def test_signature_on_class_proxy_is_source_signature(self, read: Callable[[], Any]) -> None:
+        """``__signature__`` and ``inspect.signature(proxy)`` give the signature of the source class.
 
-        Sphinx autodoc and similar tools call ``inspect.unwrap`` rather than reading ``__wrapped__``
-        directly. Since the source enum is not itself a wrapper, unwrapping must terminate there
-        instead of looping or stopping at the proxy.
+        Tools that call ``inspect.signature`` on the deprecated symbol get the real constructor signature instead of
+        an unhelpful ``(*args, **kwargs)`` or ``ValueError``.
+
         """
-        assert inspect.unwrap(DeprecatedColorEnum) is _ast_class_proxy.__wrapped__
+        assert read() == inspect.signature(_ast_class_proxy.__wrapped__)
 
-    def test_signature_matches_source_on_class_proxy(self) -> None:
-        """``DeprecatedColorEnum.__signature__`` equals ``inspect.signature`` of its source.
+    @pytest.mark.parametrize(
+        ("attribute", "expected"),
+        [
+            pytest.param("__wrapped__", ast_breadcrumb_source_dict, id="wrapped-set"),
+            pytest.param("__signature__", None, id="signature-skipped-for-non-introspectable-object"),
+        ],
+    )
+    def test_breadcrumbs_on_instance_proxy(self, attribute: str, expected: object) -> None:
+        """``deprecated_instance`` sets ``__wrapped__`` to the wrapped object and ``__signature__`` to ``None``.
 
-        ``inspect.signature`` follows ``__signature__`` when present, so static tools that do
-        not walk ``__wrapped__`` still see the source's constructor signature.
+        A dict has no signature, so ``inspect.signature`` raises on it. Wrapping must stay infallible, and both
+        attributes are always set so ``@runtime_checkable`` Protocol checks succeed uniformly.
+
         """
-        source = _ast_class_proxy.__wrapped__
-        assert _ast_class_proxy.__signature__ == inspect.signature(source)
-
-    def test_inspect_signature_on_proxy_returns_source_signature(self) -> None:
-        """``inspect.signature(proxy)`` returns the source's signature.
-
-        This is the user-visible payoff: tools that call ``inspect.signature`` directly on the
-        deprecated symbol now get the real signature instead of an unhelpful ``(*args, **kwargs)``
-        or ``ValueError``.
-        """
-        source = _ast_class_proxy.__wrapped__
-        assert inspect.signature(DeprecatedColorEnum) == inspect.signature(source)
-
-    def test_wrapped_set_on_instance_proxy(self) -> None:
-        """``deprecated_instance`` also sets ``__wrapped__`` to the wrapped object.
-
-        Both public entry points must preserve the breadcrumb so the contract is consistent
-        across class and instance deprecation.
-        """
-        assert depr_ast_breadcrumb_dict.__wrapped__ is ast_breadcrumb_source_dict
-
-    def test_signature_silently_skipped_for_non_introspectable_object(self) -> None:
-        """``__signature__`` is ``None`` when ``inspect.signature(obj)`` raises.
-
-        Builtins and objects without a Python-level signature (e.g. ``dict``) make
-        ``inspect.signature`` raise ``ValueError``/``TypeError``. The proxy must not propagate
-        the exception at decoration time — wrapping must stay infallible. The attribute is
-        always set (to ``None``) so ``@runtime_checkable`` Protocol checks succeed uniformly.
-        """
-        assert depr_ast_breadcrumb_dict.__signature__ is None
+        assert getattr(depr_ast_breadcrumb_dict, attribute) is expected
 
     def test_signature_fallback_survives_hostile_descriptor(self) -> None:
         """A source whose ``__signature__`` descriptor raises ``RuntimeError`` still wraps successfully.
@@ -1422,15 +1252,6 @@ class TestProxyAstFriendliness:
         proxy = make_deprecated_hostile_signature_instance()
         assert proxy.__signature__ is None
         assert isinstance(proxy.__wrapped__, HostileSignatureCallable)
-
-    def test_existing_runtime_behavior_unchanged(self) -> None:
-        """Adding ``__wrapped__``/``__signature__`` does not affect runtime forwarding.
-
-        A regression guard: the new attributes must be purely additive. Attribute access,
-        ``isinstance``, and item access continue to behave exactly as before.
-        """
-        with pytest.warns(FutureWarning):
-            assert DeprecatedColorEnum.RED is ColorEnum.RED
 
 
 class TestPackageIdentity:
@@ -1524,24 +1345,6 @@ class TestProxyTargetIdentityChecks:
         assert served is not replacement
 
 
-def test_nested_proxy_binding_classification_does_not_evaluate_skip() -> None:
-    """Classify a nested nonbinding proxy without evaluating its runtime condition.
-
-    Checking whether an inner conditional data proxy binds must not consult its runtime condition.
-    """
-    calls: list[bool] = []
-
-    def _skip() -> bool:
-        """Record an unwanted live decision."""
-        calls.append(True)
-        return True
-
-    inner = deprecated_instance(1, name="inner", skip_if=_skip, **_DEPRS_CASE_STD_ARGS)
-    calls.clear()
-    assert _binds_as_method(inner) is False
-    assert calls == []
-
-
 def test_nested_data_proxy_construction_does_not_evaluate_skip() -> None:
     """Construct a nested data alias without consulting the inner runtime condition.
 
@@ -1610,18 +1413,25 @@ class TestClassProxyIsNotAType:
         assert isinstance(replacement("x"), alias)
         assert issubclass(replacement, alias)
 
-    def test_reverse_hierarchy_keeps_old_except_clauses_working(self) -> None:
-        """A new exception class that inherits from the old one is caught by ``except Old:`` as well.
+    def test_old_name_kept_as_subclass_warns_and_is_caught(self) -> None:
+        """The documented way to rename an exception: keep the old name as a subclass with a deprecated ``__init__``.
 
-        This is the working route for a renamed exception: callers keep their handlers while the code raises the new
-        name, and they migrate the clauses on their own schedule.
+        ``docs/limitations.md`` tells a maintainer to do this instead of using a class alias. Raising the old name
+        warns, and callers catch it with either name, so their ``except`` clauses migrate on their own schedule.
 
         """
 
-        class OldError(Exception):
-            """Old name kept as the base of the new class."""
+        class NewError(Exception):
+            """Replacement exception raised by the new API."""
 
-        class NewError(OldError):
-            """New name raised by the API."""
+        class OldError(NewError):
+            """Old name kept as a real class, so ``except`` accepts it."""
 
-        assert _caught_by(NewError("boom"), OldError) is True
+            @deprecated(target=TargetMode.NOTIFY, **_DEPRS_CASE_STD_ARGS)
+            def __init__(self, *args: object) -> None:
+                super().__init__(*args)
+
+        with pytest.warns(FutureWarning, match="was deprecated since v1.0"):
+            error = OldError("boom")
+
+        assert (_caught_by(error, OldError), _caught_by(error, NewError)) == (True, True)

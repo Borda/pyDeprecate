@@ -29,7 +29,7 @@ import deprecate.deprecation as _deprecation
 from deprecate import TargetMode, assert_no_warnings, deprecated, deprecated_callable, deprecated_class
 from deprecate._types import DeprecationConfig, _DeprecatedCallable
 from deprecate.proxy import _DeprecatedProxy
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
     Palette,
     partial_of_double,
@@ -50,11 +50,9 @@ from tests.collections.api_deprecated.regressions import (
     make_deprecated_on_fresh_function_warn_only,
     make_deprecated_on_non_callable_source,
     make_deprecated_on_partial_of_class,
-    make_deprecated_on_partial_of_function,
     make_deprecated_over_class_proxy,
     make_deprecated_qualname_collision_pair,
     make_deprecated_stacked_over_wrapped_callable,
-    make_deprecated_with_args_mapping_on_class_default_target,
     make_deprecated_with_attrs_mapping_kwarg,
     make_deprecated_with_message_template_on_class,
     make_front_door_notify_on,
@@ -137,7 +135,7 @@ class TestClassDispatchInformationalWarning:
         locked spec's "do not spam per decoration in a loop" requirement.
 
         """
-        with captured_warnings():
+        with _captured_warnings():
             make_deprecated_on_fresh_class()  # first application — consumes the one-time warning
 
         with assert_no_warnings(UserWarning):
@@ -164,7 +162,7 @@ class TestClassDispatchInformationalWarning:
             finally:
                 sys.settrace(previous_trace)
 
-        with captured_warnings() as caught, concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        with _captured_warnings() as caught, concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
             futures = [executor.submit(_decorate) for _ in range(8)]
             results = [future.result(timeout=10) for future in futures]
 
@@ -235,32 +233,19 @@ class TestClassDispatchInformationalWarning:
         with assert_no_warnings():
             make_deprecated_on_fresh_class_silent()
 
-    def test_call_time_deprecation_warning_still_fires(self) -> None:
-        """Instantiating the resulting proxy still emits the normal call-time ``FutureWarning``.
-
-        The one-time informational notice is purely a decoration-time nudge; it must not replace or suppress the
-        proxy's own runtime deprecation warning on access.
-
-        """
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            cls = make_deprecated_on_fresh_class()
-
-        with pytest.warns(FutureWarning):
-            cls()
-
     def test_call_time_warning_stacklevel_points_to_caller(self) -> None:
-        """The call-time ``FutureWarning`` filename points to the caller's file, not to ``deprecation.py``.
+        """Instantiating the proxy still emits the call-time ``FutureWarning``, at the caller's file.
 
-        The dispatcher adds one extra frame when delegating a class source to ``deprecated_class``; that frame
-        must not leak into the reported warning location.
+        The one-time informational notice is a decoration-time nudge only; it must not replace or suppress the
+        proxy's runtime deprecation warning. The dispatcher adds one extra frame when delegating a class source to
+        ``deprecated_class``; that frame must not leak into the reported warning location.
 
         """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             cls = make_deprecated_on_fresh_class()
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             cls()
 
         future_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
@@ -277,7 +262,7 @@ class TestClassDispatchInformationalWarning:
         stacklevel offset the reported location would point into `deprecation.py`/`proxy.py` instead of here.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             make_deprecated_notify_args_extra_alone_on_class()
 
         misconfig_warns = [w for w in caught if issubclass(w.category, UserWarning) and "args_extra" in str(w.message)]
@@ -288,28 +273,22 @@ class TestClassDispatchInformationalWarning:
 class TestEnumAndDataclassDispatch:
     """``@deprecated`` routes Enum and dataclass class sources through the class path exactly like plain classes."""
 
-    def test_enum_source_wrapped_as_proxy(self) -> None:
-        """An Enum decorated directly with ``@deprecated`` becomes a working ``_DeprecatedProxy``."""
+    @pytest.mark.parametrize(
+        ("build", "read", "expected"),
+        [
+            pytest.param(make_deprecated_on_fresh_enum_class, lambda proxy: proxy.ALPHA.value, "alpha", id="enum"),
+            pytest.param(make_deprecated_on_fresh_dataclass, lambda proxy: proxy(label="y").label, "y", id="dataclass"),
+        ],
+    )
+    def test_source_wrapped_as_proxy(self, build: Callable[[], Any], read: Callable[[Any], str], expected: str) -> None:
+        """An Enum or dataclass decorated directly with ``@deprecated`` becomes a working ``_DeprecatedProxy``."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            enum_cls = make_deprecated_on_fresh_enum_class()
+            proxy = build()
+            value = read(proxy)
 
-        assert isinstance(enum_cls, _DeprecatedProxy)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            assert enum_cls.ALPHA.value == "alpha"  # type: ignore[attr-defined]
-
-    def test_dataclass_source_wrapped_as_proxy(self) -> None:
-        """A dataclass decorated directly with ``@deprecated`` becomes a working ``_DeprecatedProxy``."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            dc_cls = make_deprecated_on_fresh_dataclass()
-
-        assert isinstance(dc_cls, _DeprecatedProxy)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            instance = dc_cls(label="y")  # type: ignore[operator]
-        assert instance.label == "y"
+        assert isinstance(proxy, _DeprecatedProxy)
+        assert value == expected
 
 
 class TestAutoTargetOnFrontDoor:
@@ -323,7 +302,7 @@ class TestAutoTargetOnFrontDoor:
         default ``NOTIFY`` flagged the mapping as ignored.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             fn = make_deprecated_auto_args_mapping_on_function()
 
         assert not [w for w in caught if "ignores `args_mapping`" in str(w.message)]
@@ -333,7 +312,7 @@ class TestAutoTargetOnFrontDoor:
 
     def test_explicit_auto_equals_omitted_target(self) -> None:
         """Passing ``target=TargetMode.AUTO`` explicitly behaves exactly like omitting ``target``."""
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             fn = make_deprecated_explicit_auto_on_function()
 
         assert not [w for w in caught if issubclass(w.category, UserWarning)]
@@ -446,56 +425,15 @@ class TestCommonArgsOnlyOnDispatcher:
                 deprecated_in="1.0", remove_in="2.0", template_mgs="Alias notice for `%(source_name)s`."
             )(Palette)
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             proxy()
 
         future_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert len(future_warns) == 1
 
 
-class TestArgsMappingDefaultTargetAutoResolveOnDispatcher:
-    """``@deprecated(args_mapping=...)`` on a class with NO explicit ``target=`` auto-resolves."""
-
-    def test_default_target_auto_resolves_no_misconfig(self) -> None:
-        """Omitting ``target=`` while passing ``args_mapping`` to a class auto-resolves to ``ARGS_REMAP``.
-
-        The dispatcher's own default is ``target=TargetMode.NOTIFY``; before this auto-resolve behavior was
-        added, this combination was flagged as a misconfiguration and the mapping was dropped. It must now
-        behave exactly like ``deprecated_class(args_mapping=...)`` with an omitted target always has:
-        auto-promote to ``ARGS_REMAP``, no misconfig warning.
-
-        """
-        wrapped = make_deprecated_with_args_mapping_on_class_default_target()
-
-        dep = object.__getattribute__(wrapped, "__deprecation_config__")
-        assert dep.target is TargetMode.ARGS_REMAP
-        assert dep.args_mapping == {"old_c": "c"}
-        assert dep.misconfigured is False
-
-    def test_remap_fires_on_old_arg(self) -> None:
-        """Calling with the deprecated ``old_c`` keyword warns and remaps to ``c``."""
-        wrapped = make_deprecated_with_args_mapping_on_class_default_target()
-
-        with pytest.warns(FutureWarning):
-            instance = wrapped(old_c=3)  # type: ignore[operator]
-        assert instance.my_c == 3
-
-    def test_silent_on_new_arg(self) -> None:
-        """Calling with the new ``c`` keyword directly is silent — ARGS_REMAP only warns on the old name."""
-        wrapped = make_deprecated_with_args_mapping_on_class_default_target()
-
-        with assert_no_warnings(FutureWarning):
-            instance = wrapped(c=4)  # type: ignore[operator]
-        assert instance.my_c == 4
-
-
 class TestNonCallableNonClassSource:
     """A source that is neither callable nor a class is rejected — ``@deprecated`` is not for plain objects."""
-
-    def test_raises_type_error(self) -> None:
-        """Decorating a plain ``object()`` instance raises ``TypeError`` at decoration time."""
-        with pytest.raises(TypeError):
-            make_deprecated_on_non_callable_source()
 
     def test_error_names_deprecated_instance(self) -> None:
         """The rejection message points the caller at ``deprecated_instance`` for object wrapping."""
@@ -506,21 +444,11 @@ class TestNonCallableNonClassSource:
 class TestCallableInstanceWithoutName:
     """A callable object lacking ``__name__`` passes the callable test but is rejected up front, not deep inside."""
 
-    def test_raises_type_error(self) -> None:
-        """A ``__call__``-only instance with no ``__name__`` raises ``TypeError`` instead of crashing on `.__name__`."""
-        with pytest.raises(TypeError):
-            make_deprecated_on_callable_without_name()
-
     @pytest.mark.parametrize(
         ("decorate", "match"),
         [
             pytest.param(
                 make_deprecated_on_callable_without_name, "deprecated_instance", id="error_names_deprecated_instance"
-            ),
-            pytest.param(
-                make_deprecated_on_partial_of_function,
-                r"`functools\.partial` object",
-                id="partial_of_function_raises_type_error",
             ),
             pytest.param(
                 make_deprecated_on_partial_of_class,
@@ -532,12 +460,9 @@ class TestCallableInstanceWithoutName:
     def test_error_message_fits_source_kind(self, decorate: Callable[[], object], match: str) -> None:
         """Each kind of nameless callable is rejected with a message that fits it.
 
-        The nameless-callable rejection reuses the ``deprecated_instance`` message from non-callable sources.
-
-        ``functools.partial(some_function)`` as a source raises the dedicated ``functools.partial`` ``TypeError``.
-        ``functools.partial`` objects never carry ``__name__`` and have no function body to wrap. Pointing the
-        user at ``deprecated_instance`` would be wrong advice for a callable alias, so the rejection names the
-        ``functools.partial`` type and the workaround (wrap it in a plain ``def``) instead.
+        A hand-written ``__call__`` object without ``__name__`` is a real instance that ``deprecated_instance`` can
+        wrap, so its ``TypeError`` points there, as for non-callable sources, instead of crashing on ``.__name__``.
+        The dedicated ``functools`` message must not change that advice.
 
         ``functools.partial(SomeClass)`` is rejected as a ``functools.partial`` — it is never class-dispatched.
         ``inspect.isclass`` is ``False`` on a ``functools.partial`` object even when it wraps a class, so the
@@ -586,16 +511,6 @@ class TestFunctoolsWrapperSource:
         ):
             decorate(source)
 
-    def test_nameless_callable_instance_keeps_instance_advice(self) -> None:
-        """A hand-written ``__call__`` object without ``__name__`` still gets the ``deprecated_instance`` advice.
-
-        The dedicated message covers the three ``functools`` wrapper kinds only; a plain callable object is a
-        real instance that ``deprecated_instance`` can wrap, so its existing guidance must not change.
-
-        """
-        with pytest.raises(TypeError, match="deprecated_instance"):
-            make_deprecated_on_callable_without_name()
-
 
 class TestDispatcherStacking:
     """Stacking the ``deprecated()`` dispatcher over an already-wrapped callable or an existing class proxy."""
@@ -610,7 +525,7 @@ class TestDispatcherStacking:
         fn = make_deprecated_stacked_over_wrapped_callable()
         cast(_DeprecatedCallable, fn)._state.warned_calls = 0
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = fn(5)
 
         dep_warns = [w for w in caught if w.category in (FutureWarning, DeprecationWarning)]

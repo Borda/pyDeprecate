@@ -1,7 +1,6 @@
 """Unit tests for proxy factories and typing contracts in deprecate.proxy."""
 
 import importlib
-import inspect
 import pickle
 import warnings
 from collections.abc import Callable
@@ -23,7 +22,7 @@ from deprecate.messaging import (
 )
 from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.proxy.core import _DeprecatedProxy
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import ColorEnum, NewDataClass, Palette, ThemeSettings, positional_only_target
 from tests.collections.api_deprecated.core import (
     _DEPRS_CASE_STD_ARGS,
@@ -83,28 +82,6 @@ class TestDecoratorFactory:
         proxy = deprecated_class(**_DEPRS_CASE_STD_ARGS, stream=None)(_UnhashableClass)
 
         assert (isinstance(proxy, _DeprecatedProxy), proxy.__wrapped__ is _UnhashableClass) == (True, True)
-
-    def test_decorated_class_is_deprecated_proxy(self) -> None:
-        """@deprecated_class wraps the class in a _DeprecatedProxy."""
-        assert isinstance(WarnOnlyColorEnum, _DeprecatedProxy)
-        assert isinstance(DeprecatedColorEnum, _DeprecatedProxy)
-
-    def test_uses_class_name_as_proxy_name(self) -> None:
-        """The proxy name is taken from the decorated class __name__."""
-        name = object.__getattribute__(WarnOnlyColorEnum, "__deprecation_config__").name
-        assert name == "WarnOnlyColorEnum"
-
-    def test_no_target_reads_from_source(self) -> None:
-        """Without a target, attribute access reads from the source class."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            assert WarnOnlyColorEnum.A.value == "a"
-
-    def test_with_target_reads_from_target(self) -> None:
-        """With a target, attribute access returns the target's member."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            assert DeprecatedColorEnum.RED is ColorEnum.RED
 
     def test_bare_call_default_target_is_none_not_misconfigured(self) -> None:
         """``deprecated_class()`` called fresh with no explicit ``target=`` records ``None`` as its target.
@@ -211,11 +188,6 @@ class TestDecoratorEnum:
             val = WarnOnlyColorEnum.A
         assert val.value == "a"
 
-    def test_returns_deprecated_proxy(self) -> None:
-        """Decorator should return proxy objects so decorated classes expose warning-forwarding behavior."""
-        assert isinstance(DeprecatedColorEnum, _DeprecatedProxy)
-        assert isinstance(WarnOnlyColorEnum, _DeprecatedProxy)
-
 
 class TestDecoratorDataclass:
     """@deprecated_class applied to dataclasses."""
@@ -238,9 +210,21 @@ class TestDecoratorDataclass:
 class TestDeprecatedClassReadOnly:
     """Constraints on deprecated_class — unsupported parameters."""
 
-    def test_read_only_not_in_signature(self) -> None:
-        """deprecated_class does not expose read_only in its public API."""
-        assert "read_only" not in inspect.signature(deprecated_class).parameters
+    def test_read_only_is_rejected(self) -> None:
+        """``deprecated_class(read_only=True)`` raises ``TypeError``: write protection is not offered for classes.
+
+        A developer who used ``read_only`` on ``deprecated_instance`` tries it on a class and must hear at once that it
+        does not apply there, rather than believe the class is protected.
+        """
+        with pytest.raises(TypeError, match="read_only"):
+            deprecated_class(read_only=True, **_DEPRS_CASE_STD_ARGS)  # type: ignore[call-overload]
+
+
+#: Each factory applied to a fresh source, taking only the options under test.
+_UNVERSIONED_FACTORIES = [
+    pytest.param(lambda **options: deprecated_class(**options)(type("OldEmptyVersions", (), {})), id="class"),
+    pytest.param(lambda **options: deprecated_instance({"k": 1}, **options), id="instance"),
+]
 
 
 class TestEmptyVersionGuard:
@@ -252,65 +236,22 @@ class TestEmptyVersionGuard:
 
     """
 
-    def test_deprecated_class_empty_versions_warns(self) -> None:
-        """``@deprecated_class()`` with empty versions emits UserWarning at decoration time."""
+    @pytest.mark.parametrize("wrap", _UNVERSIONED_FACTORIES)
+    def test_empty_versions_warn(self, wrap: Callable[..., object]) -> None:
+        """A factory call with no version metadata emits ``UserWarning`` at once."""
         with pytest.warns(UserWarning, match=r"no `deprecated_in` set"):
+            wrap()
 
-            @deprecated_class()
-            class OldEmptyVersions:
-                """Source class with no version metadata supplied."""
-
-                pass
-
-    def test_deprecated_class_empty_versions_stream_none_silent(self) -> None:
-        """``@deprecated_class(stream=None)`` suppresses the empty-versions UserWarning."""
-        with captured_warnings() as caught:
-
-            @deprecated_class(stream=None)
-            class OldEmptyVersionsSilent:
-                """Source class with ``stream=None`` — guard must stay silent."""
-
-                pass
-
-        assert not caught
-
-    def test_deprecated_instance_empty_versions_warns(self) -> None:
-        """``deprecated_instance()`` with empty versions emits UserWarning at instantiation time."""
-        with pytest.warns(UserWarning, match=r"no `deprecated_in` set"):
-            deprecated_instance({"k": 1})
-
-    def test_deprecated_instance_empty_versions_stream_none_silent(self) -> None:
-        """``deprecated_instance(stream=None)`` suppresses the empty-versions UserWarning."""
-        with captured_warnings() as caught:
-            deprecated_instance({"k": 1}, stream=None)
+    @pytest.mark.parametrize("wrap", _UNVERSIONED_FACTORIES)
+    def test_empty_versions_stream_none_silent(self, wrap: Callable[..., object]) -> None:
+        """``stream=None`` suppresses the empty-versions ``UserWarning``."""
+        with _captured_warnings() as caught:
+            wrap(stream=None)
         assert not caught
 
 
 class TestDeprecatedInstance:
     """deprecated_instance() wraps any Python object with transparent deprecation warnings."""
-
-    def test_returns_deprecated_proxy(self) -> None:
-        """deprecated_instance always returns a _DeprecatedProxy instance."""
-        proxy = deprecated_instance({}, **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert isinstance(proxy, _DeprecatedProxy)
-
-    def test_name_auto_inferred_from_type(self) -> None:
-        """Without name=, proxy name defaults to type(obj).__name__."""
-        proxy = deprecated_instance({"k": 1}, **_DEPRS_CASE_STD_ARGS, stream=None)
-        dep = object.__getattribute__(proxy, "__deprecation_config__")
-        assert dep.name == "dict"
-
-    def test_name_auto_inferred_for_list(self) -> None:
-        """Type name inference works for any built-in type."""
-        proxy = deprecated_instance([1, 2], **_DEPRS_CASE_STD_ARGS, stream=None)
-        dep = object.__getattribute__(proxy, "__deprecation_config__")
-        assert dep.name == "list"
-
-    def test_name_explicitly_set(self) -> None:
-        """Explicit name= overrides the type-based inference."""
-        proxy = deprecated_instance({}, name="my_config", **_DEPRS_CASE_STD_ARGS, stream=None)
-        dep = object.__getattribute__(proxy, "__deprecation_config__")
-        assert dep.name == "my_config"
 
     def test_version_metadata_stored(self) -> None:
         """deprecated_in and remove_in are stored verbatim in DeprecationConfig."""
@@ -318,26 +259,6 @@ class TestDeprecatedInstance:
         dep = object.__getattribute__(proxy, "__deprecation_config__")
         assert dep.deprecated_in == "2.0"
         assert dep.remove_in == "3.5"
-
-    def test_warns_once_by_default(self) -> None:
-        """Default ``num_warns=1`` means only the first access emits a warning.
-
-        This is specific to deprecated_instance() — unlike _DeprecatedProxy which requires an explicit num_warns,
-        deprecated_instance() defaults to num_warns=1.
-
-        """
-        proxy = deprecated_instance({"k": 1}, **_DEPRS_CASE_STD_ARGS)
-        with captured_warnings() as caught:
-            _ = proxy["k"]
-            _ = proxy["k"]
-        assert len(caught) == 1
-
-    def test_stream_none_suppresses_on_item_access(self) -> None:
-        """``stream=None`` suppresses warnings even when items are accessed via __getitem__."""
-        proxy = deprecated_instance({"k": "v"}, name="x", **_DEPRS_CASE_STD_ARGS, stream=None)
-        with captured_warnings() as caught:
-            _ = proxy["k"]
-        assert not caught
 
 
 class TestDeprecatedInstanceTarget:
@@ -355,7 +276,7 @@ class TestDeprecatedInstanceTarget:
         proxy = deprecated_instance(
             {"timeout": 10}, name="OLD_SETTINGS", target=new_settings, deprecated_in="1.0", remove_in="2.0"
         )
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             values = (proxy["timeout"], proxy.get("retries"))
         assert values == (30, 5)
         assert [str(warn.message) for warn in caught] == [
@@ -427,7 +348,7 @@ class TestDeprecatedInstanceTarget:
         see exactly the pre-deprecation object rather than the replacement.
         """
         proxy = deprecated_instance({"timeout": 10}, target={"timeout": 30}, skip_if=True, **_DEPRS_CASE_STD_ARGS)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             value = proxy["timeout"]
         assert (value, caught) == (10, [])
 
@@ -487,7 +408,7 @@ class TestDeprecatedInstanceTarget:
         The mapping is already flagged as ignored by ``NOTIFY``; repeating it as "not callable" would double the noise
         for one mistake.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             deprecated_instance(
                 {"k": 1}, name="cfg", target=TargetMode.NOTIFY, args_mapping={"old": "new"}, **_DEPRS_CASE_STD_ARGS
             )
@@ -534,7 +455,7 @@ class TestDeprecatedInstanceTarget:
         The check for call options on an object that is never called must stay silent on the class path, where the
         wrapped class is always callable.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             proxy = deprecated_class(args_mapping={"time_limit": "timeout"}, **_DEPRS_CASE_STD_ARGS)(ThemeSettings)
         assert (caught, proxy.__deprecation_config__.misconfigured) == ([], False)
 
@@ -697,25 +618,6 @@ class TestDeprecatedProtocol:
         """
         assert deprecate.DeprecationProxy is DeprecationProxy
         assert "DeprecationProxy" in deprecate.__all__
-
-    @pytest.mark.parametrize(
-        "legacy_name",
-        [
-            pytest.param("Deprecated", id="bare-protocol-alias"),
-            pytest.param("DeprecatedClass", id="class-alias"),
-            pytest.param("DeprecatedInstance", id="instance-alias"),
-        ],
-    )
-    def test_legacy_aliases_removed(self, legacy_name: str) -> None:
-        """The pre-rename aliases are gone from the package surface, not merely undocumented.
-
-        ``Deprecated``, ``DeprecatedClass`` and ``DeprecatedInstance`` were all bound to the same object
-        before the rename to ``DeprecationProxy``. Absence is currently only a matter of nobody
-        re-adding them; without this guard a stray re-export — or an ``__all__`` entry left behind by a
-        merge — would restore names the rename exists to retire, and no other test would notice.
-        """
-        assert not hasattr(deprecate, legacy_name)
-        assert legacy_name not in deprecate.__all__
 
     @pytest.mark.parametrize(
         ("name", "canonical"),

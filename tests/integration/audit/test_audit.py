@@ -5,7 +5,6 @@ import importlib.metadata
 import importlib.util
 import inspect
 import pkgutil
-import re
 import sys
 import types
 import warnings
@@ -15,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import deprecate
 import tests
 import tests.collections.api_deprecated.core as proxy_module
 import tests.collections.chains as chain_module
@@ -22,7 +22,6 @@ import tests.collections.misconfigured as sample_module
 from deprecate import (
     DeprecatedCallableInfo,
     TableStyle,
-    deprecated,
     find_deprecated_callables,
     validate_deprecated_callable,
     validate_deprecation_expiry,
@@ -38,8 +37,7 @@ from deprecate.audit import (
     validate_deprecation_wrapper,
     validate_mapping_compatibility,
 )
-from deprecate.audit._lifecycle import _check_expiry_for_callables, _get_package_version, _parse_version
-from tests._helpers import _requires_packaging, captured_warnings, write_pkg
+from tests._helpers import _captured_warnings, _requires_packaging, _write_pkg
 
 # Check if packaging is available for version comparison tests
 
@@ -74,78 +72,71 @@ def old_fn(x: int) -> int:
 """
 
 
+def _module_holding(module_name: str, **members: Any) -> types.ModuleType:  # noqa: ANN401
+    """Build an in-memory module that owns ``members``.
+
+    A scan attributes a wrapper to its defining module and drops re-exports, so each member's ``__module__`` is set to
+    the fake module's name.
+    """
+    module = types.ModuleType(module_name)
+    for name, member in members.items():
+        member.__module__ = module_name
+        setattr(module, name, member)
+    return module
+
+
 class TestValidateDeprecatedWrapper:
     """Tests for validate_deprecation_wrapper()."""
 
-    def test_valid_deprecation(self) -> None:
-        """Properly configured deprecated function returns a clean validation result."""
-        result = validate_deprecation_wrapper(proxy_module.decorated_pow_self)
-        assert isinstance(result, DeprecationWrapperInfo)
-        assert result.invalid_args == []
-        assert result.empty_args_mapping is False
-        assert result.identity_args_mapping == []
-        assert result.self_reference is False
-        assert result.no_effect is False
-
-    def test_invalid_args(self) -> None:
-        """args_mapping keys absent from the function signature are reported."""
-        result = validate_deprecation_wrapper(sample_module.invalid_args_deprecation)
-        assert result.invalid_args == ["nonexistent_arg"]
-        assert result.empty_args_mapping is False
-        assert result.identity_args_mapping == []
-        assert result.self_reference is False
-
-    @pytest.mark.parametrize("func_name", ["empty_mapping_deprecation", "none_mapping_deprecation"])
-    def test_empty_args_mapping(self, func_name: str) -> None:
-        """Empty or None args_mapping on a self-deprecation yields no_effect=True."""
-        result = validate_deprecation_wrapper(getattr(sample_module, func_name))
-        assert result.invalid_args == []
-        assert result.empty_args_mapping is True
-        assert result.identity_args_mapping == []
-        assert result.self_reference is False
-        assert result.no_effect is True
-
-    def test_single_identity_args_mapping(self) -> None:
-        """A single key==value entry in args_mapping is detected as identity."""
-        result = validate_deprecation_wrapper(sample_module.identity_mapping_deprecation)
-        assert result.invalid_args == []
-        assert result.empty_args_mapping is False
-        assert result.identity_args_mapping == ["arg1"]
-        assert result.no_effect is True
-
-    def test_all_identity_mappings(self) -> None:
-        """All key==value entries in args_mapping yield no_effect=True."""
-        result = validate_deprecation_wrapper(sample_module.all_identity_mapping_deprecation)
-        assert result.identity_args_mapping == ["arg1", "arg2"]
-        assert result.no_effect is True
-
-    def test_partial_identity_args_mapping(self) -> None:
-        """Partially identity args_mapping still has effect via non-identity entries."""
-        result = validate_deprecation_wrapper(sample_module.partial_identity_mapping_deprecation)
-        assert result.identity_args_mapping == ["arg1"]
-        assert result.no_effect is False
-
     @pytest.mark.parametrize(
-        ("wrapper", "self_reference", "no_effect"),
+        ("wrapper", "findings"),
+        # findings: (invalid_args, empty_args_mapping, identity_args_mapping, self_reference, no_effect)
         [
-            pytest.param(sample_module.self_referencing_deprecation, True, True, id="self_reference"),
-            pytest.param(proxy_module.depr_accuracy_target, False, False, id="different_target"),
+            # args_mapping names a parameter that the function signature does not have
+            pytest.param(
+                sample_module.invalid_args_deprecation,
+                (["nonexistent_arg"], False, [], False, False),
+                id="invalid-args",
+            ),
+            # a self-deprecation with an empty or ``None`` mapping changes nothing for the caller
+            pytest.param(sample_module.empty_mapping_deprecation, ([], True, [], False, True), id="empty-mapping"),
+            pytest.param(sample_module.none_mapping_deprecation, ([], True, [], False, True), id="none-mapping"),
+            # key == value renames an argument to itself
+            pytest.param(
+                sample_module.identity_mapping_deprecation, ([], False, ["arg1"], False, True), id="single-identity"
+            ),
+            pytest.param(
+                sample_module.all_identity_mapping_deprecation,
+                ([], False, ["arg1", "arg2"], False, True),
+                id="all-identity",
+            ),
+            # the non-identity entries still have an effect
+            pytest.param(
+                sample_module.partial_identity_mapping_deprecation,
+                ([], False, ["arg1"], False, False),
+                id="partial-identity",
+            ),
+            # only a target pointing back at the wrapped function itself makes the wrapper ineffective
+            pytest.param(sample_module.self_referencing_deprecation, ([], False, [], True, True), id="self-reference"),
+            pytest.param(proxy_module.depr_accuracy_target, ([], False, [], False, False), id="different-target"),
+            pytest.param(proxy_module.decorated_pow_self, ([], False, [], False, False), id="valid-deprecation"),
         ],
     )
-    def test_target_identity_decides_effect(
-        self, wrapper: Callable[..., object], self_reference: bool, no_effect: bool
-    ) -> None:
-        """Only a target pointing back at the wrapped function itself makes the wrapper ineffective.
+    def test_reports_mapping_and_target_findings(self, wrapper: Callable[..., object], findings: tuple) -> None:
+        """Each way a wrapper can be ineffective or wrongly mapped sets its own field, and only that field.
 
-        A target pointing to the same function yields ``self_reference=True`` and ``no_effect=True``. Forwarding to a
-        different function has effect, so both are ``False``. Neither case has any argument-mapping finding.
+        A maintainer audits one wrapper in a test suite; a healthy wrapper comes back with every finding clear, and a
+        broken one names what to fix.
         """
         result = validate_deprecation_wrapper(wrapper)
-        assert result.invalid_args == []
-        assert result.empty_args_mapping is False
-        assert result.identity_args_mapping == []
-        assert result.self_reference is self_reference
-        assert result.no_effect is no_effect
+        assert isinstance(result, DeprecationWrapperInfo)
+        assert (
+            result.invalid_args,
+            result.empty_args_mapping,
+            result.identity_args_mapping,
+            result.self_reference,
+            result.no_effect,
+        ) == findings
 
     def test_proxy_function_name_is_source_not_target(self) -> None:
         """validate_deprecation_wrapper reports the deprecated source name, not the target's name.
@@ -177,37 +168,24 @@ class TestMisconfiguredTarget:
     """Tests for the misconfigured_target field in validate_deprecation_wrapper()."""
 
     @pytest.mark.parametrize(
-        "func_name",
-        [
-            "target_false_deprecation",
-            "whole_with_mapping_deprecation",
-            "whole_with_args_extra_deprecation",
-            "args_only_no_mapping_deprecation",
-        ],
-    )
-    def test_target_true(self, func_name: str) -> None:
-        """Invalid target configurations are flagged as misconfigured_target=True."""
-        result = validate_deprecation_wrapper(getattr(sample_module, func_name))
-        assert result.misconfigured_target is True
-
-    @pytest.mark.parametrize("func_name", ["whole_clean_deprecation", "args_only_clean_deprecation"])
-    def test_target_false_for_valid_configs(self, func_name: str) -> None:
-        """Correctly configured TargetMode wrappers have misconfigured_target=False."""
-        result = validate_deprecation_wrapper(getattr(sample_module, func_name))
-        assert result.misconfigured_target is False
-
-    @pytest.mark.parametrize(
         ("wrapper", "misconfigured"),
         [
-            pytest.param(proxy_module.decorated_pow_self, False, id="valid_wrapper_also_not_misconfigured"),
-            pytest.param(sample_module.target_false_deprecation, True, id="flag_detected_when_target_false_used"),
+            # legacy ``target=False`` stays flagged even after normalisation
+            pytest.param(sample_module.target_false_deprecation, True, id="target-false"),
+            pytest.param(sample_module.whole_with_mapping_deprecation, True, id="whole-with-mapping"),
+            pytest.param(sample_module.whole_with_args_extra_deprecation, True, id="whole-with-args-extra"),
+            pytest.param(sample_module.args_only_no_mapping_deprecation, True, id="args-only-without-mapping"),
+            pytest.param(sample_module.whole_clean_deprecation, False, id="whole-clean"),
+            pytest.param(sample_module.args_only_clean_deprecation, False, id="args-only-clean"),
+            # self-deprecation that renames one argument within the same function
+            pytest.param(proxy_module.decorated_pow_self, False, id="args-remap-self"),
         ],
     )
     def test_flag_follows_declared_target(self, wrapper: Callable[..., object], misconfigured: bool) -> None:
         """The flag follows what the author declared as target.
 
-        A callable-target wrapper is not flagged as misconfigured. The audit flags ``misconfigured_target=True`` when
-        legacy ``target=False`` was passed, even after normalisation.
+        A ``TargetMode`` combined with arguments it cannot use, and the legacy ``target=False``, are flagged as
+        ``misconfigured_target=True``. Correctly configured ``TargetMode`` wrappers are not.
         """
         result = validate_deprecation_wrapper(wrapper)
         assert result.misconfigured_target is misconfigured
@@ -217,95 +195,69 @@ class TestValidateDeprecatedWrapperCallableProxy:
     """validate_deprecation_wrapper with deprecated_class and deprecated_instance proxies."""
 
     @pytest.mark.parametrize(
-        ("proxy_obj", "fn_name", "target_name"),
+        ("proxy_obj", "fn_name", "target_name", "mapping"),
         [
-            (proxy_module.DeprecatedColorEnum, "DeprecatedColorEnum", "ColorEnum"),
-            (proxy_module.DeprecatedColorDataClass, "DeprecatedColorDataClass", "NewDataClass"),
-        ],
-    )
-    def test_deprecated_class_with_target(self, proxy_obj: Any, fn_name: str, target_name: str) -> None:  # noqa: ANN401
-        """deprecated_class proxy with a forwarding target reports correct metadata."""
-        result = validate_deprecation_wrapper(proxy_obj)
-        assert result.function == fn_name
-        assert result.deprecated_info.deprecated_in == "1.0"
-        assert result.deprecated_info.remove_in == "2.0"
-        assert getattr(result.deprecated_info.target, "__name__", None) == target_name
-        assert result.deprecated_info.args_mapping is None
-        assert result.empty_args_mapping is True  # no args_mapping
-        assert result.self_reference is False
-        assert result.no_effect is False  # has a different target → effective
-        assert result.chain_type is None
-
-    @pytest.mark.parametrize(
-        ("proxy_obj", "fn_name", "expected_mapping", "target_name"),
-        [
-            (proxy_module.MappedColorEnum, "MappedColorEnum", {"val": "value"}, "ColorEnum"),
-            (proxy_module.MappedDataClass, "MappedDataClass", {"name": "label", "count": "total"}, "NewDataClass"),
-            (
+            pytest.param(
+                proxy_module.DeprecatedColorEnum, "DeprecatedColorEnum", "ColorEnum", None, id="class-enum-with-target"
+            ),
+            pytest.param(
+                proxy_module.DeprecatedColorDataClass,
+                "DeprecatedColorDataClass",
+                "NewDataClass",
+                None,
+                id="class-dataclass-with-target",
+            ),
+            # constructor arguments renamed or dropped through ``args_mapping``
+            pytest.param(
+                proxy_module.MappedColorEnum, "MappedColorEnum", "ColorEnum", {"val": "value"}, id="class-enum-mapped"
+            ),
+            pytest.param(
+                proxy_module.MappedDataClass,
+                "MappedDataClass",
+                "NewDataClass",
+                {"name": "label", "count": "total"},
+                id="class-dataclass-mapped",
+            ),
+            pytest.param(
                 proxy_module.MappedDropArgDataClass,
                 "MappedDropArgDataClass",
-                {"legacy_flag": None, "name": "label"},
                 "NewDataClass",
+                {"legacy_flag": None, "name": "label"},
+                id="class-dataclass-dropped-arg",
             ),
+            # An omitted target with no mapping stays ``None``: ``TargetMode.NOTIFY`` is reserved for an explicit
+            # caller choice, and the ``TargetMode.AUTO`` default resolves before the proxy is built.
+            pytest.param(proxy_module.WarnOnlyColorEnum, "WarnOnlyColorEnum", None, None, id="class-warn-only"),
+            # no ``name=`` passed, so ``deprecated_instance`` reports the wrapped type name
+            pytest.param(proxy_module.depr_config_dict, "dict", None, None, id="instance-uses-type-name"),
+            # ``read_only`` is a runtime concern of the proxy and does not change the audit result
+            pytest.param(proxy_module.depr_config_dict_read_only, "dict", None, None, id="instance-read-only"),
         ],
     )
-    def test_deprecated_class_with_args_mapping(
+    def test_healthy_proxy_reports_metadata_without_findings(
         self,
         proxy_obj: Any,  # noqa: ANN401
         fn_name: str,
-        expected_mapping: dict,
-        target_name: str,
+        target_name: Union[str, None],
+        mapping: Union[dict, None],
     ) -> None:
-        """deprecated_class proxy with args_mapping reports mapping with no identity entries.
+        """A healthy class or instance proxy reports its own name, target and mapping, and no finding.
 
-        A maintainer audits a package that kept its old enum or dataclass name alive through ``deprecated_class`` and
-        renamed (or dropped) constructor arguments through ``args_mapping``.  Each parametrized proxy is handed to
-        ``validate_deprecation_wrapper``, which must report the proxy's own name, expose the configured mapping
-        unchanged, resolve the forwarding target by name, and flag none of the mapping problems (empty, identity or
-        no-effect).  A healthy mapped proxy therefore passes the audit without false positives.
-
+        A maintainer audits a package that kept an old enum, dataclass or settings object alive through
+        ``deprecated_class`` or ``deprecated_instance``. The audit must expose the configuration unchanged and not
+        flag a working proxy as self-referencing, identity-mapped or without effect.
         """
         result = validate_deprecation_wrapper(proxy_obj)
         assert result.function == fn_name
-        assert result.deprecated_info.args_mapping == expected_mapping
-        assert getattr(result.deprecated_info.target, "__name__", None) == target_name
-        assert result.empty_args_mapping is False
-        assert result.identity_args_mapping == []
-        assert result.no_effect is False
-
-    def test_deprecated_class_warn_only(self) -> None:
-        """deprecated_class with no target is still effective — it emits warnings.
-
-        The omitted-target, no-mapping proxy stores ``None`` as its target: ``TargetMode.NOTIFY`` is
-        reserved for an explicit caller choice, and the ``@deprecated`` front door's ``TargetMode.AUTO``
-        default resolves before the proxy is built, so it never appears in audit metadata.
-        """
-        result = validate_deprecation_wrapper(proxy_module.WarnOnlyColorEnum)
-        assert result.function == "WarnOnlyColorEnum"
-        assert result.deprecated_info.target is None
-        assert result.empty_args_mapping is True
-        assert result.no_effect is False  # NOTIFY still warns
-
-    def test_deprecated_instance_uses_type_name(self) -> None:
-        """deprecated_instance with no explicit name defaults function to the wrapped type name."""
-        result = validate_deprecation_wrapper(proxy_module.depr_config_dict)
-        # No name= passed → resolved to type({}).__name__ = "dict"
-        assert result.function == "dict"
         assert result.deprecated_info.deprecated_in == "1.0"
         assert result.deprecated_info.remove_in == "2.0"
-        assert result.deprecated_info.target is None
-        assert result.empty_args_mapping is True
-        assert result.no_effect is False  # still emits warnings
-
-    def test_deprecated_instance_read_only_same_audit_result(self) -> None:
-        """read_only flag is a runtime proxy concern and does not appear in DeprecationConfig."""
-        read_only = validate_deprecation_wrapper(proxy_module.depr_config_dict_read_only)
-        read_write = validate_deprecation_wrapper(proxy_module.depr_config_dict)
-        assert read_only.function == read_write.function == "dict"
-        assert read_only.deprecated_info.deprecated_in == read_write.deprecated_info.deprecated_in
-        assert read_only.deprecated_info.remove_in == read_write.deprecated_info.remove_in
-        assert read_only.empty_args_mapping == read_write.empty_args_mapping
-        assert read_only.no_effect == read_write.no_effect
+        assert getattr(result.deprecated_info.target, "__name__", None) == target_name
+        assert result.deprecated_info.args_mapping == mapping
+        assert result.empty_args_mapping is (mapping is None)
+        assert result.identity_args_mapping == []
+        assert result.self_reference is False
+        assert result.no_effect is False  # even without a target the proxy still warns
+        assert result.chain_type is None
 
     @pytest.mark.parametrize(
         ("proxy_obj", "fn_name", "has_target", "has_mapping", "invalid_args"),
@@ -371,12 +323,6 @@ class TestFindDeprecatedWrappers:
         assert by_name["empty_mapping_deprecation"].empty_args_mapping is True
         assert "arg1" in by_name["identity_mapping_deprecation"].identity_args_mapping
 
-    def test_accepts_string_module_path(self) -> None:
-        """String module paths are accepted in addition to module objects."""
-        results = find_deprecation_wrappers("tests.collections.api_deprecated.core", recursive=False)
-        assert len(results) > 0
-        assert all(isinstance(r, DeprecationWrapperInfo) for r in results)
-
     def test_rows_are_located_in_their_defining_file(self) -> None:
         """Every row of a scanned module is located in an existing file, except data objects, which have none.
 
@@ -391,41 +337,31 @@ class TestFindDeprecatedWrappers:
         assert all(row.source_line is not None and row.source_line > 0 for row in located)
         assert {(row.source_file, row.source_line) for row in rows if row.api_type == "data"} == {(None, None)}
 
-    def test_reexported_wrappers_counted_once(self) -> None:
-        """A wrapper re-exported through a package ``__init__`` is reported once, not per importing module.
+    @pytest.mark.parametrize(
+        "recursive",
+        [
+            # the walk visits both the defining submodule and the re-exporting ``__init__``
+            pytest.param(True, id="recursive"),
+            # the only pass is the top-level module, so the defining submodule is never visited
+            pytest.param(False, id="top-level-only"),
+        ],
+    )
+    def test_reexported_wrappers_counted_once(self, recursive: bool) -> None:
+        """A wrapper re-exported through a package ``__init__`` is reported exactly once.
 
-        pyDeprecate re-exports its own deprecated back-compat shims (``find_deprecated_callables``,
-        ``validate_deprecated_callable``, ``DeprecatedCallableInfo``) from ``deprecate.audit`` through
-        ``deprecate/__init__.py``. A recursive self-scan must not double-count them: an expiry gate or
-        report that sums or lists these would otherwise show every re-exported wrapper twice.
+        pyDeprecate defines its own deprecated back-compat shims (``find_deprecated_callables``,
+        ``validate_deprecated_callable``, ``DeprecatedCallableInfo``) in ``deprecate.audit`` and re-exports them from
+        ``deprecate/__init__.py``. A recursive self-scan must not double-count them, or an expiry gate or report would
+        show every re-exported wrapper twice; a ``recursive=False`` scan of the package surface must not attribute
+        them to the unvisited submodule and drop them.
         """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            names = [r.function for r in find_deprecation_wrappers("deprecate")]
+            names = [r.function for r in find_deprecation_wrappers("deprecate", recursive=recursive)]
 
         assert names.count("find_deprecated_callables") == 1
         assert names.count("validate_deprecated_callable") == 1
         assert names.count("DeprecatedCallableInfo") == 1
-
-    def test_reexported_wrappers_found_without_recursion(self) -> None:
-        """Re-exported wrappers are visible in a non-recursive scan of the package surface.
-
-        When ``recursive=False`` the only pass is the top-level module scan, so wrappers that are
-        *defined* in a submodule but *re-exported* via ``__init__`` must be reported in that single
-        pass — not attributed to the (unvisited) defining submodule and silently dropped.
-        ``find_deprecated_callables``, ``validate_deprecated_callable``, and ``DeprecatedCallableInfo``
-        are defined in ``deprecate.audit`` but re-exported from ``deprecate/__init__.py``; they must
-        appear in a ``recursive=False`` scan of the ``deprecate`` package.
-        """
-        deprecate_module = importlib.import_module(DeprecatedCallableInfo.__module__.split(".")[0])
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            names = [r.function for r in find_deprecation_wrappers(deprecate_module, recursive=False)]
-
-        assert "find_deprecated_callables" in names
-        assert "validate_deprecated_callable" in names
-        assert "DeprecatedCallableInfo" in names
 
     def test_results_groupable_by_issue_type(self) -> None:
         """Results can be filtered by invalid_args, empty_args_mapping, and identity_args_mapping."""
@@ -448,7 +384,7 @@ class TestFindDeprecatedWrappers:
         """Proxy deprecations without targets and with dropped args are discoverable.
 
         An omitted, no-mapping ``target`` stays ``None`` in audit metadata — ``TargetMode.NOTIFY`` is
-        recorded only when explicitly chosen; see ``test_deprecated_class_warn_only`` for the same note.
+        recorded only when explicitly chosen.
         """
         by_name = {r.function: r for r in find_deprecation_wrappers(proxy_module, recursive=False)}
         assert by_name["WarnOnlyColorEnum"].deprecated_info.target is None
@@ -483,10 +419,7 @@ class TestFindDeprecatedWrappers:
 
     def test_scan_class_no_recursion_on_self_referential_class(self) -> None:
         """Member scanning terminates and finds exactly one result on a self-referential class."""
-        mod = types.ModuleType("selfref_test_module")
-        self_ref_cls = proxy_module.make_self_referential_class()
-        self_ref_cls.__module__ = "selfref_test_module"
-        mod.SelfRef = self_ref_cls  # type: ignore[attr-defined]
+        mod = _module_holding("selfref_test_module", SelfRef=proxy_module.make_self_referential_class())
 
         result = find_deprecation_wrappers(mod, include_members=True, recursive=False)
         assert len(result) == 1
@@ -602,10 +535,12 @@ class TestValidateDeprecationChains:
     @pytest.mark.parametrize(
         ("fn_name", "expected_chain_type"),
         [
-            ("caller_sum_via_depr_sum", ChainType.TARGET),
-            ("caller_acc_via_depr_map", ChainType.TARGET),
+            pytest.param("caller_sum_via_depr_sum", ChainType.TARGET, id="one-hop-sum"),
+            pytest.param("caller_acc_via_depr_map", ChainType.TARGET, id="one-hop-mapped"),
             # data alias whose replacement is itself a deprecated data alias
-            ("chain_outer_settings", ChainType.TARGET),
+            pytest.param("chain_outer_settings", ChainType.TARGET, id="data-alias"),
+            # A → B → C → final: detection reads only the immediate target, so depth must not hide the outermost hop
+            pytest.param("caller_three_hop_sum", ChainType.TARGET, id="three-hop"),
         ],
     )
     def test_detects_target_chain(self, chain_issues: list, fn_name: str, expected_chain_type: ChainType) -> None:
@@ -620,23 +555,6 @@ class TestValidateDeprecationChains:
         info = by_name["caller_acc_comp_depr_map"]
         assert info.chain_type is ChainType.TARGET
         assert info.deprecated_info.args_mapping == {"predictions": "preds", "labels": "truth"}
-
-    def test_detects_three_hop_target_chain(self, chain_issues: list) -> None:
-        """Chain depth > 2 (A → B → C → final, all deprecated) is detected at the outermost hop.
-
-        The detection logic inspects only the immediate target (it does not recursively walk the
-        chain), so ``caller_three_hop_sum`` reports ``ChainType.TARGET`` because its target
-        ``caller_sum_via_depr_sum`` is itself deprecated.  Each intermediate hop is reported
-        independently when scanned — this test pins the outermost hop only, validating that
-        depth ≥ 3 does not break chain detection on the leading wrapper.
-
-        """
-        by_name = {i.function: i for i in chain_issues}
-        assert "caller_three_hop_sum" in by_name, "Three-hop chain fixture must be discovered by the audit"
-        assert by_name["caller_three_hop_sum"].chain_type is ChainType.TARGET
-        # Every intermediate hop is independently a deprecation chain — the audit reports
-        # all three (outer, middle, and inner-via-decorated_sum already covered) when scanning the module.
-        assert "caller_sum_via_depr_sum" in by_name, "Middle hop must also be flagged as TARGET chain"
 
     @pytest.mark.parametrize(
         "fn_pattern",
@@ -812,11 +730,27 @@ class TestGenerateDeprecationMarkdown:
         assert "v1.0 | — | ℹ️ No Removal Target" in report
         assert "⚪ Status Unknown" in report
 
-    @_requires_packaging
-    def test_invalid_current_version_raises(self) -> None:
-        """Explicit invalid current_version raises a clear ValueError."""
-        with pytest.raises(ValueError, match="Invalid current_version"):
-            generate_deprecation_table(proxy_module, current_version="not-a-version", recursive=False)
+    @pytest.mark.parametrize(
+        ("options", "message"),
+        [
+            pytest.param(
+                {"current_version": "not-a-version"},
+                "Invalid current_version",
+                marks=_requires_packaging,
+                id="current-version",
+            ),
+            # the message lists the valid choices
+            pytest.param({"style": "bad-style"}, "Invalid style", id="style"),
+        ],
+    )
+    def test_rejects_invalid_argument(self, options: dict[str, str], message: str) -> None:
+        """A mistyped ``current_version`` or ``style`` raises a ``ValueError`` naming the argument.
+
+        A docs script passes both from its own settings; a typo must stop the build instead of rendering a table with
+        unknown statuses or a silently different layout.
+        """
+        with pytest.raises(ValueError, match=message):
+            generate_deprecation_table(proxy_module, recursive=False, **options)  # type: ignore[arg-type]
 
     def test_empty_module_markdown_produces_header_only(self) -> None:
         """Empty module yields a valid header-only markdown table with no data rows."""
@@ -850,11 +784,6 @@ class TestGenerateDeprecationMarkdown:
         assert " | D |" in report or "| D/R |" in report
         assert " | R |" in report or "| D/R |" in report
 
-    def test_markdown_invalid_style_raises(self) -> None:
-        """Unknown style value raises ValueError with valid choices listed."""
-        with pytest.raises(ValueError, match="Invalid style"):
-            generate_deprecation_table(proxy_module, recursive=False, style="bad-style")  # type: ignore[arg-type]
-
     def test_markdown_recursive_includes_submodules(self) -> None:
         """recursive=True discovers wrappers across submodules, not just the top-level."""
         symbols_recursive = {
@@ -867,8 +796,10 @@ class TestGenerateDeprecationMarkdown:
             for line in generate_deprecation_table(proxy_module, recursive=False).splitlines()
             if line.startswith("| `")
         }
+        assert symbols_top
         assert symbols_top.issubset(symbols_recursive)
-        assert len(symbols_recursive) >= len(symbols_top)
+        # a sibling submodule that the top-level scan above never opened
+        assert any(symbol.startswith("tests.collections.chains.") for symbol in symbols_recursive)
 
     @_requires_packaging
     def test_markdown_matrix_same_version_produces_dr_marker(self) -> None:
@@ -888,12 +819,6 @@ class TestGenerateDeprecationMarkdown:
         assert " | D |" in row or "| D |" in row
         assert " | R |" not in row
 
-    def test_markdown_current_version_none_auto_resolves_from_package(self) -> None:
-        """current_version=None for an installed package resolves a real version, not Status Unknown."""
-        report = generate_deprecation_table(deprecated, current_version=None, recursive=True)
-        # deprecate has no deprecated symbols, so report is header-only — but no crash, no ImportError
-        assert "| Original API |" in report
-
     @_requires_packaging
     def test_markdown_current_version_none_resolves_installed_version(self) -> None:
         """When packaging installed and package resolvable, auto-resolved version drives status.
@@ -904,12 +829,7 @@ class TestGenerateDeprecationMarkdown:
         reads "Past Removal Date" rather than "Status Unknown", which proves the resolved version reached the status.
 
         """
-        mod = types.ModuleType("deprecate")
-        old_fn = proxy_module.make_installed_version_notify_wrapper()
-        # find_deprecation_wrappers attributes wrappers to their defining module; align the wrapper's
-        # __module__ with the fake module so the re-export filter keeps it (mirrors the class fixtures).
-        old_fn.__module__ = mod.__name__
-        mod.old_fn = old_fn  # type: ignore[attr-defined]
+        mod = _module_holding("deprecate", old_fn=proxy_module.make_installed_version_notify_wrapper())
         report = generate_deprecation_table(mod, current_version=None, recursive=False)
         assert "<!-- Current version: " in report
         assert "| `deprecate.old_fn` | callable |" in report
@@ -918,6 +838,7 @@ class TestGenerateDeprecationMarkdown:
     def test_markdown_include_members_false_excludes_class_methods(self) -> None:
         """include_members=False suppresses class member rows from the markdown output."""
         report = generate_deprecation_table(proxy_module, recursive=False, include_members=False)
+        assert "`tests.collections.api_deprecated.core.depr_pow_args`" in report
         assert "ServiceCls.old_warn_method" not in report
         assert "PastCls.__init__" not in report
 
@@ -938,111 +859,62 @@ class TestGenerateDeprecationMarkdown:
     @_requires_packaging
     def test_markdown_invalid_removal_target_status(self) -> None:
         """Symbol with unparsable remove_in produces Invalid Removal Target status."""
-        mod = types.ModuleType("test_bad_remove")
-        bad_remove = proxy_module.make_loc_audit_wrapper("not-a-version")
-        # find_deprecation_wrappers attributes wrappers to their defining module; align the wrapper's
-        # __module__ with the fake module so the re-export filter keeps it (mirrors the class fixtures).
-        bad_remove.__module__ = mod.__name__
-        mod.bad_remove = bad_remove  # type: ignore[attr-defined]
-        mod.__name__ = "test_bad_remove"  # type: ignore[attr-defined]
+        mod = _module_holding("test_bad_remove", bad_remove=proxy_module.make_loc_audit_wrapper("not-a-version"))
         report = generate_deprecation_table(mod, current_version="1.5", recursive=False)
         assert "⚪ Invalid Removal Target" in report
 
 
 @_requires_packaging
 class TestSingleWrapperExpiry:
-    """Expiry of one wrapper through the batch check on a single ``validate_deprecation_wrapper`` result.
-
-    Every wrapper kind (``@deprecated``, ``deprecated_class``, ``deprecated_instance``) is compared against its own
-    ``remove_in`` the same way. Error paths of the batch check for a missing or malformed ``remove_in`` are covered in
-    ``tests/unittests/audit/test__lifecycle.py``, a malformed current version through the public
-    ``validate_deprecation_expiry`` (``test_invalid_current_version_raises`` and
-    ``test_invalid_current_version_raises_before_scan`` in this module), and a non-wrapper is rejected by
-    ``validate_deprecation_wrapper`` itself (``test_no_deprecated_attr``).
-    """
+    """What ``validate_deprecation_expiry`` reports for one wrapper of each kind around its ``remove_in``."""
 
     @pytest.mark.parametrize(
-        ("callable_", "current_version"),
+        ("name", "current_version", "remove_in", "expired"),
         [
-            (proxy_module.decorated_pow_self, "0.4"),  # @deprecated, remove_in="0.5", before deadline
-            (proxy_module.decorated_sum, "0.4.9"),  # @deprecated, pre-release
-            (proxy_module.decorated_sum, "0.5.0a1"),  # @deprecated, alpha before stable deadline
-            (proxy_module.DeprecatedColorEnum, "1.9"),  # deprecated_class, with target
-            (proxy_module.WarnOnlyColorEnum, "1.9"),  # deprecated_class, no target
-            (proxy_module.MappedColorEnum, "1.9"),  # deprecated_class, with args_mapping
-            (proxy_module.depr_config_dict, "1.9"),  # deprecated_instance
-            (proxy_module.depr_config_dict_read_only, "1.9"),  # deprecated_instance, read_only
+            # @deprecated: before, at and past the deadline
+            pytest.param("decorated_pow_self", "0.4", "0.5", False, id="function-before"),
+            pytest.param("decorated_pow_self", "0.5", "0.5", True, id="function-at-deadline"),
+            pytest.param("decorated_pow_self", "0.6", "0.5", True, id="function-past"),
+            # a pre-release of the removal version is still inside the deprecation window
+            pytest.param("decorated_sum", "0.4.9", "0.5", False, id="function-patch-before"),
+            pytest.param("decorated_sum", "0.5.0a1", "0.5", False, id="function-alpha-before"),
+            pytest.param("decorated_sum", "0.5.0", "0.5", True, id="function-patch-at-deadline"),
+            pytest.param("decorated_sum", "0.5.1", "0.5", True, id="function-patch-past"),
+            # deprecated_class: with a target, warn-only, with args_mapping
+            pytest.param("DeprecatedColorEnum", "1.9", "2.0", False, id="class-with-target-before"),
+            pytest.param("DeprecatedColorEnum", "2.0", "2.0", True, id="class-with-target-expired"),
+            pytest.param("DeprecatedColorDataClass", "2.0", "2.0", True, id="class-dataclass-expired"),
+            pytest.param("WarnOnlyColorEnum", "1.9", "2.0", False, id="class-warn-only-before"),
+            pytest.param("WarnOnlyColorEnum", "2.0", "2.0", True, id="class-warn-only-expired"),
+            pytest.param("MappedColorEnum", "1.9", "2.0", False, id="class-mapped-before"),
+            pytest.param("MappedColorEnum", "2.0", "2.0", True, id="class-mapped-expired"),
+            # deprecated_instance, writable and read-only
+            pytest.param("depr_config_dict", "1.9", "2.0", False, id="instance-before"),
+            pytest.param("depr_config_dict", "2.0", "2.0", True, id="instance-expired"),
+            pytest.param("depr_config_dict_read_only", "1.9", "2.0", False, id="instance-read-only-before"),
+            pytest.param("depr_config_dict_read_only", "2.0", "2.0", True, id="instance-read-only-expired"),
         ],
     )
-    def test_not_expired_before_deadline(self, callable_: Any, current_version: str) -> None:  # noqa: ANN401
-        """A wrapper before its remove_in deadline yields no expiry message.
+    def test_reported_from_deadline_on(self, name: str, current_version: str, remove_in: str, expired: bool) -> None:
+        """A wrapper yields one actionable message from its ``remove_in`` on, and nothing before it.
 
-        A release still inside the deprecation window, including a pre-release of the removal version, must leave the
-        CI gate green for every wrapper kind, so the check reports nothing rather than a false expiry.
+        A release still inside the deprecation window must leave the CI gate green. From the removal version on, a
+        maintainer reading the red job must learn from the message alone which symbol to delete and why.
         """
-        expired = _check_expiry_for_callables([validate_deprecation_wrapper(callable_)], current_version)
-        assert expired == []
-
-    @pytest.mark.parametrize(
-        ("callable_", "current_version", "remove_in"),
-        [
-            (proxy_module.decorated_pow_self, "0.5", "0.5"),  # @deprecated, at deadline
-            (proxy_module.decorated_pow_self, "0.6", "0.5"),  # @deprecated, past deadline
-            (proxy_module.decorated_sum, "0.5.0", "0.5"),  # @deprecated, at deadline (patch)
-            (proxy_module.decorated_sum, "0.5.1", "0.5"),  # @deprecated, past deadline (patch)
-            (proxy_module.DeprecatedColorEnum, "2.0", "2.0"),  # deprecated_class, with target
-            (proxy_module.WarnOnlyColorEnum, "2.0", "2.0"),  # deprecated_class, no target
-            (proxy_module.MappedColorEnum, "2.0", "2.0"),  # deprecated_class, with args_mapping
-            (proxy_module.depr_config_dict, "2.0", "2.0"),  # deprecated_instance
-            (proxy_module.depr_config_dict_read_only, "2.0", "2.0"),  # deprecated_instance, read_only
-        ],
-    )
-    def test_reported_at_or_after_deadline(self, callable_: Any, current_version: str, remove_in: str) -> None:  # noqa: ANN401
-        """A wrapper at or past its remove_in deadline yields one message naming both versions.
-
-        Reaching the removal version, or any later release, is the moment the deprecated code must be deleted; the gate
-        reports exactly one message for the wrapper, quoting the scheduled and the current version.
-        """
-        (message,) = _check_expiry_for_callables([validate_deprecation_wrapper(callable_)], current_version)
-        assert re.search(
-            rf"scheduled for removal in version {remove_in}.*still exists in version {current_version}", message
+        messages = validate_deprecation_expiry(proxy_module, current_version, recursive=False)
+        symbol = f"`{proxy_module.__name__}.{name}`"
+        expected = (
+            f"{symbol} was scheduled for removal in version {remove_in} "
+            f"but still exists in version {current_version}. Please delete this deprecated code."
         )
-
-    def test_message_content(self) -> None:
-        """The expiry message names the wrapper, both versions and the action to take.
-
-        A maintainer reading a red CI job must learn which symbol to delete and why from the message alone, without
-        re-running the scan locally.
-        """
-        wrapper = validate_deprecation_wrapper(proxy_module.decorated_pow_self)  # remove_in="0.5"
-        (message,) = _check_expiry_for_callables([wrapper], "1.0")
-        assert "decorated_pow_self" in message
-        assert "0.5" in message
-        assert "1.0" in message
-        assert "scheduled for removal" in message
-        assert "Please delete this deprecated code" in message
-
-    def test_version_stage_ordering(self) -> None:
-        """Pre-release stages order correctly per PEP 440: alpha < beta < rc < stable < post."""
-        versions = ["1.5.0a1", "1.5.0b1", "1.5.0rc1", "1.5.0", "1.5.0.post1"]
-        parsed = [_parse_version(v) for v in versions]
-        assert parsed == sorted(parsed)
+        # each message opens with the kind (``Callable`` or ``Instance``); the rest is the same sentence for both
+        named = [message.split(" ", 1)[1] for message in messages if symbol in message]
+        assert named == ([expected] if expired else [])
 
 
 @_requires_packaging
 class TestCheckModuleDeprecationExpiry:
     """Tests for validate_deprecation_expiry()."""
-
-    def test_no_expired_before_deadline(self) -> None:
-        """Module scan before any removal deadlines returns an empty list."""
-        assert validate_deprecation_expiry("tests.collections.api_deprecated.core", "0.1", recursive=False) == []
-
-    def test_expired_callables_detected(self) -> None:
-        """Scan at or past a removal deadline returns error messages for expired callables."""
-        expired = validate_deprecation_expiry("tests.collections.api_deprecated.core", "2.0", recursive=False)
-        assert len(expired) > 0
-        assert all(isinstance(msg, str) for msg in expired)
-        assert all("scheduled for removal" in msg and "still exists" in msg for msg in expired)
 
     def test_expired_class_members_detected_by_default(self) -> None:
         """Expired class-member wrappers are reported without opting in via ``include_members``.
@@ -1056,20 +928,33 @@ class TestCheckModuleDeprecationExpiry:
         expired = validate_deprecation_expiry("tests.collections.api_deprecated.core", "0.5", recursive=False)
         assert any("PastCls.__init__" in msg for msg in expired)
 
-    def test_accepts_module_object(self) -> None:
-        """Module objects are accepted alongside string paths."""
-        assert validate_deprecation_expiry(proxy_module, "0.1", recursive=False) == []
-        assert len(validate_deprecation_expiry(proxy_module, "1.0", recursive=False)) > 0
+    @pytest.mark.parametrize(
+        "module",
+        [
+            pytest.param("tests.collections.api_deprecated.core", id="string-path"),
+            pytest.param(proxy_module, id="module-object"),
+        ],
+    )
+    def test_accepts_path_or_module_object(self, module: Union[str, types.ModuleType]) -> None:
+        """A dotted path and an imported module are both scanned: nothing before any deadline, messages after one."""
+        assert validate_deprecation_expiry(module, "0.1", recursive=False) == []
+        assert len(validate_deprecation_expiry(module, "1.0", recursive=False)) > 0
 
     def test_recursive_scans_submodules(self) -> None:
         """Recursive mode finds expired callables across the full package tree."""
         expired = validate_deprecation_expiry("tests", "10.0", recursive=True)
-        assert len(expired) > 0
+        # the top ``tests`` package defines no wrapper, so this can only come from the walk
+        assert any("`tests.collections.api_deprecated.core.decorated_sum`" in message for message in expired)
 
     def test_skips_callables_without_remove_in(self) -> None:
-        """Warning-only deprecations without remove_in are silently skipped."""
+        """Warning-only deprecations without remove_in never expire.
+
+        A team that announces a deprecation before picking a removal release keeps a green gate however far the
+        version moves, while scheduled wrappers of the same module are reported.
+        """
         expired = validate_deprecation_expiry("tests.collections.api_deprecated.core", "100.0", recursive=False)
-        assert isinstance(expired, list)
+        assert expired
+        assert not [message for message in expired if "depr_func_no_remove_in`" in message]
 
     @pytest.mark.parametrize(
         "current_version",
@@ -1101,7 +986,7 @@ class TestCheckModuleDeprecationExpiry:
         determine version", sending the maintainer to fix version metadata instead of the real error; the package is
         imported before the version is looked up, so its own exception reaches the caller unchanged.
         """
-        write_pkg(tmp_path, "aud_broken_init_pkg", "raise RuntimeError('aud broken init')\n")
+        _write_pkg(tmp_path, "aud_broken_init_pkg", "raise RuntimeError('aud broken init')\n")
         monkeypatch.syspath_prepend(str(tmp_path))
         with pytest.raises(RuntimeError, match="aud broken init"):
             validate_deprecation_expiry("aud_broken_init_pkg", None, recursive=False)
@@ -1124,32 +1009,22 @@ class TestCheckModuleDeprecationExpiry:
 
     @patch.object(importlib.metadata, "version", side_effect=importlib.metadata.PackageNotFoundError)
     def test_version_fallback_to_dunder_version(self, mock_version: MagicMock) -> None:
-        """_get_package_version falls back to module.__version__ when importlib.metadata fails."""
-        version = _get_package_version("deprecate")
-        assert isinstance(version, str)
-        assert len(version) > 0
+        """Without installed metadata, the version comes from the package's ``__version__``.
 
-    def test_proxy_objects_included_in_scan(self) -> None:
-        """deprecated_class and deprecated_instance proxies appear in the expired list."""
-        expired = validate_deprecation_expiry("tests.collections.api_deprecated.core", "3.0", recursive=False)
-        expired_names = " ".join(expired)
-        assert "DeprecatedColorEnum" in expired_names
-        assert "DeprecatedColorDataClass" in expired_names
-        assert "WarnOnlyColorEnum" in expired_names
-        assert "depr_config_dict" in expired_names
+        A maintainer runs the audit from a source checkout that was never installed; the report must still compare
+        against the version the package declares instead of failing to determine one.
+        """
+        table = generate_deprecation_table("deprecate", recursive=False)
+        assert table.startswith(f"<!-- Current version: {deprecate.__version__} -->")
 
     def test_skips_invalid_remove_in_version_with_warning(self) -> None:
-        """Callables with a malformed remove_in are skipped with a ``UserWarning``, not raised."""
-        bad_info = DeprecationWrapperInfo(
-            module="tests.collections.api_deprecated.core",
-            function="bad_version_fn",
-            deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="not-semver"),
-        )
-        with (
-            pytest.warns(UserWarning, match="unparsable `remove_in` version"),
-            patch("deprecate.audit._lifecycle.find_deprecation_wrappers", return_value=[bad_info]),
-        ):
-            result = validate_deprecation_expiry("tests.collections.api_deprecated.core", "2.0", recursive=False)
+        """A wrapper with a malformed ``remove_in`` is skipped with a ``UserWarning``, not raised.
+
+        One typo in a schedule must not crash the whole expiry gate; the warning says which value to fix.
+        """
+        mod = _module_holding("test_bad_remove", bad_remove=proxy_module.make_loc_audit_wrapper("not-a-version"))
+        with pytest.warns(UserWarning, match="unparsable `remove_in` version"):
+            result = validate_deprecation_expiry(mod, "2.0", recursive=False)
         assert result == []
 
     @patch.object(importlib, "import_module", side_effect=ImportError("bad submodule"))
@@ -1163,14 +1038,8 @@ class TestCheckModuleDeprecationExpiry:
         """
         with pytest.warns(UserWarning, match="audit: skipped tests"):
             result = validate_deprecation_expiry(tests, "2.0", recursive=True)
-        assert isinstance(result, list)
-
-    def test_return_format(self) -> None:
-        """Returns a list of string error messages; each message names the callable and version."""
-        expired = validate_deprecation_expiry("tests.collections.api_deprecated.core", "2.0", recursive=False)
-        assert all(isinstance(msg, str) for msg in expired)
-        for msg in expired:
-            assert "Callable" in msg or "scheduled" in msg
+        # no submodule was imported and the top ``tests`` package defines no wrapper
+        assert result == []
 
     @pytest.mark.parametrize(
         ("target_release", "expired"),
@@ -1214,16 +1083,12 @@ def dist_mapped_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
 
 @_requires_packaging
 class TestPackageVersionAutoDetection:
-    """The public audit API resolves a package version exactly like the CLI does."""
+    """The public audit API resolves a package version exactly like the CLI does.
 
-    def test_package_version_maps_import_name_to_distribution(self, dist_mapped_package: str) -> None:
-        """The import package resolves to the version of the distribution that ships it.
-
-        Pillow/PIL and scikit-learn/sklearn ship under a distribution name that differs from the import name,
-        and many packages publish no ``__version__``. The CLI already maps the import name to its distribution;
-        the Python API must reach the same version instead of raising ``ImportError`` for the same package.
-        """
-        assert _get_package_version(dist_mapped_package) == "3.0"
+    Pillow/PIL and scikit-learn/sklearn ship under a distribution name that differs from the import name, and many
+    packages publish no ``__version__``. The CLI maps the import name to its distribution; the Python API must reach
+    the same version instead of raising ``ImportError`` for the same package.
+    """
 
     def test_expiry_auto_detects_distribution_version(self, dist_mapped_package: str) -> None:
         """``validate_deprecation_expiry`` without ``current_version`` flags a wrapper overdue at the dist version.
@@ -1234,6 +1099,7 @@ class TestPackageVersionAutoDetection:
         expired = validate_deprecation_expiry(dist_mapped_package, recursive=False)
         assert len(expired) == 1
         assert "old_fn" in expired[0]
+        assert "still exists in version 3.0" in expired[0]
 
     def test_table_auto_detects_distribution_version(self, dist_mapped_package: str) -> None:
         """``generate_deprecation_table`` without ``current_version`` compares rows against the dist version.
@@ -1262,31 +1128,44 @@ class TestBackwardCompatShims:
 
     """
 
-    def test_validate_deprecated_callable_emits_warning_and_forwards(self) -> None:
-        """``validate_deprecated_callable`` warns and returns the same result as the new name."""
-        with captured_warnings() as recorded:
-            result_old = validate_deprecated_callable(proxy_module.decorated_pow_self)
+    @pytest.mark.parametrize(
+        ("shim", "successor", "subject", "options"),
+        [
+            pytest.param(
+                validate_deprecated_callable,
+                validate_deprecation_wrapper,
+                proxy_module.decorated_pow_self,
+                {},
+                id="validate_deprecated_callable",
+            ),
+            pytest.param(
+                find_deprecated_callables,
+                find_deprecation_wrappers,
+                proxy_module,
+                {"recursive": False},
+                id="find_deprecated_callables",
+            ),
+        ],
+    )
+    def test_old_function_warns_and_forwards(
+        self,
+        shim: Callable[..., object],
+        successor: Callable[..., object],
+        subject: object,
+        options: dict[str, bool],
+    ) -> None:
+        """An old function name warns about its own deprecation and returns what the new name returns.
+
+        A CI script written against v0.6 keeps working after an upgrade and is told what to rename.
+        """
+        with _captured_warnings() as recorded:
+            result_old = shim(subject, **options)
 
         # The shim's own deprecation warning must appear in the record; identify it by message.
-        shim_warns = [w for w in recorded if "validate_deprecated_callable" in str(w.message)]
+        shim_warns = [w for w in recorded if shim.__name__ in str(w.message)]
         assert shim_warns, "Calling the shim must emit a FutureWarning about its own deprecation"
         assert shim_warns[0].category is FutureWarning
-
-        # Result must equal the underlying new-name implementation called on the same input.
-        result_new = validate_deprecation_wrapper(proxy_module.decorated_pow_self)
-        assert result_old == result_new
-
-    def test_find_deprecated_callables_emits_warning_and_forwards(self) -> None:
-        """``find_deprecated_callables`` warns and returns the same list as ``find_deprecation_wrappers``."""
-        with captured_warnings() as recorded:
-            result_old = find_deprecated_callables(proxy_module, recursive=False)
-
-        shim_warns = [w for w in recorded if "find_deprecated_callables" in str(w.message)]
-        assert shim_warns, "Calling the shim must emit a FutureWarning about its own deprecation"
-        assert shim_warns[0].category is FutureWarning
-
-        result_new = find_deprecation_wrappers(proxy_module, recursive=False)
-        assert {r.function for r in result_old} == {r.function for r in result_new}
+        assert result_old == successor(subject, **options)
 
     def test_deprecated_callable_info_alias_resolves(self) -> None:
         """``DeprecatedCallableInfo`` is a :func:`deprecated_class` proxy aliasing ``DeprecationWrapperInfo``.
@@ -1308,7 +1187,7 @@ class TestBackwardCompatShims:
         # pytest introspection (inspect.hasattr '__wrapped__') may consume num_warns=1 before this
         # test body runs; reset the proxy's warn counter so the call below always fires the warning.
         DeprecatedCallableInfo._cfg.state.warned_calls = 0  # type: ignore[attr-defined]
-        with captured_warnings() as recorded:
+        with _captured_warnings() as recorded:
             info = DeprecatedCallableInfo(  # type: ignore[call-arg]
                 module="tests", function="f", deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="2.0")
             )

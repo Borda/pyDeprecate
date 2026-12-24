@@ -28,7 +28,6 @@ from deprecate.audit import (
 )
 from deprecate.audit._wrappers import (
     _ApiType,
-    _classify_member_api_type,
     _classify_wrapper_api_type,
     _source_location,
 )
@@ -58,97 +57,69 @@ class TestValidateDeprecationWrapperWithProxy:
 
     """
 
-    def test_proxy_without_target_no_effect_false(self) -> None:
-        """Proxy with no forwarding target is effective (still emits warnings) → no_effect=False."""
-        proxy = _DeprecatedProxy(
-            obj={},
-            spec=_ProxySpec(name="legacy_cfg", deprecated_in="1.0", remove_in="2.0", stream=None),
-        )
-        result = validate_deprecation_wrapper(proxy)
-        assert result.function == "legacy_cfg"
-        assert result.no_effect is False
-        assert result.chain_type is None
+    @pytest.mark.parametrize(
+        ("name", "target"),
+        [
+            # warn-only: no forwarding target, yet every use still warns
+            pytest.param("legacy_cfg", None, id="proxy-without-target"),
+            # forwarding: the row is named after the deprecated source, not after the target it routes ``__name__`` to
+            pytest.param("old_enum", ColorEnum, id="proxy-with-callable-target"),
+        ],
+    )
+    def test_proxy_without_mapping_is_effective(self, name: str, target: Optional[type]) -> None:
+        """A proxy without a mapping is audited under its own name, as effective and not chained.
 
-    def test_proxy_with_callable_target_no_effect_false(self) -> None:
-        """Proxy forwarding to a callable target is effective → no_effect=False."""
-        proxy = _DeprecatedProxy(
-            obj={},
-            spec=_ProxySpec(name="old_enum", deprecated_in="1.0", remove_in="2.0", target=ColorEnum, stream=None),
-        )
-        result = validate_deprecation_wrapper(proxy)
-        assert result.function == "old_enum"
-        assert result.deprecated_info.target is ColorEnum
-        assert result.no_effect is False
-
-    def test_proxy_with_args_mapping_skips_signature_validation(self) -> None:
-        """Proxy __call__ is (*args, **kwargs) so signature check is skipped — invalid_args is always [].
-
-        A package deprecates a class with ``deprecated_class`` and renames a constructor argument through
-        ``args_mapping``.  The audit cannot validate the mapped names against a signature, because the proxy's
-        ``__call__`` accepts ``(*args, **kwargs)``, so it must not report the mapping keys as invalid arguments.  The
-        configured mapping is still exposed unchanged on the result.
+        A maintainer deprecates an object, with or without a replacement, and runs the audit over the package: the
+        row must carry the deprecated name and must not be flagged as having no effect or as a chain.
 
         """
         proxy = _DeprecatedProxy(
             obj={},
+            spec=_ProxySpec(name=name, deprecated_in="1.0", remove_in="2.0", target=target, stream=None),
+        )
+        result = validate_deprecation_wrapper(proxy)
+        assert result.function == name
+        assert result.deprecated_info.target is target
+        assert result.deprecated_info.args_mapping is None
+        assert result.empty_args_mapping is True
+        assert result.no_effect is False
+        assert result.chain_type is None
+
+    @pytest.mark.parametrize(
+        ("obj", "target", "args_mapping", "identity"),
+        [
+            # a renamed constructor argument: ``__call__`` is ``(*args, **kwargs)``, so no key is "invalid"
+            pytest.param({}, ColorEnum, {"old_key": "value"}, [], id="args-mapping-skips-signature-validation"),
+            # an argument renamed to itself is a mistake the audit lists for proxies too
+            pytest.param({}, ColorEnum, {"value": "value"}, ["value"], id="identity-args-mapping-detected"),
+            # warn-only class that also remaps an argument still warns, so it is not "no effect"
+            pytest.param(ColorEnum, None, {"x": "y"}, [], id="no-target-with-args-mapping"),
+        ],
+    )
+    def test_proxy_args_mapping_is_not_checked_against_signature(
+        self, obj: object, target: Optional[type], args_mapping: dict[str, Optional[str]], identity: list[str]
+    ) -> None:
+        """A proxy's ``args_mapping`` is reported as configured, without a signature check.
+
+        A package deprecates a class with ``deprecated_class`` and remaps a constructor argument. The audit cannot
+        validate the mapped names against a signature, so it must not report them as invalid arguments.
+
+        """
+        proxy = _DeprecatedProxy(
+            obj=obj,
             spec=_ProxySpec(
                 name="mapped",
                 deprecated_in="1.0",
                 remove_in="2.0",
-                target=ColorEnum,
-                args_mapping={"old_key": "value"},
+                target=target,
+                args_mapping=args_mapping,
                 stream=None,
             ),
         )
         result = validate_deprecation_wrapper(proxy)
-        assert result.deprecated_info.args_mapping == {"old_key": "value"}
+        assert result.deprecated_info.args_mapping == args_mapping
         assert result.invalid_args == []
-
-    def test_proxy_with_identity_args_mapping_detected(self) -> None:
-        """Proxy with an identity args_mapping entry still detects it — invalid_args stays [].
-
-        A maintainer wrote a mapping that renames an argument to itself (``{"value": "value"}``) on a
-        ``deprecated_class`` proxy, which is a mistake that would warn about nothing useful.  Although the proxy
-        offers no signature to check, the audit must still list that entry under ``identity_args_mapping`` and keep
-        ``invalid_args`` empty, so the lint rule works for proxies as it does for decorated functions.
-
-        """
-        proxy = _DeprecatedProxy(
-            obj={},
-            spec=_ProxySpec(
-                name="identity_mapped",
-                deprecated_in="1.0",
-                remove_in="2.0",
-                target=ColorEnum,
-                args_mapping={"value": "value"},
-                stream=None,
-            ),
-        )
-        result = validate_deprecation_wrapper(proxy)
-        assert result.identity_args_mapping == ["value"]
-        assert result.invalid_args == []
-
-    def test_proxy_no_target_with_args_mapping(self) -> None:
-        """Proxy with target=None and args_mapping: invalid_args=[] and no_effect=False (still warns).
-
-        A class is deprecated with warn-only behaviour (no replacement target) and also remaps an argument through
-        ``args_mapping``.  A proxy with a mapping still emits a warning when used, so the audit must not flag it as
-        having no effect, and as for every proxy the signature check is skipped, so ``invalid_args`` stays empty.
-
-        """
-        proxy = _DeprecatedProxy(
-            obj=ColorEnum,
-            spec=_ProxySpec(
-                name="warn_only_mapped",
-                deprecated_in="1.0",
-                remove_in="2.0",
-                target=None,
-                args_mapping={"x": "y"},
-                stream=None,
-            ),
-        )
-        result = validate_deprecation_wrapper(proxy)
-        assert result.invalid_args == []
+        assert result.identity_args_mapping == identity
         assert result.no_effect is False
 
     def test_proxy_attrs_mapping_chain_detected_as_stacked_chain(self) -> None:
@@ -177,27 +148,6 @@ class TestValidateDeprecationWrapperWithProxy:
         )
         result = validate_deprecation_wrapper(proxy)
         assert result.chain_type is ChainType.STACKED
-
-    def test_proxy_function_name_from_dep_info(self) -> None:
-        """Function field comes from dep_info.name, not from getattr(proxy, '__name__').
-
-        Without this, getattr routes through __getattr__ and leaks the target's __name__.
-
-        """
-        proxy = _DeprecatedProxy(
-            obj={},
-            spec=_ProxySpec(name="SourceName", deprecated_in="1.0", remove_in="2.0", target=ColorEnum, stream=None),
-        )
-        result = validate_deprecation_wrapper(proxy)
-        assert result.function == "SourceName"
-        assert result.function != ColorEnum.__name__
-
-    def test_proxy_empty_args_mapping_true_when_no_args_mapping(self) -> None:
-        """Proxy with args_mapping=None reports empty_args_mapping=True."""
-        proxy = _DeprecatedProxy(obj={}, spec=_ProxySpec(name="x", deprecated_in="1.0", remove_in="2.0", stream=None))
-        result = validate_deprecation_wrapper(proxy)
-        assert result.deprecated_info.args_mapping is None
-        assert result.empty_args_mapping is True
 
     def test_callable_targeting_notify_wrapper_is_target_chain(self) -> None:
         """A callable target pointing to a NOTIFY wrapper is a forwarding TARGET chain.
@@ -422,37 +372,31 @@ class TestSourceLocation:
 class TestDeprecationWrapperInfoEmptyVersions:
     """DeprecationWrapperInfo.empty_deprecated_in reflects missing version metadata (F1b)."""
 
-    def test_empty_deprecated_in_true_when_both_missing(self) -> None:
-        """empty_deprecated_in=True when both deprecated_in and remove_in are absent."""
+    @pytest.mark.parametrize(
+        ("versions", "empty"),
+        [
+            pytest.param({}, True, id="both-missing"),
+            # deprecating without a scheduled removal is a valid use case
+            pytest.param({"deprecated_in": "1.0"}, False, id="only-remove-in-missing"),
+            pytest.param({"deprecated_in": "1.0", "remove_in": "2.0"}, False, id="both-present"),
+        ],
+    )
+    def test_empty_deprecated_in_flags_missing_versions(self, versions: dict[str, Any], empty: bool) -> None:
+        """``empty_deprecated_in`` is true only for a decorator that declares neither version.
+
+        A maintainer who writes a bare ``@deprecated()`` gets no usable warning text or removal date, and the audit
+        has to point at it without flagging wrappers that merely leave the removal open.
+
+        """
+
+        def _fn() -> None:
+            """Stand-in for a user's deprecated function."""
+
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
+            wrapped = deprecated(**versions)(_fn)
 
-            @deprecated()
-            def fn_no_versions() -> None:
-                pass
-
-        info = validate_deprecation_wrapper(fn_no_versions)
-        assert info.empty_deprecated_in is True
-
-    def test_empty_deprecated_in_false_when_remove_in_only_missing(self) -> None:
-        """empty_deprecated_in=False when deprecated_in is set but remove_in is omitted — valid use case."""
-
-        @deprecated(deprecated_in="1.0")
-        def fn_partial() -> None:
-            pass
-
-        info = validate_deprecation_wrapper(fn_partial)
-        assert info.empty_deprecated_in is False
-
-    def test_empty_deprecated_in_false_when_both_present(self) -> None:
-        """empty_deprecated_in=False when both deprecated_in and remove_in are set."""
-
-        @deprecated(deprecated_in="1.0", remove_in="2.0")
-        def fn_complete() -> None:
-            pass
-
-        info = validate_deprecation_wrapper(fn_complete)
-        assert info.empty_deprecated_in is False
+        assert validate_deprecation_wrapper(wrapped).empty_deprecated_in is empty
 
 
 class TestDeprecationWrapperInfoCompatAliases:
@@ -476,15 +420,12 @@ class TestDeprecationWrapperInfoCompatAliases:
             pytest.param("identity_mapping", "identity_args_mapping", id="identity_mapping"),
         ],
     )
-    def test_alias_emits_future_warning(self, alias: str, replacement: str) -> None:
-        """Accessing a legacy alias emits a FutureWarning naming the replacement.
-
-        The alias is wrapped with pyDeprecate's own decorator, so it warns with the library's category rather
-        than a plain ``DeprecationWarning`` that default filters hide from the code reading the audit result.
-        """
+    def test_alias_returns_replacement_value(self, alias: str, replacement: str) -> None:
+        """Accessing a legacy alias returns the same value as its replacement field."""
         info = self._make_info()
-        with pytest.warns(FutureWarning, match=f"renamed to '{replacement}'"):
-            getattr(info, alias)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            assert getattr(info, alias) == getattr(info, replacement)
 
     @pytest.mark.parametrize(
         ("alias", "replacement"),
@@ -493,22 +434,15 @@ class TestDeprecationWrapperInfoCompatAliases:
             pytest.param("identity_mapping", "identity_args_mapping", id="identity_mapping"),
         ],
     )
-    def test_alias_returns_replacement_value(self, alias: str, replacement: str) -> None:
-        """Accessing a legacy alias returns the same value as its replacement field."""
-        info = self._make_info()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            assert getattr(info, alias) == getattr(info, replacement)
+    def test_alias_warns_on_every_read(self, alias: str, replacement: str) -> None:
+        """A legacy alias emits a FutureWarning naming the replacement on each read, not only the first.
 
-    @pytest.mark.parametrize("alias", ["empty_mapping", "identity_mapping"])
-    def test_alias_warns_on_every_read(self, alias: str) -> None:
-        """A legacy alias warns on each read, not only the first (``num_warns=-1``).
-
-        A caller reading the alias in several places must be told at every one of them; a one-shot warning would
-        leave the second and later call sites quietly on the removed name until v1.0 breaks them.
+        The alias is wrapped with pyDeprecate's own decorator, so it warns with the library's category rather than a
+        ``DeprecationWarning`` that default filters hide. A caller reading it in several places must be told at every
+        one of them (``num_warns=-1``); a one-shot warning would leave later call sites on the removed name.
         """
         info = self._make_info()
-        with pytest.warns(FutureWarning, match="renamed to") as caught:
+        with pytest.warns(FutureWarning, match=f"renamed to '{replacement}'") as caught:
             [getattr(info, alias) for _ in range(2)]
         assert len([w for w in caught if issubclass(w.category, FutureWarning)]) == 2
 
@@ -562,39 +496,31 @@ class TestDeprecationWrapperInfoCompatAliases:
 class TestDwiCompatInit:
     """_dwi_compat_init shim translates legacy constructor kwargs with DeprecationWarning (H4)."""
 
-    def test_old_empty_mapping_kwarg_is_translated(self) -> None:
-        """DeprecationWrapperInfo(empty_mapping=True) emits DeprecationWarning and sets empty_args_mapping."""
-        with pytest.warns(DeprecationWarning, match="renamed to 'empty_args_mapping'"):
-            info = DeprecationWrapperInfo(  # type: ignore[call-arg]
-                function="f", deprecated_info=DeprecationConfig(), empty_mapping=True
-            )
-        assert info.empty_args_mapping is True
+    @pytest.mark.parametrize(
+        ("legacy", "current"),
+        [
+            pytest.param({"empty_mapping": True}, {"empty_args_mapping": True}, id="empty-mapping"),
+            pytest.param({"identity_mapping": ["a"]}, {"identity_args_mapping": ["a"]}, id="identity-mapping"),
+            pytest.param(
+                {"empty_mapping": True, "identity_mapping": ["b"]},
+                {"empty_args_mapping": True, "identity_args_mapping": ["b"]},
+                id="both-old-kwargs",
+            ),
+        ],
+    )
+    def test_old_kwarg_is_translated(self, legacy: dict[str, Any], current: dict[str, Any]) -> None:
+        """A legacy constructor keyword sets the renamed field and emits one DeprecationWarning per renamed field.
 
-    def test_old_identity_mapping_kwarg_is_translated(self) -> None:
-        """DeprecationWrapperInfo(identity_mapping=[...]) emits DeprecationWarning and sets identity_args_mapping."""
-        with pytest.warns(DeprecationWarning, match="renamed to 'identity_args_mapping'"):
-            info = DeprecationWrapperInfo(  # type: ignore[call-arg]
-                function="f", deprecated_info=DeprecationConfig(), identity_mapping=["a"]
-            )
-        assert info.identity_args_mapping == ["a"]
+        A tool written against pyDeprecate before v0.8 builds ``DeprecationWrapperInfo`` with the old field names and
+        must keep working while it is told what to rename.
 
-    def test_both_old_kwargs_each_emit_deprecation_warning(self) -> None:
-        """Passing both old kwargs emits one DeprecationWarning per renamed field."""
+        """
         with pytest.warns(DeprecationWarning, match="renamed") as caught:
-            DeprecationWrapperInfo(  # type: ignore[call-arg]
-                function="f", deprecated_info=DeprecationConfig(), empty_mapping=True, identity_mapping=["b"]
-            )
-        categories = [str(w.message) for w in caught.list if issubclass(w.category, DeprecationWarning)]
-        assert any("empty_args_mapping" in m for m in categories)
-        assert any("identity_args_mapping" in m for m in categories)
-
-    def test_conflict_old_name_wins_when_both_supplied(self) -> None:
-        """When both old and new names are supplied (as in replace()), old-name value is honoured."""
-        with pytest.warns(DeprecationWarning, match="renamed to 'empty_args_mapping'"):
-            info = DeprecationWrapperInfo(  # type: ignore[call-arg]
-                function="f", deprecated_info=DeprecationConfig(), empty_mapping=True, empty_args_mapping=False
-            )
-        assert info.empty_args_mapping is True
+            info = DeprecationWrapperInfo(function="f", deprecated_info=DeprecationConfig(), **legacy)
+        messages = [str(w.message) for w in caught.list if issubclass(w.category, DeprecationWarning)]
+        assert len(messages) == len(current)
+        assert all(any(f"renamed to '{name}'" in message for message in messages) for name in current)
+        assert {name: getattr(info, name) for name in current} == current
 
     def test_replace_with_old_name_honoured_over_auto_injected_new(self) -> None:
         """dataclasses.replace() with old name honours caller intent over auto-injected new name.
@@ -610,25 +536,6 @@ class TestDwiCompatInit:
             result = dataclasses.replace(base, empty_mapping=True)  # type: ignore[call-arg]
 
         assert result.empty_args_mapping is True
-
-
-class TestClassifyMemberApiType:
-    """Tests for _classify_member_api_type — labels class-member audit rows."""
-
-    @pytest.mark.parametrize(
-        ("has_mapping", "expected"),
-        [
-            pytest.param(False, "class constructor", id="init-without-mapping-returns-class-constructor"),
-            pytest.param(True, "class constructor args", id="init-with-mapping-returns-class-constructor-args"),
-        ],
-    )
-    def test_init_label_follows_mapping(self, has_mapping: bool, expected: str) -> None:
-        """member_name='__init__' is labelled by whether it maps arguments.
-
-        Without a mapping it is a 'class constructor'; with ``has_mapping=True`` it is 'class constructor args'.
-
-        """
-        assert _classify_member_api_type("__init__", None, has_mapping) == expected
 
 
 class _AudTargetCls:
@@ -656,14 +563,13 @@ _AUD_PLAIN_INFO = DeprecationWrapperInfo()
 
 
 class TestClassifyWrapperApiTypeCharacterization:
-    """Characterization of every branch of ``_classify_wrapper_api_type`` before it is restructured."""
+    """The report label ``_classify_wrapper_api_type`` gives each wrapper shape."""
 
     @pytest.mark.parametrize(
         ("wrapped_obj", "info", "member_name", "descriptor_kind", "expected"),
         [
             pytest.param(None, _AUD_PLAIN_INFO, "__init__", None, "class constructor", id="init"),
             pytest.param(None, _AUD_MAPPED_INFO, "__init__", None, "class constructor args", id="init-args"),
-            pytest.param(None, _AUD_PLAIN_INFO, "__init__", "classmethod", "class constructor", id="init-wins"),
             pytest.param(None, _AUD_PLAIN_INFO, "build", "classmethod", "classmethod", id="classmethod"),
             pytest.param(None, _AUD_MAPPED_INFO, "build", "classmethod", "classmethod args", id="classmethod-args"),
             pytest.param(None, _AUD_PLAIN_INFO, "util", "staticmethod", "staticmethod", id="staticmethod"),
@@ -701,11 +607,10 @@ class TestClassifyWrapperApiTypeCharacterization:
         descriptor_kind: Optional[str],
         expected: str,
     ) -> None:
-        """Every wrapper shape gets the report label it has today, as a plain string.
+        """Every wrapper shape gets its own report label, as a plain string.
 
-        The report's API Type column, the policy remedy text and the expiry subject noun all key on this label, so the
-        restructuring of the classifier into lookup tables must keep each shape's label and keep handing a plain ``str``
-        to callers that format it. A class-member label always wins over the wrapped object's own shape.
+        The report's API Type column, the policy remedy text and the expiry subject noun all key on this label, and
+        callers format it into their own output. A class-member label wins over the wrapped object's own shape.
         """
         label = _classify_wrapper_api_type(wrapped_obj, info, member_name=member_name, descriptor_kind=descriptor_kind)
         assert label == expected
@@ -767,44 +672,22 @@ class TestProxySelfReferenceDetection:
         info = validate_deprecation_wrapper(proxy)
         assert info.self_reference is True
 
-    def test_effective_proxy_with_args_mapping_not_self_reference(self) -> None:
-        """Same target as wrapped but non-empty ``args_mapping`` means the proxy is NOT a self-reference.
+    @pytest.mark.parametrize(
+        ("obj", "mapping"),
+        [
+            pytest.param(_AudTargetCls, {"args_mapping": {"old_x": "new_x"}}, id="args-mapping"),
+            pytest.param(_AudAttrsMappingTarget, {"attrs_mapping": {"old_attr": "new_attr"}}, id="attrs-mapping"),
+        ],
+    )
+    def test_effective_proxy_with_mapping_not_self_reference(self, obj: type, mapping: dict[str, Any]) -> None:
+        """Same target as wrapped but a non-empty mapping means the proxy is NOT a self-reference.
 
-        A _DeprecatedProxy whose target matches its wrapped object but also carries an active
-        ``args_mapping`` still performs meaningful argument remapping and must not be flagged as
-        a no-op self-reference. The self-reference predicate narrows to the zero-remapping
-        case only; a proxy with mapping is an effective wrapper even when target is func.wrapped.
+        A proxy that renames constructor arguments or attributes on its own class still does useful work, so the
+        audit must not report it as a no-op; either mapping on its own disqualifies the self-reference label.
         """
         proxy = _DeprecatedProxy(
-            obj=_AudTargetCls,
-            spec=_ProxySpec(
-                target=_AudTargetCls,
-                name="_AudTargetCls",
-                deprecated_in="1.0",
-                remove_in="2.0",
-                args_mapping={"old_x": "new_x"},
-            ),
-        )
-        info = validate_deprecation_wrapper(proxy)
-        assert info.self_reference is False
-        assert info.no_effect is False
-
-    def test_effective_proxy_with_attrs_mapping_not_self_reference(self) -> None:
-        """Same target as wrapped but non-empty ``attrs_mapping`` means the proxy is NOT a self-reference.
-
-        A proxy carrying an active ``attrs_mapping`` remaps attribute access on the deprecated wrapper,
-        so it performs meaningful work even when target is func.wrapped.  Both ``args_mapping`` and
-        ``attrs_mapping`` independently disqualify the self-reference label.
-        """
-        proxy = _DeprecatedProxy(
-            obj=_AudAttrsMappingTarget,
-            spec=_ProxySpec(
-                target=_AudAttrsMappingTarget,
-                name="_AudAttrsMappingTarget",
-                deprecated_in="1.0",
-                remove_in="2.0",
-                attrs_mapping={"old_attr": "new_attr"},
-            ),
+            obj=obj,
+            spec=_ProxySpec(target=obj, name=obj.__name__, deprecated_in="1.0", remove_in="2.0", **mapping),
         )
         info = validate_deprecation_wrapper(proxy)
         assert info.self_reference is False

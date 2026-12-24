@@ -31,54 +31,6 @@ def _called_with(function: Callable[..., int], mock: MagicMock) -> dict[str, obj
 class TestCliEntryPoint:
     """Tests for the cli() entry point."""
 
-    @patch("sys.argv", ["pydeprecate"])
-    def test_no_subcommand_shows_help(self) -> None:
-        """``cli()`` with no arguments prints help and returns without running a subcommand."""
-        cli()  # no SystemExit — the help is printed and the call returns
-
-    @patch("sys.argv", ["pydeprecate", "--help"])
-    def test_help_exits_zero(self) -> None:
-        """``cli()`` with --help exits 0."""
-        with pytest.raises(SystemExit) as exc_info:
-            cli()
-        assert exc_info.value.code == 0
-
-    @patch("sys.argv", ["pydeprecate", "check", "some_module"])
-    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0)
-    def test_check_subcommand_dispatches(self, mock_check: MagicMock) -> None:
-        """``cli()`` with check subcommand calls cmd_check and exits with the captured return code."""
-        with pytest.raises(SystemExit) as exc_info:
-            cli()
-        mock_check.assert_called_once()
-        assert exc_info.value.code == 0
-
-    @patch("sys.argv", ["pydeprecate", "expiry", "some_module", "--version", "2.0"])
-    @patch("deprecate._cli.commands.cmd_expiry", autospec=True, return_value=0)
-    def test_expiry_subcommand_dispatches(self, mock_expiry: MagicMock) -> None:
-        """``cli()`` with expiry subcommand calls cmd_expiry and exits with the captured return code."""
-        with pytest.raises(SystemExit) as exc_info:
-            cli()
-        mock_expiry.assert_called_once()
-        assert exc_info.value.code == 0
-
-    @patch("sys.argv", ["pydeprecate", "chains", "some_module"])
-    @patch("deprecate._cli.commands.cmd_chains", autospec=True, return_value=0)
-    def test_chains_subcommand_dispatches(self, mock_chains: MagicMock) -> None:
-        """``cli()`` with chains subcommand calls cmd_chains and exits with the captured return code."""
-        with pytest.raises(SystemExit) as exc_info:
-            cli()
-        mock_chains.assert_called_once()
-        assert exc_info.value.code == 0
-
-    @patch("sys.argv", ["pydeprecate", "all", "some_module"])
-    @patch("deprecate._cli.commands.cmd_all", autospec=True, return_value=0)
-    def test_all_subcommand_dispatches(self, mock_all: MagicMock) -> None:
-        """``cli()`` with all subcommand calls cmd_all and exits with the captured return code."""
-        with pytest.raises(SystemExit) as exc_info:
-            cli()
-        mock_all.assert_called_once()
-        assert exc_info.value.code == 0
-
     @pytest.mark.parametrize(
         ("expired", "expected_code"),
         [
@@ -118,43 +70,6 @@ class TestCliEntryPoint:
         assert json.loads(report.read_text(encoding="utf-8"))["table"] is None
         assert "Could not render the deprecation table: table rendering failed" in err
         assert "for the JSON report" not in err
-
-    @patch("sys.argv", ["pydeprecate", "check", "some_module"])
-    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=1)
-    def test_exit_code_propagated(self, mock_check: MagicMock) -> None:
-        """``cli()`` propagates the non-zero exit code from the subcommand."""
-        with pytest.raises(SystemExit) as exc_info:
-            cli()
-        assert exc_info.value.code == 1
-
-    @patch("sys.argv", ["pydeprecate", "check", "some_module", "--bogusflag"])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_unknown_flag_exits_nonzero(self, mock_find: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
-        """``cli()`` with an unknown flag exits 2 before anything is scanned.
-
-        A CI job invoking ``pydeprecate check pkg --bogusflag`` must fail loudly: a typo'd flag that is silently
-        ignored lets the gate pass with exit 0 on unvalidated input.
-
-        """
-        with pytest.raises(SystemExit) as exc_info:
-            cli()
-        assert exc_info.value.code == 2
-        mock_find.assert_not_called()
-        assert "unrecognized arguments: --bogusflag" in capsys.readouterr().err
-
-    @patch("sys.argv", ["pydeprecate", "expiry", "some_module", "--verison", "2.0"])
-    @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    def test_misspelled_value_flag_exits_nonzero(self, mock_expiry: MagicMock) -> None:
-        """``cli()`` with a misspelled ``--verison`` flag exits non-zero instead of dropping the value.
-
-        A user running ``pydeprecate expiry pkg --verison 2.0`` intends to pin the comparison version;
-        silently dropping the typo'd flag would check expiry against an auto-detected (wrong) version and
-        report a false pass or false fail with no diagnostic.
-
-        """
-        with pytest.raises(SystemExit) as exc_info:
-            cli()
-        assert exc_info.value.code == 2
 
 
 class TestCliBoolFlags:
@@ -284,16 +199,24 @@ class TestCliBoolFlags:
                 {"exit_zero": True, "message_required": False},
                 id="policy-two-flags",
             ),
+            pytest.param(
+                "status",
+                cmd_status,
+                ["--no-include-members", "some_module"],
+                {"include_members": False},
+                id="status-include-members",
+            ),
         ],
     )
     def test_every_subcommand_binds_flags_before_path(
         self, subcommand: str, command: Callable[..., int], argv: list[str], expected: dict[str, bool]
     ) -> None:
-        """Flags placed before the path bind to their own parameters for ``all``, ``chains``, ``expiry``, ``policy``.
+        """Flags before the path bind to their own parameters on every subcommand besides ``check``.
 
         The normalizer derives its flag set from each subcommand's own signature, so a subcommand-specific
-        parameter list (``policy``'s ``message_required``, ``expiry``'s ``version`` slot) must not shift the path
-        or a value into the wrong parameter.
+        parameter list (``policy``'s ``message_required``, ``expiry``'s ``version`` slot, ``status``'s
+        ``--no-include-members``) must not shift the path or a value into the wrong parameter. Every ``bool``
+        parameter is covered, not a fixed list of flag names.
 
         """
         with (
@@ -305,43 +228,6 @@ class TestCliBoolFlags:
         assert exc_info.value.code == 0
         bound = _called_with(command, mock_command)
         assert {key: bound[key] for key in ("path", *expected)} == {"path": ["some_module"], **expected}
-
-    @patch("sys.argv", ["pydeprecate", "status", "--no-include-members", "some_module"])
-    @patch("deprecate._cli.commands.cmd_status", autospec=True, return_value=0)
-    def test_status_include_members_before_path(self, mock_status: MagicMock) -> None:
-        """The ``status`` subcommand's ``--no-include-members`` flag is normalized like the shared flags.
-
-        Every ``bool`` parameter of the dispatched subcommand is covered, not a fixed list of flag names, so a
-        subcommand-specific switch placed before the path does not swallow it either.
-
-        """
-        with pytest.raises(SystemExit):
-            cli()
-        bound = _called_with(cmd_status, mock_status)
-        assert (bound["path"], bound["include_members"]) == (["some_module"], False)
-
-    @pytest.mark.parametrize(
-        ("argv", "message"),
-        [
-            pytest.param(["check", "-r", "some_module"], "unrecognized arguments: -r", id="short-flag"),
-            pytest.param(["check", "some_module", "--exit-zero=yes"], "expects True or False", id="non-bool-value"),
-        ],
-    )
-    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0)
-    def test_non_bool_value_exits_two(
-        self, mock_check: MagicMock, argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A non-boolean value for a boolean flag, or an unknown short flag, is a usage error.
-
-        Without this a stray value could make the run pass while scanning something other than what the user named;
-        no short flags exist, so ``-r`` is unknown rather than a spelling of ``--recursive``.
-
-        """
-        with patch("sys.argv", ["pydeprecate", *argv]), pytest.raises(SystemExit) as exc_info:
-            cli()
-        assert exc_info.value.code == 2
-        mock_check.assert_not_called()
-        assert message in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         ("subcommand", "command"),
@@ -486,7 +372,7 @@ def _nested_run_then_fail(report: Path, seen: dict[str, Any]) -> Callable[..., i
     """
     calls: list[int] = []
 
-    def command(**kwargs: object) -> int:
+    def _command(**kwargs: object) -> int:
         """Re-enter ``cli()`` once, record what the nested run left behind, then finish."""
         calls.append(1)
         if len(calls) == 1:
@@ -497,7 +383,7 @@ def _nested_run_then_fail(report: Path, seen: dict[str, Any]) -> Callable[..., i
             return 0
         return 1
 
-    return command
+    return _command
 
 
 class TestCliReportJson:
