@@ -159,6 +159,7 @@ If no issue exists, open one first to discuss the change before implementing it.
 - **One PR = one logical change** — This makes your PR easier to review and understand
 - **Smaller PRs are easier to review** — Large PRs can be overwhelming and take longer to merge
 - **Split large changes into multiple PRs** — Break complex features into smaller, manageable pieces
+- **Keep one leg on the ground** — A refactor changes source or tests, never both in one PR, so the unchanged side proves the other. A fix or feature adds its own tests and leaves the existing ones alone, unless the behaviour they assert is what changes
 
 ### Reviewing PRs
 
@@ -379,6 +380,13 @@ These rules keep the codebase from growing faster than what it does for users.
 - **A branch needs a case.** A new branch, helper or option names the case it serves in one sentence: a real report, a documented contract or a plausible user scenario. "A reviewer could bypass it" and "a test needs it" are not cases.
 - **One rule, one implementation.** When two modules answer the same question, such as the static scan and the import scan, they share one predicate, or a differential test pins that they agree.
 - **Stop review loops early.** When a second review round on the same area still finds new shapes, land the conservative part and move the rest to a follow-up as a documented limit or gap.
+
+These rules come from defects that were found in the audit code.
+
+- **Never answer "clean" without looking.** A check that gets an input it cannot judge raises or reports a gap. For example, a scan that was handed a function instead of its module returned an empty list, and the test calling it passed.
+- **Errors quote the user's own value.** Show the input as it was written, not the normalised form the code works on. Do not append an inner error that saw that form: `not-a-version` was reported as `not-a0-version`.
+- **Read a module once per scan.** A loop over names must not read or walk a whole module again for each name; keep the result on the reader. The test fixtures are too small to show the cost, so time a change to `--static` on a large real package such as numpy.
+- **A move keeps the pickle path.** A function named in pickles keeps its old `__module__` and stays importable from there. Load payloads both ways with the last releases before you merge.
 
 ### Project Structure
 

@@ -55,6 +55,7 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 
 - Use [branch naming convention](.github/CONTRIBUTING.md#-branch-naming-convention): `{type}/{issue-nb}-description`
 - Types: `fix/`, `feat/`, `docs/`, `refactor/`, `test/`, `chore/`
+- **One leg on the ground** — a refactor changes source or tests, never both in one pull request, so the unchanged side proves the other. A fix or feature adds its own tests and leaves the existing ones alone, unless the behaviour they assert is what changes
 
 ### Bug Fixes
 
@@ -94,6 +95,10 @@ When you prepare a release, recalibrate the coding-agent plugin before the tag, 
 - **A branch needs a case** — a new branch, helper or option names the case it serves in one sentence: a real report, a documented contract or a plausible user scenario. "A reviewer could bypass it" and "a test needs it" are not cases
 - **One rule, one implementation** — when two modules answer the same question (the static scan and the import scan), they share one predicate, or a differential test pins that they agree
 - **Stop review loops early** — when a second review round on the same area still finds new shapes, land the conservative part and move the rest to a follow-up as a documented limit or gap
+- **Never answer "clean" without looking** — a check that gets an input it cannot judge raises or reports a gap; an empty list or a header-only table reads as a pass
+- **Errors quote the user's own value** — show the input as it was written, not the normalised form the code works on, and do not append an inner error that saw that form
+- **Read a module once per scan** — a loop over names never reads or walks a whole module again for each name; keep the result on the reader. Time a change to `--static` on a large real package such as numpy, because the test fixtures are too small to show it
+- **A move keeps the pickle path** — a function named in pickles keeps its old `__module__` and stays importable there after a move; load payloads both ways with the last releases before you merge
 - See [Coding Standards](.github/CONTRIBUTING.md#-coding-standards) and [Module and Helper Structure](.github/CONTRIBUTING.md#module-and-helper-structure) for complete rules
 
 ### Test Organization
@@ -112,7 +117,7 @@ When you prepare a release, recalibrate the coding-agent plugin before the tag, 
 - **Unification pattern**: when 3+ call sites share the same `(deprecated_in, remove_in[, num_warns])` combo, extract to `_DEPRS_CASE_<SLUG>_ARGS: dict[str, Any]` and splat with `**`. Hoist `_class_deprecation_*` shared instances to the top constants block. See [Unification pattern](.github/CONTRIBUTING.md#unification-pattern--shared-version-kwargs-and-hoisted-instances) for full rules.
 - **Parametrize look-alike tests** — tests in one class that differ only in inputs or expected values become one `pytest.mark.parametrize` test with a `pytest.param(..., id=...)` per case, each on its own line. An `if`/`else` on a parameter is fine only while most of the body stays shared (see the exceptions in [Test Organization](.github/CONTRIBUTING.md#test-organization))
 - **Parametrize before adding a test** — before writing a new `test_*` function, look in the same class for one with the same call shape and add a `pytest.param(..., id=...)` case to it instead
-- **Tests cover real or plausible cases** — each test states a scenario a user's code could contain: a reported bug, a documented behaviour, a shape seen in a real package, or a hypothetical one with a plausible author. Do not write a test only to reach a branch or to pin a helper's current output; a branch without a case is deleted, not tested. Prefer an independent oracle for the expected value (the import scan for `--static`, the documented output for docs)
+- **Tests cover real or plausible cases** — each test states a scenario a user's code could contain: a reported bug, a documented behaviour, a shape seen in a real package, or a hypothetical one with a plausible author. Do not write a test only to reach a branch or to pin a helper's current output; a branch without a case is deleted, not tested. Assert the result the user relies on: "did not crash", an empty list or a table header also passes for a scan that read nothing. Prefer an independent oracle for the expected value (the import scan for `--static`, the documented output for docs)
 - **Test file limit** — split a `test_*.py` file that passes 2600 lines by concern into sibling files (`test_core.py`, `test_core_calls.py`), with shared helpers in the folder's `_helpers.py` or `conftest.py`. Fixture modules under `tests/collections/` are not bound by it
 - **Static mocks are decorators** — when target and replacement are known at import time, use `@patch` / `@patch.object` / `@patch.dict`, not a `with patch(...)` block or a `monkeypatch.set*` call in the body (exceptions in [Test Organization](.github/CONTRIBUTING.md#test-organization))
 - See [Test Organization](.github/CONTRIBUTING.md#test-organization) for details
