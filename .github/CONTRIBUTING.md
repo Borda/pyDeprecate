@@ -400,6 +400,7 @@ pyDeprecate/
 │   ├── routine.py              # Function/method decorator: deprecated_callable() (strict) + packing descriptors
 │   ├── _dispatch.py            # Call-facts precomputation + call-plan engine (call-time forwarding)
 │   ├── _validate.py            # Decoration-time target resolution, source guards, mode and stacking validation
+│   ├── _fields.py              # Instance field renames: deprecated_fields() for keywords, attributes and pickles
 │   ├── _frames.py              # Caller-frame walk: _caller_stacklevel() points every warning at user code
 │   ├── _fatal.py               # Fatal deprecations: DeprecatedError, AS_EXCEPTIONS resolution, as_exceptions() scope
 │   ├── messaging.py            # Warning message templates + emitters (shared with proxy/core.py)

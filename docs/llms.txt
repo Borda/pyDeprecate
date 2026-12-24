@@ -482,7 +482,6 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - Type checkers see only the new keyword and field. Keep a typed old property with `@deprecated` above `@property` and identical versions to expose the old attribute. It keeps its own behavior.
     - Old pickles load silently, with the new key winning. A subclass `__setstate__` without `super()` skips migration. On Python 3.10 construct a frozen slotted subclass once before loading protocol 0/1 data with old names.
     - Member audits emit `Cls.__init__`, `Cls.__setstate__` and one `Cls.old_field` per generated alias for each decorator. Hook IDs include sorted old names, e.g. `expired:pkg:[old_field]Cls.__init__`. `--static` reads literal and same-module dictionary mappings. Imported or computed mappings leave a gap.
-
 - **Audit without imports (since v0.16)**: when package imports fail or must not run, `deprecate.audit.find_deprecation_wrappers_static(path)` reads source with `ast` and returns frozen `StaticScanResult` rows, gaps and an optional version.
     - `validate_deprecation_expiry(result, current_version="2.0")`, `validate_deprecation_policy(result)` and `generate_deprecation_table(result, current_version="2.0")` reuse those rows without importing or rescanning.
     - Expiry defaults to `result.version` and raises `ImportError` if it is `None`. The table defaults to that version but shows unknown status if unavailable.

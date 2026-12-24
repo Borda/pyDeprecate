@@ -9,7 +9,7 @@ Use `deprecated_fields` for an *instance field* and [selective attribute depreca
 
 ## Rename a dataclass field
 
-Suppose a shipping label used to store its destination as `zip_code`. You now ship internationally and want to call it `postal_code`. Since v0.17, `@deprecated_fields` keeps the **original class** and lets callers migrate the constructor keyword and instance attribute together. Put it **above `@dataclass`** so it checks your mapping against the finished dataclass. Declare only the new field.
+Suppose a shipping label used to store its destination as `zip_code`. You now ship internationally and want to call it `postal_code`. Since v0.17, `@deprecated_fields` keeps the **original class** and lets callers migrate the constructor keyword and instance attribute together. Put it **above `@dataclass`** so it sees the generated initializer. The other order can break: below `@dataclass(slots=True)`, declaring a subclass raises `TypeError`. Declare only the new field.
 
 ```python
 import dataclasses
@@ -520,7 +520,7 @@ Reading `pt.px` raises `AttributeError`. On this ordinary mutable dataclass, **w
 
 #### Copying a dataclass with changes
 
-Use `dataclasses.replace(pt, x=9)`. If the dataclass's own `__init__` accepts `px` through `args_mapping`, `replace(pt, px=9)` also supplies the current `x`. **The new name wins** when both are present, so the copy keeps the original value. A mapping on the proxy alone never sees the call because `replace` constructs the instance's actual class.
+Use `dataclasses.replace(pt, x=9)`. If the dataclass's own `__init__` accepts `px` through `args_mapping`, `replace(pt, px=9)` also supplies the current `x`. **The new name wins** when both are present, so the copy keeps the original value. A mapping on the proxy alone never sees the call because `replace` constructs the instance's actual class. To let the old name win instead, [rename the field](#rename-a-dataclass-field) with `deprecated_fields` (since v0.17).
 
 ### Class-type compatibility
 
