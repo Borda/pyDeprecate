@@ -368,6 +368,23 @@ def _class_names(bindings: Mapping[str, object]) -> dict[_PlainClass, str]:
     return owners
 
 
+def _keeps_inherited_init(definition: ast.ClassDef) -> bool:
+    r"""Tell whether a dataclass decorator spells ``init=False``, which leaves the initializer of a base in place.
+
+    Examples:
+        >>> sources = ["@dataclass", "@dataclass(init=False)", "@dataclass(init=FLAG)"]
+        >>> [_keeps_inherited_init(ast.parse(f"{source}\nclass C: pass").body[0]) for source in sources]
+        [False, True, False]
+
+    """
+    calls = [decorator for decorator in definition.decorator_list if isinstance(decorator, ast.Call)]
+    return any(
+        keyword.arg == "init" and isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+        for call in calls
+        for keyword in call.keywords
+    )
+
+
 def _field_parameters(lineage: Sequence[_PlainClass]) -> tuple[set[str], set[str]]:
     """Find keyword and positional-only destinations on the nearest explicit initializer."""
     for cls in lineage:
@@ -383,7 +400,7 @@ def _field_parameters(lineage: Sequence[_PlainClass]) -> tuple[set[str], set[str
             if not any(isinstance(d, ast.Name) and d.id == "staticmethod" for d in stmt.decorator_list):
                 del (positional or keywords)[:1]
             return set(keywords).union(arg.arg for arg in args.kwonlyargs), set(positional)
-        if cls.is_dataclass or "__init__" in cls.members:
+        if "__init__" in cls.members or (cls.is_dataclass and not _keeps_inherited_init(cls.definition)):
             break
     return set(), set()
 

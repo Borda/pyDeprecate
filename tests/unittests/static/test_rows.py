@@ -485,6 +485,13 @@ class TestFieldRows:
                 3,
                 id="unrelated-subclass-slots",
             ),
+            pytest.param(
+                "class Base:\n    def __init__(self, *, total): pass\n"
+                f"@{_RENAME}\n@dataclass(init=False)\nclass C(Base): pass\n",
+                True,
+                3,
+                id="dataclass-keeps-inherited-constructor",
+            ),
             pytest.param(_MODEL + "class D(C):\n    amount: int\n", True, 3, id="annotation-on-plain-subclass"),
             pytest.param(
                 _MODEL.replace("C:", "Order:") + _NESTED + "    setattr(Order, 'note', 0)\nOrder.note = 0\n",

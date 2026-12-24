@@ -62,4 +62,8 @@ if TYPE_CHECKING:
     deprecated_fields({}, num_warns="1")  # type: ignore[arg-type]
     deprecated_fields({}, stream=1)  # type: ignore[arg-type]
     deprecated_fields({}, message_template=1)  # type: ignore[arg-type]
-    _positional: Callable[[dict[str, str], str], object] = deprecated_fields  # type: ignore[assignment]
+
+    def _accept_positional(decorate: Callable[[dict[str, str], str], object]) -> None:
+        """Take a callable whose second argument is positional."""
+
+    _accept_positional(deprecated_fields)  # type: ignore[arg-type]
