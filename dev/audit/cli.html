@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-22"
+  "dateModified": "2026-12-24"
 }
 </script>
 
@@ -3425,6 +3425,8 @@
 </tr>
 </tbody>
 </table>
+<p>For <code>deprecated_in</code>, <code>remove_in</code> and <code>message_template</code>, use a string literal or a <strong>constant in the same module</strong>. Assign the literal directly to the name once at module level. The same rule applies to string keys and values in <code>**</code> dicts, <code>args_mapping</code> and <code>attrs_mapping</code>. Imported or re-exported constants remain unresolved, even within the scanned package.</p>
+<p>For <code>args_mapping</code> and <code>attrs_mapping</code>, an uncertain key makes the mapping unresolved and <code>message-required</code> reports a gap. If only the <strong>destination</strong> is uncertain, the scan keeps the key and records <code>None</code> without a gap, even with <code>--strict</code>. Check the source before treating <code>None</code> as a dropped argument or a warn-only attribute.</p>
 <table>
 <thead>
 <tr>
@@ -3510,7 +3512,7 @@
 <p>For <code>lookup = deprecated(...)(search)</code>, static mode follows <strong>the value of <code>search</code> when the wrapper is created</strong>. A star import within the scanned package copies names listed in a literal <code>__all__</code>, including private names. Without <code>__all__</code>, it copies public names. A later assignment or import can replace <code>search</code> for subsequent calls without changing an earlier wrapper.</p>
 <p>If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. On a readable stack, expiry and <code>min-grace</code> each report the first violation under the public name. Computed dates or an unknown decorator between layers can leave a gap. Expiry still checks readable deadlines. The <code>target</code> setting has separate rules below.</p>
 <h3 id="unsettled-settings">Unsettled settings<a class="headerlink" href="#unsettled-settings" title="Permanent link">🔗</a></h3>
-<p><strong>Recognized but unresolved deprecations are reported.</strong> A form the scan recognizes as a deprecation but cannot settle from the source is reported rather than skipped. Each unsettled wrapper or setting produces one stderr line: <code>pydeprecate gap: not statically resolvable: &lt;file&gt;:&lt;line&gt;: &lt;reason&gt;</code>.</p>
+<p>The scan reports a gap when it recognizes a wrapper but cannot resolve it or a setting an <strong>enabled rule needs</strong>. Each distinct reason for that wrapper produces a stderr line of the form <code>pydeprecate gap: not statically resolvable: &lt;file&gt;:&lt;line&gt;: &lt;reason&gt;</code>.</p>
 <table>
 <thead>
 <tr>
@@ -3548,8 +3550,8 @@
 <td>An attribute <code>target</code> other than a recognized <code>TargetMode</code> member cannot be settled.</td>
 </tr>
 <tr>
-<td>Star-import targets</td>
-<td>A <code>target</code> a star import may bind cannot be settled.</td>
+<td>Star imports of settings</td>
+<td>A star import that may supply or replace a name used for a setting, including <code>target</code>, leaves the setting unresolved. Import the <code>target</code> by name or define the setting locally.</td>
 </tr>
 <tr>
 <td>Targets from within the package</td>
@@ -3602,7 +3604,7 @@
 </tbody>
 </table>
 <p>A module whose source cannot be parsed, or is nested too deeply to analyze, is a <code>module not audited</code> gap. The rest of the package is still read.</p>
-<p>The wrapper is left out only of rules that read the unsettled setting. A version held in a variable therefore still lets <code>message-required</code> judge its replacement.</p>
+<p>The wrapper is left out only of rules that read the unsettled setting. For example, an imported <code>remove_in</code> leaves a gap for expiry and <code>min-grace</code>, but <code>message-required</code> can still judge the replacement.</p>
 <p>A module kept out of the walk by <code>--no-recursive</code> or <code>--exclude</code> is read on demand when a walked module re-exports from it. Its gap lines are printed too.</p>
 <div class="admonition tip">
 <p class="admonition-title">Use strict mode</p>
@@ -3910,7 +3912,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 22, 2026 18:37:35 UTC">2026-12-22</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 09:49:01 UTC">2026-12-24</span>
   </span>
 
     

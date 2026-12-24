@@ -249,6 +249,18 @@
 
         {
           "@type": "Question",
+          "name": "Why does the old field name work in the constructor but fail on the instance?",
+          "acceptedAnswer": { "@type": "Answer", "text": "The class proxy handles constructor keywords and class attributes. Add a deprecated property with a setter to the dataclass if callers still read or write the old name on instances." }
+        },
+
+        {
+          "@type": "Question",
+          "name": "Why does dataclasses.replace keep the original field value?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Pass the new field name to replace. When you supply only the old name, replace fills in the new name with the current value. An initializer using args_mapping receives both names, emits UserWarning and keeps the value under the new name." }
+        },
+
+        {
+          "@type": "Question",
           "name": "attrs_mapping auto-expand skips some fields on a dataclass with a custom __init__",
           "acceptedAnswer": { "@type": "Answer", "text": "For a @dataclass target, deprecated_class() automatically copies eligible attrs_mapping entries into args_mapping. Class-proxy access (DC.old_field) and constructor calls (DC(old_field=5)) can then emit FutureWarning. Returned instances are not proxied." }
         },
@@ -387,6 +399,12 @@
 
         {
           "@type": "Question",
+          "name": "Why does strict mypy reject a deprecated field alias or constructor keyword?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Use the new keyword in typed code. Runtime remapping leaves the old keyword invisible to type checkers. In a compatibility test that deliberately calls the old spelling, put # type: ignore[call-arg] on that call." }
+        },
+
+        {
+          "@type": "Question",
           "name": "AttributeError: \u0027str\u0027 object has no attribute \u0027target\u0027 after upgrading to v0.13",
           "acceptedAnswer": { "@type": "Answer", "text": "Since v0.13, __deprecated__ holds a plain PEP 702-conformant message string instead of the internal DeprecationConfig object. This matches warnings.deprecated and typing_extensions.deprecated." }
         },
@@ -413,6 +431,12 @@
           "@type": "Question",
           "name": "Why don\u0027t mypy, pyright, or my IDE flag functions deprecated with pyDeprecate?",
           "acceptedAnswer": { "@type": "Answer", "text": "Type checkers recognize deprecation only from a literal warnings.deprecated (Python 3.13+) or typing_extensions.deprecated decorator. They match its name, so runtime decorators, including pyDeprecate\u0027s, cannot supply this signal alone." }
+        },
+
+        {
+          "@type": "Question",
+          "name": "Why does a renamed field have its default after unpickling?",
+          "acceptedAnswer": { "@type": "Answer", "text": "If the pickle stores the dataclass state as a plain dictionary, move the old key in __setstate__. By default, unpickling restores the old key directly into __dict__, bypassing the constructor and property setter. Reading the new name then silently returns its class default." }
         },
 
         {
@@ -2145,6 +2169,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#why-does-the-old-field-name-work-in-the-constructor-but-fail-on-the-instance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does the old field name work in the constructor but fail on the instance?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#why-does-dataclassesreplace-keep-the-original-field-value" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does dataclasses.replace keep the original field value?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#attrs_mapping-auto-expand-skips-some-fields-on-a-dataclass-with-a-custom-__init__" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2483,6 +2529,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#why-does-strict-mypy-reject-a-deprecated-field-alias-or-constructor-keyword" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does strict mypy reject a deprecated field alias or constructor keyword?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#attributeerror-str-object-has-no-attribute-target-after-upgrading-to-v013" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2553,6 +2610,17 @@
   
     <nav class="md-nav" aria-label="Pickling and copying">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#why-does-a-renamed-field-have-its-default-after-unpickling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does a renamed field have its default after unpickling?
+      
+    </span>
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#does-the-deprecation-survive-copy-deepcopy-and-pickle" class="md-nav__link">
@@ -3399,6 +3467,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#why-does-the-old-field-name-work-in-the-constructor-but-fail-on-the-instance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does the old field name work in the constructor but fail on the instance?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#why-does-dataclassesreplace-keep-the-original-field-value" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does dataclasses.replace keep the original field value?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#attrs_mapping-auto-expand-skips-some-fields-on-a-dataclass-with-a-custom-__init__" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3737,6 +3827,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#why-does-strict-mypy-reject-a-deprecated-field-alias-or-constructor-keyword" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does strict mypy reject a deprecated field alias or constructor keyword?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#attributeerror-str-object-has-no-attribute-target-after-upgrading-to-v013" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3807,6 +3908,17 @@
   
     <nav class="md-nav" aria-label="Pickling and copying">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#why-does-a-renamed-field-have-its-default-after-unpickling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Why does a renamed field have its default after unpickling?
+      
+    </span>
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#does-the-deprecation-survive-copy-deepcopy-and-pickle" class="md-nav__link">
@@ -5199,6 +5311,12 @@
 <li>Use an outer layer without mapping (<code>NOTIFY</code>) for the blanket notice.</li>
 </ol>
 <p>See <a href="usage/attributes.html#nested-proxy-wrappers">Nested proxy wrappers</a> for the pattern.</p>
+<h3 id="why-does-the-old-field-name-work-in-the-constructor-but-fail-on-the-instance">Why does the old field name work in the constructor but fail on the instance?<a class="headerlink" href="#why-does-the-old-field-name-work-in-the-constructor-but-fail-on-the-instance" title="Permanent link">🔗</a></h3>
+<p>The class proxy handles constructor keywords and class attributes. Add a <a href="usage/properties.html#deprecated-property-alias-on-a-dataclass">deprecated property with a setter</a> to the dataclass if callers still read or write the old name on instances.</p>
+<p>Without the alias, reading the old name raises <code>AttributeError</code>. On an ordinary dataclass with a writable <code>__dict__</code>, assigning to it silently creates a separate attribute and leaves the renamed field unchanged.</p>
+<h3 id="why-does-dataclassesreplace-keep-the-original-field-value">Why does <code>dataclasses.replace</code> keep the original field value?<a class="headerlink" href="#why-does-dataclassesreplace-keep-the-original-field-value" title="Permanent link">🔗</a></h3>
+<p>Pass the <strong>new field name</strong> to <code>replace</code>. When you supply only the old name, <code>replace</code> fills in the new name with the current value. An initializer using <code>args_mapping</code> receives both names, emits <code>UserWarning</code> and keeps the value under the new name.</p>
+<p>If only the <a href="usage/attributes.html#copying-a-dataclass-with-changes">class proxy</a> accepts the old name, the underlying constructor raises <code>TypeError</code> instead.</p>
 <h3 id="attrs_mapping-auto-expand-skips-some-fields-on-a-dataclass-with-a-custom-__init__"><code>attrs_mapping</code> auto-expand skips some fields on a dataclass with a custom <code>__init__</code><a class="headerlink" href="#attrs_mapping-auto-expand-skips-some-fields-on-a-dataclass-with-a-custom-__init__" title="Permanent link">🔗</a></h3>
 <p>For a <code>@dataclass</code> target, <code>deprecated_class()</code> automatically copies eligible <code>attrs_mapping</code> entries into <code>args_mapping</code>. Class-proxy access (<code>DC.old_field</code>) and constructor calls (<code>DC(old_field=5)</code>) can then emit <code>FutureWarning</code>. Returned instances are not proxied.</p>
 <p><strong>Q:</strong> I added <code>attrs_mapping</code> to a <code>deprecated_class()</code> wrapping a dataclass that overrides <code>__init__</code>. Some deprecated aliases aren't being auto-expanded into <code>args_mapping</code> — constructor calls with the old name raise <code>TypeError</code> instead of remapping. Why?</p>
@@ -5870,6 +5988,9 @@
 <p>Filter by <code>message=</code>, rather than <code>module=</code>. The warning is attributed to the module accessing the deprecated one, so <code>module=r"^old_module$"</code> never matches.</p>
 <p>The example matches the start of the built-in notice: "The <code>old_module</code> module was deprecated since v...". With a custom <code>message_template</code>, match the start of that text instead. This silences noisy test-collection introspection while keeping the warning visible elsewhere.</p>
 <h2 id="typing-ides-and-sphinx">Typing, IDEs and Sphinx<a class="headerlink" href="#typing-ides-and-sphinx" title="Permanent link">🔗</a></h2>
+<h3 id="why-does-strict-mypy-reject-a-deprecated-field-alias-or-constructor-keyword">Why does strict mypy reject a deprecated field alias or constructor keyword?<a class="headerlink" href="#why-does-strict-mypy-reject-a-deprecated-field-alias-or-constructor-keyword" title="Permanent link">🔗</a></h3>
+<p>Use the new keyword in typed code. Runtime remapping leaves the old keyword invisible to type checkers. In a compatibility test that deliberately calls the old spelling, put <code># type: ignore[call-arg]</code> on that call.</p>
+<p>For the <a href="usage/properties.html#deprecated-property-alias-on-a-dataclass">property alias</a>, put <code># type: ignore[prop-decorator]</code> on the <code>@deprecated(...)</code> line above <code>@property</code>. This addresses mypy's restriction on decorators above properties while keeping the setter warning.</p>
 <h3 id="attributeerror-str-object-has-no-attribute-target-after-upgrading-to-v013"><code>AttributeError: 'str' object has no attribute 'target'</code> after upgrading to v0.13<a class="headerlink" href="#attributeerror-str-object-has-no-attribute-target-after-upgrading-to-v013" title="Permanent link">🔗</a></h3>
 <p>Since v0.13, <code>__deprecated__</code> holds a plain PEP 702-conformant message string instead of the internal <code>DeprecationConfig</code> object. This matches <code>warnings.deprecated</code> and <code>typing_extensions.deprecated</code>.</p>
 <p><strong>Q:</strong> Code that used to read <code>wrapper.__deprecated__.target</code> (or <code>.deprecated_in</code>, or checked <code>isinstance(wrapper.__deprecated__, DeprecationConfig)</code>) now raises <code>AttributeError: 'str' object has no attribute ...</code>. What changed?</p>
@@ -6059,6 +6180,24 @@
 </ol>
 <p>Over <code>@deprecated_class(...)</code>, both mypy and pyright flag the old class name. See <a href="usage/functions.html#static-type-checkers-pep-702">Functions → Static type checkers</a>.</p>
 <h2 id="pickling-and-copying">Pickling and copying<a class="headerlink" href="#pickling-and-copying" title="Permanent link">🔗</a></h2>
+<h3 id="why-does-a-renamed-field-have-its-default-after-unpickling">Why does a renamed field have its default after unpickling?<a class="headerlink" href="#why-does-a-renamed-field-have-its-default-after-unpickling" title="Permanent link">🔗</a></h3>
+<p>If the pickle stores the dataclass state as a <strong>plain dictionary</strong>, move the old key in <code>__setstate__</code>. By default, unpickling restores the old key directly into <code>__dict__</code>, bypassing the constructor and property setter. Reading the new name then silently returns its class default.</p>
+<p>Check the saved state before using this example. An instance with a <code>__dict__</code> and populated slots, including <strong>inherited slots</strong>, can have a two-part state <code>(dict_state, slot_state)</code>. Restore the slots separately and migrate the key in the part that holds it. If the class already customizes pickling, adapt its existing state handling.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-98-1" name="__codelineno-98-1" href="#__codelineno-98-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
+<a id="__codelineno-98-2" name="__codelineno-98-2" href="#__codelineno-98-2"></a>
+<a id="__codelineno-98-3" name="__codelineno-98-3" href="#__codelineno-98-3"></a>
+<a id="__codelineno-98-4" name="__codelineno-98-4" href="#__codelineno-98-4"></a><span class="nd">@dataclass</span>
+<a id="__codelineno-98-5" name="__codelineno-98-5" href="#__codelineno-98-5"></a><span class="k">class</span><span class="w"> </span><span class="nc">Sensor</span><span class="p">:</span>
+<a id="__codelineno-98-6" name="__codelineno-98-6" href="#__codelineno-98-6"></a>    <span class="c1"># NEW API — store the reading under its full name</span>
+<a id="__codelineno-98-7" name="__codelineno-98-7" href="#__codelineno-98-7"></a>    <span class="n">temperature</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">20</span>
+<a id="__codelineno-98-8" name="__codelineno-98-8" href="#__codelineno-98-8"></a>
+<a id="__codelineno-98-9" name="__codelineno-98-9" href="#__codelineno-98-9"></a>    <span class="c1"># DEPRECATED API — older pickles stored the reading as temp</span>
+<a id="__codelineno-98-10" name="__codelineno-98-10" href="#__codelineno-98-10"></a>    <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">object</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<a id="__codelineno-98-11" name="__codelineno-98-11" href="#__codelineno-98-11"></a>        <span class="k">if</span> <span class="s2">"temp"</span> <span class="ow">in</span> <span class="n">state</span><span class="p">:</span>
+<a id="__codelineno-98-12" name="__codelineno-98-12" href="#__codelineno-98-12"></a>            <span class="n">state</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"temperature"</span><span class="p">,</span> <span class="n">state</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"temp"</span><span class="p">))</span>
+<a id="__codelineno-98-13" name="__codelineno-98-13" href="#__codelineno-98-13"></a>        <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+</code></pre></div>
+<p>If both keys exist, the new value wins. <strong>Track cleanup separately</strong> at the removal version. The audit gives no reminder to delete a hand-written <code>__setstate__</code>. Keep it while you still support older pickles.</p>
 <h3 id="does-the-deprecation-survive-copy-deepcopy-and-pickle">Does the deprecation survive <code>copy</code>, <code>deepcopy</code>, and <code>pickle</code>?<a class="headerlink" href="#does-the-deprecation-survive-copy-deepcopy-and-pickle" title="Permanent link">🔗</a></h3>
 <p>Yes for <code>copy.copy</code> and <code>copy.deepcopy</code>: the result remains a proxy with deprecation warnings. Warning counters are snapshotted at copy time, and each copy keeps an independent counter.</p>
 <p><strong>Q:</strong> I copied (or pickled and restored) an object wrapped by <code>deprecated_instance</code> / <code>deprecated_class</code> — does the deprecation still apply to the copy?</p>
@@ -6073,27 +6212,27 @@
 <li>Members of an Enum deprecated in place load back as the same member when they use the standard by-value reducer. Custom reducers in place at decoration keep the caller's protocol. Pickle-by-name reductions that reference the hidden class can still raise <code>PicklingError</code>.</li>
 </ul>
 </div>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-98-1" name="__codelineno-98-1" href="#__codelineno-98-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
-<a id="__codelineno-98-2" name="__codelineno-98-2" href="#__codelineno-98-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">pickle</span>
-<a id="__codelineno-98-3" name="__codelineno-98-3" href="#__codelineno-98-3"></a>
-<a id="__codelineno-98-4" name="__codelineno-98-4" href="#__codelineno-98-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated_instance</span>
-<a id="__codelineno-98-5" name="__codelineno-98-5" href="#__codelineno-98-5"></a>
-<a id="__codelineno-98-6" name="__codelineno-98-6" href="#__codelineno-98-6"></a><span class="c1"># NEW API — the canonical settings object going forward</span>
-<a id="__codelineno-98-7" name="__codelineno-98-7" href="#__codelineno-98-7"></a><span class="n">NEW_LIMITS</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"max_retries"</span><span class="p">:</span> <span class="mi">3</span><span class="p">}</span>
-<a id="__codelineno-98-8" name="__codelineno-98-8" href="#__codelineno-98-8"></a>
-<a id="__codelineno-98-9" name="__codelineno-98-9" href="#__codelineno-98-9"></a><span class="c1"># DEPRECATED API — `OLD_LIMITS` kept as a deprecated alias during the migration window</span>
-<a id="__codelineno-98-10" name="__codelineno-98-10" href="#__codelineno-98-10"></a><span class="n">OLD_LIMITS</span> <span class="o">=</span> <span class="n">deprecated_instance</span><span class="p">(</span><span class="n">NEW_LIMITS</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"OLD_LIMITS"</span><span class="p">,</span> <span class="n">deprecated_in</span><span class="o">=</span><span class="s2">"1.0"</span><span class="p">,</span> <span class="n">remove_in</span><span class="o">=</span><span class="s2">"2.0"</span><span class="p">)</span>
-<a id="__codelineno-98-11" name="__codelineno-98-11" href="#__codelineno-98-11"></a>
-<a id="__codelineno-98-12" name="__codelineno-98-12" href="#__codelineno-98-12"></a><span class="n">restored</span> <span class="o">=</span> <span class="n">pickle</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">pickle</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">OLD_LIMITS</span><span class="p">))</span>  <span class="c1"># noqa: S301  # silent — pickling rebuilds the proxy, not a usage</span>
-<a id="__codelineno-98-13" name="__codelineno-98-13" href="#__codelineno-98-13"></a><span class="n">duplicate</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">OLD_LIMITS</span><span class="p">)</span>  <span class="c1"># silent</span>
-<a id="__codelineno-98-14" name="__codelineno-98-14" href="#__codelineno-98-14"></a>
-<a id="__codelineno-98-15" name="__codelineno-98-15" href="#__codelineno-98-15"></a><span class="nb">print</span><span class="p">(</span><span class="n">restored</span><span class="p">[</span><span class="s2">"max_retries"</span><span class="p">])</span>  <span class="c1"># warns: FutureWarning</span>
-<a id="__codelineno-98-16" name="__codelineno-98-16" href="#__codelineno-98-16"></a><span class="nb">print</span><span class="p">(</span><span class="n">duplicate</span><span class="p">[</span><span class="s2">"max_retries"</span><span class="p">])</span>  <span class="c1"># warns: FutureWarning — each copy has its own counter snapshotted from the original</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-99-1" name="__codelineno-99-1" href="#__codelineno-99-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
+<a id="__codelineno-99-2" name="__codelineno-99-2" href="#__codelineno-99-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">pickle</span>
+<a id="__codelineno-99-3" name="__codelineno-99-3" href="#__codelineno-99-3"></a>
+<a id="__codelineno-99-4" name="__codelineno-99-4" href="#__codelineno-99-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated_instance</span>
+<a id="__codelineno-99-5" name="__codelineno-99-5" href="#__codelineno-99-5"></a>
+<a id="__codelineno-99-6" name="__codelineno-99-6" href="#__codelineno-99-6"></a><span class="c1"># NEW API — the canonical settings object going forward</span>
+<a id="__codelineno-99-7" name="__codelineno-99-7" href="#__codelineno-99-7"></a><span class="n">NEW_LIMITS</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"max_retries"</span><span class="p">:</span> <span class="mi">3</span><span class="p">}</span>
+<a id="__codelineno-99-8" name="__codelineno-99-8" href="#__codelineno-99-8"></a>
+<a id="__codelineno-99-9" name="__codelineno-99-9" href="#__codelineno-99-9"></a><span class="c1"># DEPRECATED API — `OLD_LIMITS` kept as a deprecated alias during the migration window</span>
+<a id="__codelineno-99-10" name="__codelineno-99-10" href="#__codelineno-99-10"></a><span class="n">OLD_LIMITS</span> <span class="o">=</span> <span class="n">deprecated_instance</span><span class="p">(</span><span class="n">NEW_LIMITS</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"OLD_LIMITS"</span><span class="p">,</span> <span class="n">deprecated_in</span><span class="o">=</span><span class="s2">"1.0"</span><span class="p">,</span> <span class="n">remove_in</span><span class="o">=</span><span class="s2">"2.0"</span><span class="p">)</span>
+<a id="__codelineno-99-11" name="__codelineno-99-11" href="#__codelineno-99-11"></a>
+<a id="__codelineno-99-12" name="__codelineno-99-12" href="#__codelineno-99-12"></a><span class="n">restored</span> <span class="o">=</span> <span class="n">pickle</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">pickle</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">OLD_LIMITS</span><span class="p">))</span>  <span class="c1"># noqa: S301  # silent — pickling rebuilds the proxy, not a usage</span>
+<a id="__codelineno-99-13" name="__codelineno-99-13" href="#__codelineno-99-13"></a><span class="n">duplicate</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">deepcopy</span><span class="p">(</span><span class="n">OLD_LIMITS</span><span class="p">)</span>  <span class="c1"># silent</span>
+<a id="__codelineno-99-14" name="__codelineno-99-14" href="#__codelineno-99-14"></a>
+<a id="__codelineno-99-15" name="__codelineno-99-15" href="#__codelineno-99-15"></a><span class="nb">print</span><span class="p">(</span><span class="n">restored</span><span class="p">[</span><span class="s2">"max_retries"</span><span class="p">])</span>  <span class="c1"># warns: FutureWarning</span>
+<a id="__codelineno-99-16" name="__codelineno-99-16" href="#__codelineno-99-16"></a><span class="nb">print</span><span class="p">(</span><span class="n">duplicate</span><span class="p">[</span><span class="s2">"max_retries"</span><span class="p">])</span>  <span class="c1"># warns: FutureWarning — each copy has its own counter snapshotted from the original</span>
 </code></pre></div>
 <details><summary>Output: <code>restored["max_retries"]; duplicate["max_retries"]</code></summary>
 
-<div class="highlight"><pre><span></span><code><a id="__codelineno-99-1" name="__codelineno-99-1" href="#__codelineno-99-1"></a>3
-<a id="__codelineno-99-2" name="__codelineno-99-2" href="#__codelineno-99-2"></a>3
+<div class="highlight"><pre><span></span><code><a id="__codelineno-100-1" name="__codelineno-100-1" href="#__codelineno-100-1"></a>3
+<a id="__codelineno-100-2" name="__codelineno-100-2" href="#__codelineno-100-2"></a>3
 </code></pre></div>
 
 </details>
@@ -6127,23 +6266,23 @@
 <h3 id="my-expiry-gate-reports-more-expired-wrappers-after-upgrading">My expiry gate reports more expired wrappers after upgrading<a class="headerlink" href="#my-expiry-gate-reports-more-expired-wrappers-after-upgrading" title="Permanent link">🔗</a></h3>
 <p>Since v0.11, <code>validate_deprecation_expiry</code> includes deprecated class members by default (<code>include_members=True</code>), matching <code>find_deprecation_wrappers</code> and <code>generate_deprecation_table</code>. The development version also checks <strong>one level of public nested classes</strong>, including inherited methods. An expired method such as <code>Catalog.Product.lookup</code> can therefore start failing the gate even if your code is unchanged.</p>
 <p><strong>Q:</strong> After upgrading pyDeprecate, <code>validate_deprecation_expiry</code> (and <code>pydeprecate expiry</code>) suddenly reports more expired wrappers than before — nothing in my code changed. Why?</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-100-1" name="__codelineno-100-1" href="#__codelineno-100-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_deprecation_expiry</span>
-<a id="__codelineno-100-2" name="__codelineno-100-2" href="#__codelineno-100-2"></a>
-<a id="__codelineno-100-3" name="__codelineno-100-3" href="#__codelineno-100-3"></a><span class="c1"># For testing purposes, we use the test module; normally you would import your own package</span>
-<a id="__codelineno-100-4" name="__codelineno-100-4" href="#__codelineno-100-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">tests.collections.api_deprecated</span><span class="w"> </span><span class="kn">import</span> <span class="n">core</span> <span class="k">as</span> <span class="n">my_package</span>
-<a id="__codelineno-100-5" name="__codelineno-100-5" href="#__codelineno-100-5"></a>
-<a id="__codelineno-100-6" name="__codelineno-100-6" href="#__codelineno-100-6"></a><span class="c1"># Default scope includes deprecated class members</span>
-<a id="__codelineno-100-7" name="__codelineno-100-7" href="#__codelineno-100-7"></a><span class="n">expired</span> <span class="o">=</span> <span class="n">validate_deprecation_expiry</span><span class="p">(</span><span class="n">my_package</span><span class="p">,</span> <span class="s2">"0.5"</span><span class="p">)</span>
-<a id="__codelineno-100-8" name="__codelineno-100-8" href="#__codelineno-100-8"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">expired</span><span class="p">)</span><span class="si">}</span><span class="s2"> expired"</span><span class="p">)</span>
-<a id="__codelineno-100-9" name="__codelineno-100-9" href="#__codelineno-100-9"></a>
-<a id="__codelineno-100-10" name="__codelineno-100-10" href="#__codelineno-100-10"></a><span class="c1"># Restore the previous module-level-only scope</span>
-<a id="__codelineno-100-11" name="__codelineno-100-11" href="#__codelineno-100-11"></a><span class="n">expired</span> <span class="o">=</span> <span class="n">validate_deprecation_expiry</span><span class="p">(</span><span class="n">my_package</span><span class="p">,</span> <span class="s2">"0.5"</span><span class="p">,</span> <span class="n">include_members</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-<a id="__codelineno-100-12" name="__codelineno-100-12" href="#__codelineno-100-12"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">expired</span><span class="p">)</span><span class="si">}</span><span class="s2"> expired"</span><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-101-1" name="__codelineno-101-1" href="#__codelineno-101-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_deprecation_expiry</span>
+<a id="__codelineno-101-2" name="__codelineno-101-2" href="#__codelineno-101-2"></a>
+<a id="__codelineno-101-3" name="__codelineno-101-3" href="#__codelineno-101-3"></a><span class="c1"># For testing purposes, we use the test module; normally you would import your own package</span>
+<a id="__codelineno-101-4" name="__codelineno-101-4" href="#__codelineno-101-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">tests.collections.api_deprecated</span><span class="w"> </span><span class="kn">import</span> <span class="n">core</span> <span class="k">as</span> <span class="n">my_package</span>
+<a id="__codelineno-101-5" name="__codelineno-101-5" href="#__codelineno-101-5"></a>
+<a id="__codelineno-101-6" name="__codelineno-101-6" href="#__codelineno-101-6"></a><span class="c1"># Default scope includes deprecated class members</span>
+<a id="__codelineno-101-7" name="__codelineno-101-7" href="#__codelineno-101-7"></a><span class="n">expired</span> <span class="o">=</span> <span class="n">validate_deprecation_expiry</span><span class="p">(</span><span class="n">my_package</span><span class="p">,</span> <span class="s2">"0.5"</span><span class="p">)</span>
+<a id="__codelineno-101-8" name="__codelineno-101-8" href="#__codelineno-101-8"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">expired</span><span class="p">)</span><span class="si">}</span><span class="s2"> expired"</span><span class="p">)</span>
+<a id="__codelineno-101-9" name="__codelineno-101-9" href="#__codelineno-101-9"></a>
+<a id="__codelineno-101-10" name="__codelineno-101-10" href="#__codelineno-101-10"></a><span class="c1"># Restore the previous module-level-only scope</span>
+<a id="__codelineno-101-11" name="__codelineno-101-11" href="#__codelineno-101-11"></a><span class="n">expired</span> <span class="o">=</span> <span class="n">validate_deprecation_expiry</span><span class="p">(</span><span class="n">my_package</span><span class="p">,</span> <span class="s2">"0.5"</span><span class="p">,</span> <span class="n">include_members</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<a id="__codelineno-101-12" name="__codelineno-101-12" href="#__codelineno-101-12"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">expired</span><span class="p">)</span><span class="si">}</span><span class="s2"> expired"</span><span class="p">)</span>
 </code></pre></div>
 <details><summary>Output: <code>Found ... expired</code></summary>
 
-<div class="highlight"><pre><span></span><code><a id="__codelineno-101-1" name="__codelineno-101-1" href="#__codelineno-101-1"></a>Found 31 expired
-<a id="__codelineno-101-2" name="__codelineno-101-2" href="#__codelineno-101-2"></a>Found 28 expired
+<div class="highlight"><pre><span></span><code><a id="__codelineno-102-1" name="__codelineno-102-1" href="#__codelineno-102-1"></a>Found 31 expired
+<a id="__codelineno-102-2" name="__codelineno-102-2" href="#__codelineno-102-2"></a>Found 28 expired
 </code></pre></div>
 
 </details>
@@ -6203,11 +6342,11 @@
 </tr>
 </tbody>
 </table>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-102-1" name="__codelineno-102-1" href="#__codelineno-102-1"></a><span class="c1"># reports policy violations, but the exit code ignores them</span>
-<a id="__codelineno-102-2" name="__codelineno-102-2" href="#__codelineno-102-2"></a>pydeprecate<span class="w"> </span>all<span class="w"> </span>src/mypackage
-<a id="__codelineno-102-3" name="__codelineno-102-3" href="#__codelineno-102-3"></a>
-<a id="__codelineno-102-4" name="__codelineno-102-4" href="#__codelineno-102-4"></a><span class="c1"># this is the step that fails the build</span>
-<a id="__codelineno-102-5" name="__codelineno-102-5" href="#__codelineno-102-5"></a>pydeprecate<span class="w"> </span>policy<span class="w"> </span>src/mypackage<span class="w"> </span>--min-grace<span class="o">=</span><span class="m">0</span>.3<span class="w"> </span>--message-required<span class="o">=</span>True
+<div class="highlight"><pre><span></span><code><a id="__codelineno-103-1" name="__codelineno-103-1" href="#__codelineno-103-1"></a><span class="c1"># reports policy violations, but the exit code ignores them</span>
+<a id="__codelineno-103-2" name="__codelineno-103-2" href="#__codelineno-103-2"></a>pydeprecate<span class="w"> </span>all<span class="w"> </span>src/mypackage
+<a id="__codelineno-103-3" name="__codelineno-103-3" href="#__codelineno-103-3"></a>
+<a id="__codelineno-103-4" name="__codelineno-103-4" href="#__codelineno-103-4"></a><span class="c1"># this is the step that fails the build</span>
+<a id="__codelineno-103-5" name="__codelineno-103-5" href="#__codelineno-103-5"></a>pydeprecate<span class="w"> </span>policy<span class="w"> </span>src/mypackage<span class="w"> </span>--min-grace<span class="o">=</span><span class="m">0</span>.3<span class="w"> </span>--message-required<span class="o">=</span>True
 </code></pre></div>
 <p>Spell out the rule flags even when they match defaults. The command then records your project's promises. Future pyDeprecate default changes cannot silently change what CI enforces.</p>
 <h3 id="how-do-i-switch-off-a-policy-rule-my-project-does-not-follow">How do I switch off a policy rule my project does not follow?<a class="headerlink" href="#how-do-i-switch-off-a-policy-rule-my-project-does-not-follow" title="Permanent link">🔗</a></h3>
@@ -6238,24 +6377,24 @@
 </table>
 <p>Choose your project's actual cadence to retain the gate. Disabling it leaves removal schedules unchecked. A <code>0.x</code> project needs no special setting: a bump to <code>1.0</code> is a major step and clears any window.</p>
 <p>Here is the difference between the two:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-103-1" name="__codelineno-103-1" href="#__codelineno-103-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_deprecation_policy</span>
-<a id="__codelineno-103-2" name="__codelineno-103-2" href="#__codelineno-103-2"></a>
-<a id="__codelineno-103-3" name="__codelineno-103-3" href="#__codelineno-103-3"></a><span class="c1"># For testing purposes, we use the test module; normally you would import your own package</span>
-<a id="__codelineno-103-4" name="__codelineno-103-4" href="#__codelineno-103-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">tests.collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">policy</span> <span class="k">as</span> <span class="n">my_package</span>
-<a id="__codelineno-103-5" name="__codelineno-103-5" href="#__codelineno-103-5"></a>
-<a id="__codelineno-103-6" name="__codelineno-103-6" href="#__codelineno-103-6"></a><span class="c1"># Relax the window: one minor of warning is enough.</span>
-<a id="__codelineno-103-7" name="__codelineno-103-7" href="#__codelineno-103-7"></a><span class="c1"># The fixtures still trip it — one removes in the same release, one at a patch off any boundary.</span>
-<a id="__codelineno-103-8" name="__codelineno-103-8" href="#__codelineno-103-8"></a><span class="n">violations</span> <span class="o">=</span> <span class="n">validate_deprecation_policy</span><span class="p">(</span><span class="n">my_package</span><span class="p">,</span> <span class="n">recursive</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">min_grace</span><span class="o">=</span><span class="s2">"0.1"</span><span class="p">)</span>
-<a id="__codelineno-103-9" name="__codelineno-103-9" href="#__codelineno-103-9"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">violations</span><span class="p">)</span><span class="si">}</span><span class="s2"> violations"</span><span class="p">)</span>
-<a id="__codelineno-103-10" name="__codelineno-103-10" href="#__codelineno-103-10"></a>
-<a id="__codelineno-103-11" name="__codelineno-103-11" href="#__codelineno-103-11"></a><span class="c1"># Or drop the rule entirely and keep the guidance rule</span>
-<a id="__codelineno-103-12" name="__codelineno-103-12" href="#__codelineno-103-12"></a><span class="n">violations</span> <span class="o">=</span> <span class="n">validate_deprecation_policy</span><span class="p">(</span><span class="n">my_package</span><span class="p">,</span> <span class="n">recursive</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">min_grace</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
-<a id="__codelineno-103-13" name="__codelineno-103-13" href="#__codelineno-103-13"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">violations</span><span class="p">)</span><span class="si">}</span><span class="s2"> violations"</span><span class="p">)</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-104-1" name="__codelineno-104-1" href="#__codelineno-104-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">validate_deprecation_policy</span>
+<a id="__codelineno-104-2" name="__codelineno-104-2" href="#__codelineno-104-2"></a>
+<a id="__codelineno-104-3" name="__codelineno-104-3" href="#__codelineno-104-3"></a><span class="c1"># For testing purposes, we use the test module; normally you would import your own package</span>
+<a id="__codelineno-104-4" name="__codelineno-104-4" href="#__codelineno-104-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">tests.collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">policy</span> <span class="k">as</span> <span class="n">my_package</span>
+<a id="__codelineno-104-5" name="__codelineno-104-5" href="#__codelineno-104-5"></a>
+<a id="__codelineno-104-6" name="__codelineno-104-6" href="#__codelineno-104-6"></a><span class="c1"># Relax the window: one minor of warning is enough.</span>
+<a id="__codelineno-104-7" name="__codelineno-104-7" href="#__codelineno-104-7"></a><span class="c1"># The fixtures still trip it — one removes in the same release, one at a patch off any boundary.</span>
+<a id="__codelineno-104-8" name="__codelineno-104-8" href="#__codelineno-104-8"></a><span class="n">violations</span> <span class="o">=</span> <span class="n">validate_deprecation_policy</span><span class="p">(</span><span class="n">my_package</span><span class="p">,</span> <span class="n">recursive</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">min_grace</span><span class="o">=</span><span class="s2">"0.1"</span><span class="p">)</span>
+<a id="__codelineno-104-9" name="__codelineno-104-9" href="#__codelineno-104-9"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">violations</span><span class="p">)</span><span class="si">}</span><span class="s2"> violations"</span><span class="p">)</span>
+<a id="__codelineno-104-10" name="__codelineno-104-10" href="#__codelineno-104-10"></a>
+<a id="__codelineno-104-11" name="__codelineno-104-11" href="#__codelineno-104-11"></a><span class="c1"># Or drop the rule entirely and keep the guidance rule</span>
+<a id="__codelineno-104-12" name="__codelineno-104-12" href="#__codelineno-104-12"></a><span class="n">violations</span> <span class="o">=</span> <span class="n">validate_deprecation_policy</span><span class="p">(</span><span class="n">my_package</span><span class="p">,</span> <span class="n">recursive</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">min_grace</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+<a id="__codelineno-104-13" name="__codelineno-104-13" href="#__codelineno-104-13"></a><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Found </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">violations</span><span class="p">)</span><span class="si">}</span><span class="s2"> violations"</span><span class="p">)</span>
 </code></pre></div>
 <details><summary>Output: <code>f"Found {len(violations)} violations"</code></summary>
 
-<div class="highlight"><pre><span></span><code><a id="__codelineno-104-1" name="__codelineno-104-1" href="#__codelineno-104-1"></a>Found 6 violations
-<a id="__codelineno-104-2" name="__codelineno-104-2" href="#__codelineno-104-2"></a>Found 4 violations
+<div class="highlight"><pre><span></span><code><a id="__codelineno-105-1" name="__codelineno-105-1" href="#__codelineno-105-1"></a>Found 6 violations
+<a id="__codelineno-105-2" name="__codelineno-105-2" href="#__codelineno-105-2"></a>Found 4 violations
 </code></pre></div>
 
 </details>
@@ -6266,9 +6405,9 @@
 <p>Each rule resolves independently: command-line flag, then <code>[tool.pydeprecate.policy]</code> in <code>pyproject.toml</code>, then built-in default. The defaults are <code>min-grace = "0.3"</code> and <code>message-required = true</code>.</p>
 <p><strong>Q:</strong> I run a bare <code>pydeprecate policy src/mypackage</code> in CI and locally. Which rules apply, and can the project declare them once instead of every invocation repeating <code>--min-grace</code> and <code>--message-required</code>?</p>
 <p>Declare your project's convention once:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-105-1" name="__codelineno-105-1" href="#__codelineno-105-1"></a><span class="k">[tool.pydeprecate.policy]</span>
-<a id="__codelineno-105-2" name="__codelineno-105-2" href="#__codelineno-105-2"></a><span class="n">min-grace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.3"</span><span class="w">  </span><span class="c1"># quoted — a TOML float 0.10 reads as 0.1; false switches the rule off</span>
-<a id="__codelineno-105-3" name="__codelineno-105-3" href="#__codelineno-105-3"></a><span class="n">message-required</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-106-1" name="__codelineno-106-1" href="#__codelineno-106-1"></a><span class="k">[tool.pydeprecate.policy]</span>
+<a id="__codelineno-106-2" name="__codelineno-106-2" href="#__codelineno-106-2"></a><span class="n">min-grace</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.3"</span><span class="w">  </span><span class="c1"># quoted — a TOML float 0.10 reads as 0.1; false switches the rule off</span>
+<a id="__codelineno-106-3" name="__codelineno-106-3" href="#__codelineno-106-3"></a><span class="n">message-required</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 </code></pre></div>
 <p>Configuration discovery follows the same search as <code>--version</code> auto-detection:</p>
 <ol>
@@ -6293,8 +6432,8 @@
 <p>Yes. Every scanning function and CLI subcommand accepts an <code>exclude</code> list of glob patterns matched against full dotted module names.</p>
 <p><strong>Q:</strong> My package ships <code>my_package.tests</code> (or a frozen <code>my_package._legacy</code> tree) with deliberately odd <code>@deprecated</code> wrappers. <code>pydeprecate all</code> reports them, and importing the fixtures is slow. Can the scan skip them?</p>
 <p>For project configuration, use:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-106-1" name="__codelineno-106-1" href="#__codelineno-106-1"></a><span class="k">[tool.pydeprecate]</span>
-<a id="__codelineno-106-2" name="__codelineno-106-2" href="#__codelineno-106-2"></a><span class="n">exclude</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"my_package.tests"</span><span class="p">,</span><span class="w"> </span><span class="s2">"*._legacy*"</span><span class="p">]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-107-1" name="__codelineno-107-1" href="#__codelineno-107-1"></a><span class="k">[tool.pydeprecate]</span>
+<a id="__codelineno-107-2" name="__codelineno-107-2" href="#__codelineno-107-2"></a><span class="n">exclude</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"my_package.tests"</span><span class="p">,</span><span class="w"> </span><span class="s2">"*._legacy*"</span><span class="p">]</span>
 </code></pre></div>
 <p>You can also pass exclusions directly:</p>
 <ul>
@@ -6311,7 +6450,7 @@
 <h3 id="userwarning-audit-skipped-module-during-a-recursive-scan">UserWarning: <code>audit: skipped &lt;module&gt;</code> during a recursive scan<a class="headerlink" href="#userwarning-audit-skipped-module-during-a-recursive-scan" title="Permanent link">🔗</a></h3>
 <p>Recursive scans import every submodule and run its module-level code. If any submodule raises during import, the scanner warns and continues with the remaining modules. This includes exceptions beyond <code>ImportError</code>.</p>
 <p><strong>Q:</strong> A recursive audit scan (<code>find_deprecation_wrappers</code>, <code>validate_deprecation_expiry</code>, <code>pydeprecate check</code> / <code>all</code>) emits <code>UserWarning: audit: skipped &lt;module&gt;: &lt;exception&gt;</code>. What does it mean?</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-107-1" name="__codelineno-107-1" href="#__codelineno-107-1"></a>UserWarning: audit: skipped my_package.legacy_ext: RuntimeError('optional native extension not built')
+<div class="highlight"><pre><span></span><code><a id="__codelineno-108-1" name="__codelineno-108-1" href="#__codelineno-108-1"></a>UserWarning: audit: skipped my_package.legacy_ext: RuntimeError('optional native extension not built')
 </code></pre></div>
 <p>Results cover every successfully imported module; only the named submodule is missing. Investigate and fix that submodule, or accept the gap if expected, such as for an optional dependency.</p>
 <div class="admonition warning">
@@ -6338,10 +6477,10 @@
 <p>Yes, for removal deadlines and policy rules. Since <code>v0.16.0</code>, <code>pydeprecate expiry --static</code> and <code>pydeprecate policy --static</code> read source with <code>ast</code> without importing your package.</p>
 <p><strong>Q:</strong> Can pydeprecate audit a package whose dependencies are not installed?</p>
 <p>The <code>pydeprecate-expiry-static</code> and <code>pydeprecate-policy-static</code> pre-commit hooks use the same approach. Neither runtime dependencies nor your package's import-time code run.</p>
-<p>Recognized wrappers can be checked when the required settings are statically resolvable. Supported settings include literals, module-level names bound once to literals, and values splatted from a module-level dict literal.</p>
+<p>For <code>deprecated_in</code>, <code>remove_in</code>, <code>message_template</code> and mapping entries, use literals or assign each name once to a string literal at module level <strong>in the same file</strong>. You can share an unchanged local dict with <code>**</code>. Importing a constant, even through a re-export in your package, leaves its value unresolved.</p>
 <div class="admonition info">
 <p class="admonition-title">Static coverage has limits</p>
-<p>A recognized wrapper with unresolved settings prints <code>pydeprecate gap: not statically resolvable: &lt;file&gt;:&lt;line&gt;: &lt;reason&gt;</code>. This does not change the exit code unless strict mode is enabled. Read the gaps and spell settings literally where gating matters.</p>
+<p>If an enabled rule needs an unresolved setting, the CLI prints <code>pydeprecate gap: not statically resolvable: &lt;file&gt;:&lt;line&gt;: &lt;reason&gt;</code>. For example, <code>message-required</code> needs the keys of <code>args_mapping</code> and <code>attrs_mapping</code>. An unknown destination alone leaves no gap. A gap changes the exit code only in strict mode.</p>
 <p>A loop or <code>if</code> block that calls <code>deprecated</code> prints an <code>unrecognized use</code> gap, and a computed <code>globals()</code> or <code>setattr(sys.modules[...])</code> write leaves every wrapper of that module unresolved. These forms are invisible and produce no gap:</p>
 <ul>
 <li>Wrappers built through <code>getattr</code>, <code>importlib</code>, or <code>exec</code> are invisible.</li>
@@ -6359,8 +6498,8 @@
 <p>Without a path in <code>args</code>, the hook searches for a single package under <code>src/</code>, then at the repository root. A root containing multiple top-level packages, such as <code>mypkg/</code> and <code>tests/</code>, is ambiguous. pyDeprecate stops with an error instead of scanning nothing and passing.</p>
 <p><strong>Q:</strong> The <code>pydeprecate</code> pre-commit hook fails with <code>contains multiple packages (mypkg, tests)</code> and a non-zero exit. What should I change?</p>
 <p>Src-layout repositories and single-package roots resolve automatically. For multi-package repositories, name the package in the hook's <code>args</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-108-1" name="__codelineno-108-1" href="#__codelineno-108-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pydeprecate-check</span>
-<a id="__codelineno-108-2" name="__codelineno-108-2" href="#__codelineno-108-2"></a><span class="w">  </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">mypkg</span><span class="p p-Indicator">]</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-109-1" name="__codelineno-109-1" href="#__codelineno-109-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pydeprecate-check</span>
+<a id="__codelineno-109-2" name="__codelineno-109-2" href="#__codelineno-109-2"></a><span class="w">  </span><span class="nt">args</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">mypkg</span><span class="p p-Indicator">]</span>
 </code></pre></div>
 <p>The same error, a usage error with exit <code>2</code>, applies to every subcommand; see the <a href="audit/ci-integration.html#pre-commit-integration">audit guide</a>.</p>
 <h3 id="pydeprecate-gap-other-copy-audited"><code>pydeprecate gap: other copy audited</code><a class="headerlink" href="#pydeprecate-gap-other-copy-audited" title="Permanent link">🔗</a></h3>
@@ -6609,7 +6748,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 09:49:01 UTC">2026-12-24</span>
   </span>
 
     

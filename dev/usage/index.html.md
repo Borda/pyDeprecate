@@ -122,6 +122,12 @@ To include symbols deprecated *only* with `warnings.deprecated` or `typing_exten
 | Generate a release-planning table              | [Audit → Deprecation tables](../audit/index.md#generating-deprecation-tables)                                       |
 | Upgrade pyDeprecate itself                     | [Migration Guide](../migration/index.md#pick-your-upgrade-path)                                                     |
 
+## Renaming a class or a field?
+
+Use [a class proxy](classes.md#class-deprecation) when a class moves or another class replaces it. The old name now refers to a proxy, so `isinstance(OldPoint, type)` is `False`.
+
+For a **public dataclass field**, avoid relying on [`attrs_mapping` alone](attributes.md#dataclass-field-renames). It covers the constructor keyword and class-level access. Keep the dataclass itself and add a [deprecated property with a setter](properties.md#deprecated-property-alias-on-a-dataclass) for instance reads and writes. To keep the old constructor keyword too, apply `@deprecated` with `target=TargetMode.ARGS_REMAP` and `args_mapping` to the generated `__init__` after `@dataclass` has run. A `@dataclass` subclass generates its own `__init__` and does not inherit the old keyword, so wrap each subclass too.
+
 ## See also
 
 - Use [Customization](customization.md) to redirect deprecation output to a logger or use a custom message template.

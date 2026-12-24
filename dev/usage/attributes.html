@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-17"
+  "dateModified": "2026-12-24"
 }
 </script>
 
@@ -789,6 +789,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Dataclass field renames">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#instance-reads-and-writes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instance reads and writes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#copying-a-dataclass-with-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copying a dataclass with changes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
         
@@ -1912,6 +1940,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Dataclass field renames">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#instance-reads-and-writes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instance reads and writes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#copying-a-dataclass-with-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copying a dataclass with changes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
         
           <li class="md-nav__item">
@@ -2376,7 +2432,7 @@
 </div>
 <h3 id="dataclass-field-renames">Dataclass field renames<a class="headerlink" href="#dataclass-field-renames" title="Permanent link">🔗</a></h3>
 <p>For dataclasses, <code>deprecated_class(attrs_mapping=...)</code> automatically covers two surfaces. Accessing mapped class attributes through the proxy and passing constructor kwargs (<code>DC(old_field=5)</code>) can emit <code>FutureWarning</code> using separate budgets for attribute access and each old constructor keyword. A call with a canonical keyword uses the call-level budget. Returned instances are <strong>not wrapped</strong>, so their attribute reads are not remapped.</p>
-<p>The auto-expansion copies entries targeting dataclass fields from <code>attrs_mapping</code> into <code>args_mapping</code>. Pure field renames therefore need no separate <code>args_mapping</code>.</p>
+<p>The proxy copies entries from <code>attrs_mapping</code> into <code>args_mapping</code> when the new name matches a named constructor parameter. Class-level access such as <code>OldPoint.px</code> works when the new name is available on the class, as it is for <code>x</code> with the default below.</p>
 <p>Auto-expansion <em>never</em> overwrites entries already supplied in an explicit <code>args_mapping</code>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
 <a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">deprecated_class</span>
@@ -2409,6 +2465,10 @@
 
 </details>
 
+<h4 id="instance-reads-and-writes">Instance reads and writes<a class="headerlink" href="#instance-reads-and-writes" title="Permanent link">🔗</a></h4>
+<p>Reading <code>pt.px</code> raises <code>AttributeError</code>. On this ordinary mutable dataclass, <strong>writing <code>pt.px = 9</code> silently creates a separate attribute</strong>. The value of <code>pt.x</code> stays at <code>1.0</code>. Add a <a href="properties.html#deprecated-property-alias-on-a-dataclass">deprecated property with a setter</a> to route both operations to <code>x</code>.</p>
+<h4 id="copying-a-dataclass-with-changes">Copying a dataclass with changes<a class="headerlink" href="#copying-a-dataclass-with-changes" title="Permanent link">🔗</a></h4>
+<p>Use <code>dataclasses.replace(pt, x=9)</code>. If the dataclass's own <code>__init__</code> accepts <code>px</code> through <code>args_mapping</code>, <code>replace(pt, px=9)</code> also supplies the current <code>x</code>. <strong>The new name wins</strong> when both are present, so the copy keeps the original value. A mapping on the proxy alone never sees the call because <code>replace</code> constructs the instance's actual class.</p>
 <h3 id="class-type-compatibility">Class-type compatibility<a class="headerlink" href="#class-type-compatibility" title="Permanent link">🔗</a></h3>
 <p>Remapping a deprecated kwarg to a <code>POSITIONAL_ONLY</code> constructor parameter emits <code>UserWarning</code> at decoration time. For example, this applies to <code>def __init__(self, val, /): ...</code>. At call time, the proxy forwards remapped values positionally through the regular constructor.</p>
 <p>This supports required positional-only parameters, frozen or immutable classes, and constructors whose <code>__post_init__</code> derives state from those values. Run <code>validate_mapping_compatibility(module)</code> in CI to keep these patterns visible.</p>
@@ -2811,7 +2871,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 17, 2026 13:05:59 UTC">2026-12-17</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 09:49:01 UTC">2026-12-24</span>
   </span>
 
     
