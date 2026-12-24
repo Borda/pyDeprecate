@@ -49,7 +49,7 @@ The property guide covers deprecation of `@property` and `@cached_property` desc
 - Follow **decorator order** rules.
 - Wrap all three accessors (`fget`, `fset`, `fdel`) at once.
 - Chain `.setter` / `.deleter`.
-- Use the dataclass field alias pattern.
+- Keep a typed property when a field needs custom accessors.
 
 ### [Async](../usage/async.md)
 
@@ -98,6 +98,7 @@ To include symbols deprecated *only* with `warnings.deprecated` or `typing_exten
 | Suppress notice conditionally                  | [Functions → Conditional skip](../usage/functions.md#conditional-skip)                                                       |
 | Raise instead of warn (fatal deprecation)      | [Functions → Fatal deprecations](../usage/functions.md#fatal-deprecations)                                                   |
 | Rename a class, Enum, or dataclass             | [Classes → Class deprecation](../usage/classes.md#class-deprecation)                                                         |
+| Rename an instance field on a real class       | [Attributes → Rename a dataclass field](../usage/attributes.md#rename-a-dataclass-field)                                     |
 | Deprecate a module-level constant or object    | [Classes → Constants and instances](../usage/classes.md#constants-and-instances)                                             |
 | Deprecate selected class attributes            | [Attributes → Selective attribute deprecation](../usage/attributes.md#selective-attribute-deprecation)                       |
 | Deprecate a `@property`                        | [Properties](../usage/properties.md)                                                                                         |
@@ -126,7 +127,7 @@ To include symbols deprecated *only* with `warnings.deprecated` or `typing_exten
 
 Use [a class proxy](../usage/classes.md#class-deprecation) when a class moves or another class replaces it. The old name now refers to a proxy, so `isinstance(OldPoint, type)` is `False`.
 
-For a **public dataclass field**, avoid relying on [`attrs_mapping` alone](../usage/attributes.md#dataclass-field-renames). It covers the constructor keyword and class-level access. Keep the dataclass itself and add a [deprecated property with a setter](../usage/properties.md#deprecated-property-alias-on-a-dataclass) for instance reads and writes. To keep the old constructor keyword too, apply `@deprecated` with `target=TargetMode.ARGS_REMAP` and `args_mapping` to the generated `__init__` after `@dataclass` has run. A `@dataclass` subclass generates its own `__init__` and does not inherit the old keyword, so wrap each subclass too.
+For a **renamed instance field**, use [`@deprecated_fields`](../usage/attributes.md#rename-a-dataclass-field) above `@dataclass` (since v0.17). It preserves the class, accepts the old keyword on eligible subclasses, redirects instance access and migrates old pickles. A class proxy with `attrs_mapping` alone leaves instance reads and writes uncovered.
 
 ## See also
 

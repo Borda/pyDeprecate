@@ -160,7 +160,7 @@
         {
           "@type": "Question",
           "name": "I passed both the old and new argument names at the same time \u2014 which value wins?",
-          "acceptedAnswer": { "@type": "Answer", "text": "The explicit new-name value always wins, regardless of argument order. pyDeprecate snapshots that value before remapping and restores it afterwards." }
+          "acceptedAnswer": { "@type": "Answer", "text": "With args_mapping, the explicit new-name value wins regardless of argument order. For `deprecated_fields` (since v0.17), the old keyword wins so that dataclasses.replace can override a copied value." }
         },
 
         {
@@ -250,13 +250,13 @@
         {
           "@type": "Question",
           "name": "Why does the old field name work in the constructor but fail on the instance?",
-          "acceptedAnswer": { "@type": "Answer", "text": "The class proxy handles constructor keywords and class attributes. Add a deprecated property with a setter to the dataclass if callers still read or write the old name on instances." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Use `@deprecated_fields` above @dataclass (since v0.17) to redirect the old keyword and instance reads, writes and deletes. A class proxy handles only constructor keywords and class attributes. Before v0.17, add a deprecated property with a setter for instance access." }
         },
 
         {
           "@type": "Question",
           "name": "Why does dataclasses.replace keep the original field value?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Pass the new field name to replace. When you supply only the old name, replace fills in the new name with the current value. An initializer using args_mapping receives both names, emits UserWarning and keeps the value under the new name." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Use `deprecated_fields` (since v0.17) to let the old keyword override the current value that replace copies under the new name. With an initializer using args_mapping, pass the new field name instead. When it receives both names, it emits UserWarning and keeps the value under the new name." }
         },
 
         {
@@ -400,7 +400,7 @@
         {
           "@type": "Question",
           "name": "Why does strict mypy reject a deprecated field alias or constructor keyword?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Use the new keyword in typed code. Runtime remapping leaves the old keyword invisible to type checkers. In a compatibility test that deliberately calls the old spelling, put # type: ignore[call-arg] on that call." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Use the new field and keyword in typed code. `deprecated_fields` (since v0.17) preserves the class signature. Its runtime aliases are invisible to mypy unless you declare the old attribute as a deprecated property with matching versions. The old keyword remains invisible even then. For a test that deliberately calls it, use # type: ignore[call-arg]." }
         },
 
         {
@@ -436,7 +436,7 @@
         {
           "@type": "Question",
           "name": "Why does a renamed field have its default after unpickling?",
-          "acceptedAnswer": { "@type": "Answer", "text": "If the pickle stores the dataclass state as a plain dictionary, move the old key in __setstate__. By default, unpickling restores the old key directly into __dict__, bypassing the constructor and property setter. Reading the new name then silently returns its class default." }
+          "acceptedAnswer": { "@type": "Answer", "text": "Use `deprecated_fields` (since v0.17) to migrate old keys silently at load time. Otherwise, default unpickling can restore the old key directly into __dict__, bypassing the constructor and property setter. Reads of the new field can then return its class default. Re-save old files before removing the decorator to preserve their values." }
         },
 
         {
@@ -4570,7 +4570,7 @@
 </details>
 
 <h3 id="i-passed-both-the-old-and-new-argument-names-at-the-same-time-which-value-wins">I passed both the old and new argument names at the same time — which value wins?<a class="headerlink" href="#i-passed-both-the-old-and-new-argument-names-at-the-same-time-which-value-wins" title="Permanent link">🔗</a></h3>
-<p>The explicit new-name value always wins, regardless of argument order. pyDeprecate snapshots that value before remapping and restores it afterwards.</p>
+<p>With <code>args_mapping</code>, the explicit new-name value wins regardless of argument order. For <a href="usage/attributes.html#rename-a-dataclass-field"><code>deprecated_fields</code></a> (since v0.17), the <strong>old keyword wins</strong> so that <code>dataclasses.replace</code> can override a copied value.</p>
 <p><strong>Q:</strong> My function is decorated with <code>@deprecated(args_mapping={"val": "new_val"}, ...)</code>. A caller accidentally passes both <code>val=5</code> and <code>new_val=6</code> in the same call. Which value does the target receive for <code>new_val</code>?</p>
 <p>In this example, the target or <code>TargetMode.ARGS_REMAP</code> source body receives <code>new_val=6</code>. The remapped <code>val→new_val=5</code> is discarded.</p>
 <p>In addition to the normal <code>FutureWarning</code> about the deprecated argument, pyDeprecate emits a <code>UserWarning</code> naming the ignored old argument so the caller can clean up the call site:</p>
@@ -5312,10 +5312,10 @@
 </ol>
 <p>See <a href="usage/attributes.html#nested-proxy-wrappers">Nested proxy wrappers</a> for the pattern.</p>
 <h3 id="why-does-the-old-field-name-work-in-the-constructor-but-fail-on-the-instance">Why does the old field name work in the constructor but fail on the instance?<a class="headerlink" href="#why-does-the-old-field-name-work-in-the-constructor-but-fail-on-the-instance" title="Permanent link">🔗</a></h3>
-<p>The class proxy handles constructor keywords and class attributes. Add a <a href="usage/properties.html#deprecated-property-alias-on-a-dataclass">deprecated property with a setter</a> to the dataclass if callers still read or write the old name on instances.</p>
+<p>Use <a href="usage/attributes.html#rename-a-dataclass-field"><code>@deprecated_fields</code></a> above <code>@dataclass</code> (since v0.17) to redirect the old keyword and instance reads, writes and deletes. A class proxy handles only constructor keywords and class attributes. Before v0.17, add a <a href="usage/properties.html#deprecated-property-alias-on-a-dataclass">deprecated property with a setter</a> for instance access.</p>
 <p>Without the alias, reading the old name raises <code>AttributeError</code>. On an ordinary dataclass with a writable <code>__dict__</code>, assigning to it silently creates a separate attribute and leaves the renamed field unchanged.</p>
 <h3 id="why-does-dataclassesreplace-keep-the-original-field-value">Why does <code>dataclasses.replace</code> keep the original field value?<a class="headerlink" href="#why-does-dataclassesreplace-keep-the-original-field-value" title="Permanent link">🔗</a></h3>
-<p>Pass the <strong>new field name</strong> to <code>replace</code>. When you supply only the old name, <code>replace</code> fills in the new name with the current value. An initializer using <code>args_mapping</code> receives both names, emits <code>UserWarning</code> and keeps the value under the new name.</p>
+<p>Use <a href="usage/attributes.html#rename-a-dataclass-field"><code>deprecated_fields</code></a> (since v0.17) to let the old keyword override the current value that <code>replace</code> copies under the new name. With an initializer using <code>args_mapping</code>, pass the <strong>new field name</strong> instead. When it receives both names, it emits <code>UserWarning</code> and keeps the value under the new name.</p>
 <p>If only the <a href="usage/attributes.html#copying-a-dataclass-with-changes">class proxy</a> accepts the old name, the underlying constructor raises <code>TypeError</code> instead.</p>
 <h3 id="attrs_mapping-auto-expand-skips-some-fields-on-a-dataclass-with-a-custom-__init__"><code>attrs_mapping</code> auto-expand skips some fields on a dataclass with a custom <code>__init__</code><a class="headerlink" href="#attrs_mapping-auto-expand-skips-some-fields-on-a-dataclass-with-a-custom-__init__" title="Permanent link">🔗</a></h3>
 <p>For a <code>@dataclass</code> target, <code>deprecated_class()</code> automatically copies eligible <code>attrs_mapping</code> entries into <code>args_mapping</code>. Class-proxy access (<code>DC.old_field</code>) and constructor calls (<code>DC(old_field=5)</code>) can then emit <code>FutureWarning</code>. Returned instances are not proxied.</p>
@@ -5989,7 +5989,7 @@
 <p>The example matches the start of the built-in notice: "The <code>old_module</code> module was deprecated since v...". With a custom <code>message_template</code>, match the start of that text instead. This silences noisy test-collection introspection while keeping the warning visible elsewhere.</p>
 <h2 id="typing-ides-and-sphinx">Typing, IDEs and Sphinx<a class="headerlink" href="#typing-ides-and-sphinx" title="Permanent link">🔗</a></h2>
 <h3 id="why-does-strict-mypy-reject-a-deprecated-field-alias-or-constructor-keyword">Why does strict mypy reject a deprecated field alias or constructor keyword?<a class="headerlink" href="#why-does-strict-mypy-reject-a-deprecated-field-alias-or-constructor-keyword" title="Permanent link">🔗</a></h3>
-<p>Use the new keyword in typed code. Runtime remapping leaves the old keyword invisible to type checkers. In a compatibility test that deliberately calls the old spelling, put <code># type: ignore[call-arg]</code> on that call.</p>
+<p>Use the new field and keyword in typed code. <a href="usage/attributes.html#keep-a-typed-property-and-separate-deadlines"><code>deprecated_fields</code></a> (since v0.17) preserves the class signature. Its runtime aliases are invisible to mypy unless you declare the old attribute as a deprecated property with matching versions. The old keyword remains invisible even then. For a test that deliberately calls it, use <code># type: ignore[call-arg]</code>.</p>
 <p>For the <a href="usage/properties.html#deprecated-property-alias-on-a-dataclass">property alias</a>, put <code># type: ignore[prop-decorator]</code> on the <code>@deprecated(...)</code> line above <code>@property</code>. This addresses mypy's restriction on decorators above properties while keeping the setter warning.</p>
 <h3 id="attributeerror-str-object-has-no-attribute-target-after-upgrading-to-v013"><code>AttributeError: 'str' object has no attribute 'target'</code> after upgrading to v0.13<a class="headerlink" href="#attributeerror-str-object-has-no-attribute-target-after-upgrading-to-v013" title="Permanent link">🔗</a></h3>
 <p>Since v0.13, <code>__deprecated__</code> holds a plain PEP 702-conformant message string instead of the internal <code>DeprecationConfig</code> object. This matches <code>warnings.deprecated</code> and <code>typing_extensions.deprecated</code>.</p>
@@ -6181,7 +6181,8 @@
 <p>Over <code>@deprecated_class(...)</code>, both mypy and pyright flag the old class name. See <a href="usage/functions.html#static-type-checkers-pep-702">Functions → Static type checkers</a>.</p>
 <h2 id="pickling-and-copying">Pickling and copying<a class="headerlink" href="#pickling-and-copying" title="Permanent link">🔗</a></h2>
 <h3 id="why-does-a-renamed-field-have-its-default-after-unpickling">Why does a renamed field have its default after unpickling?<a class="headerlink" href="#why-does-a-renamed-field-have-its-default-after-unpickling" title="Permanent link">🔗</a></h3>
-<p>If the pickle stores the dataclass state as a <strong>plain dictionary</strong>, move the old key in <code>__setstate__</code>. By default, unpickling restores the old key directly into <code>__dict__</code>, bypassing the constructor and property setter. Reading the new name then silently returns its class default.</p>
+<p>Use <a href="usage/attributes.html#load-old-pickles"><code>deprecated_fields</code></a> (since v0.17) to migrate old keys silently at load time. Otherwise, default unpickling can restore the old key directly into <code>__dict__</code>, bypassing the constructor and property setter. Reads of the new field can then return its class default. <strong>Re-save old files before removing the decorator</strong> to preserve their values.</p>
+<p>Before v0.17, move the key in <code>__setstate__</code>. The following recipe handles a plain dictionary.</p>
 <p>Check the saved state before using this example. An instance with a <code>__dict__</code> and populated slots, including <strong>inherited slots</strong>, can have a two-part state <code>(dict_state, slot_state)</code>. Restore the slots separately and migrate the key in the part that holds it. If the class already customizes pickling, adapt its existing state handling.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-98-1" name="__codelineno-98-1" href="#__codelineno-98-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">dataclasses</span><span class="w"> </span><span class="kn">import</span> <span class="n">dataclass</span>
 <a id="__codelineno-98-2" name="__codelineno-98-2" href="#__codelineno-98-2"></a>
@@ -6748,7 +6749,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 09:49:01 UTC">2026-12-24</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 13:55:43 UTC">2026-12-24</span>
   </span>
 
     

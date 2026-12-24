@@ -371,7 +371,7 @@ Hi!
 
 ### I passed both the old and new argument names at the same time — which value wins?
 
-The explicit new-name value always wins, regardless of argument order. pyDeprecate snapshots that value before remapping and restores it afterwards.
+With `args_mapping`, the explicit new-name value wins regardless of argument order. For [`deprecated_fields`](usage/attributes.md#rename-a-dataclass-field) (since v0.17), the **old keyword wins** so that `dataclasses.replace` can override a copied value.
 
 **Q:** My function is decorated with `@deprecated(args_mapping={"val": "new_val"}, ...)`. A caller accidentally passes both `val=5` and `new_val=6` in the same call. Which value does the target receive for `new_val`?
 
@@ -1247,13 +1247,13 @@ See [Nested proxy wrappers](usage/attributes.md#nested-proxy-wrappers) for the p
 
 ### Why does the old field name work in the constructor but fail on the instance?
 
-The class proxy handles constructor keywords and class attributes. Add a [deprecated property with a setter](usage/properties.md#deprecated-property-alias-on-a-dataclass) to the dataclass if callers still read or write the old name on instances.
+Use [`@deprecated_fields`](usage/attributes.md#rename-a-dataclass-field) above `@dataclass` (since v0.17) to redirect the old keyword and instance reads, writes and deletes. A class proxy handles only constructor keywords and class attributes. Before v0.17, add a [deprecated property with a setter](usage/properties.md#deprecated-property-alias-on-a-dataclass) for instance access.
 
 Without the alias, reading the old name raises `AttributeError`. On an ordinary dataclass with a writable `__dict__`, assigning to it silently creates a separate attribute and leaves the renamed field unchanged.
 
 ### Why does `dataclasses.replace` keep the original field value?
 
-Pass the **new field name** to `replace`. When you supply only the old name, `replace` fills in the new name with the current value. An initializer using `args_mapping` receives both names, emits `UserWarning` and keeps the value under the new name.
+Use [`deprecated_fields`](usage/attributes.md#rename-a-dataclass-field) (since v0.17) to let the old keyword override the current value that `replace` copies under the new name. With an initializer using `args_mapping`, pass the **new field name** instead. When it receives both names, it emits `UserWarning` and keeps the value under the new name.
 
 If only the [class proxy](usage/attributes.md#copying-a-dataclass-with-changes) accepts the old name, the underlying constructor raises `TypeError` instead.
 
@@ -2116,7 +2116,7 @@ The example matches the start of the built-in notice: "The `old_module` module w
 
 ### Why does strict mypy reject a deprecated field alias or constructor keyword?
 
-Use the new keyword in typed code. Runtime remapping leaves the old keyword invisible to type checkers. In a compatibility test that deliberately calls the old spelling, put `# type: ignore[call-arg]` on that call.
+Use the new field and keyword in typed code. [`deprecated_fields`](usage/attributes.md#keep-a-typed-property-and-separate-deadlines) (since v0.17) preserves the class signature. Its runtime aliases are invisible to mypy unless you declare the old attribute as a deprecated property with matching versions. The old keyword remains invisible even then. For a test that deliberately calls it, use `# type: ignore[call-arg]`.
 
 For the [property alias](usage/properties.md#deprecated-property-alias-on-a-dataclass), put `# type: ignore[prop-decorator]` on the `@deprecated(...)` line above `@property`. This addresses mypy's restriction on decorators above properties while keeping the setter warning.
 
@@ -2314,7 +2314,9 @@ Over `@deprecated_class(...)`, both mypy and pyright flag the old class name. Se
 
 ### Why does a renamed field have its default after unpickling?
 
-If the pickle stores the dataclass state as a **plain dictionary**, move the old key in `__setstate__`. By default, unpickling restores the old key directly into `__dict__`, bypassing the constructor and property setter. Reading the new name then silently returns its class default.
+Use [`deprecated_fields`](usage/attributes.md#load-old-pickles) (since v0.17) to migrate old keys silently at load time. Otherwise, default unpickling can restore the old key directly into `__dict__`, bypassing the constructor and property setter. Reads of the new field can then return its class default. **Re-save old files before removing the decorator** to preserve their values.
+
+Before v0.17, move the key in `__setstate__`. The following recipe handles a plain dictionary.
 
 Check the saved state before using this example. An instance with a `__dict__` and populated slots, including **inherited slots**, can have a two-part state `(dict_state, slot_state)`. Restore the slots separately and migrate the key in the part that holds it. If the class already customizes pickling, adapt its existing state handling.
 

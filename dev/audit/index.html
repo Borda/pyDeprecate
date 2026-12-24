@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-21"
+  "dateModified": "2026-12-24"
 }
 </script>
 
@@ -2408,6 +2408,7 @@
 </tbody>
 </table>
 <p>Every CLI subcommand accepts the matching <code>--no-include-members</code> flag. With member checks on, a class deprecated in place and its methods have <strong>separate deadlines</strong>. When a proxy forwards to a replacement, both scans check original methods the proxy still serves. A warn-only mapping falls back to the source if the replacement lacks the attribute, and <code>skip_if=True</code> exposes the original class. If the scan cannot determine which methods remain available, it reports a gap.</p>
+<p><strong>Field renames</strong> (since v0.17) count as class members. Each nonempty <code>@deprecated_fields</code> on <code>Parcel</code> adds a row for the constructor (<code>Parcel.__init__</code>), one for restoring pickled state (<code>Parcel.__setstate__</code>) and one per generated property under its old name, such as <code>Parcel.weight</code>. A hand-written deprecated property keeps its own row and source location. Stacked decorators keep separate schedules, so the two methods appear once per decorator. Setting <code>include_members=False</code> skips all these rows.</p>
 <p>Import and static scans include inherited methods, even on a public class defined inside another class. For example, a deprecated method on <code>Catalog.Product</code> appears as <code>Catalog.Product.lookup</code>. If <code>Catalog.Item</code> is an alias of <code>Catalog.Product</code>, the scan prefers the class’s own name and lists the method once. Check deeper classes separately.</p>
 <p><strong>Recursive discovery.</strong> When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name. Import mode checks concrete bindings even when <code>__dir__</code> omits them and reports incomplete inspection as a gap.</p>
 <p>Check <a href="../limitations.html#audit-tooling">audit limitations</a> for namespace children and stacked schedules. Use <code>--strict</code> to fail a CLI gate on recorded gaps.</p>
@@ -2834,7 +2835,7 @@
 <tbody>
 <tr>
 <td><code>"compact"</code> (default)</td>
-<td>One row per symbol, with a <strong>Current Status</strong> column: <code>📢 Deprecation Active</code>, <code>💥 Past Removal Date</code>, <code>ℹ️ No Removal Target</code>, and the other labels in the table below.</td>
+<td>One row per wrapper with a <strong>Current Status</strong> column: <code>📢 Deprecation Active</code>, <code>💥 Past Removal Date</code>, <code>ℹ️ No Removal Target</code>, and the other labels in the table below.</td>
 </tr>
 <tr>
 <td><code>"matrix"</code></td>
@@ -2843,7 +2844,7 @@
 </tbody>
 </table>
 <p><strong>Equivalent release spellings.</strong> Matrix columns combine spellings such as <code>1.0</code>, <code>v1.0</code>, and <code>1.0.0</code> under the shortest spelling when the <code>audit</code> extra is installed. Without <code>packaging</code>, only the <code>v</code> prefix is ignored.</p>
-<p><strong>Compact style</strong> — one row per symbol with a lifecycle status column:</p>
+<p><strong>Compact style</strong> — one row per wrapper with a lifecycle status column:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">tests.collections.api_deprecated</span><span class="w"> </span><span class="kn">import</span> <span class="n">core</span> <span class="k">as</span> <span class="n">my_package</span>
 <a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">deprecate</span><span class="w"> </span><span class="kn">import</span> <span class="n">generate_deprecation_table</span>
 <a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>
@@ -3128,7 +3129,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 13:55:43 UTC">2026-12-24</span>
   </span>
 
     

@@ -2578,7 +2578,7 @@
 <tbody>
 <tr>
 <td><code>--style compact</code> (default)</td>
-<td>It renders one row per symbol with a status column.</td>
+<td>It renders one row per wrapper with a status column.</td>
 </tr>
 <tr>
 <td><code>--style matrix</code></td>
@@ -3079,8 +3079,8 @@
 </tr>
 </tbody>
 </table>
-<p>The <code>id</code> is <code>&lt;rule&gt;:&lt;module&gt;:&lt;symbol&gt;</code>. A deprecated module has an empty symbol: <code>expired:mypackage.oldmod:</code>. The id holds no version, line, message or path.</p>
-<p>It survives moved code, a version bump and reworded messages. It changes only when the symbol, its module or the rule is renamed.</p>
+<p>The usual <code>id</code> is <code>&lt;rule&gt;:&lt;module&gt;:&lt;symbol&gt;</code>. A deprecated module has an empty symbol, as in <code>expired:mypackage.oldmod:</code>. Moving code within a module, changing versions or rewording messages leaves the id unchanged.</p>
+<p><strong>Field renames</strong> (since v0.17) add one set of rows per decorator with member checks enabled. Renaming <code>Parcel.weight</code> gives <code>Parcel.__init__</code>, <code>Parcel.__setstate__</code> and <code>Parcel.weight</code>. Each <code>@deprecated_fields</code> contributes its sorted old names in brackets to the finding IDs for <code>__init__</code> and <code>__setstate__</code>. The expiry IDs for this example are <code>expired:shipping:[weight]Parcel.__init__</code>, <code>expired:shipping:[weight]Parcel.__setstate__</code> and <code>expired:shipping:Parcel.weight</code>. The property already identifies the old name. Multiple names are comma-separated and individually percent-encoded.</p>
 <table>
 <thead>
 <tr>
@@ -3333,6 +3333,7 @@
 </tbody>
 </table>
 <p>Commas <em>always</em> separate entries. A character class holding a comma such as <code>[a,o]</code> is therefore never one glob; write the class without commas (<code>[ao]</code>). The rule slugs are those of the report (<code>expired</code>, <code>min-grace</code>, <code>chain</code>, …). The rule part takes one exact slug or <code>*</code>, never a glob: <code>min-*:pkg:old</code> exits <code>2</code>.</p>
+<p>For field renames, <code>--ignore</code> matches the <strong>symbol</strong>. For example, <code>expired:shipping:Parcel.__init__</code> accepts every expired rename on that constructor. Leave out the bracketed part of a finding ID, because <code>--ignore</code> does not match it. A baseline can distinguish the schedules of separate decorators.</p>
 <h4 id="baselines-and-suppression">Baselines and suppression<a class="headerlink" href="#baselines-and-suppression" title="Permanent link">🔗</a></h4>
 <p>A baseline is any <code>--report-json</code> file with a <code>findings</code> list, written since pyDeprecate v0.16. Its finding ids are accepted exactly. Ids hold no line or version, so moved code and version bumps stay accepted, and a renamed symbol is a new finding.</p>
 <p>Ids under the file's <code>suppressed</code> key count only when the baseline itself suppressed them (<code>suppressed_by.kind</code> is <code>baseline</code>). A baseline regenerated from a run that used it therefore keeps them.</p>
@@ -3471,6 +3472,10 @@
 <td>They are recognized on classes.</td>
 </tr>
 <tr>
+<td><code>@deprecated_fields(...)</code> (since v0.17)</td>
+<td>Each decorator has its own schedule for the constructor, state restoration and generated properties.</td>
+</tr>
+<tr>
 <td><code>name = deprecated(...)(obj)</code></td>
 <td>A wrapper call is recognized.</td>
 </tr>
@@ -3508,9 +3513,10 @@
 </tr>
 </tbody>
 </table>
+<p>For <a href="index.html#scanning-a-package-for-deprecated-wrappers">field renames</a>, pass a <strong>literal dictionary</strong> or a name bound once to one in the same module. Both old and new names must resolve to nonempty strings. An imported or computed mapping, an unknown destination or a possible overwrite of an alias leaves a gap. A private class that module-level code may publish in an unread way, such as <code>Parcel = _Parcel or None</code>, also leaves a gap when no row covers its renames. An empty dictionary adds no rows. Use <code>--no-include-members</code> to skip field renames.</p>
 <p>Factory names are followed however they are imported. Examples include <code>import deprecate as d</code>, <code>from deprecate.proxy import deprecated_class</code>, <code>from deprecate import *</code>, or a project module that re-exports them. Rows are named and attributed as an import-mode scan does.</p>
 <p>For <code>lookup = deprecated(...)(search)</code>, static mode follows <strong>the value of <code>search</code> when the wrapper is created</strong>. A star import within the scanned package copies names listed in a literal <code>__all__</code>, including private names. Without <code>__all__</code>, it copies public names. A later assignment or import can replace <code>search</code> for subsequent calls without changing an earlier wrapper.</p>
-<p>If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. On a readable stack, expiry and <code>min-grace</code> each report the first violation under the public name. Computed dates or an unknown decorator between layers can leave a gap. Expiry still checks readable deadlines. The <code>target</code> setting has separate rules below.</p>
+<p>If the scan cannot resolve the wrapped object, it reports one gap for the selected wrapper. On a readable stack of callable wrappers, expiry and <code>min-grace</code> each report the first violation under the public name. Computed dates or an unknown decorator between layers can leave a gap. Expiry still checks readable deadlines. The <code>target</code> setting has separate rules below.</p>
 <h3 id="unsettled-settings">Unsettled settings<a class="headerlink" href="#unsettled-settings" title="Permanent link">🔗</a></h3>
 <p>The scan reports a gap when it recognizes a wrapper but cannot resolve it or a setting an <strong>enabled rule needs</strong>. Each distinct reason for that wrapper produces a stderr line of the form <code>pydeprecate gap: not statically resolvable: &lt;file&gt;:&lt;line&gt;: &lt;reason&gt;</code>.</p>
 <table>
@@ -3912,7 +3918,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 09:49:01 UTC">2026-12-24</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 13:55:43 UTC">2026-12-24</span>
   </span>
 
     

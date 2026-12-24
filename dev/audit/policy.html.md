@@ -71,6 +71,8 @@ Expiry scope and comparison follow these rules:
 | PEP 440 versions                 | Compare versions normally, such as `"2.0.0" > "1.9.5"`.                                                             |
 | Pre-release versions             | Order them correctly, such as `"1.5.0a1" < "1.5.0"`.                                                                |
 
+With member checks enabled, each [`@deprecated_fields` declaration](index.md#scanning-a-package-for-deprecated-wrappers) (since v0.17) has its own deadline. Its constructor, pickle and generated property rows expire together.
+
 !!! note "Unparsable versions leave gaps"
 
     An invalid `remove_in` is skipped with a `UserWarning` naming the callable and unparsable version. Its expiry is <u>not checked</u>. The CLI prints a `remove_in not PEP 440` gap instead.

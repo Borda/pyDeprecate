@@ -37,7 +37,7 @@ pyDeprecate is a Python deprecation decorator library for API migration. It prov
 
 - If `target=<callable>` is provided, pyDeprecate forwards the call to the target. The deprecated function body is not the migration path.
 - If you only need a warning and no forwarding, use `TargetMode.NOTIFY`.
-- **Always pass an explicit `target`** (`TargetMode.NOTIFY`, `TargetMode.ARGS_REMAP`, `TargetMode.ATTRS_REMAP`, or a callable) — generated code should never rely on an omitted `target`.
+- **When supported, pass an explicit `target`** (`TargetMode.NOTIFY`, `TargetMode.ARGS_REMAP`, `TargetMode.ATTRS_REMAP`, or a callable) — `deprecated_fields` (since v0.17) takes a mapping without `target`.
     - On the `@deprecated` front door, `target` defaults to `TargetMode.AUTO`, a decoration-time fallback that resolves an *omitted* `target`. It is never a runtime mode and never stored in `DeprecationConfig`. A non-empty `args_mapping` resolves to `ARGS_REMAP`.
     - An empty `{}` counts as no mapping. On a class source the proxy auto-resolves: `args_mapping` → `ARGS_REMAP`, proxy-only `attrs_mapping` → `ATTRS_REMAP`. No mapping resolves to warn-only (`NOTIFY` on callables; `target=None` recorded on class proxies).
     - Do not write `target=TargetMode.AUTO` — it is the default only, and the strict forms reject it with `TypeError` (`deprecated_callable` defaults to `TargetMode.NOTIFY`, `deprecated_class` leaves `target` unset).
@@ -46,7 +46,7 @@ pyDeprecate is a Python deprecation decorator library for API migration. It prov
     - Explicit configuration is never silently rewritten — auto-resolve fills in only an omitted `target`.
 - For argument rename migrations, use `TargetMode.ARGS_REMAP` and `args_mapping={"old": "new"}`.
 - For selective per-attribute deprecation on a class or instance proxy (`deprecated_class` or `deprecated_instance`), use `TargetMode.ATTRS_REMAP` and `attrs_mapping={"old": "new"}` (or pass `attrs_mapping` alone — auto-resolves to `ATTRS_REMAP`). This mode is proxy-only. `@deprecated(target=TargetMode.ATTRS_REMAP)` raises `TypeError` for any source (the front door does not expose `attrs_mapping`).
-- For classes, use `deprecated_class`. For constants or object aliases, use `deprecated_instance`.
+- For whole classes, use `deprecated_class`. For constants or object aliases, use `deprecated_instance`.
     - `@deprecated` on a class source also works (permanent dispatch, not itself deprecated). It dispatches to `deprecated_class` and emits a one-time informational `UserWarning`. Only this notice is removed, in v1.0; it is suppressed by `stream=None`.
     - Prefer `deprecated_class` directly to skip the redundant notice and to access proxy-only knobs (`attrs_mapping`) without an extra hop.
 - Always provide `deprecated_in`, `remove_in`, and a migration message when possible.
@@ -326,6 +326,9 @@ What is being deprecated?
   │    → use deprecated_instance(obj, deprecated_in=..., remove_in=...)
   │      (old name that should already serve a new object → deprecated_instance(old_obj, target=new_obj, ...))
   │
+  ├─ Rename an instance field on a real class?
+  │    → use @deprecated_fields({"old_field": "new_field"}, deprecated_in=..., remove_in=...) above @dataclass (since v0.17)
+  │
   ├─ A class, Enum, or dataclass?
   │    → use @deprecated_class(target=NewCls, ...) — preferred, explicit, no extra notice
   │      (@deprecated(target=NewCls, ...) on a class also works — a permanent dispatch, not itself deprecated — and emits a one-time informational UserWarning per class when it does; only that notice is removed, in v1.0.
@@ -342,7 +345,7 @@ What is being deprecated?
   │      Inner order (`@property @deprecated`) only wraps `fget`.
   │      Do NOT stack `@deprecated` twice (raises `TypeError`) — apply once; use `.setter()` / `.deleter()` for additional accessors.
   │      `target=<callable>` and `target=TargetMode.ARGS_REMAP` / `True` both raise `TypeError` — property deprecation is warn-only; redirect by delegating manually in the accessor body.
-  │      Dataclass field alias: add a deprecated `@property` with the old name delegating to the new field — do NOT use the same name as an existing dataclass field (conflicts with `@dataclass`-generated `__init__`).
+  │      For a typed field alias, use matching versions on the property and @deprecated_fields (since v0.17).
   ├─ A `@cached_property`?
   │    → use `@deprecated @cached_property` (outer order); wraps the getter function (`.func`) only — `cached_property` has no setter or deleter.
   │      The warning fires once per instance (first access) while the value stays cached; `num_warns` cannot raise that.
@@ -436,6 +439,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
 | Drop deprecated argument | `args_mapping={"old": None}` |
 | No replacement | `@deprecated(target=TargetMode.NOTIFY)` |
 | Class rename | `@deprecated_class(target=NewClass)` |
+| Rename an instance field | `@deprecated_fields({"old_field": "new_field"}, ...)` (since v0.17) |
 | Deprecate selected class attributes | `deprecated_class(attrs_mapping={"old": "new"}, ...)` (or `target=TargetMode.ATTRS_REMAP` + `attrs_mapping`) |
 | Constant/object alias | `deprecated_instance(obj, ...)` |
 | Old object name serving a replacement object | `deprecated_instance(old_obj, target=new_obj, ...)` |
@@ -444,7 +448,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
 | Also flag it in IDEs / mypy / pyright | stack `@warnings.deprecated("Use `new_func` instead.", category=None)` directly above `@deprecated(...)` — string-literal message; see Agent notes: PEP 702 stacking |
 | Locate a wrapper's definition (file, line) | `info.source_file`, `info.source_line` (since v0.16) — absolute path and first-decorator line; `None` for `deprecated_instance` rows and for a class built at runtime (functional `Enum`, `type()`); a module row has no line |
 | List symbols deprecated with PEP 702 alone | `find_deprecation_wrappers(pkg, include_pep702=True)` — those rows have `pep702_message is not None` (shape `api_type`, no versions) |
-| Make a deprecation fatal (refuse the call) | `as_exception=True` on any entry point, or `DEPRECATE_AS_EXCEPTIONS=1` / `deprecate.AS_EXCEPTIONS = True` process-wide, or `with deprecate.as_exceptions():` for one block (restores the previous setting; `as_exceptions(False)` exempts a block; local to the current thread and asyncio task, never modifies `deprecate.AS_EXCEPTIONS`; as a decorator only for plain synchronous functions) |
+| Make a deprecation fatal (refuse the call) | `as_exception=True` where supported (excludes `deprecated_fields` since v0.17), or `DEPRECATE_AS_EXCEPTIONS=1` / `deprecate.AS_EXCEPTIONS = True` process-wide, or `with deprecate.as_exceptions():` for one block (restores the previous setting; `as_exceptions(False)` exempts a block; local to the current thread and asyncio task, never modifies `deprecate.AS_EXCEPTIONS`; as a decorator only for plain synchronous functions) |
 | CI expiry check | `validate_deprecation_expiry(...)` or `pydeprecate all src/` |
 | Discover wrappers without importing | `deprecate.audit.find_deprecation_wrappers_static(path, recursive=True, include_members=True, *, exclude=None)` → `StaticScanResult` (since v0.16); accepts a package directory, Python module file, plain directory or top-level module name, never a dotted name |
 | Hold a source-only audit snapshot | `deprecate.audit.StaticScanResult` (since v0.16), frozen: `wrappers` (tuple), `gaps` (ordered `"<kind>: <detail>"` strings), `version` (string or `None`) |
@@ -460,9 +464,9 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
 ## Decision Flowchart
 
 1. Are you renaming a callable? Use `@deprecated(target=new_callable)`.
-2. Are you renaming or dropping arguments? Use `TargetMode.ARGS_REMAP`.
+2. Renaming an instance field? Use `@deprecated_fields` (since v0.17) outside `@dataclass` or on a plain class. For ordinary argument renames or drops, use `TargetMode.ARGS_REMAP`.
 3. Are you renaming a class? Use `deprecated_class(target=NewClass)` — `@deprecated(target=NewClass)` on a class also works (dispatches to `deprecated_class`, one-time informational `UserWarning`) but the direct form skips the notice.
-    - Deprecating only some attributes (rename or misspelling)? Use `deprecated_class(attrs_mapping={"old": "new"}, ...)` — auto-resolves to `TargetMode.ATTRS_REMAP`.
+    - Deprecating only some class attributes (rename or misspelling)? Use `deprecated_class(attrs_mapping={"old": "new"}, ...)` — auto-resolves to `TargetMode.ATTRS_REMAP`.
     - For the explicit, self-documenting form, pass `target=TargetMode.ATTRS_REMAP` together with `attrs_mapping`.
 4. Are you keeping an object alias? Use `deprecated_instance(obj, ...)`. Pass `target=new_obj` when the old name should already serve the replacement, or `attrs_mapping` to deprecate only some attribute names.
 5. Do you only need a warning? Use `TargetMode.NOTIFY` (pass it explicitly).
@@ -473,6 +477,13 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
 
 ## Agent notes
 
+- **Instance fields (since v0.17)**: `from deprecate import deprecated_fields`. Signature: `deprecated_fields(mapping, *, deprecated_in="", remove_in="", num_warns=1, stream=deprecation_warning, message_template=None)`.
+    - Map old names directly to current fields. Stack one decorator per deadline. The original class and `inspect.signature` survive. Subclasses inherit the rename when `__init__` explicitly accepts the new keyword and omits the old one. `init=False` gives only an attribute alias.
+    - The old keyword beats a simultaneous new keyword, including the value copied by `dataclasses.replace(obj, old_field=value)`. A positional new value plus the old keyword or two old keywords for one field raise `TypeError`.
+    - New names stay silent. `num_warns` is per declaring class, old name and operation (keyword/read/write/delete), shared by subclasses. A forwarding `__init__` or custom `__setattr__` can be the warning site.
+    - Type checkers see only the new keyword and field. Keep a typed old property with `@deprecated` above `@property` and identical versions to expose the old attribute. It keeps its own behavior.
+    - Old pickles load silently, with the new key winning. A subclass `__setstate__` without `super()` skips migration. On Python 3.10 construct a frozen slotted subclass once before loading protocol 0/1 data with old names.
+    - Member audits emit `Cls.__init__`, `Cls.__setstate__` and one `Cls.old_field` per generated alias for each decorator. Hook IDs include sorted old names, e.g. `expired:pkg:[old_field]Cls.__init__`. `--static` reads literal and same-module dictionary mappings. Imported or computed mappings leave a gap.
 - **Audit without imports (since v0.16)**: when package imports fail or must not run, `deprecate.audit.find_deprecation_wrappers_static(path)` reads source with `ast` and returns frozen `StaticScanResult` rows, gaps and an optional version.
     - `validate_deprecation_expiry(result, current_version="2.0")`, `validate_deprecation_policy(result)` and `generate_deprecation_table(result, current_version="2.0")` reuse those rows without importing or rescanning.
     - Expiry defaults to `result.version` and raises `ImportError` if it is `None`. The table defaults to that version but shows unknown status if unavailable.
@@ -645,7 +656,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
 
         | Field | Meaning |
         |---|---|
-        | `id` | The value is `<rule>:<module>:<symbol>`. It is stable across code moves, version bumps and message rewording. The symbol is empty for a module. An alias does not rename it when the wrapper is also bound under its own name. For a private `__name__` or a proxy, the first public name alphabetically is used. |
+        | `id` | The usual value is `<rule>:<module>:<symbol>`. Field hooks prefix the symbol with bracketed old names (since v0.17). The id is stable across code moves, version bumps and message rewording. The symbol is empty for a module. An alias does not rename it when the wrapper is also bound under its own name. For a private `__name__` or a proxy, the first public name alphabetically is used. |
         | `rule`, `check` | These identify the rule and check. |
         | `level` | The value is `error`/`warning`/`note`. |
         | `message` | This is the finding's full description. |
@@ -780,7 +791,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     - Note: `type(x) == property` returns `False` on a decorated property. `isinstance(x, property)` is preserved.
     - Audit: `find_deprecation_wrappers` scans the first accessor that carries `__deprecation_config__` metadata (`fget` → `fset` → `fdel`). Setter-only properties (`fget=None`) are discovered via `fset`.
     - `target=<callable>` and `target=TargetMode.ARGS_REMAP` / `True` both raise `TypeError` when decorating a property — property deprecation is warn-only. To redirect, delegate manually in the accessor body (e.g. `return self.new_prop`).
-    - For a renamed dataclass field, keep `x` as the field and delegate the `old_x` property getter and setter to it. Never shadow an existing dataclass field with the property.
+    - Before v0.17, delegate the old property to the new field and wrap each generated `__init__` with `args_mapping` for the old keyword. Never shadow a dataclass field with a property.
     - `num_warns=1` allows one warning per accessor across instances. `num_warns=-1` allows a warning attempt on every access. Python’s default filter can hide repeats from the same line. With a custom `__setattr__`, setter warnings point to its `super().__setattr__` call.
     - Strict mypy: put `# type: ignore[prop-decorator]` on `@deprecated(...)` above `@property`. Runtime mappings leave `old_x` invisible as a keyword. Use `x` or put `# type: ignore[call-arg]` on intentional old calls.
 - **Do not read `DeprecationConfig`'s call-time cache fields**: `target_positional_only`, `target_positional_only_order`, `source_positional_only`, `source_positional_only_order`, `source_var_positional_prefix`, `target_all_param_names`, `target_accepts_var_positional` and `target_accepts_var_keyword` are internal and removed from `DeprecationConfig` in v1.0. Read the public fields (`target`, `deprecated_in`, `remove_in`, `args_mapping`, ...) via `get_deprecation_config(obj)`.
@@ -954,11 +965,11 @@ A stacked pyDeprecate wrapper stays a regular row. Default scans, and so `check`
     - Do not expect a warning when the wrapper is called — it fires on the first `async for` step.
     - Do not write a hand-made passthrough async generator to fix framework introspection. None is needed.
 - Do not use `attrs_mapping`-only on non-`@dataclass` types when constructor-kwarg coverage is also needed — for non-dataclass targets, `attrs_mapping` covers only attribute access. You must also set `args_mapping` to cover constructor kwargs.
-- Use a class proxy for a moved or replaced class (`isinstance(DC, type)` is false). On a dataclass, `deprecated_class(attrs_mapping={"old_x": "x"})` covers the constructor keyword and class-level access only. Without an alias, `obj.old_x` raises `AttributeError` and `obj.old_x = 9` silently creates a separate attribute on an ordinary mutable instance.
-- Use `dataclasses.replace(obj, x=9)`. Passing `old_x=9` also supplies the current `x`, which wins under `args_mapping` on `__init__`. A proxy-only mapping is bypassed.
-- With default dictionary-based unpickling, `old_x` returns to `__dict__`. If `x` has a class default, reads silently return it. Move the key in `__setstate__`. Populated slots, including inherited ones, can yield `(dict_state, slot_state)`. Restore both parts. Track removal manually because audit does not flag this hook at the removal version.
+- Do not rely on `deprecated_class(attrs_mapping=...)` for instance fields. It replaces the class (`isinstance(Cls, type)` is false), misses instance access and loses the keyword rename on subclasses. Use `deprecated_fields` (since v0.17).
+- Before v0.17 pass the new name to `dataclasses.replace`. A proxy is bypassed and `args_mapping` on `__init__` keeps the copied new value.
+- Re-save stored objects before removing a field decorator. Removing it ends pickle migration. Before v0.17 migrate named dictionary and slot state in `__setstate__` and track cleanup manually.
 - Do not stack `@deprecated` on a `@property` — raises `TypeError: @deprecated cannot be applied twice to the already-deprecated property`. Apply `@deprecated` once. Use `.setter()` / `.deleter()` rebinding for additional accessors.
-- Do not assume dict last-write-wins ordering when both old and new argument names are passed simultaneously (e.g. `fn(val=5, new_val=6)`).
+- Do not assume dict last-write-wins ordering with `args_mapping` when both old and new argument names are passed simultaneously (e.g. `fn(val=5, new_val=6)`).
     - Explicit new-name kwarg always wins over the remapped old-name value, regardless of call-site order.
     - `args_extra` wins over both and is merged last.
     - The precedence is: `args_extra` > explicit new-name kwarg > remapped old-name value > keyword bound by a `functools.partial` target > source defaults. A source default never overrides a keyword the partial binds; a caller-supplied value does.
@@ -1135,6 +1146,7 @@ Cannot tell whether it shipped, which lines are supported, or whether the tags a
 - `deprecate.deprecated` (function): Deprecate a function, method, or class — the friendly front door.
 - `deprecate.deprecated_callable` (function): Decorate a function/method with warning message and forward calls to target — the strict callable form.
 - `deprecate.deprecated_class` (function): Decorator factory for deprecating class definitions with optional target redirection.
+- `deprecate.deprecated_fields` (function): Rename instance fields while keeping the class and its constructor signature.
 - `deprecate.deprecated_instance` (function): Wrap any Python object with deprecation warnings.
 - `deprecate.deprecated_module` (function): Mark a module as deprecated by intercepting all public attribute accesses.
 - `deprecate.find_deprecation_wrappers` (function): Scan a module or package for deprecated wrappers and validate them.

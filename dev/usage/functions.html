@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-21"
+  "dateModified": "2026-12-24"
 }
 </script>
 
@@ -2386,7 +2386,7 @@
 </code></pre></div>
 <div class="admonition warning">
 <p class="admonition-title">Passing both old and new argument names at once</p>
-<p>If a caller supplies both the deprecated name and its replacement in one call, the explicit new-name value always wins. For example, this applies to <code>fn(val=5, new_val=6)</code>. The remapped old-name value is silently discarded.</p>
+<p>With <code>args_mapping</code>, if a caller supplies both the deprecated name and its replacement in one call, the explicit new-name value always wins. For example, this applies to <code>fn(val=5, new_val=6)</code>. The remapped old-name value is silently discarded.</p>
 <p>To make this visible, pyDeprecate also emits a <code>UserWarning</code> alongside the regular <code>FutureWarning</code>:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>UserWarning: Both `val` (deprecated) and `new_val` were supplied to `fn()`; `val` is ignored.
 </code></pre></div>
@@ -2879,7 +2879,7 @@
 
 <h2 id="fatal-deprecations">Fatal deprecations<a class="headerlink" href="#fatal-deprecations" title="Permanent link">🔗</a></h2>
 <p><code>as_exception=True</code> raises <code>DeprecatedError</code> <em>instead of</em> emitting the warning, carrying the same rendered message. The call is <strong>refused</strong>: the forwarding target is never invoked and the source body never runs. <code>TargetMode.NOTIFY</code> and <code>TargetMode.ARGS_REMAP</code> therefore stop instead of falling through to the body.</p>
-<p>This is the <em>middle</em> step of the warn → raise → delete lifecycle. It is available on every entry point: <code>@deprecated</code>, <code>deprecated_callable()</code>, <code>deprecated_class()</code>, <code>deprecated_instance()</code>, and <code>deprecated_module()</code>.</p>
+<p>This is the <em>middle</em> step of the warn → raise → delete lifecycle. The option is available on <code>@deprecated</code>, <code>deprecated_callable()</code>, <code>deprecated_class()</code>, <code>deprecated_instance()</code>, and <code>deprecated_module()</code>. For <a href="attributes.html#rename-a-dataclass-field"><code>deprecated_fields</code></a> (since v0.17), use <code>with as_exceptions():</code> or the global switch instead.</p>
 <p><strong><code>num_warns</code> does not apply in fatal mode.</strong> A fatal deprecation raises on <em>every</em> call. A budget would stop refusing after the first attempt, allowing a caller retrying inside <code>except</code> to sail through.</p>
 <p><strong><code>stream=None</code> silences the message, not the raise.</strong> Fatal mode is a lifecycle state, not an output channel.</p>
 <p><code>skip_if</code> <em>still</em> suppresses everything, fatal deprecations included — a wrapper switched off by configuration is not a deprecation at that moment.</p>
@@ -3211,7 +3211,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 21, 2026 16:34:18 UTC">2026-12-21</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 13:55:43 UTC">2026-12-24</span>
   </span>
 
     

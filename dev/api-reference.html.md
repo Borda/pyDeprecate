@@ -10,6 +10,12 @@ The `pydeprecate` command-line tool is documented in the [CLI Reference](audit/c
 
 ::: deprecate.routine.deprecated_callable
 
+## Instance fields
+
+See [Rename a dataclass field](usage/attributes.md#rename-a-dataclass-field) for examples (since v0.17).
+
+::: deprecate.deprecated_fields
+
 ## Proxy
 
 ::: deprecate.proxy.deprecated_class

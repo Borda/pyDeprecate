@@ -41,6 +41,8 @@ Custom templates use Python `%`-style formatting (`%(key)s`). Available placehol
 | `remove_in`     | Always                                      | Value of `remove_in` parameter                   |
 | `argument_map`  | `TargetMode.ARGS_REMAP` with `args_mapping` | Formatted string like `` `old` -> `new` ``       |
 
+For [field renames](../usage/attributes.md#rename-a-dataclass-field) (since v0.17), `target_name` always gives the new name. Keyword warnings use `TEMPLATE_WARNING_ARGUMENTS`, identify the class and fill `argument_map`. Attribute warnings use `TEMPLATE_WARNING_CALLABLE`, identify the old attribute and fill `target_path` with a name such as `ShippingLabel.postal_code`.
+
 With `deprecated_class` and `deprecated_instance`, `source_path` depends on what the proxy wraps:
 
 - a class (or a plain function) gives its module-qualified path, e.g. `"mypackage.LegacyConfig"`;
@@ -49,7 +51,7 @@ With `deprecated_class` and `deprecated_instance`, `source_path` depends on what
 
 The `TEMPLATE_WARNING_*` constants live in `deprecate.messaging` (for example `from deprecate.messaging import TEMPLATE_WARNING_CALLABLE`). An unknown placeholder or a malformed conversion in `message_template` raises `ValueError` at decoration time, listing the available placeholders.
 
-An empty `deprecated_in` emits a `UserWarning` at decoration time, except when `stream=None` or a `message_template` is set; `deprecated_module` honours only the `message_template`, because `stream=None` still delivers its module warning until v1.0.
+On callables and proxies, an empty `deprecated_in` emits a `UserWarning` at decoration time unless `stream=None` or a `message_template` is set. Only a template silences this notice on `deprecated_module` because `stream=None` still delivers module warnings until v1.0. **Supply both versions** on `deprecated_fields` too. It emits no notice for a missing `deprecated_in`.
 
 Proxy warnings pick their template by warning kind, as `@deprecated` does:
 

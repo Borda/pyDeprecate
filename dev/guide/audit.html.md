@@ -304,6 +304,8 @@ These six functions also accept `include_members`, which defaults to `True`.
 
 Every CLI subcommand accepts the matching `--no-include-members` flag. With member checks on, a class deprecated in place and its methods have **separate deadlines**. When a proxy forwards to a replacement, both scans check original methods the proxy still serves. A warn-only mapping falls back to the source if the replacement lacks the attribute, and `skip_if=True` exposes the original class. If the scan cannot determine which methods remain available, it reports a gap.
 
+**Field renames** (since v0.17) count as class members. Each nonempty `@deprecated_fields` on `Parcel` adds a row for the constructor (`Parcel.__init__`), one for restoring pickled state (`Parcel.__setstate__`) and one per generated property under its old name, such as `Parcel.weight`. A hand-written deprecated property keeps its own row and source location. Stacked decorators keep separate schedules, so the two methods appear once per decorator. Setting `include_members=False` skips all these rows.
+
 Import and static scans include inherited methods, even on a public class defined inside another class. For example, a deprecated method on `Catalog.Product` appears as `Catalog.Product.lookup`. If `Catalog.Item` is an alias of `Catalog.Product`, the scan prefers the class’s own name and lists the method once. Check deeper classes separately.
 
 **Recursive discovery.** When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name. Import mode checks concrete bindings even when `__dir__` omits them and reports incomplete inspection as a gap.
@@ -735,12 +737,12 @@ The function accepts the same `module`, `recursive`, and `include_members` argum
 
 | Style                 | Layout                                                                                                                                                                  |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"compact"` (default) | One row per symbol, with a **Current Status** column: `📢 Deprecation Active`, `💥 Past Removal Date`, `ℹ️ No Removal Target`, and the other labels in the table below. |
+| `"compact"` (default) | One row per wrapper with a **Current Status** column: `📢 Deprecation Active`, `💥 Past Removal Date`, `ℹ️ No Removal Target`, and the other labels in the table below. |
 | `"matrix"`            | One column per release, with `D` (deprecated), `R` (remove), and `D/R` (both in the same release) markers.                                                              |
 
 **Equivalent release spellings.** Matrix columns combine spellings such as `1.0`, `v1.0`, and `1.0.0` under the shortest spelling when the `audit` extra is installed. Without `packaging`, only the `v` prefix is ignored.
 
-**Compact style** — one row per symbol with a lifecycle status column:
+**Compact style** — one row per wrapper with a lifecycle status column:
 
 ```python
 from tests.collections.api_deprecated import core as my_package

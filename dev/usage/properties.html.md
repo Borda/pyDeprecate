@@ -189,9 +189,11 @@ The strict `property` is a subclass of the builtin, so `isinstance(obj, property
 
 ### Deprecated property alias on a dataclass
 
-When a dataclass field is renamed, define a property with the old name that delegates to the new field in its accessor body. `@deprecated` adds a `FutureWarning` to each accessor — the delegation itself is *plain Python* in the method body, not something the library provides.
+For a field rename, put [`@deprecated_fields`](attributes.md#rename-a-dataclass-field) above `@dataclass` (since v0.17). It handles the old keyword, instance access and old pickles. To expose the old attribute to type checkers, keep a [typed deprecated property](attributes.md#keep-a-typed-property-and-separate-deadlines) with identical versions.
 
-If the property and constructor share a removal version, define `REMOVE_IN = "2.0"` once at module level in the same file. [Static mode](../audit/cli.md#readable-settings-and-forms) can then read `remove_in=REMOVE_IN` on both decorators. Importing the version leaves a gap in the expiry check.
+Use the manual recipes below **before v0.17** or when access requires a conversion. Here callers still use seconds while the field stores milliseconds. A name mapping alone would leave the units unchanged.
+
+For manual wrappers that share a removal version, define `REMOVE_IN = "2.0"` once at module level in the same file. [Static mode](../audit/cli.md#readable-settings-and-forms) can then read `remove_in=REMOVE_IN` on both decorators. Importing the version leaves a gap in the expiry check.
 
 **Read-only alias (warns on read only):**
 
