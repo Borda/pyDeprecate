@@ -152,6 +152,20 @@ class TestDiscovery:
         ("files", "recursive", "exclude", "gap"),
         [
             pytest.param(
+                {"__init__.py": f"import {_PKG}.broken\n"},
+                False,
+                (),
+                f"{_PKG}.broken: could not read its source",
+                id="nonrecursive-startup-import",
+            ),
+            pytest.param(
+                {"__init__.py": f"import {_PKG}.broken\n"},
+                True,
+                (f"{_PKG}.broken",),
+                f"{_PKG}.broken: could not read its source",
+                id="excluded-startup-import",
+            ),
+            pytest.param(
                 {"__init__.py": "from .broken import thing\n"},
                 False,
                 (),
@@ -184,13 +198,13 @@ class TestDiscovery:
     ) -> None:
         """A module the walk never reaches still reports why it was not audited when another module imports it.
 
-        Under ``--no-recursive`` or ``--exclude`` the broken module is read only to follow the importer's names; the
-        reason recorded there is the only signal that the importer's view is incomplete, so it must be printed.
+        Under ``--no-recursive`` or ``--exclude`` the reader follows imports for names or startup side effects.
+        A broken dependency must produce one gap even when the importer never reads any of its names.
 
         """
         pkg = _write(tmp_path, {**files, "broken.py": "def (:\n"})
         _, gaps = _read_package(pkg, recursive=recursive, exclude=exclude)
-        assert any(f"{gap}" in item.detail for item in gaps)
+        assert sum(item.kind == _GapKind.MODULE_NOT_AUDITED and gap in item.detail for item in gaps) == 1
 
     @pytest.mark.parametrize(
         ("recursive", "exclude"),

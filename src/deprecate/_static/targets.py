@@ -17,7 +17,7 @@ from deprecate._static.model import (
     _StaticDataTarget,
     _StaticTarget,
 )
-from deprecate._static.scope import _NameBinding, _PyDeprecateNames, _single
+from deprecate._static.scope import _mangled, _NameBinding, _PyDeprecateNames, _single
 from deprecate._types import DeprecationConfig
 from deprecate._validate import _resolve_legacy_proxy_target, _resolve_legacy_target
 from deprecate.audit import DeprecationWrapperInfo
@@ -42,6 +42,7 @@ class _TargetClassifier:
         scope: _ModuleScope,
         in_tree: Callable[[str], bool],
         imported: Callable[[str, str], Optional[_SettingValue]],
+        binding: Callable[[ast.Name], Optional[_NameBinding]],
     ) -> None:
         self.parsed = parsed
         self.aliases = aliases
@@ -49,6 +50,7 @@ class _TargetClassifier:
         self.in_tree = in_tree
         #: Classifies what an in-tree module binds a name to; ``None`` when that module's source cannot be read.
         self.imported = imported
+        self.binding = binding
 
     def classify(self, node: ast.expr, shadow: Mapping[str, list], depth: int) -> _SettingValue:
         """Classify a ``target`` expression as ``("const", value)`` or ``("replacement", text, kind)``."""
@@ -56,7 +58,7 @@ class _TargetClassifier:
         if isinstance(node, ast.Constant) and (node.value is None or isinstance(node.value, bool)):
             return _SettingValue(("const", node.value))
         member = self.aliases.target_mode(node)
-        if member is not None:
+        if member is not None and self._mode_visible(node, shadow):
             return _SettingValue(("const", member))
         if isinstance(node, ast.Lambda):
             return _SettingValue(("replacement", ast.unparse(node), "def"))
@@ -71,6 +73,16 @@ class _TargetClassifier:
             return _SettingValue(("data", text), f"`target` is `{text}`, not a literal or a name")
         return _SettingValue(("expr", text), f"`target` is `{text}`, not a literal or a name")
 
+    def _mode_visible(self, node: ast.expr, shadow: Mapping[str, list]) -> bool:
+        """Check that the imported mode or package alias still names pyDeprecate at this use."""
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        if not isinstance(node, ast.Name) or node.id in shadow or _mangled(node.id, shadow):
+            return False
+        event = self.binding(node)
+        # A pyDeprecate star import supplies a mode without an explicit binding.
+        return event is None or event.kind == "import"
+
     def _constructs_object(self, node: ast.expr, shadow: Mapping[str, list]) -> bool:
         """Tell whether *node* builds an object of a class the source binds, which is plain data without ``__call__``.
 
@@ -83,7 +95,7 @@ class _TargetClassifier:
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
             return False
         name = node.func.id
-        event = _single(shadow if name in shadow else self.scope.events, name)
+        event = self._binding_at_use(node.func, shadow)
         if event is None:
             return False
         if event.kind == "class":
@@ -100,25 +112,46 @@ class _TargetClassifier:
         read = self.imported(origin, source)
         return read is not None and read.reason is None and read.value[0] == "replacement" and read.value[2] == "class"
 
+    def _binding_at_use(self, node: ast.Name, shadow: Mapping[str, list]) -> Optional[_NameBinding]:
+        """Leave class bindings after the use and module aliases shadowed in the class unsettled."""
+        if node.id in shadow:
+            event = _single(shadow, node.id)
+            value = event.value if event is not None else None
+            use = (node.lineno, node.col_offset)
+            if isinstance(value, (ast.stmt, ast.expr)) and (value.lineno, value.col_offset) >= use:
+                return _NameBinding("other")
+            return event
+        event = self.binding(node)
+        # A module alias captured its source outside the class namespace.
+        if (
+            shadow
+            and event is not None
+            and isinstance(event.value, ast.expr)
+            and any(isinstance(part, ast.Name) and part.id in shadow for part in ast.walk(event.value))
+        ):
+            return _NameBinding("other")
+        return event
+
     def _classify_name(self, node: ast.Name, shadow: Mapping[str, list], depth: int) -> _SettingValue:
         """Classify a ``target`` given by name, from how the class body or the module binds it."""
-        events = shadow if node.id in shadow else self.scope.events
-        bindings = events.get(node.id, [])
-        # an unbound module-level name may come from a star import of a module the reader cannot list
-        if not bindings and self.scope.foreign_star and events is self.scope.events:
-            return _SettingValue(("expr", node.id), f"`target` is `{node.id}`, which a star import may bind")
-        if not bindings:  # a builtin, or a name the module never binds: a replacement callable at runtime
+        if _mangled(node.id, shadow):
+            return _SettingValue(("expr", node.id), f"`target` is `{node.id}`, a private class name")
+        local = node.id in shadow
+        event = self._binding_at_use(node, shadow)
+        if event is None and not local:  # a builtin or a name the module never binds
             return _SettingValue(("replacement", node.id, "other"))
-        event = _single(events, node.id)
-        if event is None:
+        # a name the module never binds itself can only come from a star import the reader cannot list
+        unbound = not local and not self.scope.events.get(node.id)
+        if event is not None and event.kind == "other" and unbound and self.scope.foreign_star:
+            return _SettingValue(("expr", node.id), f"`target` is `{node.id}`, which a star import may bind")
+        if event is None or (event.kind == "other" and len(self.scope.events.get(node.id, [])) > 1):
             return _SettingValue(("expr", node.id), f"`target` is `{node.id}`, which is bound more than once")
         if event.kind in ("def", "class"):
             return _SettingValue(("replacement", node.id, event.kind))
         if event.kind == "import":
             return self._imported(node, event)
-        settled = events is not self.scope.events or not self.scope.unsettled
         # Bound recursion so a cyclic alias is reported unresolved rather than looping.
-        if event.kind == "assign" and depth < 16 and isinstance(event.value, ast.expr) and settled:
+        if event.kind == "assign" and depth < 16 and isinstance(event.value, ast.expr):
             read = self.classify(event.value, shadow, depth + 1)
             if read.reason is None:
                 return read if read.value[0] == "const" else _SettingValue(("replacement", node.id, read.value[2]))

@@ -297,8 +297,9 @@ def _expand_dc_attrs_to_args(
     """Auto-expand ``attrs_mapping`` entries into ``args_mapping`` for dataclass dual-surface deprecation.
 
     When the target (or wrapped object) is a ``@dataclass``, copies ``attrs_mapping`` entries whose redirect value names
-    a dataclass ``__init__`` parameter into ``args_mapping`` so that both ``instance.old_field`` (attribute access) and
-    ``DC(old_field=5)`` (constructor kwarg) emit a ``FutureWarning`` from a single ``deprecated_class()`` call.
+    a dataclass ``__init__`` parameter into ``args_mapping`` so that class-level access through the proxy
+    (``DC.old_field``) and constructor calls (``DC(old_field=5)``) can each emit a ``FutureWarning``. The proxy
+    returns ordinary instances and does not intercept their attribute reads or writes.
 
     Returns ``(updated_args_mapping, auto_expanded_keys)``.  Returns the original ``args_mapping`` unchanged (possibly
     ``None``) when ``attrs_mapping`` is empty/``None`` or ``dc_check`` is not a dataclass.  Keys already present in

@@ -1140,6 +1140,30 @@ class TestTrackedNamespaceChange:
         pkg = probe_package({"__init__.py": source})
         assert bool(_assert_rows_or_gap(pkg, dynamic=False)) is gapped
 
+    @pytest.mark.parametrize(
+        ("bindings", "flag"),
+        [
+            pytest.param("__FLAG = True\n_Sub__FLAG = False", "__FLAG", id="mangled"),
+            pytest.param("FLAG = False\nfrom .options import *", "FLAG", id="intervening-star"),
+        ],
+    )
+    def test_uncertain_flag_leaves_override_unsettled(
+        self, probe_package: Callable[..., Path], bindings: str, flag: str
+    ) -> None:
+        """A conditional override can hide an inherited deprecation.
+
+        A subclass keeps an expired method when Python reads a mangled flag or a plugin leaves the flag
+        unchanged. The scan reports a conditional override in either case.
+        """
+        source = (
+            f"{_DEP}{bindings}\n"
+            f"class Base:\n    @{_EXPIRED}\n    def old(self): pass\n"
+            f"class Sub(Base):\n    if {flag}:\n        def old(self): pass\n"
+        )
+        pkg = probe_package({"__init__.py": source, "options.py": "__all__ = []\n"})
+        details = _assert_rows_or_gap(pkg, dynamic=False)
+        assert any("conditional override of `old`" in detail for detail in details)
+
 
 class TestCallFormWrapping:
     """An unrecognized call over a wrapper or a class is reported like the equivalent decorator."""

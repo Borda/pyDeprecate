@@ -189,6 +189,19 @@ class _NameBinding(NamedTuple):
     value: Optional[ast.AST] = None
 
 
+def _mangled(name: str, shadow: Mapping[str, list]) -> bool:
+    """Tell whether a class body can read a private name under a different spelling."""
+    return bool(shadow) and name.startswith("__") and not name.endswith("__")
+
+
+def _direct_bindings(body: Sequence[ast.stmt]) -> set[ast.AST]:
+    """Capture bindings made directly in a body, excluding definitions under conditional statements."""
+    return {
+        stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None else stmt
+        for stmt in body
+    }
+
+
 def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[ast.AST]:
     """Record the bindings *node* itself makes in its scope and return the child nodes still to visit.
 
@@ -214,6 +227,11 @@ def _node_events(node: ast.AST, events: dict[str, list[_NameBinding]]) -> list[a
     if isinstance(node, ast.comprehension):
         # A comprehension's loop variable is local, even when it reuses a deleted module name.
         return [node.iter, *node.ifs]
+    # Pattern captures store their names as strings, without a Name(Store) child.
+    if sys.version_info >= (3, 10) and isinstance(node, (ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
+        captured = node.rest if isinstance(node, ast.MatchMapping) else node.name
+        if captured:
+            events[captured].append(_NameBinding("other"))
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         _import_events(node, events)
     # a name stored or deleted anywhere else (loop target, ``with ... as``, walrus, ``del``) binds it opaquely
@@ -238,6 +256,9 @@ def _assignment_events(node: Union[ast.Assign, ast.AnnAssign], events: dict[str,
 
     """
     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    if len(targets) > 1 and isinstance(node.value, ast.Dict):
+        # A chained assignment shares a mutable dictionary even without a later read of its first name.
+        return [*targets, node.value]
     rest: list[ast.AST] = [node.value] if node.value is not None else []
     if isinstance(node, ast.AnnAssign):
         rest.append(node.annotation)
@@ -300,6 +321,18 @@ def _scope_events(body: Sequence[ast.stmt]) -> dict[str, list[_NameBinding]]:
     return dict(events)
 
 
+def _copied_reads(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> set[int]:
+    """Identify the reads that only copy a dict: a ``**`` splat, or a keyword passed to a pyDeprecate factory."""
+    copied: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            factory = is_factory(node.func)
+            copied.update(id(keyword.value) for keyword in node.keywords if keyword.arg is None or factory)
+        elif isinstance(node, ast.Dict):
+            copied.update(id(value) for key, value in zip(node.keys, node.values) if key is None)
+    return copied
+
+
 def _escaped_names(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> set[str]:
     r"""Return the names whose object the module hands to code that may change it, so a dict they hold is not settled.
 
@@ -314,13 +347,7 @@ def _escaped_names(tree: ast.Module, is_factory: Callable[[ast.expr], bool]) -> 
         ['M', 'print']
 
     """
-    copied: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            factory = is_factory(node.func)
-            copied.update(id(keyword.value) for keyword in node.keywords if keyword.arg is None or factory)
-        elif isinstance(node, ast.Dict):
-            copied.update(id(value) for key, value in zip(node.keys, node.values) if key is None)
+    copied = _copied_reads(tree, is_factory)
     return {
         node.id
         for node in ast.walk(tree)

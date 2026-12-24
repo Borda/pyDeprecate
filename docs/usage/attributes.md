@@ -372,7 +372,7 @@ Instantiation also forwards to `Config`: `LegacyConfig()` returns a `Config` ins
 
 For dataclasses, `deprecated_class(attrs_mapping=...)` automatically covers two surfaces. Accessing mapped class attributes through the proxy and passing constructor kwargs (`DC(old_field=5)`) can emit `FutureWarning` using separate budgets for attribute access and each old constructor keyword. A call with a canonical keyword uses the call-level budget. Returned instances are **not wrapped**, so their attribute reads are not remapped.
 
-The auto-expansion copies entries targeting dataclass fields from `attrs_mapping` into `args_mapping`. Pure field renames therefore need no separate `args_mapping`.
+The proxy copies entries from `attrs_mapping` into `args_mapping` when the new name matches a named constructor parameter. Class-level access such as `OldPoint.px` works when the new name is available on the class, as it is for `x` with the default below.
 
 Auto-expansion *never* overwrites entries already supplied in an explicit `args_mapping`.
 
@@ -409,6 +409,14 @@ print(pt.x)
 ```
 
 </details>
+
+#### Instance reads and writes
+
+Reading `pt.px` raises `AttributeError`. On this ordinary mutable dataclass, **writing `pt.px = 9` silently creates a separate attribute**. The value of `pt.x` stays at `1.0`. Add a [deprecated property with a setter](properties.md#deprecated-property-alias-on-a-dataclass) to route both operations to `x`.
+
+#### Copying a dataclass with changes
+
+Use `dataclasses.replace(pt, x=9)`. If the dataclass's own `__init__` accepts `px` through `args_mapping`, `replace(pt, px=9)` also supplies the current `x`. **The new name wins** when both are present, so the copy keeps the original value. A mapping on the proxy alone never sees the call because `replace` constructs the instance's actual class.
 
 ### Class-type compatibility
 

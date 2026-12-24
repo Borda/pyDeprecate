@@ -1391,6 +1391,14 @@ class TestNoSilentMiss:
             ),
             pytest.param(
                 {
+                    "m.py": f"{_DEP}from extlib import *\n\n"
+                    "@deprecated(target=REPL, deprecated_in='1.0', remove_in='2.0')\ndef old():\n    pass\n",
+                },
+                "`target` is `REPL`, which a star import may bind",
+                id="target-from-external-star-import",
+            ),
+            pytest.param(
+                {
                     "m.py": f"{_DEP}KW = {{'deprecated_in': '1.0', 'remove_in': '9.0'}}\nKW['remove_in'] = '2.0'\n\n"
                     "@deprecated(**KW)\ndef old():\n    pass\n"
                 },
