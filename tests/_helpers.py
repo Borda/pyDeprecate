@@ -19,7 +19,7 @@ _requires_packaging = pytest.mark.skipif(
 
 
 @contextmanager
-def captured_warnings() -> Iterator[list[warnings.WarningMessage]]:
+def _captured_warnings() -> Iterator[list[warnings.WarningMessage]]:
     """Record every warning raised inside the block, whatever the active filters and the once-per-location registry.
 
     Equivalent to ``warnings.catch_warnings(record=True)`` followed by ``warnings.simplefilter("always")``: use it when
@@ -40,7 +40,7 @@ class _Collector(list[str]):
         self.append(message)
 
 
-def run_isolated_python(code: str) -> str:
+def _run_isolated_python(code: str) -> str:
     """Run *code* in a fresh isolated interpreter (``python -I``) and return its stripped stdout.
 
     An import-cost probe needs a child whose ``sys.modules`` holds only what the code under test loads. The child gets
@@ -57,7 +57,7 @@ def run_isolated_python(code: str) -> str:
     return result.stdout.strip()
 
 
-def write_pkg(root: Path, name: str, init_body: str) -> Path:
+def _write_pkg(root: Path, name: str, init_body: str) -> Path:
     """Create an importable ``name`` package under *root* with *init_body* as its ``__init__.py`` and return it."""
     pkg = root / name
     pkg.mkdir()

@@ -14,6 +14,7 @@ from tests.collections.api_current.core import (
     AutoExpandReqDC,
     CombinedAttrsArgsSource,
     CombinedAttrsArgsTarget,
+    DelOnlyPropTarget,
     LegacyBoolAttrsSource,
     Palette,
     PaletteEnum,
@@ -27,7 +28,6 @@ from tests.collections.api_current.core import (
     StackingArgsAttrsBase,
     UncomparableDefault,
     WithInjected,
-    _DelOnlyPropTarget,
     async_non_cycle_double,
     async_positional_only_target,
     async_suspending_double,
@@ -777,7 +777,7 @@ async def legacy_async_db_session() -> AsyncIterator[str]:
 # Wrapping must still emit ``FutureWarning`` on ``del obj.prop`` and the body must execute.
 
 
-class DelOnlyDeprecatedPropCls(_DelOnlyPropTarget):
+class DelOnlyDeprecatedPropCls(DelOnlyPropTarget):
     """Deprecated fdel-only property (H3 fixture).
 
     Constructed via explicit ``property(None, None, fdel)`` so the only deprecation-wrapped
@@ -874,15 +874,6 @@ DeprecatedAttrsPaletteAllThree = deprecated_class(
     **_DEPRS_CASE_STD_ARGS,
     stream=None,
 )(CombinedAttrsArgsSource)
-
-
-# Nested fixture: ``deprecated_class`` (blanket-warn outer) wraps another ``deprecated_class``
-# proxy (ATTRS_REMAP inner). Used to verify nested proxy semantics: the outer blanket proxy
-# warns on every attribute access; the inner selective proxy forwards silently because its
-# selective set is consumed by the outer's __getattr__ before it reaches the inner.
-# ``DeprecatedAttrsPalette`` is a ``_DeprecatedProxy`` instance — the annotation now accepts
-# Union[type, _DeprecatedProxy] so no cast is needed.
-DeprecatedAttrsPaletteNested = deprecated_class(**_DEPRS_CASE_STD_ARGS, stream=None)(DeprecatedAttrsPalette)
 
 
 # ========== ATTRS_REMAP stacking fixture ==========
@@ -1216,12 +1207,12 @@ async def dep_async_suspending_old_fn(x: int) -> int:
     return x
 
 
-async def _async_sibling_pair_target(x: int) -> list[int]:
+async def async_sibling_pair_target(x: int) -> list[int]:
     """Target of ``dep_async_sibling_pair_old_fn``: runs two sibling calls of one deprecated wrapper concurrently."""
     return list(await asyncio.gather(dep_async_suspending_old_fn(x), dep_async_suspending_old_fn(x + 1)))
 
 
-@deprecated(target=_async_sibling_pair_target, **_DEPRS_CASE_STD_ARGS)
+@deprecated(target=async_sibling_pair_target, **_DEPRS_CASE_STD_ARGS)
 async def dep_async_sibling_pair_old_fn(x: int) -> list[int]:
     """Async deprecated wrapper whose target gathers two sibling calls of another deprecated wrapper."""
     return [x]
@@ -1230,12 +1221,12 @@ async def dep_async_sibling_pair_old_fn(x: int) -> list[int]:
 _dep_async_task_cycle: dict[str, Any] = {}
 
 
-async def _async_task_cycle_target(x: int) -> int:
+async def async_task_cycle_target(x: int) -> int:
     """Target that re-enters its own deprecated wrapper from a spawned task while the outer call is in flight."""
     return await asyncio.create_task(_dep_async_task_cycle["fn"](x))
 
 
-@deprecated(target=_async_task_cycle_target, **_DEPRS_CASE_STD_ARGS)
+@deprecated(target=async_task_cycle_target, **_DEPRS_CASE_STD_ARGS)
 async def dep_async_task_cycle_fn(x: int) -> int:
     """Async deprecated wrapper whose target calls it again from a new task: a cycle across a task boundary."""
     return x

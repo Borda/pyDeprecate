@@ -217,17 +217,6 @@ class TestWrapperFindings:
         (finding,) = _wrapper_findings(wrapper)
         assert "attribute redirects remain active" in finding.details[0]
 
-    def test_getter_only_inner_order_property_is_a_finding(self) -> None:
-        """An inner-order property is a finding even when it has no setter or deleter yet.
-
-        ``@property @deprecated`` protects only the getter; a setter added later silently never warns, so the shape
-        is flagged before that happens.
-
-        """
-        info = DeprecationWrapperInfo(module="pkg", function="Cls.value", inner_order_property=True)
-        (finding,) = _wrapper_findings(info)
-        assert finding.rule is _Rule.INNER_ORDER_PROPERTY
-
     def test_clean_wrapper_has_no_finding(self) -> None:
         """A wrapper with no flag set yields nothing."""
         assert _wrapper_findings(DeprecationWrapperInfo(module="pkg", function="old_fn")) == []

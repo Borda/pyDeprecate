@@ -210,11 +210,6 @@ class CrossGuardClassTargetNew:
         self.x = x
 
 
-def sample_function(x: int) -> int:
-    """Simple callable used as input to deprecated function-wrapper tests."""
-    return x * 2
-
-
 @dataclass
 class NewDataClass:
     """Target dataclass for deprecation forwarding tests."""
@@ -444,7 +439,7 @@ async def async_target(x: int) -> int:
     return x * 2
 
 
-class _InnerOrderPropTarget:
+class InnerOrderPropTarget:
     """Target class for inner-order ``@property @deprecated`` regression tests (H2 fixture).
 
     Inner-order wrapping (``@property`` outermost, ``@deprecated`` closer to ``def``) wraps the
@@ -462,7 +457,7 @@ class _InnerOrderPropTarget:
         self._del_value: Optional[int] = 42
 
 
-class _DelOnlyPropTarget:
+class DelOnlyPropTarget:
     """Target class for fdel-only property regression tests (H3 fixture).
 
     A ``property(None, None, fdel)`` exposes only the delete accessor.  Wrapping it with
@@ -476,7 +471,7 @@ class _DelOnlyPropTarget:
         self._value: Optional[int] = 99
 
 
-def del_only_prop_fdel(self: _DelOnlyPropTarget) -> None:
+def del_only_prop_fdel(self: DelOnlyPropTarget) -> None:
     """Delete accessor for the fdel-only deprecated property fixture (H3).
 
     Mutates ``self._value`` to ``None`` so the regression test can assert the body actually ran
@@ -1030,8 +1025,8 @@ class HostileSignatureCallable:
 
 # Sources whose runtime call shape differs from what ``inspect.signature`` reports, plus callable objects
 # without a usable ``__name__`` and a side-effect-counting container.  Wrapped in
-# :mod:`tests.collections.api_deprecated.core` and exercised by ``tests/integration/test_call_transparency.py`` and
-# ``tests/integration/test_warning_locations.py``, which pin today's behaviour before internal refactors.
+# :mod:`tests.collections.api_deprecated.core` and exercised by ``tests/integration/calls/test_call_transparency.py``
+# and ``tests/integration/test_warning_locations.py``, which pin today's behaviour before internal refactors.
 
 
 @functools.singledispatch

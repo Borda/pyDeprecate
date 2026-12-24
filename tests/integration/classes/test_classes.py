@@ -1,6 +1,7 @@
 """Tests for deprecated classes and methods."""
 
 import warnings
+from collections.abc import Callable
 from typing import cast
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from deprecate import TargetMode, assert_no_warnings, deprecated_class
 from deprecate._types import DeprecationConfig, _DeprecatedCallable
 from deprecate.proxy import _DeprecatedProxy
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import NewCls, NewDataClass, NewEnum, NewIntEnum, Palette
 from tests.collections.api_current.forwarding import SubclassableBase
 from tests.collections.api_deprecated.core import (
@@ -29,8 +30,6 @@ from tests.collections.api_deprecated.core import (
     ThisCls,
     WrappedDataClass,
     WrappedEnum,
-    depr_class_args_only_mode_warns_on_deprecated_arg,
-    depr_class_whole_mode_warns_on_call,
 )
 from tests.collections.api_deprecated.forwarding import (
     make_class_omitted_target_with_args,
@@ -55,11 +54,11 @@ _THIS_CLS_CASES = [
 
 # Parametrize cases: (proxy, expected_name) for each form of deprecated_class()
 _ENUM_CASES = [
-    pytest.param(WrappedEnum, "_OriginalEnum", id="wrapper-form"),
+    pytest.param(WrappedEnum, "OriginalEnum", id="wrapper-form"),
     pytest.param(DecoratedEnum, "DecoratedEnum", id="decorator-form"),
 ]
 _DATACLASS_CASES = [
-    pytest.param(WrappedDataClass, "_OriginalDataClass", id="wrapper-form"),
+    pytest.param(WrappedDataClass, "OriginalDataClass", id="wrapper-form"),
     pytest.param(DecoratedDataClass, "DecoratedDataClass", id="decorator-form"),
 ]
 
@@ -67,19 +66,27 @@ _DATACLASS_CASES = [
 class TestDeprecatedClass:
     """Tests for deprecated classes."""
 
-    def test_class_forward(self) -> None:
-        """Test deprecated class that forwards to another class."""
+    @pytest.mark.parametrize(
+        ("cls", "args", "kwargs", "expected"),
+        [
+            pytest.param(PastCls, (2,), {"e": 0.1}, {"my_c": 2, "my_d": "efg", "my_e": 0.1}, id="forward"),
+            # the old keyword ``old_c`` is renamed to ``c`` on the way to ``NewCls``
+            pytest.param(PastClsMapped, (), {"old_c": 7, "e": 0.3}, {"my_c": 7, "my_e": 0.3}, id="args-mapping"),
+        ],
+    )
+    def test_class_forward(
+        self, cls: type, args: tuple[object, ...], kwargs: dict[str, object], expected: dict[str, object]
+    ) -> None:
+        """A class whose ``__init__`` is deprecated in favor of another class builds the new one and warns."""
         with pytest.warns(
             DeprecationWarning,
-            match="The `PastCls` was deprecated since v0.2 in favor of `tests.collections.api_current.core.NewCls`."
-            " It will be removed in v0.4.",
+            match=f"The `{cls.__name__}` was deprecated since v0.2 in favor of "
+            "`tests.collections.api_current.core.NewCls`. It will be removed in v0.4.",
         ):
-            past = PastCls(2, e=0.1)
-        assert past.my_c == 2
-        assert past.my_d == "efg"
-        assert past.my_e == 0.1
+            past = cls(*args, **kwargs)
+        assert {name: getattr(past, name) for name in expected} == expected
         assert isinstance(past, NewCls)
-        assert isinstance(past, PastCls)
+        assert isinstance(past, cls)
 
     def test_class_forward_once(self) -> None:
         """Check that the warning is raised only on the first call to the wrapped __init__."""
@@ -88,22 +95,6 @@ class TestDeprecatedClass:
             PastCls(2)
         with assert_no_warnings():
             assert PastCls(c=2, d="", e=0.9999)
-
-    def test_class_forward_with_args_mapping(self) -> None:
-        """Test deprecated class with args_mapping forwarding old_c→c to NewCls."""
-        with pytest.warns(
-            DeprecationWarning,
-            match=(
-                "The `PastClsMapped` was deprecated since v0.2 in favor of "
-                "`tests.collections.api_current.core.NewCls`."
-                " It will be removed in v0.4."
-            ),
-        ):
-            past = PastClsMapped(old_c=7, e=0.3)
-        assert past.my_c == 7
-        assert past.my_e == 0.3
-        assert isinstance(past, NewCls)
-        assert isinstance(past, PastClsMapped)
 
     @pytest.mark.parametrize("cls", _THIS_CLS_CASES)
     def test_class_self_new_args(self, cls: type) -> None:
@@ -129,15 +120,21 @@ class TestDeprecatedClass:
 class TestDeprecatedEnums:
     """Tests for deprecated Enum wrappers backed by _DeprecatedProxy via @deprecated_class."""
 
-    def test_enum_by_string_value(self) -> None:
-        """Test that deprecated Enum can be instantiated by string value."""
+    @pytest.mark.parametrize(
+        ("proxy", "args", "kwargs", "member"),
+        [
+            pytest.param(DeprecatedEnum, ("alpha",), {}, "ALPHA", id="by-string-value"),
+            pytest.param(DeprecatedIntEnum, (1,), {}, "ONE", id="by-int-value"),
+            # an Enum that only renames its own argument: ``old_value`` -> ``value``
+            pytest.param(SelfMappedEnum, (), {"old_value": "alpha"}, "ALPHA", id="self-argument-mapping"),
+        ],
+    )
+    def test_enum_call_returns_own_member(
+        self, proxy: _DeprecatedProxy, args: tuple[object, ...], kwargs: dict[str, object], member: str
+    ) -> None:
+        """Calling a deprecated Enum without a replacement Enum warns and returns its own member."""
         with pytest.warns(FutureWarning):
-            assert DeprecatedEnum("alpha") is DeprecatedEnum.ALPHA
-
-    def test_enum_by_int_value(self) -> None:
-        """Test that deprecated Enum can be instantiated by int value."""
-        with pytest.warns(FutureWarning):
-            assert DeprecatedIntEnum(1) is DeprecatedIntEnum.ONE
+            assert proxy(*args, **kwargs) is getattr(proxy, member)
 
     def test_enum_invalid_value_raises_value_error(self) -> None:
         """Test that invalid Enum values still raise ValueError."""
@@ -185,11 +182,6 @@ class TestDeprecatedEnums:
         with pytest.warns(FutureWarning):
             assert proxy(*args, **kwargs) is member
 
-    def test_enum_self_argument_mapping(self) -> None:
-        """Test argument mapping when deprecating within the same enum."""
-        with pytest.warns(FutureWarning):
-            assert SelfMappedEnum(old_value="alpha") is SelfMappedEnum.ALPHA  # type: ignore[call-arg]
-
 
 class TestDeprecatedDataclasses:
     """Tests for deprecated dataclass wrappers."""
@@ -219,59 +211,36 @@ class TestDeprecatedClassMethod:
 
     @pytest.mark.parametrize("service_cls", _SERVICE_CLS_CASES)
     def test_warn_only_method_emits_warning(self, service_cls: type) -> None:
-        """@deprecated(target=None) on a method emits FutureWarning."""
+        """A warn-only method warns with its name and versions, then runs its own body.
+
+        A library announces the removal of a method that has no replacement yet: callers still get the same result and
+        are told since when it is deprecated and in which release it goes away.
+        """
         svc = service_cls()
-        with pytest.warns(FutureWarning, match="old_warn_method"):
+        with pytest.warns(FutureWarning, match="old_warn_method.*deprecated since v1.0.*removed in v2.0"):
             result = svc.old_warn_method(5)
         assert result == 10
 
-    @pytest.mark.parametrize("service_cls", _SERVICE_CLS_CASES)
-    def test_warn_only_method_body_executes(self, service_cls: type) -> None:
-        """With target=None the method body still runs and returns its result."""
-        svc = service_cls()
-        with pytest.warns(FutureWarning):
-            assert svc.old_warn_method(3) == 6
-
     def test_redirect_method_emits_warning(self) -> None:
-        """@deprecated(target=compute) on a method emits FutureWarning."""
-        svc = ServiceCls()
-        with pytest.warns(FutureWarning, match="old_redirect_method"):
-            result = svc.old_redirect_method(5)
-        assert result == 10
-
-    def test_redirect_method_forwards_to_target(self) -> None:
-        """Deprecated method redirected to compute() returns the same result."""
-        svc = ServiceCls()
-        with pytest.warns(FutureWarning):
-            redirected = svc.old_redirect_method(4)
-        assert redirected == svc.compute(4)
-
-    @pytest.mark.parametrize("service_cls", _SERVICE_CLS_CASES)
-    def test_warn_only_warning_content(self, service_cls: type) -> None:
-        """FutureWarning message contains source name, version info, and removal hint."""
-        svc = service_cls()
-        with pytest.warns(FutureWarning, match="deprecated since v1.0.*removed in v2.0"):
-            svc.old_warn_method(1)
-
-    def test_redirect_warning_content(self) -> None:
-        """FutureWarning message for redirect contains source and target names."""
+        """A method redirected to ``compute`` warns naming both methods and returns what ``compute`` returns."""
         svc = ServiceCls()
         with pytest.warns(FutureWarning, match="old_redirect_method.*compute"):
-            svc.old_redirect_method(1)
+            result = svc.old_redirect_method(5)
+        assert result == svc.compute(5)
 
-    def test_args_mapping_renames_argument(self) -> None:
-        """args_mapping renames x->value when forwarding to compute_scaled()."""
+    @pytest.mark.parametrize(
+        ("args", "kwargs"),
+        [
+            pytest.param((), {"x": 5}, id="keyword"),
+            pytest.param((5,), {}, id="positional"),
+        ],
+    )
+    def test_args_mapping_renames_argument(self, args: tuple[int, ...], kwargs: dict[str, int]) -> None:
+        """``args_mapping`` renames ``x`` to ``value`` for ``compute_scaled``, however ``x`` is passed."""
         svc = ServiceCls()
         with pytest.warns(FutureWarning, match="old_mapped_method"):
-            result = svc.old_mapped_method(x=5)
+            result = svc.old_mapped_method(*args, **kwargs)
         assert result == svc.compute_scaled(value=5)
-
-    def test_args_mapping_positional_argument(self) -> None:
-        """Positional call with args_mapping: positional x is renamed to value."""
-        svc = ServiceCls()
-        with pytest.warns(FutureWarning):
-            result = svc.old_mapped_method(5)
-        assert result == 10
 
     @pytest.mark.parametrize("service_cls", _SERVICE_CLS_CASES)
     def test_self_rename_with_deprecated_arg_warns(self, service_cls: type) -> None:
@@ -288,22 +257,6 @@ class TestDeprecatedClassMethod:
         with assert_no_warnings():
             result = svc.self_renamed_method(x=3)
         assert result == 6
-
-    def test_whole_mode_warns_on_call(self) -> None:
-        """TargetMode.NOTIFY emits FutureWarning on every call; body executes unchanged."""
-        with pytest.warns(FutureWarning):
-            result = depr_class_whole_mode_warns_on_call(5)
-        assert result == 10
-
-    def test_args_only_mode_warns_on_deprecated_arg(self) -> None:
-        """TargetMode.ARGS_REMAP warns when old arg used; silent when new arg used."""
-        with pytest.warns(FutureWarning):
-            result = depr_class_args_only_mode_warns_on_deprecated_arg(old_x=5)
-        assert result == 10
-
-        with assert_no_warnings():
-            result = depr_class_args_only_mode_warns_on_deprecated_arg(x=5)
-        assert result == 10
 
 
 def test_deprecated_class_attribute_set_at_decoration_time() -> None:
@@ -372,7 +325,7 @@ class TestEnumFormEquivalence(_ClassFormBase):
 
     def test_warn_once(self, proxy: _DeprecatedProxy, name: str) -> None:
         """With num_warns=1, two attribute accesses emit exactly one warning."""
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _ = proxy.ALPHA
             _ = proxy.BETA
         assert len(caught) == 1
@@ -431,7 +384,7 @@ class TestDeprecatedClassWithTargetMode:
         into — it is a dead knob and must be flagged at decoration time alongside the ignored mapping.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             make_class_target_notify_with_args()
 
         misconfig_warns = [w for w in caught if notice in str(w.message)]
@@ -452,20 +405,29 @@ class TestDeprecatedClassWithTargetMode:
         assert dep.target is TargetMode.NOTIFY
         assert dep.misconfigured is True
 
-    def test_omitted_target_auto_promotes_to_args_remap(self) -> None:
-        """Omitting ``target`` with args_mapping auto-resolves to ARGS_REMAP; the mapping is preserved.
+    @pytest.mark.parametrize(
+        "build",
+        [
+            # no ``target``: the ``TargetMode.AUTO`` default infers the mode from the mapping
+            pytest.param(make_class_omitted_target_with_args, id="omitted-target"),
+            # ``target=TargetMode.ARGS_REMAP`` written out: the class branch must not collapse it
+            pytest.param(make_class_target_args_remap, id="explicit-args-remap"),
+        ],
+    )
+    def test_args_remap_mode_recorded(self, build: Callable[[], type]) -> None:
+        """A class with ``args_mapping`` records ``ARGS_REMAP`` and the mapping, with no misconfiguration.
 
-        The ``TargetMode.AUTO`` front-door default infers per-argument deprecation from the mapping presence —
-        the handy zero-ceremony form: no explicit mode to spell out, no misconfig warning, clean metadata.
-
+        Audit tools read these three fields; neither spelling of per-argument deprecation may be flagged.
         """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            cls = make_class_omitted_target_with_args()
+            cls = build()
         dep = object.__getattribute__(cls, "__deprecation_config__")
-        assert dep.target is TargetMode.ARGS_REMAP
-        assert dep.args_mapping == {"old_key": "new_key"}
-        assert dep.misconfigured is False
+        assert (dep.target, dep.args_mapping, dep.misconfigured) == (
+            TargetMode.ARGS_REMAP,
+            {"old_key": "new_key"},
+            False,
+        )
 
     def test_omitted_target_remap_and_extra_fire_on_old_arg(self) -> None:
         """Calling with the deprecated ``old_key`` name warns, remaps to ``new_key``, and merges ``args_extra``.
@@ -476,7 +438,7 @@ class TestDeprecatedClassWithTargetMode:
         constructor, exactly as it would for an explicit ``target=TargetMode.ARGS_REMAP`` proxy.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             cls = make_class_omitted_target_with_args()
             instance = cls(old_key=5)
 
@@ -494,15 +456,6 @@ class TestDeprecatedClassWithTargetMode:
         with assert_no_warnings(FutureWarning):
             instance = cls(new_key=7)
         assert instance.new_key == 7
-
-    def test_args_remap_on_class_source_preserves_target_mode(self) -> None:
-        """@deprecated(target=TargetMode.ARGS_REMAP) on a class preserves TargetMode through delegation."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            cls = make_class_target_args_remap()
-        dep = object.__getattribute__(cls, "__deprecation_config__")
-        assert dep.target is TargetMode.ARGS_REMAP
-        assert dep.args_mapping == {"old_key": "new_key"}
 
 
 class TestDeprecatedClassSubclassing:

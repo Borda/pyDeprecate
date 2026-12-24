@@ -51,20 +51,6 @@ class LazyExports:
             raise AttributeError(name) from None
 
 
-class IndexedExports:
-    """Supply a native star-import sequence without inheriting the sequence ABC."""
-
-    __iter__ = None
-
-    def __init__(self, names: list[str]) -> None:
-        """Keep the supplied export names."""
-        self.names = names
-
-    def __getitem__(self, index: int) -> str:
-        """Return an export by index, raising IndexError at the end."""
-        return self.names[index]
-
-
 class LocalExportList:
     """Provide an export list that reads a private binding on the same module."""
 
