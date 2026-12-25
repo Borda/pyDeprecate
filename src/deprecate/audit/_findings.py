@@ -76,7 +76,7 @@ def _id_symbol(symbol: str, field_aliases: Sequence[str]) -> str:
         return symbol
     # Qualify the entire symbol so a literal alias such as "__init__[x]" cannot impersonate a hook.
     # Quote punctuation and preserve lone surrogates so distinct aliases keep distinct IDs.
-    names = ",".join(quote(name, safe="", errors="surrogatepass") for name in field_aliases)
+    names = ",".join(quote(str.encode(name, errors="surrogatepass"), safe="") for name in field_aliases)
     return f"[{names}]{symbol}"
 
 

@@ -576,6 +576,8 @@ def _claims_base(
     name: str,
     owner: _FieldOwner,
     module_classes: Optional[dict[_PlainClass, str]],
+    *,
+    report: bool,
 ) -> bool:
     """Tell whether a subclass lists the renames of an unclaimed base, reporting a private base it cannot list."""
     base = owner.cls
@@ -586,6 +588,8 @@ def _claims_base(
         return False
     if base.module == module and not owner.hidden:
         return True
+    if not report:
+        return False
     # A shadowed private base remains available to siblings.
     reason = "shadowed field aliases" if owner.hidden else "private field declarations in another module"
     detail = f"{module}.{name}: {reason} on {base.own_name}"
@@ -612,16 +616,16 @@ def _field_rows(
     if not owners:
         return rows
     issue = _field_conflict(reader=reader, lineage=lineage)
-    if issue:
-        reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {issue}", subject=(module, name)))
-        reader.settled_fields.update(id(owner.cls) for owner in owners)
+    field_class = False
     for owner in owners:
         cls = owner.cls
-        # All layers of one class are claimed together, once.
-        claim = not issue and claim_fields and (seen is None or id(cls) not in seen)
+        # Determine which binding owns the hooks even when a gap stops us from emitting rows.
+        claim = claim_fields and (seen is None or id(cls) not in seen)
         # A base without a public binding can be claimed by its first public subclass, but not through a proxy.
         if claim and cls is not lineage[0]:
-            claim = seen is not None and _claims_base(reader, module, name, owner, module_classes)
+            claim = seen is not None and _claims_base(reader, module, name, owner, module_classes, report=not issue)
+        field_class |= claim
+        claim = claim and not issue
         # An added property replaces a later member. An accepted one keeps its row where its layers are claimed.
         for old in (owner.generated if claim else _field_renames(cls).keys()) - owner.hidden:
             members.pop(old, None)
@@ -633,6 +637,13 @@ def _field_rows(
         for layer in cls.field_layers:
             generated = owner.generated.intersection(layer.config.args_mapping or {})
             rows.extend(_layer_rows(module, name, layer, generated, only))
+    if issue:
+        reader.gaps.append(
+            _FoundGap(
+                _GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {issue}", subject=(module, name), field_class=field_class
+            )
+        )
+        reader.settled_fields.update(id(owner.cls) for owner in owners)
     return rows
 
 
@@ -824,6 +835,7 @@ def _published_field_gaps(reader: _TreeReader, modules: Sequence[str]) -> None:
                         detail=f"{module}.{cls.own_name}: line {line} may publish the class in a way that is not"
                         " followed; its field renames are not audited",
                         subject=(module, cls.own_name),
+                        field_class=True,
                     )
                 )
 

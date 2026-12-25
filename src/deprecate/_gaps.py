@@ -64,6 +64,8 @@ class _FoundGap:
     detail: str
     subject: Optional[tuple[str, str]] = None
     rules: Optional[frozenset[str]] = None
+    #: The subject names a class whose field-renaming hooks could not be enumerated.
+    field_class: bool = False
 
 
 def _nested_files_gap(directory: Path) -> Optional[_FoundGap]:

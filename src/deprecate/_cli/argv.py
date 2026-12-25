@@ -48,17 +48,19 @@ def _ensure_utf8_streams() -> None:
     :class:`~deprecate.audit.DeprecationStatus`.  Calling ``reconfigure`` before any output is written ensures emoji
     reach the terminal (or CI log) without a :exc:`UnicodeEncodeError`.
 
-    The call is a no-op when the streams are already UTF-8 or when they lack a ``reconfigure`` method (binary streams,
-    pytest capture wrappers).
+    Use escaped text for lone surrogates from file names and aliases. Leave streams without a ``reconfigure`` method or
+    a known text encoding alone.
 
     """
     for stream in (sys.stdout, sys.stderr):
         # ``encoding`` may be *present but None* (e.g. some redirected/binary-ish wrappers); ``getattr`` with a
         # default only covers a missing attribute, so guard the ``None`` case with ``or "utf-8"`` before ``.lower()``.
         encoding = (getattr(stream, "encoding", None) or "utf-8").lower()
-        if hasattr(stream, "reconfigure") and encoding != "utf-8":
+        # Encoding changes alone reset the stream to strict error handling on Python's text streams.
+        errors = getattr(stream, "errors", "backslashreplace")
+        if hasattr(stream, "reconfigure") and (encoding != "utf-8" or errors != "backslashreplace"):
             with contextlib.suppress(Exception):
-                stream.reconfigure(encoding="utf-8")
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def _parse_bool(text: str) -> bool:

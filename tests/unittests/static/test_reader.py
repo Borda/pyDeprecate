@@ -5,7 +5,7 @@ import sys
 import warnings
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -14,6 +14,7 @@ from deprecate import TargetMode
 from deprecate._gaps import _FoundGap, _GapKind
 from deprecate._static.checks import _static_policy_findings, _unresolved
 from deprecate._static.discovery import _StaticSource
+from deprecate._static.reader import _star_deletions
 from deprecate._static.rows import _read_static
 from deprecate.audit import find_deprecation_wrappers
 from deprecate.audit._lifecycle import _expiry_findings
@@ -1356,6 +1357,23 @@ class TestShapeParity:
         assert any("unrecognized use of `deprecated_module`" in item.detail for item in gaps)
 
 
+def _scan_deadlines_after_star(
+    tmp_path: Path, count: int, walk: MagicMock
+) -> tuple[list[tuple[str, Optional[str]]], int]:
+    """Build and scan a package that keeps its deadlines when the star import omits deleted names."""
+    names = [f"deadline{i}" for i in range(count)]
+    helper = "".join(f"{name} = '3.0'\ndel {name}\n" for name in names)
+    source = _DEP + "".join(f"{name} = '2.0'\n" for name in names)
+    source += "from .helper import *\n"
+    source += "".join(
+        f"@deprecated(deprecated_in='1.0', remove_in={name})\ndef old{i}(): pass\n" for i, name in enumerate(names)
+    )
+    pkg = _write(tmp_path / str(count), {"__init__.py": source, "helper.py": helper})
+    walk.reset_mock()
+    rows, _ = _read_package(pkg)
+    return [(row.function, row.deprecated_info.remove_in) for row in rows], walk.call_count
+
+
 class TestStarImportWork:
     """Reading a star-imported module costs the same however many of its names a consumer uses."""
 
@@ -1379,6 +1397,19 @@ class TestStarImportWork:
             walks.append(sum(isinstance(call.args[0], ast.Module) for call in walk.call_args_list))
         assert rows == [[f"{_PKG}.consumer:old"]] * 2
         assert walks[1] == walks[0]
+
+    @patch("deprecate._static.reader._star_deletions", wraps=_star_deletions)
+    def test_deletion_passes_do_not_grow_with_deadlines(self, walk: MagicMock, tmp_path: Path) -> None:
+        """Separate deadline lookups reuse the no-export-list module's deletion facts.
+
+        A module star-imports helpers after assigning deadlines that the helpers delete before exporting anything.
+        Each wrapper still keeps its original deadline, independent of how many names the reader needs to inspect.
+        """
+        short, short_walks = _scan_deadlines_after_star(tmp_path, 2, walk)
+        long, long_walks = _scan_deadlines_after_star(tmp_path, 40, walk)
+        assert short == [(f"old{i}", "2.0") for i in range(2)]
+        assert sorted(long) == sorted((f"old{i}", "2.0") for i in range(40))
+        assert long_walks == short_walks
 
 
 class TestNoSilentMiss:

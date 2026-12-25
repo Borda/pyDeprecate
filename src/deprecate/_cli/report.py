@@ -65,6 +65,8 @@ class _Gap(NamedTuple):
     subject: Optional[tuple[str, str]] = None
     #: Rules skipped for this subject, or ``None`` when the gap kind supplies the rules.
     rules: Optional[frozenset[str]] = None
+    #: The subject names a class whose field-renaming hooks could not be enumerated.
+    field_class: bool = False
 
     @property
     def hint(self) -> str:
@@ -316,7 +318,12 @@ def _record_table(markdown: str, package: str = "") -> None:
 
 
 def _print_gap(
-    kind: _GapKind, detail: str, *, subject: Optional[tuple[str, str]] = None, rules: Optional[frozenset[str]] = None
+    kind: _GapKind,
+    detail: str,
+    *,
+    subject: Optional[tuple[str, str]] = None,
+    rules: Optional[frozenset[str]] = None,
+    field_class: bool = False,
 ) -> None:
     """Print one gap line ``pydeprecate gap: <kind>: <detail>`` to stderr, unwrapped, and record it for the run.
 
@@ -326,18 +333,19 @@ def _print_gap(
         subject: ``(module, symbol)`` of the one wrapper the gap left unchecked, so a baseline id of that wrapper is not
             taken for a stale one; ``None`` when the gap names no single wrapper.
         rules: Rules this particular gap skipped, or ``None`` to use the rules associated with its kind.
+        field_class: Whether the subject names a class whose field-renaming hooks were skipped.
 
     """
     print(f"pydeprecate gap: {kind.value}: {detail}", file=sys.stderr, flush=True)
     record = _RUN_RECORD.get()
     if record is not None:
-        record.gaps.append(_Gap(kind, detail, record.current_path, subject, rules))
+        record.gaps.append(_Gap(kind, detail, record.current_path, subject, rules, field_class))
 
 
 def _print_found_gaps(gaps: Iterable[_FoundGap]) -> None:
     """Print and record discovered gaps in encounter order for the current scan path."""
     for gap in gaps:
-        _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules)
+        _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules, field_class=gap.field_class)
 
 
 def _gap_recorded(kind: _GapKind, detail_prefix: str, *, subject: tuple[str, str]) -> bool:
@@ -722,10 +730,13 @@ def _write_report(path: str, record: _RunRecord, exit_code: int = 0) -> None:
         exit_code: The process exit code of the run, 0 or 1 (the report is never written for 2 or 3).
 
     """
-    _write_json_file(path, lambda: _build_report(record, exit_code), "JSON report")
+    # Preserve a filesystem-derived surrogate as a JSON escape without changing ordinary Unicode.
+    _write_json_file(path, lambda: _build_report(record, exit_code), "JSON report", encoding_errors="backslashreplace")
 
 
-def _write_json_file(path: str, build: Callable[[], dict[str, Any]], label: str) -> None:
+def _write_json_file(
+    path: str, build: Callable[[], dict[str, Any]], label: str, *, encoding_errors: str = "strict"
+) -> None:
     """Write the JSON document *build* returns to *path*; any failure only prints an advisory and never raises.
 
     The document is built and encoded to UTF-8 before the file is touched, so a failing build or a string UTF-8 cannot
@@ -737,12 +748,13 @@ def _write_json_file(path: str, build: Callable[[], dict[str, Any]], label: str)
         path: File to write; missing parent directories are created.
         build: Returns the document; called inside the guard, so its ``OSError`` or ``ValueError`` is reported too.
         label: What the file is, for the advisory: ``JSON report`` or ``SARIF report``.
+        encoding_errors: UTF-8 error handler for lone surrogates in the serialized text.
 
     """
     out_path = Path(path)
     temp_path: Optional[Path] = None
     try:
-        data = (json.dumps(build(), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        data = (json.dumps(build(), indent=2, ensure_ascii=False) + "\n").encode("utf-8", errors=encoding_errors)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         # a sibling, so the replace is a rename within one directory; the random part keeps concurrent writers apart
         temp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")

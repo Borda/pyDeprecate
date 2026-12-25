@@ -439,10 +439,7 @@ class TestCmdExpiry:
         assert cmd_expiry(path="some_module", version="not-a-version") == 2
         assert "Invalid `--version`" in capsys.readouterr().err
 
-    @patch("deprecate._cli.commands._expiry_findings")
-    def test_auto_detected_unparsable_version_skips_check(
-        self, mock_expiry: MagicMock, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_auto_detected_unparsable_version_skips_check(self, capsys: pytest.CaptureFixture[str]) -> None:
         """An auto-detected version that is not PEP 440 skips the check rather than aborting the run.
 
         ``all`` resolves one version for its whole run and forwards it here, so a project stamped with
@@ -451,7 +448,6 @@ class TestCmdExpiry:
         letting the parse error escape would take the other checks' results down with it, so the gate
         degrades to an advisory skip naming the version it could not read.
         """
-        mock_expiry.side_effect = ValueError("Invalid version: '2024.06-nightly'")
         with _scanned([DeprecationWrapperInfo(module="mod", function="fn")], "2024.06-nightly"):
             result = cmd_expiry(path="some_module")
         assert result == 0
@@ -3189,6 +3185,107 @@ class TestStaleBaselineScope:
             result = command(path=str(pkg), baseline=str(baseline), **kwargs)
         assert result == 0
         assert run.baseline_unmatched == stale
+
+    @pytest.mark.parametrize(
+        ("source", "command", "accepted", "stale"),
+        [
+            pytest.param(
+                _STACKED_FIELD_RENAME_INIT,
+                cmd_policy,
+                "min-grace:gappkg:[weight]Parcel.__init__",
+                "min-grace:gappkg:removed_wrapper",
+                id="skipped-field-hook",
+            ),
+            pytest.param(
+                _REMOVED_IN_TWO + '\n__version__ = "2024.06-nightly"\n',
+                cmd_all,
+                "expired:gappkg:old_fn",
+                "invalid-args:gappkg:removed_wrapper",
+                id="skipped-expiry-check",
+            ),
+        ],
+    )
+    def test_regeneration_advice_preserves_skipped_acceptances(
+        self,
+        source: str,
+        command: Callable[..., int],
+        accepted: str,
+        stale: str,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A real stale entry must not prompt replacing a baseline that still holds unchecked acceptances.
+
+        Invalid schedules can skip individual field hooks. Unparsable package metadata can skip an entire check.
+        A report produced by the same gapped scan cannot carry the unchecked IDs forward.
+        """
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
+        baseline = _write_baseline(tmp_path / "baseline.json", [accepted, stale])
+        with _record_run() as run:
+            result = command(path=str(pkg), baseline=str(baseline))
+        assert result == 0
+        assert run.baseline_unmatched == 1
+        assert "resolve the gaps affecting accepted baseline entries before regenerating" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "mapping",
+        [
+            pytest.param('{"weight": str("mass")}', id="computed-destination"),
+            pytest.param('dict(weight="mass")', id="computed-mapping"),
+        ],
+    )
+    def test_class_level_static_gap_keeps_only_its_hook_ids(self, mapping: str, tmp_path: Path) -> None:
+        """An unreadable field mapping skips hook identities for its class without masking other stale IDs.
+
+        A package computes the destination for a field rename. The static scan cannot read it, but a separate
+        constructor and an ordinary method of the same class must still count as audited for stale baseline entries.
+        """
+        source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"')
+        source = source.replace('{"weight": "mass"}', mapping)
+        source += "\nLegacyParcel = Parcel\n\nclass Child(Parcel):\n    pass\n"
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
+        baseline = _write_baseline(
+            tmp_path / "baseline.json",
+            [
+                "expired:gappkg:[weight]Parcel.__init__",
+                "expired:gappkg:[weight]Parcel.__setstate__",
+                "expired:gappkg:Parcel.__init__",
+                "expired:gappkg:Parcel.old_method",
+                "expired:gappkg:[weight]Other.__init__",
+                "expired:gappkg:[weight]LegacyParcel.__init__",
+                "expired:gappkg:[weight]Child.__init__",
+            ],
+        )
+        with _record_run() as run:
+            result = cmd_expiry(path=str(pkg), version="3.0", static=True, baseline=str(baseline))
+        assert result == 0
+        assert any(gap.subject == ("gappkg", "Parcel") for gap in run.gaps)
+        assert run.baseline_unmatched == 5
+
+    def test_all_records_one_gap_per_stacked_hook(self, tmp_path: Path) -> None:
+        """A combined audit records each stacked hook once even when both schedule checks skip it.
+
+        Distinct field layers share the constructor and pickle hook. Both checks see the same invalid removal
+        deadline and need to agree on which gap was already recorded without suppressing the other layer's gap.
+        """
+        source = _STACKED_FIELD_RENAME_INIT.replace(
+            'deprecated_in="first", remove_in="2.0"', 'deprecated_in="1.0", remove_in="next"'
+        )
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
+        with _record_run() as run:
+            result = cmd_all(path=str(pkg), version="3.0")
+        assert result == 0
+        hooks = [
+            gap.subject[1]
+            for gap in run.gaps
+            if gap.kind is _GapKind.REMOVE_IN_INVALID and gap.subject is not None and gap.subject[1].startswith("[")
+        ]
+        assert sorted(hooks) == [
+            "[length]Parcel.__init__",
+            "[length]Parcel.__setstate__",
+            "[weight]Parcel.__init__",
+            "[weight]Parcel.__setstate__",
+        ]
 
     @pytest.mark.parametrize(
         ("static", "remove_in"),

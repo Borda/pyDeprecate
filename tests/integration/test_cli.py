@@ -1814,6 +1814,52 @@ def mid_fn(x: int) -> int:
 class TestCliReportFindings:
     """Per-finding records and the gate outcome the ``--report-json`` file gained in 0.16, and its shipped schema."""
 
+    @pytest.mark.parametrize(
+        ("static_flags", "alias_source"),
+        [
+            pytest.param((), r'"weight\udcff"', id="surrogate-import"),
+            pytest.param(("--static",), r'"weight\udcff"', id="surrogate-static"),
+            pytest.param((), 'LegacyName("weight")', id="string-subclass-import"),
+        ],
+    )
+    def test_expiry_report_keeps_overdue_sibling(
+        self, static_flags: tuple[str, ...], alias_source: str, tmp_path: Path
+    ) -> None:
+        """A field alias must not drop an unrelated expiry failure or its requested JSON report.
+
+        A package can grant an alias read from the filesystem or use a string subtype with a custom encoder. A CI
+        worker redirecting its console through a legacy encoding must still receive the expired wrapper and the gap.
+        """
+        field = f"""\
+from dataclasses import dataclass
+from deprecate import deprecated_fields
+
+class LegacyName(str):
+    def encode(self, encoding="utf-8", errors="strict"):
+        raise ValueError("use the application encoder")
+
+@deprecated_fields({{{alias_source}: "mass"}}, deprecated_in="1.0", remove_in="next")
+@dataclass
+class Parcel:
+    mass: float = 0.0
+"""
+        pkg = _make_pkg(tmp_path, content=field + _MYPKG_INIT_TWO_EXPIRED)
+        report = tmp_path / "report.json"
+        result = _run_cli(
+            "expiry",
+            str(pkg),
+            "--version=3.0",
+            f"--report-json={report}",
+            *static_flags,
+            env=_cli_env(PYTHONIOENCODING="ascii"),
+            cwd=tmp_path,
+        )
+        assert result.returncode == 1, result.stderr
+        data = json.loads(report.read_text(encoding="utf-8"))
+        assert {finding["id"] for finding in data["findings"]} == {"expired:mypkg:mid_fn", "expired:mypkg:old_fn"}
+        assert any("Parcel.__init__" in gap["detail"] for gap in data["gaps"])
+        assert "version not PEP 440" not in result.stderr
+
     def test_expired_findings_are_recorded_with_stable_ids(self, tmp_path: Path) -> None:
         """Each expired wrapper is one finding whose id, message and location match what the console printed.
 

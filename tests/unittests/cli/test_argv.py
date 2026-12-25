@@ -569,5 +569,5 @@ class TestEnsureUtf8Streams:
             patch.setattr(sys, "stdout", stream)
             patch.setattr(sys, "stderr", stderr)
             _ensure_utf8_streams()
-            stream.reconfigure.assert_called_once_with(encoding="utf-8")
+            stream.reconfigure.assert_called_once_with(encoding="utf-8", errors="backslashreplace")
             assert stderr.encoding == "utf-8"
