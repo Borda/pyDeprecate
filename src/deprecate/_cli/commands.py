@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Protocol, Union
+from urllib.parse import unquote
 
 from deprecate._cli._pkg import _safe_module_name
 from deprecate._cli.config import (
@@ -653,7 +654,7 @@ _SKIPPED_WRAPPER_RULES: dict[_GapKind, frozenset[str]] = {
 
 
 def _skipped_wrapper_ids(gaps: list[_Gap], candidates: Collection[str] = ()) -> set[str]:
-    """Return candidate finding IDs for skipped field hooks and the exact IDs of other skipped wrappers.
+    """Return the finding IDs of skipped wrappers, with the renamed fields of a skipped class read from *candidates*.
 
     Examples:
         >>> grace = _Gap(_GapKind.DEPRECATED_IN_INVALID, "...", subject=("pkg", "old"))
@@ -661,19 +662,18 @@ def _skipped_wrapper_ids(gaps: list[_Gap], candidates: Collection[str] = ()) -> 
         {'min-grace:pkg:old'}
 
     """
-    exact: set[str] = set()
+    skipped: set[str] = set()
     field_classes: set[tuple[str, str, str]] = set()
     for gap in gaps:
         if gap.subject is None:
             continue
         module, symbol = gap.subject
         rules = gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ())
-        if gap.field_class:
-            field_classes.update((rule, module, symbol) for rule in rules)
-        else:
-            exact.update(f"{rule}:{module}:{symbol}" for rule in rules)
+        skipped.update(f"{rule}:{module}:{symbol}" for rule in rules)
+        if gap.field_class is not None:
+            field_classes.update((rule, module, gap.field_class) for rule in rules)
     if not field_classes:
-        return exact
+        return skipped
     for candidate in candidates:
         rule, _, target = candidate.partition(":")
         module, _, symbol = target.partition(":")
@@ -682,9 +682,14 @@ def _skipped_wrapper_ids(gaps: list[_Gap], candidates: Collection[str] = ()) -> 
         if not (separator and aliases.startswith("[")):
             continue
         cls, _, hook = hook_symbol.rpartition(".")
-        if hook in {"__init__", "__setstate__"} and (rule, module, cls) in field_classes:
-            exact.add(candidate)
-    return exact
+        if hook in {"__init__", "__setstate__"} and not field_classes.isdisjoint(
+            {(rule, module, cls), (rule, module, "*")}
+        ):
+            skipped.add(candidate)
+            # Only a hook ID tells a renamed field from an ordinary member, because the gap may not know the old names.
+            names = (unquote(alias, errors="surrogatepass") for alias in aliases[1:].split(","))
+            skipped.update(f"{rule}:{module}:{cls}.{name}" for name in names)
+    return skipped
 
 
 def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: str) -> None:

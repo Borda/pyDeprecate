@@ -589,11 +589,12 @@ def _claims_base(
     if base.module == module and not owner.hidden:
         return True
     if not report:
-        return False
+        # The caller's gap already names this class, which is the one that serves the renames.
+        return True
     # A shadowed private base remains available to siblings.
     reason = "shadowed field aliases" if owner.hidden else "private field declarations in another module"
     detail = f"{module}.{name}: {reason} on {base.own_name}"
-    reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail, subject=(module, name)))
+    reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail, subject=(module, name), field_class=name))
     reader.settled_fields.add(id(base))
     return False
 
@@ -616,7 +617,7 @@ def _field_rows(
     if not owners:
         return rows
     issue = _field_conflict(reader=reader, lineage=lineage)
-    field_class = False
+    field_class = None
     for owner in owners:
         cls = owner.cls
         # Determine which binding owns the hooks even when a gap stops us from emitting rows.
@@ -624,7 +625,7 @@ def _field_rows(
         # A base without a public binding can be claimed by its first public subclass, but not through a proxy.
         if claim and cls is not lineage[0]:
             claim = seen is not None and _claims_base(reader, module, name, owner, module_classes, report=not issue)
-        field_class |= claim
+        field_class = name if claim else field_class
         claim = claim and not issue
         # An added property replaces a later member. An accepted one keeps its row where its layers are claimed.
         for old in (owner.generated if claim else _field_renames(cls).keys()) - owner.hidden:
@@ -669,6 +670,7 @@ def _member_rows(
                 kind=_GapKind.STATIC_UNRESOLVED,
                 detail=f"{module}.{name}: a decorator may replace the class; its members are not audited",
                 subject=(module, name),
+                field_class=name,
             )
         )
         return []
@@ -695,6 +697,8 @@ def _member_rows(
             _FoundGap(
                 kind=_GapKind.STATIC_UNRESOLVED,
                 detail=f"{module}.{name}: members inherited from {base} are not audited",
+                subject=(module, name),
+                field_class=name,
             )
         )
     # A nested class also exposed at module level already has a direct scan there.
@@ -835,7 +839,8 @@ def _published_field_gaps(reader: _TreeReader, modules: Sequence[str]) -> None:
                         detail=f"{module}.{cls.own_name}: line {line} may publish the class in a way that is not"
                         " followed; its field renames are not audited",
                         subject=(module, cls.own_name),
-                        field_class=True,
+                        # The statement may bind any public name, so no class name can be given here.
+                        field_class="*",
                     )
                 )
 

@@ -1565,6 +1565,22 @@ class Parcel:
     mass: float = 0.0
     span: float = 0.0
 """
+#: The same field rename on a private class, and a public subclass that serves it from another module.
+_PRIVATE_FIELD_RENAME = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(
+    "class Parcel", "class _Parcel"
+)
+_PRIVATE_FIELD_SUBCLASS = "from ._base import _Parcel\n\n\nclass Parcel(_Parcel):\n    pass\n"
+#: A class whose members the source alone does not settle: a decorator may replace it, or its base is computed.
+_FIELD_RENAME_UNKNOWN_DECORATOR = (
+    _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"')
+    .replace("@deprecated_fields", "@register\n@deprecated_fields")
+    .replace("\n\n\n", "\n\n\ndef register(cls):\n    return cls\n\n\n", 1)
+)
+_FIELD_RENAME_UNKNOWN_BASE = (
+    _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"')
+    .replace("class Parcel:", "class Parcel(Base):")
+    .replace("\n\n\n", '\n\nBase = type("Base", (), {})\n\n\n', 1)
+)
 # Per mistyped version field: the wrapper's version keywords and the gap kind its skip is recorded as.
 _MISTYPED_VERSIONS = [
     pytest.param('deprecated_in="1.0", remove_in="next-release"', "remove_in not PEP 440", id="remove_in"),
@@ -3158,6 +3174,82 @@ class TestStaleBaselineScope:
                 0,
                 id="field-rename-static-unsettled-setting",
             ),
+            pytest.param(
+                {"__init__.py": "", "_base.py": _PRIVATE_FIELD_RENAME, "api.py": _PRIVATE_FIELD_SUBCLASS},
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg.api:[weight]Parcel.__init__",
+                    "expired:gappkg.api:[weight]Parcel.__setstate__",
+                    "expired:gappkg.api:Parcel.weight",
+                    "expired:gappkg.api:Parcel.removed_method",
+                    "expired:gappkg.api:[weight]Removed.__init__",
+                ],
+                2,
+                id="field-rename-static-private-base-in-another-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "",
+                    "_base.py": _PRIVATE_FIELD_RENAME.replace('"mass"}', 'str("mass")}'),
+                    "api.py": _PRIVATE_FIELD_SUBCLASS,
+                },
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg.api:[weight]Parcel.__init__",
+                    "expired:gappkg.api:[weight]Parcel.__setstate__",
+                    "expired:gappkg.api:Parcel.weight",
+                    "expired:gappkg.api:Parcel.removed_method",
+                    "expired:gappkg.api:[weight]Removed.__init__",
+                ],
+                2,
+                id="field-rename-static-unreadable-private-base-in-another-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "",
+                    "api.py": _PRIVATE_FIELD_RENAME
+                    + "\ntry:\n    Parcel = _Parcel\nexcept RuntimeError:\n    Parcel = None\n",
+                },
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg.api:[weight]Parcel.__init__",
+                    "expired:gappkg.api:[weight]Parcel.__setstate__",
+                    "expired:gappkg.api:Parcel.weight",
+                    "expired:gappkg.api:Parcel.removed_method",
+                    "expired:gappkg:[weight]Parcel.__init__",
+                ],
+                2,
+                id="field-rename-static-published-in-a-block",
+            ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_UNKNOWN_DECORATOR},
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg:[weight]Parcel.__init__",
+                    "expired:gappkg:[weight]Parcel.__setstate__",
+                    "expired:gappkg:Parcel.weight",
+                    "expired:gappkg:Parcel.removed_method",
+                ],
+                1,
+                id="field-rename-static-unknown-class-decorator",
+            ),
+            pytest.param(
+                {"__init__.py": _FIELD_RENAME_UNKNOWN_BASE},
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg:[weight]Parcel.__init__",
+                    "expired:gappkg:[weight]Parcel.__setstate__",
+                    "expired:gappkg:Parcel.weight",
+                    "expired:gappkg:Parcel.removed_method",
+                ],
+                1,
+                id="field-rename-static-unread-base",
+            ),
         ],
     )
     def test_ids_of_a_wrapper_a_gap_skipped_are_not_stale(
@@ -3176,7 +3268,9 @@ class TestStaleBaselineScope:
         run names it in a gap. Its accepted finding had no chance to match, so telling the team to regenerate the
         baseline would drop an id the next run fails on again. ``message-required`` still runs on a wrapper whose
         version is mistyped, so its unmatched id stays stale. A field rename adds the old field names to the ids of its
-        hooks, and the gap must name the hooks the same way.
+        hooks, and the gap must name the hooks the same way. A static gap for a whole class covers its hooks and the
+        renamed fields, also when a public name in another module or in a block serves the private class, while an
+        ordinary member of it still counts as stale.
 
         """
         pkg = _pkg_with_files(tmp_path / "gappkg", files)
@@ -3249,6 +3343,7 @@ class TestStaleBaselineScope:
             [
                 "expired:gappkg:[weight]Parcel.__init__",
                 "expired:gappkg:[weight]Parcel.__setstate__",
+                "expired:gappkg:Parcel.weight",
                 "expired:gappkg:Parcel.__init__",
                 "expired:gappkg:Parcel.old_method",
                 "expired:gappkg:[weight]Other.__init__",

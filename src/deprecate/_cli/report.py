@@ -65,8 +65,8 @@ class _Gap(NamedTuple):
     subject: Optional[tuple[str, str]] = None
     #: Rules skipped for this subject, or ``None`` when the gap kind supplies the rules.
     rules: Optional[frozenset[str]] = None
-    #: The subject names a class whose field-renaming hooks could not be enumerated.
-    field_class: bool = False
+    #: Class whose renamed fields could not be listed, or ``*`` for one its module serves under an unknown name.
+    field_class: Optional[str] = None
 
     @property
     def hint(self) -> str:
@@ -323,7 +323,7 @@ def _print_gap(
     *,
     subject: Optional[tuple[str, str]] = None,
     rules: Optional[frozenset[str]] = None,
-    field_class: bool = False,
+    field_class: Optional[str] = None,
 ) -> None:
     """Print one gap line ``pydeprecate gap: <kind>: <detail>`` to stderr, unwrapped, and record it for the run.
 
@@ -333,7 +333,7 @@ def _print_gap(
         subject: ``(module, symbol)`` of the one wrapper the gap left unchecked, so a baseline id of that wrapper is not
             taken for a stale one; ``None`` when the gap names no single wrapper.
         rules: Rules this particular gap skipped, or ``None`` to use the rules associated with its kind.
-        field_class: Whether the subject names a class whose field-renaming hooks were skipped.
+        field_class: Class whose renamed fields were skipped, or ``*`` for one its module serves under an unknown name.
 
     """
     print(f"pydeprecate gap: {kind.value}: {detail}", file=sys.stderr, flush=True)
