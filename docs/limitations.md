@@ -274,19 +274,19 @@ The following settings are reported as a `not statically resolvable` gap rather 
 - A setting computed at runtime is a gap.
 - A setting held in a name bound more than once is a gap.
 - A setting splatted from anything but a module-level dict literal is a gap.
-- A wrapper passed to a call the scan does not know, as in `old = wrap(old)` or in a display indexed at once such as `old = [wrap(old)][0]`, is a gap, since the call may return it.
-- A module that reaches its namespace under another spelling (`g = globals`, `import sys as s`) gets the same gap, and none of its own wrappers are audited.
-- A class body that stores a possible wrapper through `vars()` or `locals()`, or binds a member it pops from them, is a gap on the class.
-- An import from the scanned package inside a block of a class body, such as `if` or `try`, is a gap on the class.
+- A setting whose name any module of the package assigns on an object, as in `config.REMOVE_IN = "3.0"`, is a gap.
+- An expression that may give a wrapper is a gap: a branch or operand such as `run = new if FAST else _old`, or a call the scan does not know such as `old = wrap(old)`.
+- A name that an `if`, `try`, loop or `with` may bind to a wrapper is a gap, also when it imports a private one from the package.
+- An import in a class body that may bring in a deprecation from the scanned package is a gap on the class.
+- A module that uses its own namespace other than to read it, through `globals()`, module-level `vars()` or `locals()`, or `sys.modules[...]`, gets one gap. Its rows stay, but they may be incomplete.
 - A class that holds and inherits nothing deprecated, passed to a call nested in another, as in `wrap(helper(Plain))`, gives no gap, so a member `helper` adds to it at runtime is not audited.
-- A module that deletes globals under a computed key or through `globals().pop(...)`, deletes one from a decorator, a default or a class body, writes or deletes one inside a generator, changes its namespace through a name bound to it (`ns = globals()`), or uses `sys.modules[__name__]` after rebinding `__name__`, gets one gap for the whole module. An `if TYPE_CHECKING:` body never counts.
 
 A gap does not fail the run unless `--strict` is enabled; strict mode exits with status `1` for a recorded gap. Static mode cannot see:
 
-- It cannot resolve wrappers built in loops, in `if` blocks or through `getattr`, `importlib` or `exec`; a loop or branch use of `deprecated` prints an `unrecognized use` gap. A computed `globals()` or `setattr(sys.modules[...])` write leaves every wrapper of that module unresolved.
+- It cannot resolve wrappers built in loops, in `if` blocks or through `getattr`, `importlib` or `exec`; a loop or branch use of `deprecated` prints an `unrecognized use` gap.
 - It cannot see a proxy built from the private `_DeprecatedProxy` directly.
 - It cannot see a deprecated object or configured decorator imported from outside the scanned package.
-- A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named `dataclass` that replaces the class, a class attribute that copies a bound method through an alias of an imported instance, and members a nested class inherits under its own `@deprecated_class`. An empty nested class under a replacement proxy can give a gap the import scan does not need.
+- A few rare shapes can still miss a deprecation without a gap: a wrapper read back from a container (`old = TABLE["old"]`) or returned by a helper that does not receive it (`run = load_backend()`), a function that writes a global when it is called, in a module that names nothing from pyDeprecate, and members a nested class inherits under its own `@deprecated_class`.
 
 It reads a `target` imported from outside the package as a replacement, even when it holds `None` or a `TargetMode` member. Members inherited from a base class outside the package are a gap. Its `--report-json` table names a replacement by its source text.
 

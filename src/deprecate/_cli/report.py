@@ -65,6 +65,8 @@ class _Gap(NamedTuple):
     subject: Optional[tuple[str, str]] = None
     #: Rules skipped for this subject, or ``None`` when the gap kind supplies the rules.
     rules: Optional[frozenset[str]] = None
+    #: The module a gap of ``--static`` leaves open as a whole, since its line may concern any name of the module.
+    module: Optional[str] = None
 
     @property
     def hint(self) -> str:
@@ -311,7 +313,12 @@ def _record_table(markdown: str, package: str = "") -> None:
 
 
 def _print_gap(
-    kind: _GapKind, detail: str, *, subject: Optional[tuple[str, str]] = None, rules: Optional[frozenset[str]] = None
+    kind: _GapKind,
+    detail: str,
+    *,
+    subject: Optional[tuple[str, str]] = None,
+    rules: Optional[frozenset[str]] = None,
+    module: Optional[str] = None,
 ) -> None:
     """Print one gap line ``pydeprecate gap: <kind>: <detail>`` to stderr, unwrapped, and record it for the run.
 
@@ -321,18 +328,20 @@ def _print_gap(
         subject: ``(module, symbol)`` of the one wrapper the gap left unchecked, so a baseline id of that wrapper is not
             taken for a stale one; ``None`` when the gap names no single wrapper.
         rules: Rules this particular gap skipped, or ``None`` to use the rules associated with its kind.
+        module: The module a line ``--static`` could not follow is in, so no baseline id of that module is taken for a
+            stale one; ``None`` for any other gap.
 
     """
     print(f"pydeprecate gap: {kind.value}: {detail}", file=sys.stderr, flush=True)
     record = _RUN_RECORD.get()
     if record is not None:
-        record.gaps.append(_Gap(kind, detail, record.current_path, subject, rules))
+        record.gaps.append(_Gap(kind, detail, record.current_path, subject, rules, module))
 
 
 def _print_found_gaps(gaps: Iterable[_FoundGap]) -> None:
     """Print and record discovered gaps in encounter order for the current scan path."""
     for gap in gaps:
-        _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules)
+        _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules, module=gap.module)
 
 
 def _recorded_gaps() -> list[_FoundGap]:
@@ -341,7 +350,7 @@ def _recorded_gaps() -> list[_FoundGap]:
     if record is None:
         return []
     gaps = (gap for gap in record.gaps if gap.path == record.current_path)
-    return [_FoundGap(gap.kind, gap.detail, gap.subject, gap.rules) for gap in gaps]
+    return [_FoundGap(gap.kind, gap.detail, gap.subject, gap.rules, gap.module) for gap in gaps]
 
 
 def _report_nested_files(directory: Path) -> None:

@@ -221,6 +221,7 @@ def _proxy_members(
     if _is_excluded(wrapped.module, exclude):
         return []
     if wrapped.may_be_replaced:
+        reader.settled_fields.add(id(wrapped))
         # a decorator may have swapped the class, so its members cannot be audited; that matters only while the proxy
         # may still serve some of them, and only here, where member scanning is on
         if only is None or only or reason is not None:
@@ -242,6 +243,8 @@ def _proxy_members(
             _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {reason}", subject=(module, name))
         )
     if only is not None and not only:
+        # the proxy replaces the class for good, or the gap above names it: no further gap for its field renames
+        reader.settled_fields.add(id(wrapped))
         return []
     # scan every source member, or only those a warn-only fallback still exposes
     return _member_rows(
@@ -499,8 +502,11 @@ def _field_conflict(reader: _TreeReader, lineage: Sequence[_PlainClass]) -> Opti
             if renames.setdefault(old, new) != new:
                 return f"conflicting field or alias `{old}`"
     aliases = renames.keys()
-    # A write on a base can occupy a name before the subclass's decorator runs.
-    if any(None in cls.changed_attrs or aliases & cls.changed_attrs for cls in lineage):
+    # A write on a base can occupy a name before the subclass's decorator runs. Its owner is not followed, so a write of
+    # the same name on any other object counts too.
+    modules = {cls.module for cls in lineage}
+    written = {name for module in modules if (facts := reader.facts(module)) for name in facts.written_attrs}
+    if None in written or aliases & written:
         return "a field alias may have been overwritten or deleted"
     if any(aliases & cls.conditional_members for cls in lineage):
         return "conditional binding of a field alias"
@@ -778,54 +784,55 @@ def _deferred_rows(
     return rows
 
 
-def _captured_gaps(reader: _TreeReader, modules: Sequence[str], reported: set[int], *, attribute: bool) -> None:
-    """Report wrappers a public name may hold from a circular import when no other row covers them, once each."""
-    captured: dict[_SourceWrapper, tuple[str, str]] = {}
+def _replaced_gaps(reader: _TreeReader, modules: Sequence[str], reported: set[int], *, attribute: bool) -> None:
+    """Report, once each, a wrapper no row covers whose name its module binds again or deletes.
+
+    Another module may have imported the name before that, which the order of the statements here does not show.
+
+    """
+    covered = set(reported)
     for module in modules:
         facts = reader.facts(module)
-        for name in sorted(facts.bindings) if facts is not None else ():
-            if not name.startswith("_"):
-                for wrapper in reader.captured_wrappers(module=module, name=name):
-                    captured.setdefault(wrapper, (module, name))
-    for wrapper, (module, name) in captured.items():
-        # the import scan also leaves out a re-exported function wrapper whose defining module it does not scan
-        unscanned = attribute and wrapper.proxy is False and wrapper.module not in modules
-        if id(wrapper) in reported or unscanned:
+        if facts is None:
             continue
-        reader.gaps.append(
-            _FoundGap(
-                kind=_GapKind.STATIC_UNRESOLVED,
-                detail=f"{module}.{name}: may hold a deprecation wrapper from `{wrapper.module}` that its package"
-                " rebinds or deletes later; it is not audited",
-                subject=(module, name),
+        for name, value in facts.replaced:
+            wrapper = reader.resolve(value)[0]
+            # a wrapper stacked over the earlier one keeps it reachable
+            layer = reader.resolve(facts.bindings[name])[0]
+            while isinstance(layer, _SourceWrapper) and layer is not wrapper:
+                layer = layer.wrapped
+            if not isinstance(wrapper, _SourceWrapper) or layer is wrapper or id(wrapper) in covered:
+                continue
+            covered.add(id(wrapper))
+            # the import scan also leaves out a re-exported function wrapper whose defining module it does not scan
+            if attribute and wrapper.proxy is False and wrapper.module not in modules:
+                continue
+            reader.gaps.append(
+                _FoundGap(
+                    kind=_GapKind.STATIC_UNRESOLVED,
+                    detail=f"{module}.{name}: held a deprecation wrapper that the module replaces or deletes later;"
+                    " another module may have imported it before, so it is not audited",
+                    subject=(module, name),
+                )
             )
-        )
 
 
-def _published_field_gaps(reader: _TreeReader, modules: Sequence[str]) -> None:
-    """Report, once each, the field renames that module-level code may publish under a name no row covers."""
+def _unlisted_field_gaps(reader: _TreeReader, modules: Sequence[str]) -> None:
+    """Report, once each, the field renames of a class no row covers, such as one bound only to a private name."""
     for module in modules:
         facts = reader.facts(module)
-        for published, line in facts.published if facts is not None else ():
-            lineage: list[_PlainClass] = []
-            members = reader.class_members(info=published, unaudited=[], lineage=lineage)
-            # a public name also lists the classes nested in the class it holds
-            for nested in _class_names(bindings=members):
-                reader.class_members(info=nested, unaudited=[], lineage=lineage)
-            for cls in lineage:
-                # another module's public class is left to its own scan, as the import scan leaves it
-                foreign = cls.module != module and not cls.own_name.startswith("_")
-                if not cls.field_layers or foreign or id(cls) in reader.settled_fields:
-                    continue
-                reader.settled_fields.add(id(cls))
-                reader.gaps.append(
-                    _FoundGap(
-                        kind=_GapKind.STATIC_UNRESOLVED,
-                        detail=f"{module}.{cls.own_name}: line {line} may publish the class in a way that is not"
-                        " followed; its field renames are not audited",
-                        subject=(module, cls.own_name),
-                    )
+        for cls in facts.field_classes if facts is not None else ():
+            if id(cls) in reader.settled_fields:
+                continue
+            reader.settled_fields.add(id(cls))
+            reader.gaps.append(
+                _FoundGap(
+                    kind=_GapKind.STATIC_UNRESOLVED,
+                    detail=f"{module}.{cls.own_name}: no public name settles the class; its field renames are not"
+                    " audited",
+                    subject=(module, cls.own_name),
                 )
+            )
 
 
 def _read_static(
@@ -855,7 +862,7 @@ def _read_static(
         if facts is None:
             continue
         for detail in facts.gaps:
-            reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))
+            reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail, module=module))
         if source.kind == "plain":
             seen = set()  # each top-level module of a plain directory is scanned on its own
         rows.extend(
@@ -873,9 +880,9 @@ def _read_static(
     walked = {module for module, _ in modules}
     rows.extend(_deferred_rows(reader=reader, deferred=deferred, seen=seen, walked=walked))
     audited = [module for module, path in modules if path is not None]
-    _captured_gaps(reader=reader, modules=audited, reported=seen, attribute=attribute)
+    _replaced_gaps(reader=reader, modules=audited, reported=seen, attribute=attribute)
     # field renames have rows only in a scan that includes members
-    _published_field_gaps(reader=reader, modules=audited if include_members else ())
+    _unlisted_field_gaps(reader=reader, modules=audited if include_members else ())
     for detail in reader.unwalked_gaps(walked=walked):
         reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))
     return [row for row in rows if not _is_excluded(row.module, exclude)], reader.gaps

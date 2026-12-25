@@ -2655,7 +2655,7 @@ For `deprecated_in`, `remove_in`, `message_template` and mapping entries, use li
 
     If an enabled rule needs an unresolved setting, the CLI prints `pydeprecate gap: not statically resolvable: <file>:<line>: <reason>`. For example, `message-required` needs the keys of `args_mapping` and `attrs_mapping`. An unknown destination alone leaves no gap. A gap changes the exit code only in strict mode.
 
-    A loop or `if` block that calls `deprecated` prints an `unrecognized use` gap, and a computed `globals()` or `setattr(sys.modules[...])` write leaves every wrapper of that module unresolved. These forms are invisible and produce no gap:
+    A loop or `if` block that calls `deprecated` prints an `unrecognized use` gap. A module that writes its own namespace through `globals()` or `sys.modules[...]` gets one gap, and its other rows stay. These forms are invisible and produce no gap:
 
     - Wrappers built through `getattr`, `importlib`, or `exec` are invisible.
     - Wrappers imported from outside the scanned package are invisible.

@@ -64,6 +64,8 @@ class _FoundGap:
     detail: str
     subject: Optional[tuple[str, str]] = None
     rules: Optional[frozenset[str]] = None
+    #: The module whose source ``--static`` could not follow at some line, when the gap may concern any of its names.
+    module: Optional[str] = None
 
 
 def _nested_files_gap(directory: Path) -> Optional[_FoundGap]:

@@ -516,7 +516,8 @@ def _is_left_unchecked(finding_id: str, gaps: list[_Gap]) -> bool:
     """Tell whether one of *gaps* kept the finding of *finding_id* from being derived.
 
     A gap that names one wrapper skipped each of its rules on that wrapper. A gap the source reader itself found has no
-    rule list and may name a class; the ids of that class, its members and its field hooks could not match either.
+    rule list and may name a class; the ids of that class, its members and its field hooks could not match either. A gap
+    about a line the reader could not follow may concern any name, so it covers every id of the module it is in.
 
     Examples:
         >>> grace = _Gap(_GapKind.DEPRECATED_IN_INVALID, "...", subject=("pkg", "old"))
@@ -524,6 +525,9 @@ def _is_left_unchecked(finding_id: str, gaps: list[_Gap]) -> bool:
         (True, False)
         >>> unread = _Gap(_GapKind.STATIC_UNRESOLVED, "pkg.Box: `mapping` is not a literal", subject=("pkg", "Box"))
         >>> _is_left_unchecked("expired:pkg:[old]Box.__init__", [unread]), _is_left_unchecked("expired:pkg:f", [unread])
+        (True, False)
+        >>> line = _Gap(_GapKind.STATIC_UNRESOLVED, "pkg/mod.py:5: unrecognized use of `deprecated`", module="pkg.mod")
+        >>> _is_left_unchecked("expired:pkg.mod:old", [line]), _is_left_unchecked("expired:pkg:old", [line])
         (True, False)
 
     """
@@ -534,7 +538,7 @@ def _is_left_unchecked(finding_id: str, gaps: list[_Gap]) -> bool:
     for gap in gaps:
         if rule not in (gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ())):
             continue
-        if gap.subject == (module, symbol):
+        if gap.subject == (module, symbol) or gap.module == module:
             return True
         # the reader opens its detail with the dotted name it could not follow, also in a gap without a subject
         unread = gap.detail.partition(": ")[0] if gap.kind is _GapKind.STATIC_UNRESOLVED and gap.rules is None else ""
@@ -548,10 +552,11 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
     """Say how many findings the ignore lists and baselines suppressed, and count the entries that matched none.
 
     A baseline id counts as stale only for a rule this subcommand evaluates and whose check actually ran on the path
-    whose baseline holds it and on its wrapper (no gap such as ``remove_in not PEP 440`` names the wrapper), in a module
-    that path's scan audited (inside the scanned package, not excluded, imported), and only when no path matched it; it
-    is reported once on stderr and never fails the run. Unused ignore entries — matched on no path — are only counted
-    for the report: an entry for a check that did not run is legitimately unused.
+    whose baseline holds it and on its wrapper (no gap such as ``remove_in not PEP 440`` names the wrapper, and
+    ``--static`` could follow every line of its module), in a module that path's scan audited (inside the scanned
+    package, not excluded, imported), and only when no path matched it; it is reported once on stderr and never fails
+    the run. Unused ignore entries — matched on no path — are only counted for the report: an entry for a check that
+    did not run is legitimately unused.
 
     """
     kinds = Counter({item.finding.id: item.kind for item in record.suppressed}.values())
@@ -687,8 +692,8 @@ def _expiry_derive(
     """Record and return the active ``expired`` findings, or ``None`` when the check could not run (gap printed).
 
     A ``--static`` scan (*static*) checks the wrappers whose ``remove_in`` the source settled; a ``not statically
-    resolvable`` gap names each one it left out, printed only once the check has run — when it could not (no version, an
-    invalid one, no ``packaging``) it has already printed why, and a gap per wrapper would imply that the others were
+    resolvable`` gap names each one it left out, printed only once the check has run — when it could not (no version,
+    an invalid one, no ``packaging``) it has already printed why, and a gap per wrapper would imply that the others were
     checked.
 
     """

@@ -752,16 +752,24 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
         - A value uses runtime computation or an f-string, or a name is bound twice.
         - A `**` expands an expression or a mutated dict.
         - A factory is used inside a function, inside `if`/`try`, or under a name also bound to something else.
-        - An `if`/`try`/loop in a class body, or a `:=` that may be skipped in a later member's default, decorator, annotation or base, may replace a class member.
+        - An `if`/`try`/`with`/loop in a class body, or a `:=` that may be skipped in a later member's default, decorator, annotation or base, may replace or add a deprecated class member; the condition is not evaluated.
+        - Any module of the package assigns an attribute with the setting's name (`config.REMOVE_IN = "3.0"`).
         - A star import uses a computed `__all__`, or one changed in place or read (`__all__.append(...)`).
         - Members are inherited from a base class outside the package.
         - An attribute `target` is not a recognized `TargetMode` member.
 
         The wrapper is left out only of the rule reading that setting. Gaps never change the exit code unless strict mode is on (`--strict` exits `1` on any gap).
     - `--static` on `check`, `chains`, `all` or `status`, a dotted module name, or a module without Python source exits `2`.
-    - Gaps cover only forms the scan recognizes. A factory used inside a loop or `if` block prints an `unrecognized use` gap, and a computed `globals()` write leaves every wrapper of that module unresolved.
-    - A wrapper passed to an unknown call (`old = wrap(old)`, also in a display indexed at once such as `[wrap(old)][0]`), a star import inside `if`/`try`/a loop whose names may replace a wrapper or bring one in (an `if TYPE_CHECKING:` body is skipped), a package import inside a block of a class body, a class body storing a possible wrapper through `vars()`/`locals()` or binding a member popped from them, and a read through a class a decorator may replace are gaps. A module that deletes globals under a computed key or via `globals().pop(...)`, deletes one from a decorator, default or class body, writes or deletes one inside a generator, changes it through an alias (`ns = globals()`), or uses `sys.modules[__name__]` after rebinding `__name__`, gets one module gap (an `if TYPE_CHECKING:` body never counts); other namespace writes there are not detected. A renamed namespace builtin or `sys` (`g = globals`, `import sys as s`) gets the module gap and audits none of that module's wrappers; `wrap(helper(Plain))` over a class with nothing deprecated is not audited.
-    - Wrappers built through `getattr`, `importlib` or `exec`, and a deprecated object or configured decorator imported from outside the scanned package, are not seen and print no gap. A bare `target` name imported from outside the package is read as a replacement even when it holds `None` or a `TargetMode` member.
+    - Gaps cover only forms the scan recognizes. A factory used inside a loop or `if` block prints an `unrecognized use` gap.
+    - These are gaps too:
+        - a branch, operand or unknown call that may give a wrapper (`run = new if FAST else _old`, `old = wrap(old)`);
+        - a name that an `if`/`try`/loop/`with` may bind to a wrapper, also by a star import or an import of a private one (an `if TYPE_CHECKING:` body is skipped);
+        - a class-body import that may bring in a deprecation from the package;
+        - a read through a class a decorator may replace;
+        - a wrapper its module later replaces or deletes.
+    - A module that uses its namespace other than to read it (`globals()`, module-level `vars()`/`locals()`, `sys.modules[...]`) gets one module gap; its rows stay and may be incomplete.
+    - `wrap(helper(Plain))` over a class with nothing deprecated is not audited and prints no gap.
+    - Wrappers built through `getattr`, `importlib` or `exec`, read back from a container (`old = TABLE["old"]`) or returned by a helper that does not receive them (`run = load_backend()`), and a deprecated object or configured decorator imported from outside the scanned package, are not seen and print no gap. A bare `target` name imported from outside the package is read as a replacement even when it holds `None` or a `TargetMode` member.
     - A clean static run is not proof of a complete audit.
     - A `deprecated_instance` `target` that is plain data (a literal, a display, or a class instance) is read as data. It needs an `attrs_mapping` or `message_template` to count as guidance, as at runtime. A call of a name imported from outside the package is read as a class instance.
     - When generating code meant to be audited statically, spell `deprecated_in`, `remove_in` and `message_template` as literals, and give `target` as the replacement's name (a function, class or lambda, e.g. `target=new_func`) or a `TargetMode` member (e.g. `TargetMode.NOTIFY`) rather than a computed value.

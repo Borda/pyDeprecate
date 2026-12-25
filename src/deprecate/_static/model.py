@@ -8,7 +8,17 @@ from typing import Any, NamedTuple, Optional, Union
 
 from deprecate._gaps import _INNER_DEPRECATION
 from deprecate._static.consts import _DEPRECATE_MODULES, _Factory
-from deprecate._static.scope import _direct_bindings, _dotted, _globals_rebinds, _NameBinding, _scope_events, _single
+from deprecate._static.scope import (
+    _changes_namespace,
+    _direct_bindings,
+    _dotted,
+    _executed_nodes,
+    _NameBinding,
+    _renames_module,
+    _scope_events,
+    _single,
+    _writes_namespace,
+)
 from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._version import _absolute_import
@@ -222,8 +232,6 @@ class _PlainClass:
     properties: dict[str, dict[str, Optional[_SourceWrapper]]] = field(default_factory=dict)
     #: Any metaclass but ``ABCMeta`` can make the class statement build another object.
     metaclass_may_replace: bool = False
-    #: Attribute writes after class creation can replace a generated descriptor.
-    changed_attrs: set[Optional[str]] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -268,18 +276,16 @@ class _ModuleFacts:
     gaps: list[str]
     #: Each in-tree ``from X import *`` as ``(X, statement position)``, in statement order.
     star_sources: list[tuple[str, int]]
-    #: A conditional first binding may leave the name absent from an implicit star export.
-    possibly_absent: set[str]
     #: Names bound to a configured factory, for importers that apply it as a decorator.
     configured: dict[str, tuple["_Factory", "_FactorySettings"]] = field(default_factory=dict)
     #: The statement position of each name's last module-level binding, so a star import binds in statement order.
     positions: dict[str, int] = field(default_factory=dict)
-    #: Every readable value a name was bound to, in statement order; a circular import may have copied any of them.
-    history: dict[str, list[_Value]] = field(default_factory=dict)
-    #: Names imported from the module's own package whose value at import time the source does not settle.
-    uncertain_imports: dict[str, _ImportRef] = field(default_factory=dict)
-    #: Each class a module-level statement may publish in a way the reader does not follow, with the line that reads it.
-    published: list[tuple[_PlainClass, int]] = field(default_factory=list)
+    #: Each name with a readable value a later statement replaced; a circular import may have copied the value before.
+    replaced: list[tuple[str, _Value]] = field(default_factory=list)
+    #: Each class of the module that declares field renames, and the attribute names its import writes on any object
+    #: (``None`` for an unsettled name), which can replace a generated descriptor after class creation.
+    field_classes: list[_PlainClass] = field(default_factory=list)
+    written_attrs: set[Optional[str]] = field(default_factory=set)
 
 
 class _ParsedModule(NamedTuple):
@@ -379,8 +385,10 @@ class _ModuleScope(NamedTuple):
     """Every binding of a module's top-level names, and what the source leaves unsettled about them."""
 
     events: dict[str, list[_NameBinding]]
-    #: Whether the module writes its globals under a computed key, so no module-level name is settled.
+    #: Whether any code of the module may change its namespace other than by a plain binding, so no module-level name
+    #: is settled, and whether that code spells out a write (``globals()[key] = ...``).
     unsettled: bool
+    written: bool
     #: Whether a star import may bind names the reader cannot list (pyDeprecate's own star imports aside).
     foreign_star: bool
     direct: set[ast.AST]
@@ -393,20 +401,21 @@ def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
         >>> parsed = _ParsedModule("m", Path("m.py"), ast.parse("from foo import *\nglobals()['x'] = 1"))
         >>> scope = _module_scope(parsed)
         >>> scope.unsettled, scope.foreign_star, sorted(scope.events)
-        (False, True, ['x'])
+        (True, True, [])
 
     """
     events = _scope_events(parsed.tree.body)
     for node in ast.walk(parsed.tree):  # a function's ``global name`` may rebind it at runtime
         for name in node.names if isinstance(node, ast.Global) else ():
             events.setdefault(name, []).append(_NameBinding("other"))
-    rebinds = _globals_rebinds(parsed.tree)
-    for name in rebinds or ():  # as may ``globals()["NAME"] = ...``
-        events.setdefault(name, []).append(_NameBinding("other"))
     foreign_star = any(
         isinstance(node, ast.ImportFrom)
         and any(alias.name == "*" for alias in node.names)
         and _absolute_import(parsed.name, parsed.is_package, node) not in _DEPRECATE_MODULES
         for node in parsed.tree.body
     )
-    return _ModuleScope(events, rebinds is None, foreign_star, _direct_bindings(parsed.tree.body))
+    # function bodies count here too, because a helper may be called later
+    every_node = _executed_nodes(parsed.tree, deferred=False, include_bodies=True)
+    unsettled = _renames_module(events, parsed.name) or _changes_namespace(every_node, module=parsed.name)
+    written = unsettled and _writes_namespace(parsed.tree)
+    return _ModuleScope(events, unsettled, written, foreign_star, _direct_bindings(parsed.tree.body))

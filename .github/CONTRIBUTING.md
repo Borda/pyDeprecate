@@ -669,7 +669,7 @@ Each file mirrors a source module (`deprecation.py`, `docstring/inject.py` in `u
 - The internal `_cli/` package maps to `unittests/cli/`. `test_commands.py` covers `_cli/commands.py`, with runs over several paths in `test_commands_multipath.py`, and `test_cli.py` covers the `cli()` entry point in `_cli/__init__.py`. Wrapper fixtures shared by several of those files stay in `cli/_helpers.py`.
 - `cli/conftest.py` holds one autouse fixture that lets the path preflight accept the stand-in module name `some_module`. Those tests scan it with `find_deprecation_wrappers` mocked; every other name is still looked up for real.
 - The private `_static/` reader maps to `unittests/static/`. Source-reading tests stay in `test_reader.py`, the module analyzer and its scope helpers in `test_analyzer.py`, discovery in `test_discovery.py`, class and proxy member rows in `test_rows.py`, and placeholder targets in `test_model.py`. Shared source fixtures and row helpers stay in `static/_helpers.py`.
-- `cli/test_static.py` keeps the CLI gap output, `_cli/static.py` tests and parity with the import scan.
+- `cli/test_static.py` keeps the CLI gap output and the `_cli/static.py` tests; `cli/test_static_parity.py` compares static rows with the import scan.
 
 Each file imports private symbols from their defining submodule. It follows the same import rule. A `patch()` targets the submodule that looks the name up at call time (`deprecate._cli.scan.find_deprecation_wrappers`, not `deprecate._cli.find_deprecation_wrappers`).
 

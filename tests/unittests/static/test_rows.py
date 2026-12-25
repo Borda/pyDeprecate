@@ -507,18 +507,11 @@ class TestFieldRows:
                 id="writes-to-other-attributes",
             ),
             pytest.param(
-                "from dataclasses import field\nfrom typing import NewType, Optional, TypeVar\n"
-                + _PRIVATE_BASE
-                + "    size = 0\nclass _Child(_B): pass\n_alias = _B\n_item: Optional[_B] = _B()\n_size = _B.size\n"
-                "T = TypeVar('T', bound=_B)\nKey = NewType('Key', _B)\n_many = [_B(), _alias()]\n"
-                f"_known = isinstance(_item, _B)\nItems = Optional[_B]\n_Hidden = deprecated_class({_SCHEDULE})(_B)\n"
-                f"class _Shop:\n    @{_RENAME}\n    class _Item:\n        total: int\n_shops = [_Shop]\n"
-                "class Shop:\n    kind = _B\n    item: _B = field(default_factory=_B)\n    class _Part(_B): pass\n"
-                "    if True:\n        spare = [_B]\n"
-                "def read(item: _B = _B(), kind=_B) -> _B:\n    class Local(_B): pass\n    return kind\n",
+                "@dataclass\n" + _PRIVATE_BASE + "_item = _B(1)\ndef read(item=_B(1)): return item\n"
+                "def make() -> object:\n    class Local(_B): pass\n    return [_B, Local(1)]\n",
                 True,
                 0,
-                id="private-class-used-internally",
+                id="private-class-with-internal-instances",
             ),
             pytest.param(
                 "from abc import ABCMeta\nclass C(metaclass=ABCMeta):\n" + _DISPLAY,
@@ -698,40 +691,45 @@ class TestFieldRows:
                 id="private-subclass-behind-proxy",
             ),
             pytest.param("_alias = _B\nP = _alias or None\nQ = [_B][0]\n", id="reported-once"),
+            pytest.param("(P := _B)\n", id="assignment-expression"),
+            pytest.param("def keep(cls): return cls\nP = keep(_B)\n", id="helper"),
+            pytest.param("class P(_B if _B else object): pass\n", id="base-expression"),
         ],
     )
     def test_unfollowed_publication_names_private_class(self, probe_package: Callable[..., Path], source: str) -> None:
         """Name a private model once when module-level code can publish it in a way the source scan does not follow.
 
-        A package picks its public model from private candidates with an expression, a registry or a conditional
-        subclass. The import scan then finds the renames under the public name, so a source scan that lists no row for
-        them must say so instead of passing a strict run.
+        A package picks its public model from private candidates with an expression, a registry, a helper or a
+        conditional subclass. The import scan then finds the renames under the public name, so a source scan that lists
+        no row for them must say so instead of passing a strict run. The statement itself may have a gap of its own.
 
         """
         static, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + _PRIVATE_BASE + source}))
         assert {row._field_aliases for row in find_deprecation_wrappers(_PKG)} == {("amount",), ()}
         assert not any(row._field_aliases for row in static)
-        assert [gap.subject for gap in gaps] == [(_PKG, "_B")]
+        assert [gap.subject for gap in gaps].count((_PKG, "_B")) == 1
 
     @pytest.mark.parametrize(
-        ("source", "gap"),
+        "source",
         [
-            pytest.param("(P := _B)\n", "`P` may be rebound by this", id="assignment-expression"),
-            pytest.param("def keep(cls): return cls\nP = keep(_B)\n", "`keep` receives a deprecation", id="helper"),
-            pytest.param("class P(_B if _B else object): pass\n", f"{_PKG}.P: members inherited", id="base-expression"),
+            pytest.param("_known = isinstance(None, _B)\n", id="type-check"),
+            pytest.param("class Shop:\n    kinds = [_B]\n", id="class-attribute"),
+            pytest.param("def read(kind=_B): return kind\n", id="default-value"),
         ],
     )
-    def test_reported_publication_adds_no_gap(self, probe_package: Callable[..., Path], source: str, gap: str) -> None:
-        """Keep the one gap a statement already has when it also reads a private model.
+    def test_private_class_used_by_module_code_is_gap(self, probe_package: Callable[..., Path], source: str) -> None:
+        """Name a private model once when module-level code reads it, even where nothing publishes it.
 
-        A release check counts the gap lines of a strict run. A binding the scan already reports as unsettled must not
-        appear a second time under the name of the private class it reads.
+        A package checks a type against a private model with retired field names, or keeps the model in a list or a
+        default value. No public name leads to the model, so the import scan lists nothing. The source scan does not
+        work out where each use ends up, so it names the model in one gap instead of deciding that nobody can reach it.
 
         """
         static, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + _PRIVATE_BASE + source}))
-        assert not static
-        assert len(gaps) == 1
-        assert gap in gaps[0].detail
+        assert static == find_deprecation_wrappers(_PKG) == []
+        assert [gap.detail for gap in gaps] == [
+            f"{_PKG}._B: no public name settles the class; its field renames are not audited"
+        ]
 
     def test_collection_matches_import(self) -> None:
         """Preserve all schedules on the invoice and receipt models.
@@ -810,6 +808,9 @@ class TestFieldRows:
                 {"__init__.py": _MODEL + "_alias = C\n_alias.amount = 0\n_alias = None\n"}, "C", id="rebound-alias"
             ),
             pytest.param({"__init__.py": _MODEL + "setattr(C, 'amount', 0)\n"}, "C", id="setattr"),
+            pytest.param(
+                {"__init__.py": _MODEL + "_put = setattr\n_put(C, 'amount', 0)\n"}, "C", id="setattr-under-other-name"
+            ),
             pytest.param({"__init__.py": _MODEL + "delattr(C, 'amount')\n"}, "C", id="delattr"),
             pytest.param(
                 {"__init__.py": _MODEL + "    if flag:\n        amount = 0\n"}, "C", id="conditional-class-body"
@@ -920,9 +921,6 @@ class TestFieldRows:
                 "D",
                 id="conditional-subclass-member",
             ),
-            pytest.param({"__init__.py": _PUBLIC_CHILD + "D.amount = 0\n"}, "D", id="subclass-overwrite"),
-            pytest.param({"__init__.py": _PUBLIC_CHILD + "del D.amount\n"}, "D", id="subclass-delete"),
-            pytest.param({"__init__.py": _PUBLIC_CHILD + "if flag: D.amount = 0\n"}, "D", id="conditional-subclass"),
             pytest.param({"__init__.py": "@register\n" + _MODEL}, "C", id="replacing-decorator"),
             pytest.param({"__init__.py": f"class C:\n    total: int\nC = {_RENAME}(C)\n"}, "C", id="call-form"),
             pytest.param(
@@ -1101,6 +1099,28 @@ class TestFieldRows:
         ), gaps
 
     @pytest.mark.parametrize(
+        "write",
+        [
+            pytest.param("D.amount = 0\n", id="overwrite"),
+            pytest.param("del D.amount\n", id="delete"),
+            pytest.param("if flag: D.amount = 0\n", id="conditional"),
+        ],
+    )
+    def test_alias_write_on_subclass_names_base_too(self, probe_package: Callable[..., Path], write: str) -> None:
+        """Name every class with the alias when module code writes an attribute of that name.
+
+        A package retires a field name on a base model and then sets an attribute of the same name on its subclass. The
+        source scan matches such writes by the attribute name alone, not by the object they change, so the base model's
+        renames are a gap as well, never rows that the write may have removed.
+
+        """
+        rows, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + _PUBLIC_CHILD + write}))
+        assert rows == []
+        assert [gap.detail for gap in gaps] == [
+            f"{_PKG}.{owner}: a field alias may have been overwritten or deleted" for owner in ("C", "D")
+        ]
+
+    @pytest.mark.parametrize(
         ("files", "count"),
         [
             pytest.param(
@@ -1120,6 +1140,11 @@ class TestFieldRows:
                 },
                 5,
                 id="instance-proxy-serves-one-alias",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_BASE}class New: pass\nC = deprecated_class({_SCHEDULE}, target=New)(_B)\n"},
+                1,
+                id="class-proxy-replaces-private-class",
             ),
         ],
     )
@@ -1183,7 +1208,7 @@ class TestFieldRows:
             pytest.param(
                 "def register(obj): return obj\nFLAG = True\n" + _MODEL + "Alias = register(C) if FLAG else None\n",
                 ["C.__init__", "C.__setstate__", "C.amount"],
-                "`register` receives a deprecation wrapper or a class",
+                "`register(C) if FLAG else None` may give the deprecation wrapper",
                 id="migrated-class-passed-to-unknown-call",
             ),
             pytest.param(

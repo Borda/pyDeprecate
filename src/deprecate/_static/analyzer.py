@@ -4,11 +4,9 @@ import ast
 import builtins
 import inspect
 import os
-from collections import ChainMap
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from functools import cached_property
-from typing import Callable, NamedTuple, Optional, Union
+from typing import Callable, Optional, Union
 
 from deprecate._fields import deprecated_fields
 from deprecate._static.consts import (
@@ -16,7 +14,6 @@ from deprecate._static.consts import (
     _ACCESSORS,
     _CONDITIONAL_STATEMENTS,
     _DATACLASS,
-    _DICT_MUTATORS,
     _TRANSPARENT_DECORATORS,
     _TYPE_CHECKING_FLAGS,
     _Factory,
@@ -45,22 +42,19 @@ from deprecate._static.model import (
     _Value,
 )
 from deprecate._static.scope import (
-    _LOCALS_CALLS,
+    _changes_namespace,
     _deferred_annotations,
     _direct_bindings,
     _dotted,
-    _dynamic_namespace,
     _escaped_names,
     _executed_nodes,
     _generates_init,
     _is_dataclass,
     _is_memberless_module,
-    _is_namespace,
     _mangled,
     _NameBinding,
-    _namespace_respelled,
-    _namespace_write,
     _PyDeprecateNames,
+    _renames_module,
     _scope_events,
     _single,
     _written_names,
@@ -91,20 +85,11 @@ _CLASS_PRESERVING_DECORATORS = frozenset(
     }
 )
 
-#: Calls that write or delete the attribute their second argument names on the class their first one gives.
-_CLASS_WRITERS = frozenset(
-    {
-        "setattr",
-        "delattr",
-        "builtins.setattr",
-        "builtins.delattr",
-        "type.__setattr__",
-        "type.__delattr__",
-    }
-)
+#: Calls that write or delete the attribute their second argument names, whatever object their first one gives.
+_ATTRIBUTE_WRITERS = frozenset({"setattr", "delattr", "__setattr__", "__delattr__"})
 
-#: Calls that only test a class or name it in a type, so none of them can publish it.
-_CLASS_TESTS = frozenset({"isinstance", "issubclass", "typing.NewType", "typing.TypeVar"})
+#: Values that are a new object of their own, whatever names they read.
+_NEW_CONTAINERS = (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp, ast.Lambda)
 
 #: Literal nodes that can never hold a version string: a constant and the list, tuple, set and dict displays.
 _NON_STRING_LITERALS = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)
@@ -113,64 +98,6 @@ _NON_STRING_LITERALS = (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)
 _DYNAMIC_NAMESPACE_GAP = (
     "dynamic namespace changes are not fully analysed, so its rows and star exports may be incomplete"
 )
-
-#: The dict methods whose first argument is the one key they change.
-_KEYED_MUTATORS = frozenset({"pop", "setdefault", "__setitem__", "__delitem__"})
-
-
-def _produced_calls(value: ast.expr) -> list[ast.Call]:
-    """List, in source order, the calls whose result *value* may evaluate to or pass on.
-
-    A conditional expression, a boolean operation, an assignment expression or a starred item gives one of its parts;
-    a call may return what it receives; a comprehension or a generator passed to a call or subscripted gives its
-    element. A container display counts only when it is subscripted at once (``[wrap(f)][0]``), as a bare display or
-    comprehension builds a new container, and a lambda body runs only when the lambda is called. Nested subscripts
-    select through as many nested displays (``[[wrap(f)]][0][0]``).
-
-    Examples:
-        >>> source = "next(wrap(f) for _ in x) if flag else [pick(f)][0] or [keep(f)]"
-        >>> [ast.unparse(call.func) for call in _produced_calls(ast.parse(source, mode="eval").body)]
-        ['next', 'wrap', 'pick']
-
-    """
-    found: list[ast.Call] = []
-    # each node, whether a call or a subscript reads it (so a comprehension there gives its element), and how many
-    # subscripts apply to its result, so a display it holds may be selected from
-    pending: list[tuple[ast.expr, bool, int]] = [(value, False, 0)]
-    while pending:
-        node, read, selected = pending.pop()
-        if isinstance(node, ast.Call):
-            found.append(node)
-            pending.extend((argument, True, 0) for argument in [*node.args, *(kw.value for kw in node.keywords)])
-        elif isinstance(node, ast.IfExp):
-            pending.extend([(node.body, read, selected), (node.orelse, read, selected)])
-        elif isinstance(node, ast.BoolOp):
-            pending.extend((operand, read, selected) for operand in node.values)
-        elif isinstance(node, (ast.NamedExpr, ast.Starred)):
-            pending.append((node.value, read, selected))
-        elif isinstance(node, ast.Subscript):
-            pending.append((node.value, True, selected + 1))
-        elif selected and isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
-            # a display subscripted at once gives one of its items; a dict is indexed by key, so one of its values
-            items = node.values if isinstance(node, ast.Dict) else node.elts
-            pending.extend((item, True, selected - 1) for item in items)
-        elif read and isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
-            element = node.value if isinstance(node, ast.DictComp) else node.elt
-            pending.append((element, True, max(selected - 1, 0)))
-    return sorted(found, key=lambda call: (call.lineno, call.col_offset))
-
-
-class _ClassImport(NamedTuple):
-    """What a class-local import binds, and the dotted name it binds, such as ``functools`` or ``pkg.sibling.Helper``.
-
-    Examples:
-        >>> _ClassImport(value=None, origin="functools.partial").origin
-        'functools.partial'
-
-    """
-
-    value: _Value
-    origin: str
 
 
 def _base_expression(base: ast.expr) -> tuple[ast.expr, ast.expr]:
@@ -212,59 +139,35 @@ def _local_base(base: ast.expr, members: Mapping[str, _Value]) -> Union[_PlainCl
     return "bound in the enclosing class body to no class the source settles"
 
 
-def _named_classes(node: ast.expr, values: Mapping[str, Sequence[_Value]]) -> Iterator[_PlainClass]:
-    """Follow a name, or a dotted path of nested classes, to a class for each value its first name may hold.
+def _written_attributes(nodes: Iterable[ast.AST]) -> set[Optional[str]]:
+    r"""Collect the attribute names *nodes*, parents first, write or delete on any object.
+
+    ``None`` stands for a name the source does not settle.
 
     Examples:
-        >>> inner = _PlainClass("pkg", {}, [])
-        >>> values = {"Outer": [_PlainClass("pkg", {"Inner": inner}, []), None]}
-        >>> path = ast.parse("Outer.Inner", mode="eval").body
-        >>> [found is inner for found in _named_classes(node=path, values=values)]
-        [True]
+        >>> source = "Parcel.old = 1\nsetattr(Parcel, 'width', 2)\nsetattr(Parcel, key, 3)"
+        >>> written = _written_attributes(ast.walk(ast.parse(source)))
+        >>> sorted(map(str, written))
+        ['None', 'old', 'width']
 
     """
-    root, *attributes = (_dotted(node) or "").split(".")
-    for value in values.get(root, ()):
-        for name in attributes:
-            value = value.members.get(name) if isinstance(value, _PlainClass) else None
-        if isinstance(value, _PlainClass):
-            yield value
-
-
-def _may_interrupt_execution(stmt: ast.stmt, *, deferred: bool = False) -> bool:
-    """Detect calls or imports executed while a module-level statement runs, which may raise before later bindings.
-
-    Examples:
-        >>> _may_interrupt_execution(ast.parse("def helper(): return work()").body[0])
-        False
-        >>> _may_interrupt_execution(ast.parse("def helper(value=work()): pass").body[0])
-        True
-
-    """
-    # Use the same definition-time evaluation rules as the namespace walk.
-    return any(
-        isinstance(node, (ast.Call, ast.Import, ast.ImportFrom))
-        for node, _, _ in _executed_nodes(stmt, deferred=deferred)
-    )
-
-
-def _stores_literal(stmt: ast.stmt) -> bool:
-    """Tell whether *stmt* only assigns a literal value, which can publish no deprecation wrapper.
-
-    Examples:
-        >>> _stores_literal(ast.parse("globals()['count'] = 1").body[0])
-        True
-        >>> _stores_literal(ast.parse("count = make()").body[0])
-        False
-
-    """
-    if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None:
-        return False
-    try:
-        ast.literal_eval(stmt.value)
-    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-        return False
-    return True
+    found: set[Optional[str]] = set()
+    called: set[int] = set()
+    for node in nodes:
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            found.add(node.attr)
+        elif isinstance(node, ast.Call) and (_dotted(node.func) or "").rpartition(".")[2] in _ATTRIBUTE_WRITERS:
+            called.add(id(node.func))
+            key = node.args[1] if len(node.args) > 1 else None
+            found.add(key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None)
+        # a writer kept under another name (``put = setattr``) may write any attribute
+        elif (
+            isinstance(node, (ast.Name, ast.Attribute))
+            and id(node) not in called
+            and (_dotted(node) or "").rpartition(".")[2] in _ATTRIBUTE_WRITERS
+        ):
+            found.add(None)
+    return found
 
 
 def _stored_mapping(mapping: Optional[Mapping[str, ast.expr]]) -> Optional[dict[str, Optional[str]]]:
@@ -288,7 +191,7 @@ class _ModuleAnalyzer:
         module_scope: _ModuleScope,
         in_tree: Callable[[str], bool],
         known_modules: Mapping[str, Optional[_ModuleFacts]],
-        sibling_binding: Callable[[str, str, str], _Value],
+        sibling_binding: Callable[[str, str], Optional[_ModuleRef]],
         resolve: Optional[Callable[[_Value], tuple[_Value, bool]]],
         imported_configured: Callable[[str, str], _Lookup],
         imported_target: Callable[[str, str], Optional[_SettingValue]],
@@ -308,7 +211,7 @@ class _ModuleAnalyzer:
         self.class_members = class_members
         self.scope = module_scope.events
         self._direct_kind_values = module_scope.direct.copy()
-        #: Whether the module writes its globals under a computed key, so no module-level name is settled.
+        #: Whether the module may change its namespace other than by a plain binding, so none of its names is settled.
         self.globals_unsettled = module_scope.unsettled
         #: Reads outside a copy or known factory setting (``bump(KW)``) make a dictionary unsettled.
         self.escaped = _escaped_names(
@@ -321,14 +224,11 @@ class _ModuleAnalyzer:
         self.targets = _TargetClassifier(parsed, aliases, module_scope, in_tree, imported_target, setting_binding)
         self.consumed: set[int] = set()
         self.bindings: dict[str, _Value] = {}
-        self.possibly_absent: set[str] = set()
         #: Keep ordinary bindings distinct from absent or unsettled names when another module resolves them.
         self.plain = _PlainValue(module=parsed.name)
         #: Explicit imports load their child modules even while the parent package is being analyzed; each module
         #: maps to the position of its import, which a later binding of the attribute in the package overrides.
         self.imported_modules: dict[str, int] = {}
-        #: What each class-local import binds, keyed by the class record and the name, while no rebinding hides it.
-        self.class_imports: dict[tuple[int, str], _ClassImport] = {}
         #: The method names under which a class of another module serves a deprecation wrapper, read once per module.
         self.served_methods: dict[str, set[str]] = {}
         #: Names bound to a configured factory call (``_dep = deprecated(...)``), later applied as ``@_dep``.
@@ -336,13 +236,10 @@ class _ModuleAnalyzer:
         #: Every name the module ever bound to a configured factory, whose unconsumed uses are gaps.
         self.ever_configured: set[str] = set()
         self.lookup_gaps: list[str] = []
-        #: The class record of each class statement the reader read, or ``None`` where it keeps no record of the body.
-        self.class_records: dict[int, Optional[_PlainClass]] = {}
-        #: Ids of the statements and values whose class reads the reader follows, or already reports as a gap.
-        self.followed: set[int] = set()
-        #: Ids of the classes a rebinding gap names, and of the writes a class body resolved to its own nested class.
-        self.rebound_classes: set[int] = set()
-        self.placed_writes: set[int] = set()
+        #: Unsettled names a block imports from a module that lists the wrapper, which a read of the name may copy.
+        self.block_imports: set[str] = set()
+        #: Each class that declares field renames, so one no row covers is reported.
+        self.field_classes: list[_PlainClass] = []
         #: Unresolved expressions already reported as gaps, to avoid repeating them at every use.
         self.unfollowed: set[str] = set()
         self.module_wrapper: Optional[_SourceWrapper] = None
@@ -350,8 +247,7 @@ class _ModuleAnalyzer:
         #: The position of the statement being read, counted over block bodies too, so bindings can be ordered.
         self.position = 0
         self.positions: dict[str, int] = {}
-        self.history: dict[str, list[_Value]] = {}
-        self.uncertain_imports: dict[str, _ImportRef] = {}
+        self.replaced: list[tuple[str, _Value]] = []
         self.where = _display(parsed.path)
 
     def run(self) -> _ModuleFacts:
@@ -364,119 +260,46 @@ class _ModuleAnalyzer:
             for node in ast.walk(self.parsed.tree)
             if isinstance(node, ast.If) and self._qualified(node=node.test) in _TYPE_CHECKING_FLAGS
         }
-        # one coarse gap for the whole module when it changes its namespace in a way the walk above does not follow
-        if self.star_names is not None and _dynamic_namespace(
-            tree=self.parsed.tree, deferred=self.deferred, module=self.parsed.name, dead=dead
-        ):
+        # ``vars()`` and ``locals()`` in a class body give the class namespace, which is not followed either
+        running = [
+            (node, True, conditional)
+            for node, _, conditional in _executed_nodes(self.parsed.tree, deferred=self.deferred, dead=dead, lazy=True)
+        ]
+        # one coarse gap for the whole module when it changes its namespace in a way the walk above does not follow; a
+        # function body counts only next to a pyDeprecate name, which it may replace once it is called
+        suspect = self.globals_unsettled and bool(self.aliases.names or self.aliases.modules)
+        suspect = suspect or _renames_module(self.scope, self.parsed.name)
+        if self.star_names is not None and (suspect or _changes_namespace(running, module=self.parsed.name)):
             self.lookup_gaps.append(f"{self.parsed.name}: {_DYNAMIC_NAMESPACE_GAP}")
-            # a write under another spelling may replace any wrapper bound here, so none is known to stay
-            if _namespace_respelled(list(_executed_nodes(self.parsed.tree, deferred=self.deferred, dead=dead))):
-                for name in [name for name in self.bindings if self._may_hold_wrapper(name=name)]:
-                    self._set(name=name, value=None, conditional=True)
-        executed = _executed_nodes(self.parsed.tree, deferred=self.deferred, dead=dead)
-        self._class_writes(nodes=(node for node, _, _ in executed), values=self.history)
         unrecognized = self._unrecognized()
+        # a private class no running code reads, except to call it, is published under no other name
+        called = {id(node.func) for node, _, _ in running if isinstance(node, ast.Call)}
+        read = {node.id for node, _, _ in running if isinstance(node, ast.Name) and id(node) not in called}
         return _ModuleFacts(
             bindings=self.bindings,
             module_wrapper=self.module_wrapper,
             gaps=unrecognized,
             star_sources=self.star_sources,
-            possibly_absent=self.possibly_absent,
             configured=dict(self.configured),
             positions=self.positions,
-            history=self.history,
-            uncertain_imports=self.uncertain_imports,
-            published=self._published_classes(dead=dead),
+            replaced=self.replaced,
+            field_classes=[c for c in self.field_classes if not c.own_name.startswith("_") or c.own_name in read],
+            written_attrs=_written_attributes(node for node, _, _ in running),
         )
 
-    def _class_writes(self, nodes: Iterable[ast.AST], values: Mapping[str, Sequence[_Value]]) -> None:
-        """Track writes that can replace a field descriptor after decoration, including conditional writes.
+    def _set(self, name: str, value: _Value, *, reported: bool = False) -> None:
+        """Bind a module-level name to *value* at the current position, dropping any configured factory it held.
 
-        *values* maps each name to every value it may hold at the write: a temporary alias may be rebound or deleted by
-        the end of the module, while a class body reads its own names as they stand.
-
-        """
-        for node in nodes:
-            if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                owner, key = node.value, node.attr
-            # a ``setattr`` or ``delattr`` in any spelling, as written or through the module's imports
-            elif (
-                isinstance(node, ast.Call)
-                and len(node.args) >= 2
-                and not _CLASS_WRITERS.isdisjoint((_dotted(node.func), self._qualified(node.func)))
-            ):
-                owner, attr = node.args[:2]
-                # A computed name can affect any alias.
-                key = attr.value if isinstance(attr, ast.Constant) and isinstance(attr.value, str) else None
-            else:
-                continue
-            for cls in _named_classes(owner, values) if id(node) not in self.placed_writes else ():
-                cls.changed_attrs.add(key)
-                self.placed_writes.add(id(node))
-
-    def _published_classes(self, dead: set[int]) -> list[tuple[_PlainClass, int]]:
-        """List the classes module-level code may publish in a way the reader does not follow, each with its line.
-
-        That is a class a module-level statement passes on, other than under a plain name or in a wrapper, and one a
-        class statement the reader skipped inherits from. Code in a function body, and any other read in a class body,
-        binds no public name by itself.
+        The value it replaces is kept for the check that a wrapper has a row, unless the caller *reported* it.
 
         """
-        found: list[tuple[_PlainClass, int]] = []
-        # each node to visit, the values its names may hold, and whether only a class statement in it still counts
-        pending: list[tuple[ast.AST, Mapping[str, Sequence[_Value]], bool]] = [(self.parsed.tree, self.history, False)]
-        while pending:
-            node, values, in_class = pending.pop()
-            if id(node) in self.followed:
-                continue
-            if isinstance(node, ast.ClassDef):
-                if id(node) not in self.class_records:
-                    pending.extend((_base_expression(base)[0], values, False) for base in node.bases)
-                record = self.class_records.get(id(node))
-                members = record.members if record is not None else {}
-                own: dict[str, list[_Value]] = {name: [member] for name, member in members.items()}
-                scope = ChainMap(own, self.history)
-                pending.extend((stmt, scope, True) for stmt in node.body)
-                continue
-            if not in_class and isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-                found.extend((cls, node.lineno) for cls in _named_classes(node, values))
-            pending.extend((part, values, in_class) for part in self._passed_on(node, dead=dead))
-        return sorted((read for read in found if id(read[0]) not in self.rebound_classes), key=lambda read: read[1])
-
-    def _passed_on(self, node: ast.AST, dead: set[int]) -> list[ast.AST]:
-        """List the parts of *node* that may pass on a class they read.
-
-        A class that is called, subscripted or read for an attribute is used, not passed on. A function definition binds
-        only itself, and an annotation or a type test binds nothing.
-
-        """
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            return []
-        if isinstance(node, ast.If) and id(node) in dead:
-            return list(node.orelse)
-        if isinstance(node, ast.AnnAssign):
-            return [node.value] if node.value is not None else []
-        if not isinstance(node, (ast.Call, ast.Subscript, ast.Attribute)):
-            return list(ast.iter_child_nodes(node))
-        used = node.func if isinstance(node, ast.Call) else node.value
-        parts: list[ast.AST] = [] if _dotted(used) is not None else [used]
-        if isinstance(node, ast.Call) and self._qualified(used) not in _CLASS_TESTS:
-            parts += [*node.args, *(keyword.value for keyword in node.keywords)]
-        return parts
-
-    def _set(self, name: str, value: _Value, *, conditional: bool = False) -> None:
-        """Bind a module-level name to *value* at the current position, dropping any configured factory it held."""
-        # A guarded first assignment need not create a star export. A later definite assignment settles it.
-        if not conditional:
-            self.possibly_absent.discard(name)
-        elif name not in self.bindings:
-            self.possibly_absent.add(name)
+        previous = self.bindings.get(name)
+        if not (reported or previous is None or isinstance(previous, _PlainValue)):
+            self.replaced.append((name, previous))
         self.bindings[name] = value
         self.positions[name] = self.position
         self.configured.pop(name, None)
-        self.uncertain_imports.pop(name, None)
-        if value is not None and not isinstance(value, _PlainValue):
-            self.history.setdefault(name, []).append(value)
+        self.block_imports.discard(name)
 
     def _statement(self, stmt: ast.stmt) -> None:
         """Record what one module-level statement binds, dispatching on its kind; others bind their names opaquely."""
@@ -491,184 +314,200 @@ class _ModuleAnalyzer:
             defined = self._class(node=stmt, outer=None, shadow={})
             self._rebind_opaque(stmt)
             self._set(name=stmt.name, value=defined)
-        # a namespace write under a computed key may rebind any name; a block reaches it through its own statements, and
-        # a function body that is never called writes nothing
-        elif (
-            not isinstance(stmt, (ast.With, ast.AsyncWith, ast.If))
-            and _written_names(stmt=stmt, deferred=self.deferred, module=self.parsed.name)[1]
-        ):
-            self._rebind_opaque(stmt)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             self._assign(stmt)
         # a bare call statement, such as ``deprecated_module(...)`` or ``setattr(...)``, which may act on the module
         elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
             self._call_statement(stmt=stmt, call=stmt.value)
-        elif isinstance(stmt, ast.ImportFrom):
-            self._import_from(stmt)
-        elif isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                # only the first load installs the submodule attribute; importing a cached module leaves it alone
-                self.imported_modules.setdefault(alias.name, self.position)
-                self._set(name=alias.asname or alias.name.split(".")[0], value=self._import_value(stmt, alias))
-        elif isinstance(stmt, (ast.With, ast.AsyncWith, ast.If)):
-            self._block(stmt)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            self._import(stmt)
+        elif isinstance(stmt, ast.If) and self._qualified(stmt.test) in _TYPE_CHECKING_FLAGS:
+            for inner in stmt.orelse:  # the body is read by type checkers only; its ``else`` always runs
+                self._statement(inner)
+        elif isinstance(stmt, ast.With):
+            self._with_body(stmt)
         else:
             self._rebind_opaque(stmt)
 
-    def _block(self, stmt: Union[ast.With, ast.AsyncWith, ast.If]) -> None:
-        """Read the part of a block that always runs as module-level code; any other ``if`` binds opaque values."""
-        if isinstance(stmt, ast.If):
-            if self._qualified(stmt.test) not in _TYPE_CHECKING_FLAGS:
-                self._rebind_opaque(stmt)
-                return
-            body = stmt.orelse  # an ``if TYPE_CHECKING:`` body is read by type checkers only; its ``else`` always runs
-        else:
-            # A ``with`` body starts as module-level code; its ``as`` targets bind opaque values.
-            for name in _scope_events([ast.Expr(item.optional_vars) for item in stmt.items if item.optional_vars]):
-                self._set(name, None)
-            body = stmt.body
-        may_interrupt = False
-        non_suppressing = isinstance(stmt, (ast.With, ast.AsyncWith)) and all(
-            isinstance(item.context_expr, ast.Call)
-            and self._qualified(item.context_expr.func) == "warnings.catch_warnings"
-            for item in stmt.items
-        )
-        for inner in body:
-            if not isinstance(stmt, ast.If) and not non_suppressing:
-                # a statement an earlier error may skip can publish a wrapper unless it only stores a literal
-                skipped_publish = may_interrupt and not _stores_literal(inner)
-                # A context manager may suppress an exception before a binding, a literal namespace write included.
-                for name in _written_names(stmt=inner, deferred=self.deferred, module=self.parsed.name)[0]:
-                    if skipped_publish or self._may_hold_wrapper(name=name):
-                        self._report_rebound(stmt=stmt, name=name)
-                        self.followed.add(id(inner))
-                if isinstance(inner, ast.Raise):
-                    break
-                if may_interrupt:
-                    self._rebind_opaque(inner, skipped=True)
-                    continue
-                may_interrupt = _may_interrupt_execution(inner, deferred=self.deferred)
+    def _with_body(self, stmt: ast.With) -> None:
+        """Read a ``with`` body as module-level code, up to the first statement that may raise.
+
+        The context manager may suppress that error, so whether the statements after it run is not settled. Only
+        ``warnings.catch_warnings()`` is known to suppress nothing.
+
+        """
+        for name in _scope_events([ast.Expr(item.optional_vars) for item in stmt.items if item.optional_vars]):
+            self._set(name, None)
+        raising = (ast.Call, ast.Import, ast.ImportFrom, ast.Raise)
+        calls = [item.context_expr for item in stmt.items]
+        settled = all(isinstance(c, ast.Call) and self._qualified(c.func) == "warnings.catch_warnings" for c in calls)
+        for index, inner in enumerate(stmt.body):
+            # a wrapper bound before the block stays if the statement that replaces it fails
+            for name in () if settled else _written_names(stmt=inner, deferred=self.deferred):
+                if self._may_hold_wrapper(name):
+                    self.lookup_gaps.append(self._rebound_gap(stmt, name))
             self._statement(inner)
+            running = _executed_nodes(inner, deferred=self.deferred)
+            if not settled and any(isinstance(node, raising) for node, _, _ in running):
+                skipped = ast.With(items=[], body=stmt.body[index + 1 :])
+                self._rebind_opaque(ast.copy_location(skipped, stmt))
+                break
 
-    def _rebind_opaque(self, stmt: ast.stmt, *, part: Optional[ast.expr] = None, skipped: bool = False) -> None:
-        """Bind every name *stmt* assigns to an opaque value, reporting a wrapper a conditional statement may replace.
+    def _rebind_opaque(self, stmt: ast.stmt, *, part: Optional[ast.expr] = None) -> None:
+        """Bind every name *stmt* assigns to an opaque value, reporting a wrapper it may replace or publish.
 
-        Whether an ``if``, ``try`` or loop body runs is not settled by the source, so a deprecated name it rebinds may
-        still hold its wrapper at runtime, or may not; the wrapper is left out of the checks and the line says so. A
-        namespace write under a computed key may rebind any name, so it unsettles every name that holds a wrapper. An
-        assignment expression may also publish a wrapper it reads under its target. An in-tree star import there may
-        copy any name it lists, or any name at all when its list cannot be read, and a listed name its origin binds to a
-        wrapper or a class is reported even when nothing held one here before. With *part*, only the writes of that
-        expression of *stmt* apply, such as the right-hand side that runs before an assignment binds its targets. With
-        *skipped*, an earlier error may skip *stmt*, so a name it binds first stays possibly absent; the caller has
-        already reported the names that matter.
+        Whether the body of an ``if``, ``try``, loop or ``with`` runs to its end is not settled by the source, so a
+        deprecated name it rebinds may still hold its wrapper at runtime, or may not; the wrapper is left out of the
+        checks and the line says so. A value it assigns, an in-tree star import in it, a class there that inherits a
+        deprecated member, or an import there of a wrapper that has no row in the module it comes from (``from ._fast
+        import _old as run``) may also publish a wrapper under a new name, which is the same gap. With *part*, only the
+        writes of that expression of *stmt* apply, such as the right-hand side that runs before an assignment binds its
+        targets.
 
         """
-        # names the statement stores, literal namespace keys included, and whether it also writes a computed key
         uncertain: set[str] = set()
-        walrus: list[ast.NamedExpr] = []
-        stored: list[tuple[str, ast.expr]] = []
         written = stmt if part is None else ast.Expr(value=part)
-        names, computed = _written_names(
-            stmt=written,
-            deferred=self.deferred,
-            uncertain=uncertain,
-            module=self.parsed.name,
-            walrus=walrus,
-            stored=stored,
-        )
-        if computed:
-            names += [name for name in self.bindings if name not in names and self._may_hold_wrapper(name=name)]
-        # the names an in-tree star import in the statement may copy, each a write that may or may not happen
-        copied, introduced = self._reached_star_names(written=written)
-        uncertain.update(copied)
-        names += [name for name in copied if name not in names]
-        # targets of an assignment expression, keys of a ``setattr`` and names a star import copies, whose value may be
-        # a wrapper the opaque binding would hide
-        handed = [(node.target.id, node.value) for node in walrus] + stored
-        reported = [(key, value) for key, value in handed if self._may_be_wrapper(value=value)]
-        published = {key for key, _ in reported} | introduced
-        self.followed.update(id(value) for _, value in reported)
-        unsettled = computed or isinstance(stmt, _CONDITIONAL_STATEMENTS)
-        for name in names:
-            conditional = unsettled or name in uncertain
-            if (conditional and self._may_hold_wrapper(name=name)) or name in published:
-                self._report_rebound(stmt=stmt, name=name)
-            self._set(name, None, conditional=conditional or skipped)
+        names = _written_names(stmt=written, deferred=self.deferred, uncertain=uncertain)
+        block = part is None and isinstance(stmt, (*_CONDITIONAL_STATEMENTS, ast.With, ast.AsyncWith))
+        published: set[str] = set()
+        bound: dict[str, bool] = {}  # names an import or a class of a block binds, and whether no module lists them
+        for node, own_scope, _ in _executed_nodes(written, deferred=self.deferred, lazy=True):
+            if own_scope and (block or isinstance(node, ast.NamedExpr)):
+                self._read_block_value(node=node)
+            if isinstance(node, ast.ImportFrom) and node.names[0].name == "*" and self.star_names is not None:
+                origin = _absolute_import(self.parsed.name, self.parsed.is_package, node)
+                copied = self.star_names(origin) if self.in_tree(origin) else []
+                if isinstance(copied, str):
+                    self.lookup_gaps.append(self._unread_star_gap(origin=origin, reason=copied))
+                    copied = [name for name in self.bindings if self._may_hold_wrapper(name=name)]
+                uncertain.update(copied)
+                published.update(name for name in copied if self._holds_wrapper(_ImportRef(module=origin, name=name)))
+            elif block and own_scope:
+                bound.update(self._bound_in_block(node=node))
+        published.update(name for name, unlisted in bound.items() if unlisted)
+        for name in dict.fromkeys([*names, *sorted(uncertain)]):
+            lost = ((block or name in uncertain) and self._may_hold_wrapper(name=name)) or name in published
+            if lost:
+                self.lookup_gaps.append(self._rebound_gap(stmt, name))
+            self._set(name, None, reported=lost)
+        self.block_imports.update(name for name, unlisted in bound.items() if not unlisted)
 
-    def _reached_star_names(self, written: ast.AST) -> tuple[list[str], set[str]]:
-        """List the names the in-tree star imports in *written* may copy, every wrapper name for an unread list.
+    def _bound_in_block(self, node: ast.AST) -> Iterator[tuple[str, bool]]:
+        """Yield each name that *node*, an import or class of a block, binds to a wrapper or to a class serving one.
 
-        Also returns the copied names whose origin binds a wrapper, a class or an in-tree module, which the import may
-        bring in where nothing held one before (``from .helper import *`` exporting a private ``_old``).
+        The flag tells whether no module lists that wrapper: the name takes a private wrapper, a shared decorator, or a
+        class that inherits a deprecated member. A public function or an imported class has its rows in the module that
+        defines it, so the import hides nothing until something reads the name (``old = Service.old``).
 
         """
-        copied: list[str] = []
-        introduced: set[str] = set()
-        if self.star_names is None:
-            return copied, introduced  # an isolated table lists no star-imported names
-        for node, _, _ in _executed_nodes(written, deferred=self.deferred):
-            if not isinstance(node, ast.ImportFrom) or node.names[0].name != "*":
-                continue
-            origin = _absolute_import(self.parsed.name, self.parsed.is_package, node)
-            names = self.star_names(origin) if self.in_tree(origin) else []
-            if isinstance(names, str):
-                self.lookup_gaps.append(self._unread_star_gap(origin=origin, reason=names))
-                # an unread list may copy any name, so every name that holds a wrapper may be replaced
-                names = [name for name in self.bindings if self._may_hold_wrapper(name=name)]
-            else:
-                # names the exporter binds to a wrapper, a class or a module, which may be new to this module
-                refs = ((name, _ImportRef(module=origin, name=name)) for name in names)
-                introduced.update(name for name, ref in refs if self._holds_wrapper(value=ref))
-            copied += names
-        return copied, introduced
+        if isinstance(node, ast.ClassDef):
+            if self._inherits_wrapper(node=node, members=None):
+                yield node.name, True
+            return
+        if not isinstance(node, ast.ImportFrom) or self.resolve is None:
+            return
+        origin = _absolute_import(self.parsed.name, self.parsed.is_package, node)
+        for alias in node.names:
+            value, _ = self.resolve(_ImportRef(module=origin, name=alias.name))
+            if isinstance(value, _SourceWrapper):
+                yield alias.asname or alias.name, alias.name.startswith("_") or value.proxy is not False
+            elif isinstance(value, _PlainClass) and self._holds_wrapper(value=value):
+                yield alias.asname or alias.name, False
+            elif self.in_tree(origin) and self.imported_configured(origin, alias.name) is not None:
+                yield alias.asname or alias.name, True
+
+    def _inherits_wrapper(self, node: ast.ClassDef, members: Optional[Mapping[str, _Value]]) -> bool:
+        """Tell whether a base of the class *node*, read in *members* first, may serve a wrapper."""
+        return any(self._holds_wrapper(value=self._factory_input(obj=base, members=members)) for base in node.bases)
+
+    def _read_block_value(self, node: ast.AST, members: Optional[Mapping[str, _Value]] = None) -> None:
+        """Report a wrapper that *node*, an assignment or loop in a block, may bind to an unsettled name."""
+        values: list[ast.expr] = []
+        if isinstance(node, (ast.NamedExpr, ast.Assign, ast.AnnAssign)) and node.value is not None:
+            values = [node.value]
+        elif isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.iter, (ast.List, ast.Tuple, ast.Set)):
+            values = node.iter.elts  # the target takes each item in turn
+        for value in values:
+            self._unread_wrapper(value=value, members=members)
 
     def _unread_star_gap(self, origin: str, reason: str) -> str:
         """Return the gap line for a star import of *origin* whose names cannot be listed, for *reason*."""
         return f"{self.parsed.name}: `from {origin} import *`: `{origin}` {reason}; its names are not audited"
 
-    def _may_be_wrapper(self, value: ast.expr, members: Optional[Mapping[str, _Value]] = None) -> bool:
-        """Tell whether reading *value*, a name or an attribute, may give a wrapper or a class that serves one.
-
-        With *members*, a class body's bindings, a name the class binds hides the module-level one.
-
-        """
-        if isinstance(value, ast.Name):
-            if members is not None and value.id in members:
-                member = members[value.id]
-                # a class-local import of an in-tree name is followed as a module-level one is; a cycle may hide one
-                if isinstance(member, _ImportRef) and self.resolve is not None:
-                    member, cycle = self.resolve(member)
-                    if cycle:
-                        return True
-                return isinstance(member, (_SourceWrapper, _PlainClass))
-            return self._may_hold_wrapper(name=value.id)
-        bound = self._factory_input(obj=value, members=members) if isinstance(value, ast.Attribute) else None
-        return isinstance(bound, (_SourceWrapper, _PlainClass, _ImportRef))
-
     def _may_hold_wrapper(self, name: str) -> bool:
-        """Check the previous binding, including imported aliases, before a conditional write hides it.
-
-        A class or an in-tree module counts as well, since a later read through it (``helper.Service.old``) may reach a
-        wrapper that the opaque binding would hide.
-
-        """
+        """Check the previous binding, including imported aliases, before a conditional write hides it."""
         return self._holds_wrapper(value=self.bindings.get(name))
 
     def _holds_wrapper(self, value: _Value) -> bool:
-        """Tell whether *value*, followed through an in-tree import, is a wrapper, a class or an in-tree module."""
+        """Tell whether *value*, followed through an in-tree import, may serve a wrapper.
+
+        An in-tree module counts, since a later read through it (``helper.old``) may reach one. A class counts when it
+        has a deprecated member or field, or may inherit or gain one.
+
+        """
         if isinstance(value, _ImportRef) and self.resolve is not None:
             value, cycle = self.resolve(value)
             if cycle:
                 return True
-        return isinstance(value, (_SourceWrapper, _PlainClass, _ModuleRef))
+        if isinstance(value, _PlainClass):
+            unread: list[str] = []
+            members = value.members if self.class_members is None else self.class_members(value, unread)
+            uncertain = value.may_be_replaced or bool(value.field_layers or unread)
+            return uncertain or any(self._holds_wrapper(value=member) for member in members.values())
+        return isinstance(value, (_SourceWrapper, _ModuleRef))
 
-    def _report_rebound(self, stmt: ast.stmt, name: str) -> None:
-        """Record the gap for a module-level *name* that *stmt* may rebind, which covers a class it held so far."""
-        self.lookup_gaps.append(self._rebound_gap(stmt, name))
-        held = self.bindings.get(name)
-        if isinstance(held, _PlainClass):
-            self.rebound_classes.add(id(held))
+    def _unread_wrapper(self, value: ast.expr, members: Optional[Mapping[str, _Value]] = None) -> bool:
+        """Report the first wrapper, or class serving one, that *value* may pass on in a way the reader cannot follow.
+
+        A branch, an item of a container and an unknown call may all give an object they receive. A new container, an
+        operator result or a lambda is a new object. A pyDeprecate factory keeps its own rules, and a builtin or a
+        callee from the standard library builds a new object of the names it receives. An unknown call may also return a
+        member of a module it receives and, when it gives the whole value, add a member to a plain class. With
+        *members*, a class body's bindings, names are read there first.
+
+        """
+        pending: list[ast.AST] = [] if isinstance(value, _NEW_CONTAINERS) else [value]
+        handed: dict[int, tuple[type, ...]] = {}  # what counts for an argument of an unknown call beside a wrapper
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (ast.Name, ast.Attribute)):
+                bound = self._factory_input(obj=node, members=members)
+                served = not isinstance(bound, _ModuleRef) and self._holds_wrapper(value=bound)
+                served = served or (isinstance(node, ast.Attribute) and self._reads_block_import(source=node))
+                if served or isinstance(bound, handed.get(id(node), ())):
+                    self.lookup_gaps.append(
+                        f"{self.where}:{node.lineno}: `{ast.unparse(value)}` may give the deprecation wrapper, or a"
+                        f" class serving one, that `{ast.unparse(node)}` names; its result is not audited"
+                    )
+                    return True
+            elif isinstance(node, ast.Call):
+                arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+                if self._builds_new_object(func=node.func, members=members):
+                    arguments = [part for part in arguments if not isinstance(part, (ast.Name, ast.Attribute))]
+                else:
+                    counted = (_ModuleRef, _PlainClass) if node is value else (_ModuleRef,)
+                    handed.update((id(part), counted) for part in arguments)
+                pending += arguments
+                pending += [node.func] if _dotted(node.func) is None else []
+            elif isinstance(node, ast.Subscript):
+                # ``[old][0]`` gives an item, while ``Optional[Service]`` and ``Service[int]`` are types
+                pending += [] if isinstance(node.value, (ast.Name, ast.Attribute)) else [node.value]
+            elif not isinstance(node, (ast.Compare, ast.JoinedStr, ast.BinOp, ast.UnaryOp)):
+                children = ast.iter_child_nodes(node)
+                pending += [part for part in children if isinstance(part, (ast.expr, ast.comprehension))]
+        return False
+
+    def _builds_new_object(self, func: ast.expr, members: Optional[Mapping[str, _Value]]) -> bool:
+        """Tell whether *func* is a pyDeprecate factory, a builtin or a callee from the standard library."""
+        name = _dotted(node=func)
+        if self.aliases.kind(func) is not None:
+            return True
+        # a class-body binding of the callee's first name hides both the builtin and the module's import of it
+        if name is None or name.split(".")[0] in (members or {}):
+            return False
+        qualified = self._qualified(node=func) or ""
+        builtin = hasattr(builtins, name) and name not in self.bindings
+        return builtin or ("." in qualified and _is_memberless_module(qualified.rpartition(".")[0]))
 
     def _rebound_gap(self, stmt: ast.stmt, name: str) -> str:
         """Return the gap line for a deprecated *name* the conditional statement *stmt* may rebind."""
@@ -683,11 +522,11 @@ class _ModuleAnalyzer:
         )
 
     def _assign(self, stmt: Union[ast.Assign, ast.AnnAssign]) -> None:
-        """Bind names and literal namespace keys to the same snapshot of the right-hand side."""
+        """Bind every target to the same snapshot of the right-hand side."""
         if stmt.value is None:
             self._evaluate_annotation(stmt)
             return
-        # the right-hand side runs first, so a walrus or namespace write in it lands before the targets bind
+        # the right-hand side runs first, so an assignment expression in it lands before the targets bind
         self._rebind_opaque(stmt, part=stmt.value)
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
         value = stmt.value
@@ -695,16 +534,12 @@ class _ModuleAnalyzer:
         result: _Value = None
         if configured is None:
             result = self._assigned_value(value)
-        # a value bound to plain names only is followed, and one that settles to nothing already has a gap
-        if not isinstance(result, _PlainValue) and all(self._assignment_name(target=target) for target in targets):
-            self.followed.add(id(value))
         for target in targets:
-            name = self._assignment_name(target=target)
-            if name is not None:
-                self._set(name=name, value=result)
+            if isinstance(target, ast.Name):
+                self._set(name=target.id, value=result)
                 if configured is not None:
-                    self.configured[name] = configured
-                    self.ever_configured.add(name)
+                    self.configured[target.id] = configured
+                    self.ever_configured.add(target.id)
                 continue
             for node in ast.walk(target):  # unpacking or attribute targets bind no readable value
                 # tuple unpacking or an attribute target stores names whose values the source does not show
@@ -713,48 +548,9 @@ class _ModuleAnalyzer:
         self._evaluate_annotation(stmt)
 
     def _evaluate_annotation(self, stmt: Union[ast.Assign, ast.AnnAssign]) -> None:
-        """Apply the namespace writes of an annotation, which runs after the targets bind unless it is deferred."""
+        """Apply the writes of an annotation, which runs after the targets bind unless it is deferred."""
         if isinstance(stmt, ast.AnnAssign) and not self.deferred:
             self._rebind_opaque(stmt, part=stmt.annotation)
-
-    def _assignment_name(self, target: ast.expr) -> Optional[str]:
-        """Recognize a module binding only when the namespace and key identify this module's own name."""
-        if isinstance(target, ast.Name):
-            return target.id
-        if isinstance(target, ast.Attribute) and self._current_module(node=target.value):
-            return target.attr
-        # a keyed write into a namespace call such as ``globals()[...]`` or ``vars()[...]``
-        if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Call) and _is_namespace(target.value):
-            key = target.slice
-            # only an unshadowed namespace builtin with a literal string key names the bound global
-            if (
-                _dotted(node=target.value.func) not in self.bindings
-                and isinstance(key, ast.Constant)
-                and isinstance(key.value, str)
-            ):
-                return key.value
-        # a literal key written into this module's own ``sys.modules[__name__].__dict__``
-        if (
-            isinstance(target, ast.Subscript)
-            and isinstance(target.value, ast.Attribute)
-            and target.value.attr == "__dict__"
-            and self._current_module(node=target.value.value)
-            and isinstance(target.slice, ast.Constant)
-            and isinstance(target.slice.value, str)
-        ):
-            return target.slice.value
-        return None
-
-    def _current_module(self, node: ast.expr) -> bool:
-        """Recognize the current module in a namespace write or alias."""
-        # only ``sys.modules[__name__]``, resolved through the imports and with ``__name__`` not rebound here
-        return (
-            isinstance(node, ast.Subscript)
-            and _is_namespace(node=node)
-            and _dotted(node=node.slice) == "__name__"
-            and "__name__" not in self.bindings
-            and self._qualified(node=node.value) == "sys.modules"
-        )
 
     def _configured_factory(self, value: ast.expr) -> Optional[tuple[_Factory, _FactorySettings]]:
         """Recognize a configured deprecation decorator assigned to a name to be applied later."""
@@ -773,102 +569,22 @@ class _ModuleAnalyzer:
             value = value.args[1]
         if isinstance(value, (ast.Name, ast.Attribute)):
             bound = self._binding(node=value)
-            # an attribute of an instance, which looks like any plain value, named like a method a class here deprecates
+            # an attribute of an unsettled in-tree import, or of an instance, which looks like any plain value, named
+            # like a method a class here deprecates
             if (
                 isinstance(value, ast.Attribute)
-                and isinstance(bound, _PlainValue)
-                and isinstance(self._factory_input(obj=value.value, members=None), _PlainValue)
+                and not isinstance(self._factory_input(obj=value.value, members=None), _PlainClass)
+                and not isinstance(bound, _ImportRef)
+                and not value.attr.startswith("__")  # ``module.__version__`` is data
                 and self._unresolved_member(source=value, member=bound)
             ):
-                self._unfollowed(
-                    node=value, reason="is not resolved, so the deprecated method it may copy is not audited"
-                )
+                self._unfollowed(node=value, reason="is not resolved, so a deprecation it may copy is not audited")
                 return None
             return bound
-        if self._current_module(node=value):
-            return _ModuleRef(module=self.parsed.name)
         wrapper = self._wrapper_expr(value, attr=None, shadow={})
         if wrapper is not None:
             return wrapper
-        # an unrecognized call the value may give, in a branch, an operand or an argument too, may return the wrapper
-        # or class it receives, as the same callee used as a decorator may
-        passing = [
-            call for call in _produced_calls(value=value) if self._passes_wrapper(call=call, nested=call is not value)
-        ]
-        for call in passing:
-            self._unaudited_call(call=call)
-        return None if passing else self.plain
-
-    def _unaudited_call(self, call: ast.Call) -> None:
-        """Record the gap for an unrecognized *call* whose result may be the wrapper or class it receives."""
-        self.lookup_gaps.append(
-            f"{self.where}:{call.lineno}: `{ast.unparse(call.func)}` receives a deprecation wrapper or a"
-            " class that may serve one and may return it; its result is not audited"
-        )
-
-    def _passes_wrapper(
-        self,
-        call: ast.Call,
-        members: Optional[Mapping[str, _Value]] = None,
-        imported_callee: Optional[str] = None,
-        nested: bool = False,
-    ) -> bool:
-        """Tell whether an unrecognized *call* receives a value that may be a wrapper or a class that serves one.
-
-        A pyDeprecate factory keeps its own rules, and a builtin or a callee from the standard library or a typing
-        backport (``TypeVar``, ``NewType``) is left out, as it builds a new object rather than a deprecation wrapper.
-        With *members*, a class body's bindings, the call's names are read there first, then at module level; a callee
-        the class body binds is left out only when *imported_callee*, its dotted name through the class-local import
-        that binds it, places it in such a module. A *nested* call, one the assigned value reaches through a branch, an
-        operand or an argument, counts a class only when it serves a wrapper or may inherit one.
-
-        """
-        if self.aliases.kind(call.func) is not None:
-            return False
-        root = _dotted(node=call.func)
-        # a class-body binding of the callee's first name hides both the builtin and the module's import of it
-        if members is not None and (root or "").split(".")[0] in members:
-            qualified, builtin = imported_callee, False
-        else:
-            qualified = self._qualified(node=call.func)
-            builtin = root is not None and hasattr(builtins, root) and root not in self.bindings
-        # a builtin, or a dotted callee whose import places it in the standard library or a typing backport
-        if builtin or (
-            qualified is not None and "." in qualified and _is_memberless_module(qualified.rpartition(".")[0])
-        ):
-            return False
-        arguments = [
-            argument.value if isinstance(argument, ast.Starred) else argument
-            for argument in [*call.args, *(keyword.value for keyword in call.keywords)]
-        ]
-        return any(
-            self._may_be_wrapper(value=argument, members=members)
-            and not (nested and self._serves_nothing(value=argument, members=members))
-            for argument in arguments
-        )
-
-    def _serves_nothing(self, value: ast.expr, members: Optional[Mapping[str, _Value]]) -> bool:
-        """Tell whether *value* reads a class that neither serves a wrapper nor may inherit or gain one."""
-        bound = (
-            self._factory_input(obj=value, members=members) if isinstance(value, (ast.Name, ast.Attribute)) else None
-        )
-        return isinstance(bound, _PlainClass) and self._class_serves_nothing(cls=bound, seen=set())
-
-    def _class_serves_nothing(self, cls: _PlainClass, seen: set[int]) -> bool:
-        """Tell whether *cls* and its nested classes neither serve a wrapper nor may inherit or gain one."""
-        if cls.may_be_replaced or id(cls) in seen:
-            return not cls.may_be_replaced  # a class already being checked adds nothing new
-        seen.add(id(cls))
-        unaudited: list[str] = []
-        served = cls.members if self.class_members is None else self.class_members(cls, unaudited)
-        if cls.field_layers or unaudited or any(isinstance(member, _SourceWrapper) for member in served.values()):
-            return False
-        # a nested class may serve one in turn
-        return all(
-            self._class_serves_nothing(cls=member, seen=seen)
-            for member in served.values()
-            if isinstance(member, _PlainClass)
-        )
+        return None if self._unread_wrapper(value=value) else self.plain
 
     def _binding(self, node: ast.expr, members: Optional[Mapping[str, _Value]] = None) -> _Value:
         """Read a factory input or alias before assignment, respecting class locals and module imports."""
@@ -994,20 +710,21 @@ class _ModuleAnalyzer:
         source = next((alias.name for alias in event.value.names if (alias.asname or alias.name) == name), name)
         return origin, source
 
-    def _import_from(self, stmt: ast.ImportFrom) -> None:
+    def _import(self, stmt: Union[ast.Import, ast.ImportFrom]) -> None:
         """Bind names imported from another module of the scanned tree; any other import binds opaque values."""
-        origin = _absolute_import(self.parsed.name, self.parsed.is_package, stmt)
+        origin = ""
+        if isinstance(stmt, ast.ImportFrom):
+            origin = _absolute_import(self.parsed.name, self.parsed.is_package, stmt)
         for alias in stmt.names:
-            if alias.name == "*":
+            if isinstance(stmt, ast.ImportFrom) and alias.name == "*":
                 if self.in_tree(origin):
                     self._import_star(origin=origin, stmt=stmt)
                 continue
-            local = alias.asname or alias.name
-            value = self._import_value(stmt=stmt, alias=alias)
-            self._set(name=local, value=value)
-            # a sibling module whose binding is not settled yet stays reachable through the import itself
-            if value is None and origin != self.parsed.name:
-                self.uncertain_imports[local] = _ImportRef(module=origin, name=alias.name)
+            if isinstance(stmt, ast.Import):
+                # only the first load installs the submodule attribute; importing a cached module leaves it alone
+                self.imported_modules.setdefault(alias.name, self.position)
+            # ``import a.b`` binds ``a``; the name in a ``from`` import holds no dot
+            self._set(name=alias.asname or alias.name.split(".")[0], value=self._import_value(stmt=stmt, alias=alias))
 
     def _import_value(self, stmt: Union[ast.Import, ast.ImportFrom], alias: ast.alias) -> _Value:
         """Return what one name of an import binds, other than a star: an in-tree reference, else an opaque value."""
@@ -1019,8 +736,7 @@ class _ModuleAnalyzer:
         # ``from . import name`` where ``name`` is a module file beside this one in the scanned tree
         sibling = (
             in_tree
-            and stmt.level == 1
-            and not stmt.module
+            and origin in (self.parsed.name, self.parsed.name.rpartition(".")[0])
             # the source file of a module so named, looked up in this file's own directory
             and _module_source_file(module=alias.name, roots=[self.parsed.path.parent])
         )
@@ -1030,7 +746,7 @@ class _ModuleAnalyzer:
             fallback = _ModuleRef(module=f"{origin}.{alias.name}") if sibling else None
             return self.bindings.get(alias.name, fallback)
         if sibling:
-            return self.sibling_binding(origin, alias.name, self.parsed.name)
+            return self.sibling_binding(origin, alias.name)
         return _ImportRef(module=origin, name=alias.name) if in_tree else self.plain
 
     def _import_star(self, origin: str, stmt: ast.ImportFrom) -> None:
@@ -1043,67 +759,30 @@ class _ModuleAnalyzer:
             self.lookup_gaps.append(self._unread_star_gap(origin=origin, reason=names))
             # the list may name anything, so no wrapper bound so far is known to stay
             for name in [name for name in self.bindings if self._may_hold_wrapper(name=name)]:
-                self._set(name=name, value=None, conditional=True)
+                self._set(name=name, value=None, reported=True)
             return
-        # A conditional export can leave a wrapper in the importing module untouched.
-        facts = self.known_modules.get(origin)
         for name in names:
-            absent = facts is not None and name in facts.possibly_absent
-            if absent and self._may_hold_wrapper(name):
+            ref = _ImportRef(module=origin, name=name)
+            # a name the origin deletes, or binds to nothing readable, may leave this module's own wrapper, or the
+            # factory it applies as ``@_dep``, in place
+            absent = self.resolve is not None and self.resolve(ref)[0] is None
+            lost = absent and (
+                self._may_hold_wrapper(name)
+                or (self.imported_configured(origin, name) is None and self._imported_configured(name) is not None)
+            )
+            if lost:
                 self.lookup_gaps.append(self._rebound_gap(stmt, name))
-            # a name the origin may not bind stays possibly absent here, for a module that star-imports this one
-            self._set(name=name, value=_ImportRef(module=origin, name=name), conditional=absent)
+            self._set(name=name, value=ref, reported=lost)
 
     def _call_statement(self, stmt: ast.Expr, call: ast.Call) -> None:
-        """Record what a bare call statement *stmt*, running *call*, binds or deprecates in this module.
-
-        A ``setattr`` or ``delattr`` on a module entry the reader does not place exactly binds its key opaquely, with a
-        published wrapper under a gap; the whole statement goes through that handling once, the call's write included.
-
-        """
-        if self._unplaced_write(call):
-            self._rebind_opaque(stmt)
-            return
+        """Record what a bare call statement *stmt*, running *call*, binds or deprecates in this module."""
         # the callee and the arguments run before the call acts, so their writes land first
         evaluated = ast.Tuple(elts=[call.func, *call.args, *(kw.value for kw in call.keywords)], ctx=ast.Load())
         self._rebind_opaque(stmt, part=evaluated)
         self._module_call(call)
 
-    def _unplaced_write(self, call: ast.Call) -> bool:
-        """Tell whether *call* is a ``setattr`` or ``delattr`` on a module namespace not read as this module's own.
-
-        Only ``sys.modules[__name__]`` under a literal string key is followed exactly (see :meth:`_module_call`). Any
-        other entry, such as ``sys.modules[key]`` or this module's literal name, may or may not be this module, so the
-        caller binds its key opaquely; a literal entry of another module writes nothing here.
-
-        """
-        # a shadowed ``setattr`` or ``delattr`` is an ordinary call
-        if _dotted(node=call.func) in self.bindings:
-            return False
-        write = _namespace_write(node=call, module_scope=True)
-        if write is None:
-            return False
-        owner, key = write
-        # this module's own ``sys.modules[__name__]`` entry under a literal string key, which the call reads exactly
-        exact = self._current_module(node=owner) and isinstance(key, ast.Constant) and isinstance(key.value, str)
-        return not exact
-
     def _module_call(self, call: ast.Call) -> None:
-        """Record explicit module writes and the first deprecation of this module."""
-        # a three-argument call of the unshadowed ``setattr`` builtin
-        if _dotted(node=call.func) == "setattr" and "setattr" not in self.bindings and len(call.args) == 3:
-            owner, key, value = call.args
-            # a literal string key set on this module's own entry binds that global
-            if self._current_module(node=owner) and isinstance(key, ast.Constant) and isinstance(key.value, str):
-                self._set(name=key.value, value=self._assigned_value(value=value))
-            return
-        # a two-argument call of the unshadowed ``delattr`` builtin
-        if _dotted(node=call.func) == "delattr" and "delattr" not in self.bindings and len(call.args) == 2:
-            owner, key = call.args
-            # a literal string key deleted from this module's own entry unbinds that global, as ``del`` does
-            if self._current_module(node=owner) and isinstance(key, ast.Constant) and isinstance(key.value, str):
-                self._set(name=key.value, value=None)
-            return
+        """Record the first deprecation of this module."""
         if self.aliases.kind(call.func) is not _Factory.MODULE:
             return
         args = self._bind(call, _Factory.MODULE, {})
@@ -1193,7 +872,6 @@ class _ModuleAnalyzer:
         self, node: ast.ClassDef, *, outer: Optional[_PlainClass], shadow: Mapping[str, list]
     ) -> Union[_SourceWrapper, _PlainClass, None]:
         """Return the proxy a class decorator builds, else the class with its own member bindings."""
-        self.class_records[id(node)] = None
         decorators: list[ast.expr] = []
         layers: list[_SourceWrapper] = []
         wrapper = None
@@ -1234,6 +912,8 @@ class _ModuleAnalyzer:
         info.field_layers = [
             layer for layer in layers if layer.config.args_mapping or "args_mapping" in layer.unresolved
         ]
+        if info.field_layers:
+            self.field_classes.append(info)
         if wrapper is not None:
             wrapper.wrapped = info
             return wrapper
@@ -1244,7 +924,6 @@ class _ModuleAnalyzer:
     ) -> _PlainClass:
         """Read members shared by ordinary classes and proxies that retain the original class."""
         info = self._class_header(node=node, decorators=decorators)
-        self.class_records[id(node)] = info
         if outer is not None:
             # Base expressions run in the enclosing class before the new name is assigned, so a name that body already
             # binds shadows the module-level one even when it holds no class the source settles.
@@ -1303,40 +982,6 @@ class _ModuleAnalyzer:
                 break
         return info
 
-    @cached_property
-    def _module_stars(self) -> list[tuple[int, int]]:
-        """Locate possible module-level star imports once, including those inside compound statements."""
-        return [
-            (node.lineno, node.col_offset)
-            for node, module_scope, _ in _executed_nodes(self.parsed.tree, deferred=self.deferred)
-            if module_scope and isinstance(node, ast.ImportFrom) and node.names[0].name == "*"
-        ]
-
-    def _class_branch(
-        self, info: _PlainClass, stmt: ast.If, body_scope: Mapping[str, list]
-    ) -> Optional[list[ast.stmt]]:
-        """Choose the active class branch when a literal flag settles an inherited override."""
-        flag = stmt.test
-        if isinstance(flag, ast.Name) and _mangled(flag.id, body_scope):
-            return None
-        if self._qualified(flag) in _TYPE_CHECKING_FLAGS:
-            return stmt.orelse
-        if not info.bases:
-            return None
-        if isinstance(flag, ast.Name) and flag.id not in info.members:
-            literal = self._literal(flag, body_scope)
-            if flag.id not in self.bindings or not isinstance(literal, ast.Constant):
-                return None
-            # Keep conditional overrides unsettled across any intervening star import.
-            assigned = (literal.lineno, literal.col_offset)
-            use = (flag.lineno, flag.col_offset)
-            if any(assigned < star < use for star in self._module_stars):
-                return None
-            flag = literal
-        if isinstance(flag, ast.Constant) and isinstance(flag.value, bool):
-            return stmt.body if flag.value else stmt.orelse
-        return None
-
     def _class_statement(
         self,
         info: _PlainClass,
@@ -1345,158 +990,43 @@ class _ModuleAnalyzer:
         accessors: dict[str, dict[str, Optional[_SourceWrapper]]],
     ) -> None:
         """Record what one class-body statement binds as a member; *accessors* holds each property's accessor slots."""
-        if isinstance(stmt, ast.If) and (branch := self._class_branch(info, stmt, body_scope)) is not None:
-            for inner in branch:
+        # an ``if TYPE_CHECKING:`` body is read by type checkers only; its ``else`` always runs
+        if isinstance(stmt, ast.If) and self._qualified(stmt.test) in _TYPE_CHECKING_FLAGS:
+            for inner in stmt.orelse:
                 self._class_statement(info, inner, body_scope, accessors)
             return
-        # A write to a class this body binds reaches the binding held so far. A nested class body does not see it.
-        nested = {name: [member] for name, member in info.members.items() if isinstance(member, _PlainClass)}
-        if nested:
-            executed = _executed_nodes(stmt, deferred=self.deferred)
-            self._class_writes(nodes=(node for node, own_scope, _ in executed if own_scope), values=nested)
-        # a ``vars()`` or ``locals()`` change in a value, a default or a decorator runs before the statement binds
-        self._class_namespace_change(info=info, stmt=stmt)
+        self._class_import(info, stmt)
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             info.conditional_members.discard(stmt.name)
             self._member_def(info, stmt, body_scope, accessors)
-            # the definition rebinds its name, and any walrus in its decorators or defaults another one, once it ran
-            self._definition_writes(info=info, stmt=stmt, published={stmt.name})
-            self._end_class_imports(info=info, written=_scope_events([stmt]))
+            self._opaque_members(info, stmt, published={stmt.name})
             return
-        written = _scope_events([stmt])
-        for name in written:
+        for name in _scope_events([stmt]):
             accessors.pop(name, None)
         if isinstance(stmt, ast.Delete) and all(isinstance(target, ast.Name) for target in stmt.targets):
             # the class's own binding is gone, so an inherited member of that name shows through again
-            for name in written:
+            for name in _scope_events([stmt]):
                 info.conditional_members.discard(name)
                 info.members.pop(name, None)
-            self._end_class_imports(info=info, written=written)
-            return
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
-            # the value is read, and the members it names bound, before the writes end the imports of those names
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
             self._class_assign(info=info, stmt=stmt, body_scope=body_scope)
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            self._definition_writes(info=info, stmt=stmt, published={t.id for t in targets if isinstance(t, ast.Name)})
-            self._end_class_imports(info=info, written=written)
-            return
-        if isinstance(stmt, ast.ClassDef):
-            self._end_class_imports(info=info, written=written)
-            info.conditional_members.discard(stmt.name)
+            self._opaque_members(info, stmt, published={t.id for t in targets if isinstance(t, ast.Name)})
+        elif isinstance(stmt, ast.ClassDef):
             defined = self._class(node=stmt, outer=info, shadow=body_scope)
-            self._definition_writes(info=info, stmt=stmt, published={stmt.name})
+            self._opaque_members(info, stmt, published={stmt.name})
+            info.conditional_members.discard(stmt.name)
             info.members[stmt.name] = defined
         else:
-            # a conditional rebinding is checked against the class-local imports it may hide before they end
             self._opaque_members(info, stmt)
-            self._end_class_imports(info=info, written=written)
-            self._class_import(info, stmt)
-
-    def _class_namespace_change(self, info: _PlainClass, stmt: ast.stmt) -> None:
-        """Apply what *stmt* does to the class namespace through ``vars()`` or ``locals()`` while the body runs.
-
-        A ``pop`` or ``del`` under a literal key that surely runs removes the member, so an inherited one shows through
-        again. Any other change (a write, a bulk method such as ``update``, a computed key, or a change that may not
-        run) leaves each member it may touch opaque, with a gap for one that held a wrapper, a class or a module. A
-        change that may not run keeps an inherited member under a gap too. A write of a value that may be a wrapper, and
-        a ``pop`` whose result the statement uses, publish a member the source does not follow, which is a gap.
-
-        """
-        for node, own_scope, conditional in _executed_nodes(stmt, deferred=self.deferred):
-            change = self._class_namespace_key(node=node, members=info.members) if own_scope else None
-            if change is None:
-                continue
-            key, deleting = change
-            # a ``pop`` in an assignment may bind the member it removed under another name
-            taken = deleting and isinstance(node, ast.Call) and isinstance(stmt, (ast.Assign, ast.AnnAssign))
-            if self._publishes_member(info=info, stmt=stmt, key=key, taken=taken, deleting=deleting):
-                self.lookup_gaps.append(
-                    f"{self.where}:{stmt.lineno}: class `{info.own_name}` publishes a value through its namespace,"
-                    " which is not followed, so its members may be incomplete; they are not audited"
-                )
-            if key is not None and deleting and not conditional:
-                info.members.pop(key, None)
-                info.conditional_members.discard(key)
-                self.class_imports.pop((id(info), key), None)
-                continue
-            imported = [name for owner, name in self.class_imports if owner == id(info) and name not in info.members]
-            for name in [key] if key is not None else [*info.members, *imported]:
-                saved = self.class_imports.pop((id(info), name), None)
-                held = info.members.get(name) or (saved.value if saved is not None else None)
-                if self._holds_wrapper(value=held):
-                    self.lookup_gaps.append(self._rebound_gap(stmt, name))
-                elif conditional and info.bases and name not in info.members:
-                    info.conditional_members.add(name)
-                info.members[name] = None
-
-    def _publishes_member(
-        self, info: _PlainClass, stmt: ast.stmt, *, key: Optional[str], taken: bool, deleting: bool
-    ) -> bool:
-        """Tell whether a namespace change in *stmt* may publish a wrapper under a name the source does not follow.
-
-        A ``pop`` whose result is *taken* gives away the member under *key*, or any member for a computed one. A change
-        that is not *deleting* stores a value, which may be a wrapper when the statement reads a name or an attribute
-        that may be one.
-
-        """
-        if taken:
-            removed = info.members.values() if key is None else [info.members.get(key)]
-            return any(self._holds_wrapper(value=member) for member in removed)
-        if deleting:
-            return False
-        return any(
-            isinstance(node, (ast.Name, ast.Attribute))
-            and isinstance(node.ctx, ast.Load)
-            and self._may_be_wrapper(value=node, members=info.members)
-            for node in ast.walk(stmt)
-        )
-
-    def _class_namespace_key(
-        self, node: ast.AST, members: Mapping[str, _Value]
-    ) -> Optional[tuple[Optional[str], bool]]:
-        """Return the literal key *node* changes in the running frame's namespace, if any, and whether it deletes it.
-
-        Only a change through the ``vars()`` or ``locals()`` builtin, called without arguments and shadowed neither by
-        the module nor by the class *members* bound so far, counts; the key is ``None`` when the change is not limited
-        to one literal key.
-
-        """
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _DICT_MUTATORS:
-            owner, method = node.func.value, node.func.attr
-            key = node.args[0] if node.args and method in _KEYED_MUTATORS else None
-            deleting = method in ("pop", "__delitem__")
-        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            owner, key, deleting = node.value, node.slice, isinstance(node.ctx, ast.Del)
-        else:
-            return None
-        # the frame's own namespace, read through an unshadowed builtin with no argument
-        frame = (
-            isinstance(owner, ast.Call)
-            and not owner.args
-            and not owner.keywords
-            and _dotted(node=owner.func) in _LOCALS_CALLS
-            and _dotted(node=owner.func) not in self.bindings
-            and _dotted(node=owner.func) not in members
-        )
-        if not frame:
-            return None
-        literal = key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
-        return literal, deleting
-
-    def _end_class_imports(self, info: _PlainClass, written: Iterable[str]) -> None:
-        """Forget the class-local imports of the *written* names, as the class no longer holds what they bound."""
-        for name in written:
-            self.class_imports.pop((id(info), name), None)
 
     def _class_assign(
         self, info: _PlainClass, stmt: Union[ast.Assign, ast.AnnAssign], body_scope: Mapping[str, list]
     ) -> None:
         """Bind the members a class-body assignment names: an alias, a built wrapper, or no wrapper.
 
-        As at module level (:meth:`_assigned_value`), an unrecognized call that receives a possible wrapper or class may
-        return it, also one the value reaches through a branch, an operand or an argument, so its result is not audited
-        and the call is named in a gap; its arguments are read before any
-        target rebinds one of them, such as ``old = wrap(old)`` over an existing deprecated member.
+        As at module level (:meth:`_assigned_value`), any other value that may give a wrapper it reads is a gap; its
+        names are read before any target rebinds one of them, such as ``old = wrap(old)`` over a deprecated member.
 
         """
         value = stmt.value
@@ -1504,19 +1034,6 @@ class _ModuleAnalyzer:
             return  # a bare annotation binds no member
         targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
         names = [target.id for target in targets if isinstance(target, ast.Name)]
-        # each unrecognized call the value may give over a value that may be a wrapper, read with class locals and
-        # class-local imports first and before any target rebinds one of its arguments
-        passing = [
-            call
-            for call in _produced_calls(value=value)
-            if self._passes_wrapper(
-                call=call,
-                # the class body's bindings, with the class-local imports the arguments start from
-                members=self._class_locals(info=info, reads=[*call.args, *(kw.value for kw in call.keywords)]),
-                imported_callee=self._class_imported_name(info=info, node=call.func),
-                nested=call is not value,
-            )
-        ]
         # every target takes the one value, so each is read before the first target rebinds a name it starts from
         bound: list[tuple[str, Union[_SourceWrapper, _PlainClass, _ModuleRef, None]]] = []
         for name in names:
@@ -1526,38 +1043,25 @@ class _ModuleAnalyzer:
                 # any other value is a member wrapper only when it builds one, reading class locals first
                 member = self._wrapper_expr(value=value, attr=name, shadow=body_scope, members=info.members)
             bound.append((name, member))
+        # a factory call builds its wrapper itself, and an alias reports what it cannot follow
+        if not isinstance(value, (ast.Name, ast.Attribute)) and not any(member for _, member in bound):
+            self._unread_wrapper(value=value, members=info.members)
         for name, member in bound:
             info.conditional_members.discard(name)
             info.members[name] = member
-        # a factory call builds its wrapper itself; any other such call leaves its result unaudited, once per statement
-        if passing and all(info.members[name] is None for name in names):
-            for call in passing:
-                self._unaudited_call(call=call)
 
     def _class_import(self, info: _PlainClass, stmt: ast.stmt) -> None:
-        """Keep what a class-local import binds, so an alias of it is followed as a module-level one would be."""
-        if not isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            self._class_block_import(info=info, stmt=stmt)
-            return
-        for alias in stmt.names:
-            value = self._import_value(stmt=stmt, alias=alias)
-            # an in-tree name the reader cannot settle yet stays a reference it reports if it cannot follow
-            if value is None and isinstance(stmt, ast.ImportFrom):
-                origin = _absolute_import(self.parsed.name, self.parsed.is_package, stmt)
-                value = _ImportRef(module=origin, name=alias.name)
-            name = alias.asname or alias.name.split(".")[0]
-            # ``import a.b`` binds package ``a``, ``import a.b as c`` module ``a.b``, ``from m import n`` name ``m.n``
-            origin = (
-                (alias.name if alias.asname else name)
-                if isinstance(stmt, ast.Import)
-                else f"{_absolute_import(self.parsed.name, self.parsed.is_package, stmt)}.{alias.name}"
-            )
-            self.class_imports[(id(info), name)] = _ClassImport(value=value, origin=origin)
-            # an imported wrapper is a class attribute the import scan lists as a member, so the slot keeps it
-            slot = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), stmt)
-            member = self._class_alias(info=info, source=slot, target=name)
-            if isinstance(member, _SourceWrapper):
-                info.members[name] = member
+        """Report a class-body import that may bring in a wrapper; the names it binds are not followed."""
+        for node, _, _ in _executed_nodes(stmt, deferred=self.deferred):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            values = [self._import_value(stmt=node, alias=alias) for alias in node.names]
+            # a wrapper, a class or a module of the scanned tree, or a name whose module does not settle it
+            if any(value is None or self._holds_wrapper(value=value) for value in values):
+                self.lookup_gaps.append(
+                    f"{self.where}:{node.lineno}: class `{info.own_name}` imports names in its body, which are not"
+                    " followed, so its members may be incomplete; they are not audited"
+                )
 
     def _class_alias(
         self, info: _PlainClass, source: Union[ast.Name, ast.Attribute], target: str
@@ -1565,28 +1069,15 @@ class _ModuleAnalyzer:
         """Resolve a class or module binding and classify it under the exposed member name."""
         # A class local hides the module import even when the class binds it to an opaque value.
         root = _base_expression(base=source)[1]
-        # a name the class body binds to an opaque value other than through an import it keeps
-        if (
-            isinstance(root, ast.Name)
-            and root.id in info.members
-            and info.members[root.id] is None
-            and (id(info), root.id) not in self.class_imports
-        ):
+        if isinstance(root, ast.Name) and root.id in info.members and info.members[root.id] is None:
             return None
-        # a class-local import, bare or dotted, is followed like a module-level one, and reported when it cannot be
-        member = self._factory_input(obj=source, members=self._class_locals(info=info, reads=[source]))
+        member = self._factory_input(obj=source, members=info.members)
         if isinstance(member, _ModuleRef):
             return member
-        # a class local other than an import, or the nested class of a base that this class republishes, keeps its own
-        # members; an imported class stays the other module's, as it does when imported at module level
+        # a class local, or the nested class of a base that this class republishes, keeps its own members; an imported
+        # class stays the other module's
         if isinstance(member, _PlainClass) and (
-            # a bare name of a class defined in this class body
-            (
-                isinstance(source, ast.Name)
-                and source.id in info.members
-                and (id(info), source.id) not in self.class_imports
-            )
-            or self._is_inherited(info=info, nested=member)
+            (isinstance(source, ast.Name) and source.id in info.members) or self._is_inherited(info=info, nested=member)
         ):
             return member
         if isinstance(member, _ImportRef) and self.resolve is not None and self.resolve(member)[1]:
@@ -1595,7 +1086,7 @@ class _ModuleAnalyzer:
                 f"{self.where}:{source.lineno}: `{ast.unparse(source)}` is imported from `{member.module}`"
                 f" through an import cycle that is not followed, so member `{target}` is not audited"
             )
-        elif isinstance(source, ast.Attribute) and self._unresolved_member(source, member):
+        elif self._unresolved_member(source, member):
             # An opaque sibling attribute can be the only public route to a private wrapper.
             self._unfollowed(node=source, reason=f"is not resolved, so member `{target}` is not audited")
         if not isinstance(member, _SourceWrapper):
@@ -1613,42 +1104,12 @@ class _ModuleAnalyzer:
             policy_api_types=member.policy_api_types or (member.api_type,),
         )
 
-    def _class_locals(self, info: _PlainClass, reads: Sequence[ast.expr]) -> Mapping[str, _Value]:
-        """Return the class body's bindings, with each class-local import that one of *reads* starts from.
-
-        A class-local import leaves its name opaque among the members, and :meth:`_class_import` keeps what it bound
-        apart, so a read rooted at that name, bare or dotted, is followed as a read of a module-level import would be.
-
-        """
-        imported: dict[str, _Value] = {}
-        for read in reads:
-            root = _base_expression(base=read.value if isinstance(read, ast.Starred) else read)[1]
-            # a name the class body binds to an opaque value through an import whose binding is kept
-            if (
-                isinstance(root, ast.Name)
-                and root.id in info.members
-                and info.members[root.id] is None
-                and (id(info), root.id) in self.class_imports
-            ):
-                imported[root.id] = self.class_imports[(id(info), root.id)].value
-        return {**info.members, **imported} if imported else info.members
-
-    def _class_imported_name(self, info: _PlainClass, node: ast.expr) -> Optional[str]:
-        """Return the dotted name *node* spells through the class-local import still binding its first name, if any.
-
-        ``partial`` after ``from functools import partial`` in the class body reads ``functools.partial``, as
-        :meth:`_qualified` reads a name through the module's imports.
-
-        """
-        root, dot, rest = (_dotted(node=node) or "").partition(".")
-        imported = self.class_imports.get((id(info), root))
-        # only an import whose name the class body still binds to it, and not to a wrapper the import brought in
-        if imported is None or info.members.get(root) is not None:
-            return None
-        return f"{imported.origin}{dot}{rest}"
-
-    def _unresolved_member(self, source: ast.Attribute, member: _Value) -> bool:
-        """Check whether an unread sibling attribute could expose a wrapper as a method."""
+    def _unresolved_member(self, source: Union[ast.Name, ast.Attribute], member: _Value) -> bool:
+        """Check whether an unread sibling attribute, or a name a block imports, could expose a wrapper as a method."""
+        if self._reads_block_import(source=source):
+            return True
+        if isinstance(source, ast.Name):
+            return False
         if member is None:
             return self.in_tree(self._qualified(source.value) or "")
         if not isinstance(member, _PlainValue):
@@ -1661,6 +1122,11 @@ class _ModuleAnalyzer:
         if facts is not None and member.module not in self.served_methods:
             self.served_methods[member.module] = self._served_methods(bindings=facts.bindings)
         return source.attr in self.served_methods.get(member.module, ())
+
+    def _reads_block_import(self, source: Union[ast.Name, ast.Attribute]) -> bool:
+        """Tell whether *source* starts from an unsettled name that a block imports, whose wrapper it may copy."""
+        root = _base_expression(base=source)[1]
+        return isinstance(root, ast.Name) and root.id in self.block_imports
 
     def _served_methods(self, bindings: Mapping[str, _Value]) -> set[str]:
         """Return the names under which a class among *bindings*, imported or proxied too, serves a wrapper."""
@@ -1692,72 +1158,36 @@ class _ModuleAnalyzer:
                     pending.append(base)
         return False
 
-    def _class_block_import(self, info: _PlainClass, stmt: ast.stmt) -> None:
-        """Report an import from the scanned tree inside a block of a class body, such as ``if`` or ``try``.
+    def _opaque_members(self, info: _PlainClass, stmt: ast.stmt, published: Collection[str] = ()) -> None:
+        """Bind each member *stmt* assigns to no wrapper, reporting a deprecated one a write that may not run replaces.
 
-        The block runs with the class, but which of its imports run is not settled, so the names are not followed.
-
-        """
-        origins: list[tuple[int, str]] = []
-        for node, _, _ in _executed_nodes(stmt, deferred=self.deferred):
-            if isinstance(node, ast.ImportFrom):
-                origins.append((node.lineno, _absolute_import(self.parsed.name, self.parsed.is_package, node)))
-            elif isinstance(node, ast.Import):
-                origins.extend((node.lineno, alias.name) for alias in node.names)
-        # a name from outside the scanned tree is opaque here as at module level
-        line = next((lineno for lineno, origin in origins if self.in_tree(origin)), None)
-        if line is not None:
-            self.lookup_gaps.append(
-                f"{self.where}:{line}: class `{info.own_name}` imports names in a block of its body, which are not"
-                " followed, so its members may be incomplete; they are not audited"
-            )
-
-    def _opaque_members(self, info: _PlainClass, stmt: ast.stmt) -> None:
-        """Bind each member *stmt* assigns to no wrapper, reporting a deprecated one an ``if`` or ``try`` may replace.
-
-        As for module-level names (:meth:`_rebind_opaque`): whether an ``if``, ``try`` or loop body runs is not settled
-        by the source, so a deprecated member it rebinds may still hold its wrapper at runtime, where the import scan
-        reports it. A class-local import of a module or a name that may be a wrapper counts as well. A multi-statement
-        ``with`` body may stop before a rebinding if its manager suppresses an error.
+        As for module-level names (:meth:`_rebind_opaque`): the source does not settle whether an ``if``, ``try`` or
+        loop body runs, nor whether a ``with`` body reaches a rebinding or an assignment expression in a default or a
+        value is evaluated, so a deprecated member rebound there may still hold its wrapper at runtime, and a wrapper
+        assigned there may be a member. *published* holds the names the statement itself binds, which the caller
+        records.
 
         """
-        conditional = isinstance(stmt, _CONDITIONAL_STATEMENTS) or (
-            isinstance(stmt, (ast.With, ast.AsyncWith))
-            and any(isinstance(node, (ast.Call, ast.Raise)) for inner in stmt.body for node in ast.walk(inner))
+        # an import, a ``del`` or an unpacking surely runs; any other statement here may skip the write
+        walrus = any(isinstance(node, ast.NamedExpr) for node in ast.walk(stmt))
+        certain = isinstance(stmt, (ast.Import, ast.ImportFrom, ast.Delete)) or (
+            isinstance(stmt, (ast.Assign, ast.AnnAssign)) and not walrus
         )
+        derived: set[str] = set()  # classes of a block that inherit a deprecated member
+        for node, own_scope, _ in () if certain else _executed_nodes(stmt, deferred=self.deferred, lazy=True):
+            if own_scope and (node is not stmt or not published):
+                self._read_block_value(node=node, members=info.members)
+                if isinstance(node, ast.ClassDef) and self._inherits_wrapper(node=node, members=info.members):
+                    derived.add(node.name)
         for name in _scope_events([stmt]):
-            self._opaque_member(info=info, stmt=stmt, name=name, conditional=conditional)
-
-    def _definition_writes(self, info: _PlainClass, stmt: ast.stmt, published: Collection[str]) -> None:
-        """Bind each other member *stmt* writes while it runs to no wrapper, as it may replace a nested class.
-
-        A default value, a decorator, an eager annotation or a base of a ``def`` or ``class``, and the value of an
-        assignment, run in the class body when the statement does, so an assignment expression there replaces the member
-        it names before the import scan reads the class; an unpacking target does too. *published* holds the names the
-        statement itself binds, which the caller records. A write that may be skipped, such as ``flag and (Inner :=
-        None)``, leaves a deprecated member under a gap.
-
-        """
-        uncertain: set[str] = set()
-        _written_names(stmt=stmt, deferred=self.deferred, uncertain=uncertain)
-        for name in _scope_events([stmt]):
-            if name not in published:
-                self._opaque_member(info=info, stmt=stmt, name=name, conditional=name in uncertain)
-
-    def _opaque_member(self, info: _PlainClass, stmt: ast.stmt, name: str, *, conditional: bool) -> None:
-        """Bind member *name* to no wrapper, with a gap for a deprecated one a *conditional* write replaces."""
-        # a wrapper, or a class or module a later read may reach one through
-        held = info.members.get(name)
-        imported = self.class_imports.get((id(info), name))
-        # a class-local import leaves its member opaque and keeps what it bound apart
-        if held is None and imported is not None:
-            held = imported.value
-        # a wrapper, a class, or a module a later read may reach a wrapper through
-        if conditional and self._holds_wrapper(value=held):
-            self.lookup_gaps.append(self._rebound_gap(stmt, name))
-        elif conditional and info.bases and name not in info.members:
-            info.conditional_members.add(name)
-        info.members[name] = None
+            if name in published:
+                continue
+            # a wrapper, or a class or module a later read may reach one through
+            if not certain and (name in derived or self._holds_wrapper(value=info.members.get(name))):
+                self.lookup_gaps.append(self._rebound_gap(stmt, name))
+            elif not certain and info.bases and name not in info.members:
+                info.conditional_members.add(name)
+            info.members[name] = None
 
     def _member_def(
         self,

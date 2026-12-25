@@ -78,14 +78,15 @@ def test_gap_hint_names_the_remedy_for_its_reason(reason: str, remedy: str) -> N
 
 
 def test_found_gaps_preserve_order_and_scan_context(capsys: pytest.CaptureFixture[str]) -> None:
-    """The CLI sink prints gaps in order and records their subjects and rules at the active path.
+    """The CLI sink prints gaps in order and records their subjects, rules and modules at the active path.
 
-    A static read returns a wrapper-specific omission followed by a missing module. A CLI run over several paths
-    must attach both to the path being scanned when it consumes them, with the rule and subject metadata intact.
+    A static read returns a wrapper-specific omission, a missing module and a line it could not follow. A CLI run over
+    several paths must attach each to the path being scanned when it consumes them, with the metadata intact.
     """
     gaps = [
         _FoundGap(_GapKind.STATIC_UNRESOLVED, "pkg.old: unresolved", ("pkg", "old"), frozenset({"expired"})),
         _FoundGap(_GapKind.MODULE_NOT_AUDITED, "pkg.compiled: no Python source to read"),
+        _FoundGap(_GapKind.STATIC_UNRESOLVED, "pkg/api.py:3: unrecognized use of `deprecated`", module="pkg.api"),
     ]
     with _record_run() as record:
         record.current_path = "src/pkg"
@@ -94,12 +95,19 @@ def test_found_gaps_preserve_order_and_scan_context(capsys: pytest.CaptureFixtur
     assert record.gaps == [
         _Gap(_GapKind.STATIC_UNRESOLVED, "pkg.old: unresolved", "src/pkg", ("pkg", "old"), frozenset({"expired"})),
         _Gap(_GapKind.MODULE_NOT_AUDITED, "pkg.compiled: no Python source to read", "src/pkg"),
+        _Gap(
+            _GapKind.STATIC_UNRESOLVED,
+            "pkg/api.py:3: unrecognized use of `deprecated`",
+            "src/pkg",
+            module="pkg.api",
+        ),
     ]
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == (
         "pydeprecate gap: not statically resolvable: pkg.old: unresolved\n"
         "pydeprecate gap: module not audited: pkg.compiled: no Python source to read\n"
+        "pydeprecate gap: not statically resolvable: pkg/api.py:3: unrecognized use of `deprecated`\n"
     )
 
 
