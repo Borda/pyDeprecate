@@ -33,6 +33,7 @@ from tests.collections.api_deprecated.core import (
 )
 from tests.collections.api_deprecated.forwarding import (
     make_class_omitted_target_with_args,
+    make_class_omitted_target_with_args_mapping,
     make_class_target_args_remap,
     make_class_target_notify_with_args,
 )
@@ -410,6 +411,7 @@ class TestDeprecatedClassWithTargetMode:
         [
             # no ``target``: the ``TargetMode.AUTO`` default infers the mode from the mapping
             pytest.param(make_class_omitted_target_with_args, id="omitted-target"),
+            pytest.param(make_class_omitted_target_with_args_mapping, id="omitted-target-mapping-only"),
             # ``target=TargetMode.ARGS_REMAP`` written out: the class branch must not collapse it
             pytest.param(make_class_target_args_remap, id="explicit-args-remap"),
         ],
@@ -447,11 +449,33 @@ class TestDeprecatedClassWithTargetMode:
         dep_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert dep_warns
 
-    def test_omitted_target_silent_on_new_arg(self) -> None:
+    def test_omitted_target_remaps_without_extra(self) -> None:
+        """A mapping alone is enough to rename a constructor argument.
+
+        A maintainer renames one constructor keyword and writes only ``@deprecated(args_mapping=...)`` on the class,
+        with no ``target`` and nothing to inject. The old keyword must warn and still reach the constructor.
+
+        """
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            cls = make_class_omitted_target_with_args_mapping()
+
+        with pytest.warns(FutureWarning, match="`old_key` -> `new_key`"):
+            instance = cls(old_key=3)
+        assert instance.new_key == 3
+
+    @pytest.mark.parametrize(
+        "build",
+        [
+            pytest.param(make_class_omitted_target_with_args, id="with-args-extra"),
+            pytest.param(make_class_omitted_target_with_args_mapping, id="mapping-only"),
+        ],
+    )
+    def test_omitted_target_silent_on_new_arg(self, build: Callable[[], type]) -> None:
         """Calling with the new ``new_key`` name directly is silent — ARGS_REMAP only warns on the old name."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            cls = make_class_omitted_target_with_args()
+            cls = build()
 
         with assert_no_warnings(FutureWarning):
             instance = cls(new_key=7)
