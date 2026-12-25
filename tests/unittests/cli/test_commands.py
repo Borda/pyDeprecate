@@ -4,7 +4,7 @@ import inspect
 import json
 import sys
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 from unittest.mock import MagicMock, patch
@@ -26,23 +26,17 @@ from deprecate._gaps import _GapKind
 from deprecate._types import DeprecationConfig, TargetMode
 from deprecate.audit import ChainType, DeprecationWrapperInfo, validate_deprecation_policy
 from tests._helpers import _requires_packaging, _write_pkg
-from tests.unittests.cli._helpers import _EXPIRED_FINDING, _POLICY_VIOLATION, _scanned
-
-
-@pytest.fixture(autouse=True)
-def _forget_scanned_tmp_packages(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """Drop the packages a test imported from its temporary directory once the test ends.
-
-    Many tests here scan a fresh ``mypkg`` in their own ``tmp_path``. Left in ``sys.modules``, the first one would
-    shadow every later one, which the scan refuses as a package already imported from elsewhere.
-
-    """
-    yield
-    base = str(tmp_path_factory.getbasetemp())
-    for name, module in list(sys.modules.items()):
-        if str(getattr(module, "__file__", None) or "").startswith(base):
-            del sys.modules[name]
-
+from tests.unittests.cli._helpers import (
+    _ALL_TABLE,
+    _BROKEN_SUBMODULE,
+    _EXPIRED_FINDING,
+    _POLICY_VIOLATION,
+    _REMOVED_IN_TWO,
+    _UNSETTLED_PKG,
+    _forget_scanned_tmp_packages,  # noqa: F401
+    _project,
+    _scanned,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -731,10 +725,6 @@ class TestCmdChains:
 # ---------------------------------------------------------------------------
 
 
-# Markdown table the patched renderer returns in the ``--output`` tests of ``cmd_all``.
-_ALL_TABLE = "| Col |\n| :--- |\n| `fn` |"
-
-
 class TestCmdAll:
     """Tests for cmd_all() subcommand — sequential three-check composition."""
 
@@ -981,6 +971,8 @@ class TestCmdAll:
         result = cmd_all(path="some_module", version="1.0", output=str(out_file))
         assert result == expected_code
         assert out_file.read_text(encoding="utf-8") == _ALL_TABLE
+        mock_gen.assert_called_once()
+        assert mock_gen.call_args.args[0] == wrappers
 
     @pytest.mark.parametrize(
         ("wrappers", "expected_code"),
@@ -1988,8 +1980,6 @@ class TestSuppression:
         assert "Scanning:" not in captured.out
 
 
-# A package whose only submodule fails to import: one `module not audited` gap per scan, no finding.
-_BROKEN_SUBMODULE = "raise RuntimeError('broken submodule')\n"
 # Per gate subcommand, the keyword arguments that pin its version, so a package of the test leaves exactly one gap.
 _GATE_COMMANDS = [
     pytest.param(cmd_check, {}, id="check"),
@@ -2153,52 +2143,9 @@ class TestStrictMode:
         assert "is disabled by" not in err
 
 
-#: A package a ``--static`` read cannot fully settle: the first wrapper's ``remove_in`` is an f-string (``min-grace``
-#: and ``expiry`` cannot read it) and the second's ``target`` is a subscript (``message-required`` cannot read it).
-_UNSETTLED_PKG = """\
-from deprecate import deprecated
-
-_MAJOR = 2
-_REPLACEMENTS = {"new": print}
-
-
-@deprecated(deprecated_in="1.0", remove_in=f"{_MAJOR}.0")
-def formatted_removal(x: int) -> int:
-    return x
-
-
-@deprecated(target=_REPLACEMENTS["new"], deprecated_in="1.0", remove_in="2.0")
-def looked_up_target(x: int) -> int:
-    return x
-"""
 # ---------------------------------------------------------------------------
 # `all --gate` and the baseline over several paths
 # ---------------------------------------------------------------------------
-
-# One wrapper scheduled for removal in 2.0, so whether it is expired depends on the version of its own package.
-_REMOVED_IN_TWO = """\
-from deprecate import deprecated
-
-
-def new_fn(x: int) -> int:
-    return x
-
-
-@deprecated(target=new_fn, deprecated_in="1.0", remove_in="2.0")
-def old_fn(x: int) -> int:
-    pass
-"""
-
-
-def _project(root: Path, name: str, *, pyproject: str = "", body: str = "", broken: bool = False) -> Path:
-    """Create a project directory *root* holding package *name*, optionally a ``pyproject.toml`` and a broken module."""
-    root.mkdir(parents=True)
-    pkg = _write_pkg(root, name, body)
-    if broken:
-        (pkg / "broken.py").write_text(_BROKEN_SUBMODULE)
-    if pyproject:
-        (root / "pyproject.toml").write_text(pyproject)
-    return pkg
 
 
 class TestAllGate:

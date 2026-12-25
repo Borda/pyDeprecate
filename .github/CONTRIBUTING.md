@@ -813,13 +813,13 @@ class DecoratedWidget:
     size: int = 42
 
 
-class _OriginalWidget:
+class OriginalWidget:
     """Source class for the wrapper form."""
 
     size: int = 42
 
 
-WrappedWidget = _class_deprecation_widget(_OriginalWidget)
+WrappedWidget = _class_deprecation_widget(OriginalWidget)
 ```
 
 > [!NOTE]

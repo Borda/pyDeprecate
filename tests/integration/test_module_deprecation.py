@@ -474,6 +474,21 @@ class TestDerivedAll:
         assert getattr(shim, "__all__") is exports
         assert getattr(shim, "_export_names") is exports
 
+    def test_derives_index_only_target_exports(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
+        """Derived exports follow Python's index-based star-import protocol.
+
+        The replacement uses an export sequence with an indexing method but no iterator. Python can import its
+        declared public name, and the redirect shim should expose the same value.
+        """
+        shim = make_tmp_module("_test_index_only_target_old")
+        target = make_tmp_module("_test_index_only_target_new")
+        vars(target).update(__all__=new_sinks.IndexedExports(["live"]), live=42)
+        deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+
+        namespace: dict[str, object] = {}
+        exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
+        assert namespace["live"] == 42
+
     def test_keeps_legacy_values_without_probing_them(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """Legacy values remain exportable even when origin lookup would execute code.
 
@@ -520,15 +535,24 @@ class TestDerivedAll:
 class TestPrivateNamesListedInAll:
     """A private name is forwarded and warns only when the shim's ``__all__`` lists it."""
 
-    def test_preserves_explicit_sequences(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """Private routing honors a shim ``__all__`` that is a sequence but not a built-in list.
+    @pytest.mark.parametrize(
+        "sequence",
+        [
+            pytest.param(UserList, id="user-list"),
+            pytest.param(new_sinks.IndexedExports, id="index-only"),
+        ],
+    )
+    def test_preserves_explicit_sequences(
+        self, make_tmp_module: Callable[..., types.ModuleType], sequence: Callable[[list[str]], object]
+    ) -> None:
+        """Private routing honors the sequence protocols that Python accepts for star import.
 
-        A module can expose a sequence wrapper such as ``UserList`` as its export list. The redirect should keep the
-        exact sequence and still warn and forward the listed private name.
+        A module can expose a sequence wrapper or an index-only object instead of using a built-in list. The
+        redirect should keep the exact sequence and still warn and forward the listed private name.
         """
         shim = make_tmp_module("_test_sequence_exports_old")
         target = make_tmp_module("_test_sequence_exports_new")
-        exported = UserList(["_helper"])
+        exported = sequence(["_helper"])
         vars(shim)["__all__"] = exported
         vars(target)["_helper"] = 42
         deprecated_module(shim.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)

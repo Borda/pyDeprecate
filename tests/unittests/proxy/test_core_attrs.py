@@ -1077,7 +1077,10 @@ class TestDeprecatedAttrs:
         with pytest.warns(FutureWarning, match="color"):
             action(proxy)
 
-        assert getattr(PaletteOld, "color", None) == expected
+        if expected is None:
+            assert not hasattr(PaletteOld, "color")
+        else:
+            assert PaletteOld.color == expected
         assert not hasattr(Palette, "color"), "target must remain unaffected"
 
     def test_warn_only_key_missing_from_both_classes_raises_at_decoration_time(self) -> None:
@@ -1452,7 +1455,10 @@ class TestAttributeWritesUnderSkipIf:
             warnings.simplefilter("error")
             action(proxy)
 
-        assert getattr(source, "color", None) == expected
+        if expected is None:
+            assert not hasattr(source, "color")
+        else:
+            assert source.color == expected
         assert target.colour == "target-red"
 
     @pytest.mark.parametrize(
@@ -1477,7 +1483,10 @@ class TestAttributeWritesUnderSkipIf:
         with pytest.warns(FutureWarning, match="color"):
             action(proxy)
 
-        assert getattr(target, "colour", None) == expected
+        if expected is None:
+            assert not hasattr(target, "colour")
+        else:
+            assert target.colour == expected
         assert source.color == "source-red"
 
     def test_delete_of_unmapped_attribute_forwards_to_target(self) -> None:
