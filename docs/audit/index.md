@@ -78,12 +78,12 @@ not checked: ()
 
 </details>
 
-- **Check `gaps` as well as `findings`.** A submodule that fails to import, a version that cannot be detected or a missing `packaging` library is a gap here, so it never hides the other findings. The `validate_*` functions raise an error for a missing version or library, and a broken submodule only warns.
+- **Check `gaps` as well as `findings`.** A submodule that fails to import leaves a gap and emits a `UserWarning`. A warnings-as-errors filter raises that warning before the result is returned. An undetected version or missing `packaging` library leaves a gap while the checks that can still run continue. The `validate_*` functions raise an error for a missing version or library.
 - **Accept a known finding by its `id`**, the same string the CLI report and its baselines use. See [the pytest example](ci-integration.md#pytest-integration).
 - **Pass settings as arguments.** `rules` selects the rules, *all ten* by default, and `min_grace` sets the grace window. The function reads no `pyproject.toml`, ignore list or baseline.
 - **Match on `id` or `rule`, not on text.** Ids, rule values and field names are stable; the wording of messages and gaps may change.
 
-The function imports the package, so it does not accept a `StaticScanResult`. Pass that to the validators below instead.
+Pass a module or its dotted path. When `current_version` is omitted, the audit resolves the package version before scanning the submodules. Pass a `StaticScanResult` to the validators below.
 
 ## Scanning from Python without importing
 
@@ -335,7 +335,7 @@ The following scanning functions accept the same scope options:
 
 Their keyword-only `exclude` argument accepts glob patterns over full dotted module names, such as `exclude=["my_package.tests", "*._legacy*"]`.
 
-The scan *never* imports a matching package or descends into it. Another module may still import it, but its wrappers are filtered either way. No wrapper reported under a matching module is returned.
+Recursive discovery skips imports of matching submodules and does not descend into matching packages. The explicitly requested module and its parent initializers still import, as do modules imported by package code. Matching wrapper rows are filtered from the result.
 
 Use exclusions to omit test fixtures or a frozen legacy tree from every audit. The CLI reads the same list from `--exclude` or `[tool.pydeprecate]` in `pyproject.toml`. See [project configuration](cli.md#project-configuration-in-pyprojecttoml).
 

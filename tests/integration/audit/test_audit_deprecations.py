@@ -5,8 +5,10 @@ import json
 import pickle
 import subprocess
 import sys
+import warnings
 from collections.abc import Collection, Iterator
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable, Optional
 from unittest.mock import MagicMock, patch
 
@@ -21,7 +23,7 @@ from deprecate.audit import (
     find_deprecation_wrappers_static,
 )
 from tests._helpers import _captured_warnings, _requires_packaging, _write_pkg
-from tests.integration.audit._helpers import _REPORT_SCHEMA_FILE, _run_cli
+from tests.integration.audit._helpers import _REPORT_SCHEMA_FILE, _cli_env, _run_cli
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 #: A shop package at 2.0: ``pay`` and ``pay_all`` are overdue, ``settle`` maps an argument it does not have.
@@ -118,7 +120,7 @@ class TestReportParity:
         report = json.loads(report_file.read_text(encoding="utf-8"))
         # a fresh process, as for the CLI: other tests decorate classes of the collections in place
         audited = subprocess.run(
-            [sys.executable, "-c", _AUDIT_COLLECTIONS], capture_output=True, check=True, cwd=_REPO_ROOT
+            [sys.executable, "-c", _AUDIT_COLLECTIONS], capture_output=True, check=True, cwd=_REPO_ROOT, env=_cli_env()
         )
         result = pickle.loads(audited.stdout)  # noqa: S301
         # `level` and `path` describe the CLI run, not the finding
@@ -140,10 +142,41 @@ class TestReportParity:
         schema = json.loads(_REPORT_SCHEMA_FILE.read_text(encoding="utf-8"))
         assert schema["$defs"]["finding"]["properties"]["rule"]["enum"] == [rule.value for rule in FindingRule]
 
+    @pytest.mark.subprocess
+    @_requires_packaging
+    @pytest.mark.parametrize("target", ["shop", "shop.bootstrap"])
+    def test_auto_version_precedes_child_import(self, make_shop: _ShopFactory, target: str) -> None:
+        """Both entry points snapshot package version before a child updates it.
+
+        An uninstalled package exposes an initial version on its root. Importing the bootstrap child updates it,
+        but that side effect should not change which release an audit uses.
+        """
+        bootstrap = 'import shop\nshop.__version__ = "2.0"\n'
+        source = _SHOP_INIT.replace('__version__ = "2.0"', '__version__ = "1.0"')
+        source = source.replace('remove_in="1.5"', 'remove_in="2.0"')
+        path = make_shop(source, bootstrap=bootstrap)
+        report_file = path.parent / "report.json"
+        cli = _run_cli("expiry", target, f"--report-json={report_file}", cwd=path.parent)
+        result = audit_deprecations(target, rules=[FindingRule.EXPIRED])
+        assert cli.returncode == 0, cli.stderr
+        assert json.loads(report_file.read_text(encoding="utf-8"))["findings"] == []
+        assert result.version == "1.0"
+        assert result.findings == ()
+
 
 @_requires_packaging
 class TestFindings:
     """Findings are typed records with an id that names one wrapper and one rule."""
+
+    def test_cached_dotted_module_needs_no_parent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A plugin loader can register a module without loading its parent package."""
+        name = "audit_probe_vendor.ext"
+        module = ModuleType(name)
+        monkeypatch.setitem(sys.modules, name, module)
+        result = audit_deprecations(name, rules=[FindingRule.EXPIRED])
+        assert result.findings == ()
+        assert result.gaps[0].startswith("version not resolved: ")
+        assert result.version is None
 
     @pytest.mark.parametrize("as_object", [pytest.param(False, id="path"), pytest.param(True, id="module-object")])
     def test_detected_version_expires_wrappers(self, make_shop: _ShopFactory, as_object: bool) -> None:
@@ -325,6 +358,25 @@ class TestGaps:
         assert "shop.pay" in gap
         assert _ids(result) == ["expired:shop:pay_all", *_VERSION_FREE_IDS]
 
+    @_requires_packaging
+    def test_expiry_warning_error_propagates(self, make_shop: _ShopFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A warning hook failure for one bad deadline must surface as the hook's error.
+
+        An integration can route warnings to its own telemetry. If that renderer fails, expiry has not determined
+        whether the package is clean and should surface the failure to its caller.
+        """
+
+        def _failing_renderer(message: Warning, *_args: object, **_kwargs: object) -> None:
+            if "its expiry cannot be checked" in str(message):
+                raise ValueError("renderer failed")
+
+        make_shop(_SHOP_INIT.replace('remove_in="2.0"', 'remove_in="soon"'))
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            monkeypatch.setattr(warnings, "showwarning", _failing_renderer)
+            with pytest.raises(ValueError, match="renderer failed"):
+                audit_deprecations("shop", current_version="3.0", rules=[FindingRule.EXPIRED])
+
     @patch("deprecate.audit._evaluate._resolve_package_version")
     def test_unselected_expiry_looks_up_no_version(self, lookup: MagicMock, make_shop: _ShopFactory) -> None:
         """A selection without ``EXPIRED`` neither searches for a version nor reports a missing one.
@@ -364,6 +416,11 @@ class TestInvalidCalls:
         """
         with pytest.raises(ValueError, match=message):
             audit_deprecations("shop_that_does_not_exist", **arguments)
+
+    def test_class_target_is_refused(self) -> None:
+        """Importing a class in place of its module raises before a CI audit can report a clean result."""
+        with pytest.raises(TypeError, match="module or its dotted path"):
+            audit_deprecations(TestInvalidCalls, rules=[FindingRule.INVALID_ARGS])
 
     def test_unimportable_package(self) -> None:
         """A package that cannot be imported raises its import error, as in every ``validate_*`` function.

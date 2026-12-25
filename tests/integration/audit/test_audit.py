@@ -14,7 +14,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import deprecate
 import tests
 import tests.collections.api_deprecated.core as proxy_module
 import tests.collections.chains as chain_module
@@ -22,6 +21,7 @@ import tests.collections.misconfigured as sample_module
 from deprecate import (
     DeprecatedCallableInfo,
     TableStyle,
+    __version__,
     find_deprecated_callables,
     validate_deprecated_callable,
     validate_deprecation_expiry,
@@ -429,6 +429,7 @@ class TestFindDeprecatedWrappers:
         "scan",
         [
             pytest.param(find_deprecation_wrappers, id="find-wrappers"),
+            pytest.param(validate_deprecation_expiry, id="expiry-auto-version"),
             pytest.param(validate_deprecation_chains, id="chains"),
             pytest.param(generate_deprecation_table, id="table"),
         ],
@@ -1033,7 +1034,7 @@ class TestCheckModuleDeprecationExpiry:
         against the version the package declares instead of failing to determine one.
         """
         table = generate_deprecation_table("deprecate", recursive=False)
-        assert table.startswith(f"<!-- Current version: {deprecate.__version__} -->")
+        assert table.startswith(f"<!-- Current version: {__version__} -->")
 
     def test_skips_invalid_remove_in_version_with_warning(self) -> None:
         """A wrapper with a malformed ``remove_in`` is skipped with a ``UserWarning``, not raised.

@@ -64,6 +64,8 @@ class _FoundGap:
     detail: str
     subject: Optional[tuple[str, str]] = None
     rules: Optional[frozenset[str]] = None
+    #: For a partial class gap, own member names already settled by the class body.
+    settled_members: Optional[frozenset[str]] = None
 
 
 def _nested_files_gap(directory: Path) -> Optional[_FoundGap]:

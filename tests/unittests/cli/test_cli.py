@@ -39,7 +39,7 @@ class TestCliEntryPoint:
         ],
     )
     @patch("deprecate._cli.commands._render_deprecation_table", side_effect=RuntimeError("table rendering failed"))
-    @patch("deprecate._cli.commands._expiry_findings")
+    @patch("deprecate.audit._evaluate._expiry_findings")
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_all_report_json_survives_table_render_failure(
         self,
@@ -269,7 +269,7 @@ class TestAllPolicyAdvisory:
 
     @patch("sys.argv", ["pydeprecate", "all", "some_module", "--version=2.0"])
     @patch("deprecate._cli.commands._status_table", return_value="")
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[_POLICY_VIOLATION])
     def test_all_stays_advisory(
         self, mock_find: MagicMock, mock_expiry: MagicMock, mock_status: MagicMock, capsys: pytest.CaptureFixture[str]

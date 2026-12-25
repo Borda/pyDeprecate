@@ -481,7 +481,7 @@ class TestCmdExpiry:
     )
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     @patch(
-        "deprecate._cli.commands._expiry_findings",
+        "deprecate.audit._evaluate._parse_version",
         side_effect=ImportError("No module named 'packaging'", name="packaging"),
     )
     def test_packaging_missing_is_advisory(
@@ -510,7 +510,7 @@ class TestCmdExpiry:
         assert "still exists in version 3.0" in capsys.readouterr().out
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     def test_no_recursive_threads_flag(self, mock_check: MagicMock, mock_scan: MagicMock) -> None:
         """``recursive=False`` passes through to the scan."""
         cmd_expiry(path="some_module", version="1.0", recursive=False)
@@ -529,7 +529,7 @@ class TestCmdExpiry:
         assert cmd_expiry(path=str(tmp_path), version="2.0") == 1
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[_EXPIRED_FINDING])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[_EXPIRED_FINDING])
     def test_expired_reported_plain(
         self, mock_check: MagicMock, mock_scan: MagicMock, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -769,7 +769,7 @@ class TestCmdAll:
         """
         with (
             patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=wrappers),
-            patch("deprecate._cli.commands._expiry_findings", return_value=expired),
+            patch("deprecate.audit._evaluate._expiry_findings", return_value=expired),
         ):
             assert cmd_all(path="some_module", version="1.0", **kwargs) == expected
 
@@ -811,7 +811,7 @@ class TestCmdAll:
         assert "Could not render the deprecation table" not in captured.err
         assert "No deprecation policy violations found." in captured.out
 
-    @patch("deprecate._cli.commands._expiry_findings")
+    @patch("deprecate.audit._evaluate._parse_version")
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_packaging_missing_skips_expiry_continues(
         self, mock_find: MagicMock, mock_expiry: MagicMock, capsys: pytest.CaptureFixture[str]
@@ -844,7 +844,7 @@ class TestCmdAll:
         assert "version not PEP 440" not in captured.err
         assert "No Removal Target" in captured.out
 
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_no_recursive_threads_flag(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
         """``recursive=False`` passes through to find_deprecation_wrappers."""
@@ -854,7 +854,7 @@ class TestCmdAll:
             "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
         )
 
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_all_scans_once(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
         """cmd_all scans once and hands that one scan to every sub-gate instead of re-importing per gate."""
@@ -863,7 +863,7 @@ class TestCmdAll:
         assert mock_find.call_count == 1
 
     @patch("deprecate._cli.commands._status_table", return_value="")
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[_POLICY_VIOLATION])
     def test_policy_violations_render_as_advisory(
         self, mock_find: MagicMock, mock_expiry: MagicMock, mock_status: MagicMock, capsys: pytest.CaptureFixture[str]
@@ -885,7 +885,7 @@ class TestCmdAll:
 
     @pytest.mark.parametrize("exit_zero", [False, True])
     @patch("deprecate._cli.commands._status_table", return_value="")
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_malformed_policy_value_exits_two(
         self,
@@ -926,7 +926,7 @@ class TestCmdAll:
         mock_find.assert_not_called()
 
     @patch("deprecate._cli.commands._status_table", side_effect=RuntimeError("table rendering failed"))
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_status_exception_does_not_affect_exit_code(
         self,
@@ -959,7 +959,7 @@ class TestCmdAll:
         ],
     )
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_output_writes_table_to_file(
         self,
@@ -990,7 +990,7 @@ class TestCmdAll:
         ],
     )
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_unwritable_output_keeps_gate_exit_code(
         self,
@@ -1027,7 +1027,7 @@ class TestCmdAll:
         assert not out_file.exists()
 
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_policy_usage_error_writes_no_table_file(
         self, mock_find: MagicMock, mock_expiry: MagicMock, mock_gen: MagicMock, tmp_path: Path
@@ -1045,7 +1045,7 @@ class TestCmdAll:
         assert not out_file.exists()
 
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_output_keeps_table_in_the_run_record(
         self, mock_find: MagicMock, mock_expiry: MagicMock, mock_gen: MagicMock, tmp_path: Path
@@ -2239,7 +2239,7 @@ class TestAllGate:
         ],
     )
     @patch("deprecate._cli.commands._status_table", return_value="")
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     def test_policy_gate_turns_violations_into_errors(
         self,
         mock_expiry: MagicMock,
@@ -2514,34 +2514,100 @@ class TestStaleBaselineScope:
         assert run.baseline_unmatched == stale
 
     @pytest.mark.parametrize(
-        ("readable", "unreadable"),
+        ("readable", "unreadable", "own_method_stale"),
         [
-            pytest.param('{"weight": "mass"}', 'dict(weight="mass")', id="computed-mapping"),
-            pytest.param("@deprecated_fields", "@_register\n@deprecated_fields", id="class-may-be-replaced"),
-            pytest.param("class Parcel:", "class Parcel(_make_base()):", id="gap-without-subject"),
+            pytest.param('{"weight": "mass"}', 'dict(weight="mass")', 1, id="computed-mapping"),
+            pytest.param("@deprecated_fields", "@_register\n@deprecated_fields", 0, id="class-may-be-replaced"),
+            pytest.param("class Parcel:", "class Parcel(_make_base()):", 1, id="gap-without-subject"),
         ],
     )
     def test_ids_of_a_class_static_cannot_read_are_not_stale(
-        self, readable: str, unreadable: str, tmp_path: Path
+        self, readable: str, unreadable: str, own_method_stale: int, tmp_path: Path
     ) -> None:
         """Accepted ids of every hook and field stay when ``--static`` names only their class as unreadable.
 
         A team accepts an overdue field rename from an import scan, then gates with ``--static``. The source reader
         cannot follow the class, so none of its ids can match; calling them stale would make the team drop them.
-        Entries of a removed function and of a class with a similar name still count as stale.
+        Entries of a removed function and of a class with a similar name still count as stale. A plain method stays
+        readable when only the fields or base are unresolved.
 
         """
         init = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(readable, unreadable)
+        init += "    def own(self): return self.mass\n"
         hooks = [f"expired:gappkg:{symbol}" for symbol in ("[weight]Parcel.__init__", "[weight]Parcel.__setstate__")]
         gone = ["expired:gappkg:removed_fn", "expired:gappkg:[weight]ParcelBox.__init__"]
-        ids = [*hooks, "expired:gappkg:Parcel.weight", *gone]
+        ids = [*hooks, "expired:gappkg:Parcel.weight", "expired:gappkg:Parcel.own", *gone]
         pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": init})
         with _record_run() as run:
             result = cmd_expiry(
                 str(pkg), version="3.0", static=True, baseline=str(_write_baseline(tmp_path / "b", ids))
             )
         assert result == 0
-        assert run.baseline_unmatched == len(gone)
+        assert run.baseline_unmatched == len(gone) + own_method_stale
+
+    @pytest.mark.parametrize(
+        ("symbol", "stale"),
+        [
+            pytest.param("Parcel.old", 1, id="ordinary-method"),
+            pytest.param("Parcel.weight.lb", 0, id="literal-dotted-alias"),
+            pytest.param("Parcel.opaque", 0, id="opaque-decorator"),
+        ],
+    )
+    def test_inheritance_gap_respects_visible_members(self, tmp_path: Path, symbol: str, stale: int) -> None:
+        """A missing base can hide a field alias while a declared ordinary method's retired ID is stale.
+
+        A third case keeps an unread method covered when an opaque decorator might return the original wrapper.
+        """
+        source = """\
+from dataclasses import dataclass
+from deprecate import deprecated, deprecated_fields
+
+@deprecated_fields({"weight.lb": "mass"}, deprecated_in="1.0", remove_in="2.0")
+@dataclass
+class _Base:
+    mass: float = 0.0
+
+def make_base():
+    return _Base
+
+def keep(function):
+    return function
+
+class Parcel(make_base()):
+    def old(self):
+        return 2
+
+    def weight(self):
+        return self.mass
+
+    @keep
+    @deprecated(deprecated_in="1.0", remove_in="2.0")
+    def opaque(self):
+        return 3
+"""
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
+        baseline = _write_baseline(tmp_path / "baseline.json", [f"expired:gappkg:{symbol}"])
+        with _record_run() as run:
+            result = cmd_expiry(str(pkg), version="3.0", static=True, baseline=str(baseline))
+        assert result == 0
+        assert run.baseline_unmatched == stale
+
+    def test_class_gap_covers_bracketed_field_alias(self, tmp_path: Path) -> None:
+        """An alias with brackets remains a property ID when a computed mapping cannot be read."""
+        source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(
+            '{"weight": "mass"}', 'dict([("weight[lb]", "mass")])'
+        )
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
+        ids = [
+            "expired:gappkg:Parcel.weight[lb]",
+            "expired:gappkg:[weight%5Blb%5D]Parcel.__init__",
+            "expired:gappkg:removed_fn",
+        ]
+        baseline = _write_baseline(tmp_path / "baseline.json", ids)
+        with _record_run() as run:
+            result = cmd_expiry(str(pkg), version="3.0", static=True, baseline=str(baseline))
+        assert result == 0
+        assert run.baseline_unmatched == 1
 
     @pytest.mark.parametrize(
         ("static", "remove_in"),

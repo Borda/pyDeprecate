@@ -156,4 +156,6 @@ def _static_result_rows(
             "recursive and include_members were fixed when the static scan ran; "
             "set them in find_deprecation_wrappers_static."
         )
-    return [info for info in result.wrappers if not _is_excluded(info.module, exclude or ())]
+    # Match the discovery entry point: one string is a whole glob, not a sequence of patterns.
+    patterns = [exclude] if isinstance(exclude, str) else exclude or ()
+    return [info for info in result.wrappers if not _is_excluded(info.module, patterns)]

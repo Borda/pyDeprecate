@@ -212,6 +212,8 @@ class _PlainClass:
     local_bases: dict[ast.expr, Union["_PlainClass", str]] = field(default_factory=dict)
     #: Names whose first local assignment might leave an inherited member visible.
     conditional_members: set[str] = field(default_factory=set)
+    #: Unadorned methods with no other binding, for narrowing an unread-base gap.
+    plain_methods: set[str] = field(default_factory=set)
     #: An unknown class decorator can discard every member, even when another decorator is a dataclass.
     may_be_replaced: bool = False
     #: Field validation needs the original annotations and explicit constructor parameters.

@@ -1517,6 +1517,14 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
             yield from _walk_submodules(submod, exclude)
 
 
+def _reject_function_target(module: object) -> None:
+    """Reject functions and methods that could otherwise pass for clean modules."""
+    # Inspect the actual type so the scan does not run a target's attribute hooks.
+    if issubclass(type(module), (types.FunctionType, types.MethodType, types.BuiltinFunctionType)):
+        name = getattr(module, "__name__")
+        raise TypeError(f"The audit expects a module or its dotted path, got the function `{name}`.")
+
+
 def find_deprecation_wrappers(
     module: Union[Any, str],  # noqa: ANN401
     recursive: bool = True,
@@ -1612,9 +1620,7 @@ def find_deprecation_wrappers(
     # Handle string module path
     if isinstance(module, str):
         module = importlib.import_module(module)
-    # A function has no members to scan, so it would pass for a clean module. ``type`` keeps object hooks unread.
-    if issubclass(type(module), (types.FunctionType, types.MethodType, types.BuiltinFunctionType)):
-        raise TypeError(f"The audit expects a module or its dotted path, got the function `{module.__name__}`.")
+    _reject_function_target(module)
 
     # Disable the attribution filter only when the top module is a package AND recursive=False.
     # In that case the submodules that own the re-exported wrappers will never be visited, so

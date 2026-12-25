@@ -655,7 +655,7 @@ def test_no_expired_deprecations():
     assert not expired, "\n".join(expired)
 ```
 
-`deprecate.audit.audit_deprecations(my_package)` (since v0.17) evaluates every audit rule in one scan and returns findings with stable ids, together with the parts it could not check.
+`deprecate.audit.audit_deprecations(my_package)` (since v0.17) evaluates every audit rule in one scan and returns findings with stable ids, together with the parts it could not check. Pass a module or its dotted path. If you omit the version, the audit resolves it before walking submodules.
 
 `find_deprecation_wrappers(my_package)` lists discovered wrappers and their configurations. `generate_deprecation_table(my_package)` renders the release-planning table. Import and static scans include methods of classes deprecated in place and follow **one level of public nested classes**, including inherited methods. Check deeper classes separately.
 

@@ -41,6 +41,7 @@ class TestStaticGapData:
                 _GapKind.STATIC_UNRESOLVED,
                 f"{_PKG}.Client: members inherited from `Base` (imported from `external_library`, whose source is not"
                 " read) are not audited",
+                settled_members=frozenset(),
             )
         ]
         captured = capsys.readouterr()

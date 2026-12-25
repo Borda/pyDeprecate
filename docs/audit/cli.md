@@ -573,7 +573,7 @@ For field renames, `--ignore` matches the **symbol**. For example, `expired:ship
 
 A baseline is any `--report-json` file with a `findings` list, written since pyDeprecate v0.16. Its finding ids are accepted exactly. Ids hold no line or version, so moved code and version bumps stay accepted, and a renamed symbol is a new finding.
 
-Ids under the file's `suppressed` key count only when the baseline itself suppressed them (`suppressed_by.kind` is `baseline`). A baseline regenerated from a run that used it therefore keeps them.
+Ids under the file's `suppressed` key count only when the baseline itself suppressed them (`suppressed_by.kind` is `baseline`). A report generated from a run that used the baseline retains those matched IDs. It has no record for an accepted ID whose finding could not be derived.
 
 A finding an ignore entry suppressed is not carried over: delete the ignore entry and it is active again. There is no update flag; regenerate the file with `--report-json`.
 
@@ -587,10 +587,12 @@ A finding an ignore entry suppressed is not carried over: delete the ignore entr
 An unmatched baseline entry is reported once on stderr when all these conditions hold:
 
 - It matches no finding of a check that ran on its wrapper.
-- No gap such as `remove_in not PEP 440` or `not statically resolvable` names the wrapper, or its class, for that rule. A gap skips only the rules it affects, so another rule's entry for the same wrapper can still be reported stale. With `--static`, a gap that names only a file and line, such as a decorator inside an `if` block, protects no entry; keep those entries when you regenerate the baseline.
+- No gap such as `remove_in not PEP 440` or `not statically resolvable` names the wrapper, or its class, for that rule. A gap skips only the rules it affects, so another rule's entry for the same wrapper can still be reported stale. With `--static`, a gap that names only a file and line, such as a decorator inside an `if` block, protects no entry from the stale diagnostic.
 - Its module was audited: it was inside a scanned package, not excluded, and imported without error.
 
 The diagnostic is `… baseline entries match no finding of this run (stale, or outside a narrowed scan); regenerate the baseline from a full-scope run.`
+
+Before replacing a baseline, review gaps and keep accepted IDs for checks or wrappers the run skipped. A named gap may suppress the stale diagnostic for those IDs, but the new report still omits them.
 
 The entry is counted as `summary.baseline_unmatched`; it never fails the run. One baseline may therefore be shared by several packages scanned in separate runs. Unused ignore entries are only counted (`summary.ignore_unmatched`).
 

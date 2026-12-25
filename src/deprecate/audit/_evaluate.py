@@ -9,15 +9,18 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 
 """
 
+import importlib
+import sys
 from collections.abc import Collection, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
+from types import ModuleType
 from typing import Any, Callable, Optional, Protocol, Union
 
 from deprecate._gaps import _FoundGap, _GapKind
 from deprecate.audit._findings import Finding, FindingRule, _id_symbol, _wrapper_findings
-from deprecate.audit._lifecycle import _check_current_version, _expiry_findings
+from deprecate.audit._lifecycle import _check_current_version, _expiry_findings, _parse_version
 from deprecate.audit._policy import (
     _DEFAULT_MIN_GRACE,
     _build_policy_spec,
@@ -114,8 +117,6 @@ def _evaluate_expiry(
     wrappers: list[DeprecationWrapperInfo],
     version: Optional[str],
     log: _GapLog,
-    *,
-    derive: Callable[..., list[Finding]] = _expiry_findings,
 ) -> Optional[list[Finding]]:
     """Derive the ``expired`` findings of already-scanned wrappers, reporting every way this can fail as a gap.
 
@@ -131,7 +132,6 @@ def _evaluate_expiry(
         wrappers: Pre-scanned wrapper list to compare against *version*.
         version: Resolved package version, or None when it could not be resolved at all.
         log: Where the gaps go.
-        derive: The expiry check itself.
 
     Returns:
         One ``expired`` finding per overdue wrapper (may be empty), or None when the check could not run (the reason is
@@ -143,8 +143,8 @@ def _evaluate_expiry(
         log.report(_FoundGap(_GapKind.VERSION_UNRESOLVED, detail))
         return None
     try:
-        # An unusable `version` fails before any wrapper is read, so it is reported once (below) and never per wrapper.
-        return derive(wrappers, version, on_unparsable=partial(_report_remove_in, log))
+        # Only parsing errors describe a missing dependency or an unusable current version.
+        parsed_version = _parse_version(version)
     except ImportError:
         detail = f"{log.expiry_name} requires the 'packaging' library.\n{_INSTALL_PACKAGING}"
         log.report(_FoundGap(_GapKind.PACKAGING_MISSING, detail))
@@ -156,6 +156,10 @@ def _evaluate_expiry(
             f"string. Pass `{log.version_option}` explicitly for a definitive check."
         )
         log.report(_FoundGap(_GapKind.VERSION_INVALID, detail))
+    else:
+        return _expiry_findings(
+            wrappers, version, on_unparsable=partial(_report_remove_in, log), parsed_version=parsed_version
+        )
     return None
 
 
@@ -280,8 +284,8 @@ def audit_deprecations(
         ValueError: If ``current_version`` is not a valid PEP 440 version, ``min_grace`` is not a valid window, or
             ``rules`` is empty, names an unknown rule, or holds only the ``min-grace`` rule that ``min_grace``
             switches off. An empty selection would evaluate nothing and look clean.
-        TypeError: If ``module`` is a :class:`~deprecate.audit.StaticScanResult`, whose rows carry no configuration
-            checks, or a function.
+        TypeError: If ``module`` is neither a module nor a dotted module path. A
+            :class:`~deprecate.audit.StaticScanResult` carries no configuration checks.
         Exception: Any error the import of ``module`` itself raises. A submodule that fails to import is a gap, next to
             the ``UserWarning`` of the scan; where warnings are errors, that warning is raised instead.
 
@@ -304,6 +308,9 @@ def audit_deprecations(
             "`audit_deprecations` cannot judge a `StaticScanResult`: its rows carry no configuration checks. Pass it to"
             " `validate_deprecation_expiry` or `validate_deprecation_policy` instead."
         )
+    if not issubclass(type(module), (ModuleType, str)):
+        raise TypeError(f"The audit expects a module or its dotted path, got {type(module).__name__}.")
+
     selected = frozenset(FindingRule if rules is None else map(FindingRule, rules))
     spec = _build_policy_spec(min_grace, FindingRule.MESSAGE_REQUIRED in selected)
     if not spec.checks_grace:
@@ -317,6 +324,14 @@ def audit_deprecations(
         with suppress(ImportError):
             _check_current_version(current_version)
 
+    version = None
+    if FindingRule.EXPIRED in selected:
+        # Snapshot the detected version before recursive or explicit child imports can update it.
+        if current_version is None and isinstance(module, str) and module not in sys.modules:
+            # Preserve the root's import error, which version detection treats as an unavailable version.
+            importlib.import_module(module.partition(".")[0] or module)
+        version = current_version if current_version is not None else _detect_version(module)
+
     with _collect_skipped_modules() as skipped:
         wrappers = find_deprecation_wrappers(
             module, recursive=recursive, include_members=include_members, exclude=exclude
@@ -324,9 +339,7 @@ def audit_deprecations(
     gaps = [_FoundGap(_GapKind.MODULE_NOT_AUDITED, f"{name}: {reason}") for name, reason in skipped.items()]
     log = _GapLog(gaps.append, lambda: gaps, version_option="current_version", expiry_name="The 'expired' rule")
     found = [finding for info in wrappers for finding in _wrapper_findings(info)]
-    version = None
     if FindingRule.EXPIRED in selected:
-        version = current_version if current_version is not None else _detect_version(module)
         expired = _evaluate_expiry(wrappers, version, log)
         # the result names a version only when the deadlines were compared against it
         version = None if expired is None else version

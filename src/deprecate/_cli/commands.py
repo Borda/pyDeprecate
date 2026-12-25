@@ -79,7 +79,6 @@ from deprecate.audit import (
 )
 from deprecate.audit._evaluate import _evaluate_expiry, _evaluate_policy, _GapLog, _PolicyFindings
 from deprecate.audit._findings import _Check, _Finding, _Rule, _wrapper_findings
-from deprecate.audit._lifecycle import _expiry_findings
 from deprecate.audit._policy import _policy_findings
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
 from deprecate.audit._scan import _is_excluded
@@ -512,36 +511,58 @@ _SKIPPED_WRAPPER_RULES: dict[_GapKind, frozenset[str]] = {
 }
 
 
-def _is_left_unchecked(finding_id: str, gaps: list[_Gap]) -> bool:
-    """Tell whether one of *gaps* kept the finding of *finding_id* from being derived.
+@dataclass(frozen=True)
+class _UncheckedBaseline:
+    """Index the exact skipped wrappers and unresolved source subtrees of one scan path."""
 
-    A gap that names one wrapper skipped each of its rules on that wrapper. A gap the source reader itself found has no
-    rule list and may name a class; the ids of that class, its members and its field hooks could not match either.
+    wrappers: set[tuple[str, str, str]]
+    subtrees: set[str]
+    partial_subtrees: dict[str, frozenset[str]]
 
-    Examples:
-        >>> grace = _Gap(_GapKind.DEPRECATED_IN_INVALID, "...", subject=("pkg", "old"))
-        >>> _is_left_unchecked("min-grace:pkg:old", [grace]), _is_left_unchecked("expired:pkg:old", [grace])
-        (True, False)
-        >>> unread = _Gap(_GapKind.STATIC_UNRESOLVED, "pkg.Box: `mapping` is not a literal", subject=("pkg", "Box"))
-        >>> _is_left_unchecked("expired:pkg:[old]Box.__init__", [unread]), _is_left_unchecked("expired:pkg:f", [unread])
-        (True, False)
+    @classmethod
+    def from_gaps(cls, gaps: list[_Gap]) -> "_UncheckedBaseline":
+        """Read each gap once before comparing baseline IDs against it."""
+        wrappers: set[tuple[str, str, str]] = set()
+        subtrees: set[str] = set()
+        partial_subtrees: dict[str, frozenset[str]] = {}
+        for gap in gaps:
+            if gap.subject is not None:
+                rules = gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ())
+                wrappers.update((rule, *gap.subject) for rule in rules)
+            if gap.kind is not _GapKind.STATIC_UNRESOLVED or gap.rules is not None:
+                continue
+            # Source gaps open with the qualified name they could not resolve.
+            unread = gap.detail.partition(": ")[0]
+            if gap.settled_members is None:
+                subtrees.add(unread)
+            else:
+                earlier = partial_subtrees.get(unread, gap.settled_members)
+                partial_subtrees[unread] = earlier & gap.settled_members
+        return cls(wrappers, subtrees, partial_subtrees)
 
-    """
-    rule, _, wrapper = finding_id.partition(":")
-    module, _, symbol = wrapper.partition(":")
-    # a hook's id opens with its quoted field names, which cannot hold a bracket: `[old]Box.__init__` is `Box.__init__`
-    qualified = f"{module}.{symbol.rpartition(']')[2]}"
-    for gap in gaps:
-        if rule not in (gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ())):
-            continue
-        if gap.subject == (module, symbol):
+    def contains(self, finding_id: str) -> bool:
+        """Return whether a gap could prevent deriving this ID on this scan path."""
+        rule, _, wrapper = finding_id.partition(":")
+        module, _, symbol = wrapper.partition(":")
+        if (rule, module, symbol) in self.wrappers:
             return True
-        # the reader opens its detail with the dotted name it could not follow, also in a gap without a subject
-        unread = gap.detail.partition(": ")[0] if gap.kind is _GapKind.STATIC_UNRESOLVED and gap.rules is None else ""
-        # a name below the id's module, so a gap about the module itself does not cover every id in it
-        if unread.startswith(f"{module}.") and _covers(unread, qualified):
-            return True
-    return False
+        # A leading bracket pair qualifies a field hook; brackets elsewhere can be part of a literal field name.
+        hook = symbol.startswith("[")
+        name = symbol.partition("]")[2] if hook else symbol
+        qualified = f"{module}.{name}"
+        prefix = qualified
+        # Stop at the ID's own module. A gap about a module does not cover every wrapper in it.
+        while prefix != module:
+            if prefix in self.subtrees:
+                return True
+            settled = self.partial_subtrees.get(prefix)
+            if settled is not None and prefix != qualified:
+                # A literal alias can contain dots; compare its whole name with the settled methods.
+                member = qualified[len(prefix) + 1 :]
+                if hook or member not in settled:
+                    return True
+            prefix = prefix.rpartition(".")[0]
+        return False
 
 
 def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: str) -> None:
@@ -577,7 +598,8 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
         expected = plan.suppressor.evaluated_baseline(
             evaluated - skipped, partial(plan.audits, not_audited=not_audited)
         )
-        expected_ids |= {item for item in expected if not _is_left_unchecked(item, own_gaps)}
+        unchecked = _UncheckedBaseline.from_gaps(own_gaps)
+        expected_ids |= {item for item in expected - plan.suppressor.used_ids if not unchecked.contains(item)}
         used_ids |= plan.suppressor.used_ids
     record.ignore_unmatched = len(entries - used_entries)
     record.baseline_unmatched = len(expected_ids - used_ids)
@@ -693,7 +715,7 @@ def _expiry_derive(
 
     """
     checked = _resolved(wrappers, _EXPIRY_KEYWORDS) if static else wrappers
-    derived = _evaluate_expiry(checked, version, _CLI_GAPS, derive=_expiry_findings)
+    derived = _evaluate_expiry(checked, version, _CLI_GAPS)
     if derived is None:
         return None
     if static:

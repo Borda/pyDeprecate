@@ -2594,7 +2594,7 @@ You can also pass exclusions directly:
 - For the CLI, run `pydeprecate all src/my_package --exclude='my_package.tests,*._legacy*'`. Quote the value so the shell does not expand `*`.
 - In Python, call `find_deprecation_wrappers(my_package, exclude=["my_package.tests"])`.
 
-A pattern matching a package excludes its whole subtree. The scan itself never imports excluded packages. A fixture raising at import time therefore neither slows the scan nor produces an `audit: skipped` warning.
+A pattern matching a package excludes its whole subtree from discovery. An explicitly requested path and its parent initializers still import. To avoid discovery importing a fixture, scan its parent package and exclude the fixture by its full name.
 
 **Imports elsewhere still run.** If other code in your package imports an excluded package, that import happens normally. Only the wrappers are filtered out.
 
@@ -2605,7 +2605,7 @@ The header `Exclude: my_package.tests (pyproject.toml)` identifies the exclusion
 
 ### UserWarning: `audit: skipped <module>` during a recursive scan
 
-Recursive scans import every submodule and run its module-level code. If any submodule raises during import, the scanner warns and continues with the remaining modules. This includes exceptions beyond `ImportError`.
+Recursive scans import discovered submodules and run their module-level code. If a submodule raises during import, the scanner emits a `UserWarning` and continues unless the warning filter raises it. This includes exceptions beyond `ImportError`.
 
 **Q:** A recursive audit scan (`find_deprecation_wrappers`, `validate_deprecation_expiry`, `pydeprecate check` / `all`) emits `UserWarning: audit: skipped <module>: <exception>`. What does it mean?
 
@@ -2613,11 +2613,11 @@ Recursive scans import every submodule and run its module-level code. If any sub
 UserWarning: audit: skipped my_package.legacy_ext: RuntimeError('optional native extension not built')
 ```
 
-Results cover every successfully imported module; only the named submodule is missing. Investigate and fix that submodule, or accept the gap if expected, such as for an optional dependency.
+When the scan continues, its results cover the modules it could inspect. The CLI and `audit_deprecations()` report the named gap. Investigate the submodule or accept the gap if its absence is expected, such as for an optional dependency.
 
 !!! warning "Skipped modules remain unaudited"
 
-    A broken submodule no longer aborts the gate, but its deprecations remain unaudited until it imports cleanly.
+    The skipped module remains unaudited until it imports cleanly.
 
 The CLI also prints `pydeprecate gap: module not audited: <module>: <exception>` on stderr for each skipped submodule. This line appears even if your package's warnings filter hides the `UserWarning`.
 
@@ -2750,7 +2750,7 @@ To accept a whole backlog:
 1. Write a report with `--report-json`.
 2. Pass that report to later runs with `--baseline`. Only newly added findings fail.
 
-Suppressed findings do not fail the gate. Every run prints their count, and reports list them. They remain visible until fixed.
+Suppressed findings do not fail the gate. The report lists them when the audit derives them. Before replacing a baseline, retain accepted IDs for checks or wrappers the run skipped, even when a named gap prevented a stale warning.
 
 ### Why does a strict expiry check fail before my removal deadline?
 

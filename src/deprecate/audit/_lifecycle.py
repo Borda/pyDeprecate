@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 from deprecate._frames import _caller_stacklevel
 from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule
-from deprecate.audit._scan import find_deprecation_wrappers
+from deprecate.audit._scan import _reject_function_target, find_deprecation_wrappers
 from deprecate.audit._static import StaticScanResult, _static_result_rows
 from deprecate.audit._version import _resolve_package_version
 from deprecate.audit._wrappers import DeprecationWrapperInfo, _schedule_layers
@@ -291,6 +291,7 @@ def _expiry_findings(
     current_version: str,
     *,
     on_unparsable: Optional[Callable[[DeprecationWrapperInfo], None]] = None,
+    parsed_version: Optional["Version"] = None,
 ) -> list[_Finding]:
     """Return one ``expired`` finding per wrapper whose ``remove_in`` is at or before *current_version*.
 
@@ -303,13 +304,14 @@ def _expiry_findings(
         on_unparsable: Called with each layer skipped for an unparsable ``remove_in``, before its warning, so a
             caller can record the skip on a channel the audited package cannot silence (the CLI records a gap). For an
             inner layer it receives the wrapper with that layer's versions.
+        parsed_version: Version already parsed by the caller when parse failures are handled separately.
 
     Raises:
         ImportError: If the ``packaging`` library is not installed.
         ValueError: If *current_version* is not a valid PEP 440 version.
 
     """
-    current_ver = _parse_version(current_version)
+    current_ver = _parse_version(current_version) if parsed_version is None else parsed_version
     expired: list[_Finding] = []
     for info in results:
         # Later layers can still expose gaps in strict mode after the first finding.
@@ -430,6 +432,7 @@ def validate_deprecation_expiry(
         - Can be integrated into test suites or pre-commit hooks
 
     """
+    _reject_function_target(module)
     static_rows = None
     if isinstance(module, StaticScanResult):
         # Import the reader's resolution rules only for static results, preserving ordinary audit import cost.
