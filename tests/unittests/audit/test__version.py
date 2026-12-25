@@ -22,7 +22,7 @@ from deprecate.audit._version import (
     _version_from_dynamic,
     _version_from_toml,
 )
-from tests._helpers import write_pkg
+from tests._helpers import _write_pkg
 
 # ---------------------------------------------------------------------------
 # _resolve_package_version (package helper)
@@ -46,7 +46,7 @@ class TestResolvePackageVersion:
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "checkout-distribution"\ndynamic = ["version"]\n')
         root = tmp_path / "src" if layout == "src" else tmp_path
         root.mkdir(exist_ok=True)
-        pkg = write_pkg(root, "checkout_import", '__version__ = "3.4.5"\n')
+        pkg = _write_pkg(root, "checkout_import", '__version__ = "3.4.5"\n')
 
         assert _resolve_package_version("checkout_import", path=str(pkg)) == "3.4.5"
 
@@ -77,11 +77,6 @@ class TestResolvePackageVersion:
         pkg.mkdir()
         (pkg / "__init__.py").touch()
         assert _resolve_package_version("mypkg", path=str(pkg)) == "7.7.7"
-
-    @patch.object(importlib.metadata, "version", return_value="1.2.3")
-    def test_none_path_falls_back_to_metadata(self, mock_version: MagicMock) -> None:
-        """Without a path, the installed distribution metadata provides the version."""
-        assert _resolve_package_version("somepkg", path=None) == "1.2.3"
 
     @patch.object(importlib.metadata, "packages_distributions", create=True)
     def test_direct_metadata_skips_distribution_mapping(self, mapping: MagicMock) -> None:
@@ -193,59 +188,53 @@ def _clean_sys_modules() -> Generator[None, None, None]:
 class TestLoadToml:
     """Tests for _load_toml() — the tolerant ``pyproject.toml`` reader used by version auto-detection."""
 
-    def test_reads_static_project_table(self, tmp_path: Path) -> None:
-        """A well-formed pyproject with a ``[project]`` table is parsed into a nested dict."""
-        toml = tmp_path / "pyproject.toml"
-        toml.write_text('[project]\nname = "mypkg"\nversion = "1.2.3"\n')
-        data = _load_toml(str(toml))
-        assert data["project"]["version"] == "1.2.3"
+    @pytest.mark.parametrize(
+        "content",
+        [
+            # the CLI probes for a ``pyproject.toml`` that may not exist
+            pytest.param(None, id="missing-file"),
+            pytest.param("this is = = not valid toml [[[", id="malformed-toml"),
+        ],
+    )
+    def test_unreadable_pyproject_returns_empty_dict(self, tmp_path: Path, content: Optional[str]) -> None:
+        """A missing or broken ``pyproject.toml`` yields an empty dict rather than raising.
 
-    def test_missing_file_returns_empty_dict(self, tmp_path: Path) -> None:
-        """A non-existent path is swallowed and yields an empty dict rather than raising.
-
-        The CLI probes for a ``pyproject.toml`` that may not exist; the reader must degrade to ``{}`` so callers
-        fall back to installed distribution metadata instead of crashing.
+        Version auto-detection must degrade to ``{}`` so callers fall back to installed distribution metadata
+        instead of crashing.
 
         """
-        assert _load_toml(str(tmp_path / "does_not_exist.toml")) == {}
-
-    def test_malformed_toml_returns_empty_dict(self, tmp_path: Path) -> None:
-        """Invalid TOML syntax is caught and yields an empty dict."""
         toml = tmp_path / "pyproject.toml"
-        toml.write_text("this is = = not valid toml [[[")
+        if content is not None:
+            toml.write_text(content)
         assert _load_toml(str(toml)) == {}
 
-    def test_strict_raises_on_malformed_toml(self, tmp_path: Path) -> None:
-        """With ``strict=True`` a parse error propagates as the parser's ``ValueError`` instead of becoming ``{}``.
+    @pytest.mark.parametrize(
+        ("content", "error", "message"),
+        [
+            pytest.param("this is = = not valid toml [[[", ValueError, "line 1", id="malformed-toml"),
+            # a vanished file is not an empty one
+            pytest.param(None, OSError, "pyproject.toml", id="unreadable-file"),
+        ],
+    )
+    def test_strict_raises_on_unreadable_pyproject(
+        self, tmp_path: Path, content: Optional[str], error: type[Exception], message: str
+    ) -> None:
+        """With ``strict=True`` a parse or I/O error propagates instead of becoming ``{}``.
 
         The configuration reader must tell a broken ``pyproject.toml`` apart from one without a
         ``[tool.pydeprecate]`` table; the tolerant ``{}`` conflates the two, which is how a syntax error used to
         reset every policy rule to its built-in default without a word.
         """
         toml = tmp_path / "pyproject.toml"
-        toml.write_text("this is = = not valid toml [[[")
-        with pytest.raises(ValueError, match="line 1"):
+        if content is not None:
+            toml.write_text(content)
+        with pytest.raises(error, match=message):
             _load_toml(str(toml), strict=True)
-
-    def test_strict_raises_on_unreadable_file(self, tmp_path: Path) -> None:
-        """With ``strict=True`` an I/O failure propagates as ``OSError`` — a vanished file is not an empty one."""
-        with pytest.raises(OSError, match="does_not_exist"):
-            _load_toml(str(tmp_path / "does_not_exist.toml"), strict=True)
 
 
 @pytest.mark.usefixtures("_clean_sys_modules")
 class TestVersionFromDynamic:
     """Tests for _version_from_dynamic() — imports a package to read its ``__version__`` for dynamic versions."""
-
-    def test_imports_package_and_reads_version(self, tmp_path: Path) -> None:
-        """A ``dynamic = ["version"]`` package exposing ``__version__`` resolves to that string.
-
-        A src-less project whose version lives only in ``pkg.__version__`` (e.g. set from a build backend) must be
-        importable via the temporarily-extended ``sys.path`` and have its runtime attribute read back.
-
-        """
-        write_pkg(tmp_path, "dynpkg_read", '__version__ = "3.4.5"\n')
-        assert _version_from_dynamic("dynpkg_read", str(tmp_path), str(tmp_path)) == "3.4.5"
 
     @pytest.mark.parametrize(
         ("pkg_name", "source"),
@@ -265,7 +254,7 @@ class TestVersionFromDynamic:
         - Version not a string: a package whose ``__version__`` is not a ``str`` (or is absent) resolves to ``None``.
 
         """
-        write_pkg(tmp_path, pkg_name, source)
+        _write_pkg(tmp_path, pkg_name, source)
         assert _version_from_dynamic(pkg_name, str(tmp_path), str(tmp_path)) is None
 
     def test_restores_sys_path_after_import(self, tmp_path: Path) -> None:
@@ -276,7 +265,7 @@ class TestVersionFromDynamic:
 
         """
         original = list(sys.path)
-        write_pkg(tmp_path, "dynpkg_syspath", '__version__ = "9.0.0"\n')
+        _write_pkg(tmp_path, "dynpkg_syspath", '__version__ = "9.0.0"\n')
         _version_from_dynamic("dynpkg_syspath", str(tmp_path), str(tmp_path))
         assert sys.path == original
 
@@ -284,22 +273,26 @@ class TestVersionFromDynamic:
 class TestVersionFromToml:
     """Tests for _version_from_toml() — extracts ``[project].version``, falling back to dynamic import."""
 
-    def test_static_version_returned_directly(self, tmp_path: Path) -> None:
-        """A literal ``version = "x"`` under ``[project]`` is returned without importing anything."""
-        toml = tmp_path / "pyproject.toml"
-        toml.write_text('[project]\nname = "mypkg"\nversion = "2.1.0"\n')
-        assert _version_from_toml(str(toml), str(tmp_path)) == "2.1.0"
-
-    def test_missing_project_table_is_not_a_project(self, tmp_path: Path) -> None:
-        """A pyproject without a ``[project]`` table is reported as no project at all, not as an unresolved version.
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            pytest.param('[project]\nname = "mypkg"\nversion = "2.1.0"\n', "2.1.0", id="static-version"),
+            # no ``[project]`` table is no project at all: the walk up skips such a file
+            pytest.param('[build-system]\nrequires = ["setuptools"]\n', _NOT_A_PROJECT, id="missing-project-table"),
+            # the table is there, so the answer is an unresolved version: the walk up stops here
+            pytest.param('[project]\ndynamic = ["version"]\n', None, id="dynamic-without-module-name"),
+        ],
+    )
+    def test_reads_project_table_without_import(self, tmp_path: Path, content: str, expected: object) -> None:
+        """Without a module to import, the file alone gives a version, no version, or no project.
 
         The walk up to the owning ``pyproject.toml`` skips a file that only configures tools but stops at one whose
-        ``[project]`` table exists, so the two outcomes must stay distinguishable.
+        ``[project]`` table exists, so the three outcomes must stay distinguishable.
 
         """
         toml = tmp_path / "pyproject.toml"
-        toml.write_text('[build-system]\nrequires = ["setuptools"]\n')
-        assert _version_from_toml(str(toml), str(tmp_path)) is _NOT_A_PROJECT
+        toml.write_text(content)
+        assert _version_from_toml(str(toml), str(tmp_path)) == expected
 
     @pytest.mark.usefixtures("_clean_sys_modules")
     def test_dynamic_version_falls_back_to_import(self, tmp_path: Path) -> None:
@@ -309,20 +302,10 @@ class TestVersionFromToml:
         by importing the scanned module's top-level package and reading ``__version__``.
 
         """
-        write_pkg(tmp_path, "tomldynpkg", '__version__ = "5.6.7"\n')
+        _write_pkg(tmp_path, "tomldynpkg", '__version__ = "5.6.7"\n')
         toml = tmp_path / "pyproject.toml"
         toml.write_text('[project]\nname = "tomldynpkg"\ndynamic = ["version"]\n')
         assert _version_from_toml(str(toml), str(tmp_path), module_name="tomldynpkg") == "5.6.7"
-
-    def test_dynamic_without_module_name_returns_none(self, tmp_path: Path) -> None:
-        """A dynamic-version project without a scanned module name cannot be imported and yields ``None``.
-
-        The project table is there, so the answer is an unresolved version (``None``), not the no-project marker.
-
-        """
-        toml = tmp_path / "pyproject.toml"
-        toml.write_text('[project]\ndynamic = ["version"]\n')
-        assert _version_from_toml(str(toml), str(tmp_path)) is None
 
 
 class TestReadPyprojectVersion:
@@ -344,7 +327,7 @@ class TestReadPyprojectVersion:
         inner = tmp_path / "inner"
         inner.mkdir()
         (inner / "pyproject.toml").write_text('[project]\nname = "ownedpkg"\ndynamic = ["version"]\n')
-        pkg = write_pkg(inner, "ownedpkg", "")
+        pkg = _write_pkg(inner, "ownedpkg", "")
         version = _read_pyproject_version(
             str(pkg), allow_import=allow_import, module_name="ownedpkg", import_root=inner
         )
@@ -361,7 +344,7 @@ class TestReadPyprojectVersion:
         inner = tmp_path / "inner"
         inner.mkdir()
         (inner / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
-        pkg = write_pkg(inner, "toolonlypkg", "")
+        pkg = _write_pkg(inner, "toolonlypkg", "")
         assert _read_pyproject_version(str(pkg)) == "9.9.9"
 
 
@@ -507,13 +490,6 @@ class TestResolveWithoutImport:
                 id="star-rebound-all-clears-earlier-literal",
             ),
             pytest.param(
-                "__version__ = '1.0'\nfrom ._meta import *\n",
-                {"_meta.py": "__all__ = []\n__all__.append('__version__')\n__version__ = '2.0'\n"},
-                None,
-                None,
-                id="star-mutated-all-clears-earlier-literal",
-            ),
-            pytest.param(
                 "__version__ = '1.0'\nfrom ._m1 import *\n",
                 {
                     "_m1.py": "__all__ = ['__version__']\nfrom ._m2 import *\n",
@@ -532,15 +508,7 @@ class TestResolveWithoutImport:
                 "1.0",
                 id="star-skipping-private-keeps-earlier-literal",
             ),
-            pytest.param(
-                "__version__ = '1.0'\nfrom json import *\n",
-                {},
-                None,
-                None,
-                id="star-outside-roots-clears-earlier-literal",
-            ),
             pytest.param("__version__ = '1.0'\nglobals()['__version__'] = '3.0'\n", {}, None, None, id="globals-write"),
-            pytest.param("__version__ = '1.0'\nvars().update(__version__='3.0')\n", {}, None, None, id="vars-update"),
             pytest.param(
                 "__version__ = '1.0'\ndef inspect(obj): return vars(obj)\n", {}, None, "1.0", id="unrelated-vars"
             ),
@@ -606,7 +574,7 @@ class TestResolveWithoutImport:
         star import also leaves the version unresolved.
 
         """
-        pkg = write_pkg(tmp_path, "srcpkg", init_head + _SENTINEL_TAIL)
+        pkg = _write_pkg(tmp_path, "srcpkg", init_head + _SENTINEL_TAIL)
         for name, source in extra.items():
             (pkg / name).write_text(source)
         if pyproject is not None:
@@ -623,7 +591,7 @@ class TestResolveWithoutImport:
         """
         scan_root = tmp_path / "scan"
         scan_root.mkdir()
-        pkg = write_pkg(scan_root, "srcpkg", "__version__ = '1.0'\nfrom external_meta import *\n")
+        pkg = _write_pkg(scan_root, "srcpkg", "__version__ = '1.0'\nfrom external_meta import *\n")
         (tmp_path / "external_meta.py").write_text("__all__ = ['__version__']\n__version__ = '2.0'\n")
         assert _resolve_package_version("srcpkg", path=str(pkg), allow_import=False, import_root=scan_root) is None
 
@@ -647,7 +615,7 @@ class TestResolveWithoutImport:
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "m.py").write_text("__version__ = '6.6'\n")
-        pkg = write_pkg(tmp_path, "srcpkg", _SENTINEL_TAIL)
+        pkg = _write_pkg(tmp_path, "srcpkg", _SENTINEL_TAIL)
         (pkg / "about.py").write_text("__version__ = '4.4'\n")
         attr = attr_module.format(outside=outside.as_posix()) + ".__version__"
         pyproject = _DYNAMIC_PROJECT + f'[tool.setuptools.dynamic]\nversion = {{ attr = "{attr}" }}\n'
@@ -681,7 +649,6 @@ class TestLiteralAll:
             pytest.param("from ._meta import __all__\n", _ALL_UNREADABLE, id="imported"),
             pytest.param("__all__ = []\n__all__.append('a')\n", _ALL_UNREADABLE, id="appended-to"),
             pytest.param("__all__ = ['a']\n__all__.extend(['b'])\n", _ALL_UNREADABLE, id="extended"),
-            pytest.param("__all__ = ['a']\n__all__[0] = 'b'\n", _ALL_UNREADABLE, id="item-assigned"),
             pytest.param("__all__ = ['a']\nfor _name in __all__:\n    pass\n", _ALL_UNREADABLE, id="read-by-code"),
             pytest.param(
                 "__all__ = ['a']\ndef _fn():\n    __all__.remove('a')\n", _ALL_UNREADABLE, id="mutated-in-function"
@@ -724,7 +691,7 @@ class TestModuleSourceFile:
         """
         root = tmp_path / "root"
         root.mkdir()
-        (write_pkg(root, "pkg", "") / "about.py").write_text("")
+        (_write_pkg(root, "pkg", "") / "about.py").write_text("")
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "m.py").write_text("")

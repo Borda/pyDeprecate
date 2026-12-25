@@ -1,5 +1,7 @@
 """Unit tests for :mod:`deprecate._cli.findings`: the level of each finding per subcommand and the exit code."""
 
+from typing import Optional
+
 import pytest
 
 from deprecate._cli.findings import (
@@ -125,25 +127,23 @@ class TestGates:
     """``all --gate``: a listed check gates ``all`` as its own subcommand does, never more."""
 
     @pytest.mark.parametrize(
-        ("rule", "gates", "expected"),
+        ("rule", "subcommand", "gates", "expected"),
         [
-            pytest.param(_Rule.MIN_GRACE, (), _Level.WARNING, id="policy-advisory"),
-            pytest.param(_Rule.MESSAGE_REQUIRED, ("policy",), _Level.ERROR, id="policy-gated"),
-            pytest.param(_Rule.IDENTITY_MAPPING, ("check",), _Level.WARNING, id="check-warning-stays-warning"),
-            pytest.param(_Rule.CHAIN, (), _Level.ERROR, id="chain-always-gated"),
+            pytest.param(_Rule.MESSAGE_REQUIRED, "all", ("policy",), _Level.ERROR, id="policy-gated"),
+            pytest.param(_Rule.IDENTITY_MAPPING, "all", ("check",), _Level.WARNING, id="check-warning-stays-warning"),
+            # --gate exists only on all; the level map of every other subcommand ignores it
+            pytest.param(_Rule.MIN_GRACE, "check", ("policy",), None, id="gate-never-changes-other-subcommands"),
         ],
     )
-    def test_level_in_all(self, rule: _Rule, gates: tuple[str, ...], expected: _Level) -> None:
+    def test_level_with_gates(
+        self, rule: _Rule, subcommand: str, gates: tuple[str, ...], expected: Optional[_Level]
+    ) -> None:
         """A gated check's rules take the level of that check's own subcommand; warnings of ``check`` stay warnings.
 
         ``--gate=check`` names a check ``all`` already gates on, so it must change nothing — only ``policy`` moves.
 
         """
-        assert _level(rule, "all", gates) is expected
-
-    def test_gate_never_changes_other_subcommands(self) -> None:
-        """``--gate`` exists only on ``all``; the level map of every other subcommand ignores it."""
-        assert _level(_Rule.MIN_GRACE, "check", ("policy",)) is None
+        assert _level(rule, subcommand, gates) is expected
 
     def test_gated_policy_fails_all(self) -> None:
         """A policy violation fails ``all`` only when the run gates on ``policy``.

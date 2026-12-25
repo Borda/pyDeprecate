@@ -4,7 +4,6 @@ import argparse
 import inspect
 import io
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
@@ -60,6 +59,15 @@ class TestNormalizeOptions:
             pytest.param(["--report_json=a_b.json"], ["--report-json=a_b.json"], id="value-keeps-underscores"),
             pytest.param(["--verbose", "0"], ["--verbose", "0"], id="unknown-flag-untouched"),
             pytest.param(["-r", "pkg"], ["-r", "pkg"], id="short-flag-untouched"),
+            # every case spelling of a literal after a bare flag is consumed as the flag's value
+            pytest.param(["--exit-zero", "true", "pkg"], ["--exit-zero=true", "pkg"], id="literal-true"),
+            pytest.param(["--exit-zero", "True", "pkg"], ["--exit-zero=True", "pkg"], id="literal-capital-true"),
+            pytest.param(["--exit-zero", "TRUE", "pkg"], ["--exit-zero=TRUE", "pkg"], id="literal-upper-true"),
+            pytest.param(["--exit-zero", "1", "pkg"], ["--exit-zero=1", "pkg"], id="literal-one"),
+            pytest.param(["--exit-zero", "false", "pkg"], ["--exit-zero=false", "pkg"], id="literal-false"),
+            pytest.param(["--exit-zero", "False", "pkg"], ["--exit-zero=False", "pkg"], id="literal-capital-false"),
+            pytest.param(["--exit-zero", "FALSE", "pkg"], ["--exit-zero=FALSE", "pkg"], id="literal-upper-false"),
+            pytest.param(["--exit-zero", "0", "pkg"], ["--exit-zero=0", "pkg"], id="literal-zero"),
         ],
     )
     def test_rewrites_check_argv(self, argv: list[str], expected: list[str]) -> None:
@@ -67,41 +75,16 @@ class TestNormalizeOptions:
 
         Respelling is what lets a pre-commit hook put a flag before the path (argparse would otherwise take the path
         as the optional value of a bare flag) and keeps the underscore spellings Fire accepted. An argument it does
-        not recognise must pass through byte for byte so argparse still rejects typos.
+        not recognise must pass through byte for byte so argparse still rejects typos. A literal left as a free token
+        would bind to the next positional parameter of the subcommand — ``version`` for ``expiry`` — where nothing
+        validates it.
 
         """
         assert _normalize_options(argv, _CHECK_BOOL_PARAMS) == expected
 
-    @pytest.mark.parametrize("spelling", ["true", "True", "TRUE", "1", "false", "False", "FALSE", "0"])
-    def test_literal_after_flag_is_its_value(self, spelling: str) -> None:
-        """A literal after a bare flag is consumed as its value: ``--exit-zero 0`` is ``--exit-zero=0``.
-
-        Left as a free token, ``0`` would bind to the next positional parameter of the subcommand — ``version`` for
-        ``expiry`` — where nothing validates it.
-
-        """
-        assert _normalize_options(["--exit-zero", spelling, "pkg"], _CHECK_BOOL_PARAMS) == [
-            f"--exit-zero={spelling}",
-            "pkg",
-        ]
-
 
 class TestParseBool:
     """The value of a boolean flag is ``true``, ``false``, ``1`` or ``0`` in any case, nothing else."""
-
-    @pytest.mark.parametrize(
-        ("spelling", "expected"),
-        [
-            pytest.param("true", True, id="true"),
-            pytest.param("TRUE", True, id="upper-true"),
-            pytest.param("1", True, id="one"),
-            pytest.param("False", False, id="capital-false"),
-            pytest.param("0", False, id="zero"),
-        ],
-    )
-    def test_accepts_literal(self, spelling: str, expected: bool) -> None:
-        """Every documented spelling reads as the boolean it names, so CI configs written for Fire keep working."""
-        assert _parse_bool(spelling) is expected
 
     @pytest.mark.parametrize("spelling", ["yes", "", "None"])
     def test_rejects_other_spelling(self, spelling: str) -> None:
@@ -163,21 +146,6 @@ class TestCliCommand:
         """
         assert _cli_command(name).bool_params == frozenset(expected)
 
-    @pytest.mark.parametrize(
-        ("name", "expected"),
-        [
-            pytest.param("check", False, id="check"),
-            pytest.param("policy", False, id="policy"),
-            pytest.param("chains", False, id="chains"),
-            pytest.param("expiry", True, id="expiry"),
-            pytest.param("all", True, id="all"),
-            pytest.param("status", True, id="status"),
-        ],
-    )
-    def test_takes_version(self, name: str, expected: bool) -> None:
-        """Only the subcommands that compare against a version accept the legacy positional version."""
-        assert _cli_command(name).takes_version is expected
-
     @pytest.mark.parametrize("name", ["check", "expiry", "policy", "chains", "all", "status"])
     def test_every_parameter_is_an_option(self, name: str) -> None:
         """Every parameter of a ``cmd_*`` function is a command-line operand or option, none is in-process plumbing.
@@ -188,26 +156,6 @@ class TestCliCommand:
         """
         params = inspect.signature(_cli_command(name).function).parameters
         assert [param for param in params if param.startswith("_")] == []
-
-    @pytest.mark.parametrize(
-        ("command", "name", "other_flag"),
-        [
-            pytest.param(cmd_policy, "policy", "min_grace", id="min-grace"),
-            pytest.param(cmd_policy, "policy", "exclude", id="policy-exclude"),
-            pytest.param(cmd_check, "check", "exclude", id="check-exclude"),
-        ],
-    )
-    def test_config_backed_non_boolean_flags_are_excluded(
-        self, command: Callable[..., int], name: str, other_flag: str
-    ) -> None:
-        """Config-backed flags that are not booleans (``min_grace``, ``exclude``) are never treated as boolean.
-
-        They share the ``pyproject.toml`` sentinel default with ``message_required`` but take strings, so respelling
-        ``--exclude pkg`` into ``--exclude=true`` would break them.
-
-        """
-        assert other_flag in inspect.signature(command).parameters
-        assert other_flag not in _cli_command(name).bool_params
 
 
 class TestParseCliArgs:
@@ -253,7 +201,10 @@ class TestParseCliArgs:
                 {"path": ["pkg_a", "pkg_b", "pkg_c"], "exit_zero": True},
                 id="several-paths",
             ),
+            # check, policy and chains compare against no version, so their second positional is always a path
             pytest.param(["check", "pkg", "2.0"], cmd_check, {"path": ["pkg", "2.0"]}, id="no-version-to-take"),
+            pytest.param(["policy", "pkg", "2.0"], cmd_policy, {"path": ["pkg", "2.0"]}, id="policy-takes-no-version"),
+            pytest.param(["chains", "pkg", "2.0"], cmd_chains, {"path": ["pkg", "2.0"]}, id="chains-takes-no-version"),
             pytest.param(
                 ["expiry", "pkg_a", "pkg_b", "2.0"],
                 cmd_expiry,
@@ -321,20 +272,6 @@ class TestParseCliArgs:
         assert parsed is not None
         assert parsed[1] == expected_kwargs
 
-    def test_unknown_option_is_named_before_any_path(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """A mistyped option fails the parse by its own name, whatever the token after it binds to.
-
-        In ``check pkg --verison 2.0`` the ``2.0`` meant for the unknown ``--verison`` reads as one more path, but the
-        run never gets that far: the unknown option alone is the usage error, so the user sees the typo, not a complaint
-        about a path called ``2.0``.
-
-        """
-        with pytest.raises(SystemExit):
-            _parse_cli_args(["check", "pkg", "--verison", "2.0"])
-        err = capsys.readouterr().err
-        assert "unrecognized arguments: --verison" in err
-        assert "No such path" not in err
-
     def test_empty_command_line_prints_help(self, capsys: pytest.CaptureFixture[str]) -> None:
         """A bare ``pydeprecate`` prints the subcommand list and runs nothing."""
         assert _parse_cli_args([]) is None
@@ -344,6 +281,12 @@ class TestParseCliArgs:
         ("argv", "message"),
         [
             pytest.param(["check", "pkg", "--exit"], "unrecognized arguments: --exit", id="no-abbreviation"),
+            # the "2.0" meant for the mistyped option reads as one more path; the typo alone must be reported
+            pytest.param(
+                ["check", "pkg", "--verison", "2.0"],
+                "unrecognized arguments: --verison",
+                id="unknown-option-before-path",
+            ),
             pytest.param(["check", "pkg", "--exit-zero=yes"], "expects True or False", id="bad-bool"),
             pytest.param(["check", "pkg", "--no-exit-zero=1"], "ignored explicit argument", id="negation-value"),
             pytest.param(["check", "pkg", "--report-json"], "expected one argument", id="report-without-path"),

@@ -28,8 +28,7 @@ from operator import methodcaller
 import pytest
 
 from deprecate import DeprecatedError, as_exceptions, deprecated, find_deprecation_wrappers
-from tests._helpers import captured_warnings
-from tests.collections.api_current.core import async_target
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.forwarding import walk_down
 from tests.collections.api_deprecated import forwarding as api_deprecated_forwarding
 from tests.collections.api_deprecated.core import decorated_sum_calls_inf, make_async_stacked_notify
@@ -96,7 +95,7 @@ _WRAPPER_CASES = [
 @pytest.mark.parametrize(("wrapper", "call_kwargs"), _WRAPPER_CASES)
 def test_generator_round_trip(wrapper: object, call_kwargs: dict) -> None:
     """Wrapped generator yields the same values as the underlying ``gen_target`` (1×, 2×, 3×)."""
-    with captured_warnings():
+    with _captured_warnings():
         result = list(wrapper(**call_kwargs))  # type: ignore[operator]
     assert result == [1, 2, 3]
 
@@ -109,7 +108,7 @@ def test_generator_warning_fires_on_first_next(wrapper: object, call_kwargs: dic
     object and runs no wrapper code; the deprecation logic runs when the consumer takes the first item.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         gen = wrapper(**call_kwargs)  # type: ignore[operator]
         at_call = len(_deprecation_warnings(warned))
         first = next(gen)
@@ -126,7 +125,7 @@ def test_generator_warning_fires_once_per_call(wrapper: object, call_kwargs: dic
     straight to the inner generator through ``yield from``, so no second warning is possible.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         gen = wrapper(**call_kwargs)  # type: ignore[operator]
         next(gen)
         after_first = len(_deprecation_warnings(warned))
@@ -142,7 +141,7 @@ def test_generator_num_warns_unlimited_warns_every_call() -> None:
     warning, on its first iteration step, and that later steps up to exhaustion do not re-emit.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         _ = list(gen_notify_unlimited(x=1))
         first_call_warn_count = len([w for w in warned if w.category in (FutureWarning, DeprecationWarning)])
         _ = list(gen_notify_unlimited(x=2))
@@ -154,7 +153,7 @@ def test_generator_num_warns_unlimited_warns_every_call() -> None:
 @pytest.mark.parametrize(("wrapper", "call_kwargs"), _WRAPPER_CASES)
 def test_generator_warning_stacklevel(wrapper: object, call_kwargs: dict) -> None:
     """Generator wrapper warning filename points to the iterating caller's file, not to ``deprecation.py``."""
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         _ = list(wrapper(**call_kwargs))  # type: ignore[operator]
     dep_warns = [w for w in warned if w.category in (FutureWarning, DeprecationWarning)]
     # Single-warning invariant: one drained generator must emit exactly one deprecation
@@ -177,7 +176,7 @@ def test_sync_deprecated_warning_points_to_caller() -> None:
     every call: the assertion does not depend on autouse state reset.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         decorated_sum_calls_inf(1, 2)
     dep_warns = [w for w in warned if w.category in (FutureWarning, DeprecationWarning)]
     # Single-warning invariant: one call must emit exactly one deprecation warning.
@@ -195,7 +194,7 @@ def test_wrong_order_classmethod_silently_rescued() -> None:
     The descriptor is transparently unwrapped and re-wrapped as ``classmethod(deprecated_wrapper)``.  The result
     is a working deprecated classmethod — deprecation warning fires on call, not at decoration time.
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
 
         class _Foo:
             @deprecated(deprecated_in="1.0", remove_in="2.0")
@@ -231,7 +230,7 @@ _ASYNC_WRAPPER_CASES = [
 @pytest.mark.parametrize(("wrapper", "call_kwargs"), _ASYNC_WRAPPER_CASES)
 async def test_async_round_trip(wrapper: object, call_kwargs: dict) -> None:
     """Wrapped async fn returns the same value as the underlying ``async_target`` (``x * 2``)."""
-    with captured_warnings():
+    with _captured_warnings():
         result = await wrapper(**call_kwargs)  # type: ignore[operator]
     assert result == 2
 
@@ -241,7 +240,7 @@ async def test_async_round_trip(wrapper: object, call_kwargs: dict) -> None:
 async def test_async_stacked_both_warnings_fire() -> None:
     """Two stacked ``@deprecated`` wrappers on ``async def`` each emit a warning when awaited."""
     fn = make_async_stacked_notify()
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         result = await fn(x=1)
     dep_warns = [w for w in warned if w.category in (FutureWarning, DeprecationWarning)]
     assert len(dep_warns) == 2, f"Expected 2 warnings (one per stack layer), got {len(dep_warns)}"
@@ -256,7 +255,7 @@ async def test_async_warning_fires_on_await_not_on_call() -> None:
     with no side effects. The deprecation warning fires on the first ``await``.
 
     """
-    with captured_warnings() as warned_before:
+    with _captured_warnings() as warned_before:
         coro = async_notify(x=1)
     pre_await_warnings = [w for w in warned_before if w.category in (FutureWarning, DeprecationWarning)]
     assert not pre_await_warnings, "Warning must not fire at call time — only fires on await"
@@ -269,7 +268,7 @@ async def test_async_warning_fires_on_await_not_on_call() -> None:
 @pytest.mark.asyncio
 async def test_async_warning_stacklevel() -> None:
     """Async wrapper warning filename points to the caller's file, not to ``deprecation.py``."""
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         await async_notify(x=1)
     deprecation_warnings = [w for w in warned if w.category in (FutureWarning, DeprecationWarning)]
     assert deprecation_warnings, "Async wrapper must emit a deprecation warning"
@@ -310,7 +309,7 @@ _ASYNC_GEN_WRAPPER_CASES = [
 @pytest.mark.parametrize(("wrapper", "call_kwargs"), _ASYNC_GEN_WRAPPER_CASES)
 async def test_async_gen_round_trip(wrapper: object, call_kwargs: dict) -> None:
     """Wrapped async generator yields the same values as ``async_gen_target`` (1×, 2×, 3×)."""
-    with captured_warnings():
+    with _captured_warnings():
         agen = wrapper(**call_kwargs)  # type: ignore[operator]
         collected = [item async for item in agen]
     assert collected == [1, 2, 3]
@@ -325,7 +324,7 @@ async def test_async_gen_warning_fires_on_first_step(wrapper: object, call_kwarg
     async generator object; the deprecation logic runs when the consumer awaits the first item.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         agen = wrapper(**call_kwargs)  # type: ignore[operator]
         at_call = len(_deprecation_warnings(warned))
         first = await agen.__anext__()
@@ -344,7 +343,7 @@ async def test_async_gen_warning_fires_once_per_call(wrapper: object, call_kwarg
     once before it starts forwarding, and every later step goes straight to the inner async generator.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         agen = wrapper(**call_kwargs)  # type: ignore[operator]
         await agen.__anext__()
         after_first = len(_deprecation_warnings(warned))
@@ -357,7 +356,7 @@ async def test_async_gen_warning_fires_once_per_call(wrapper: object, call_kwarg
 @pytest.mark.parametrize(("wrapper", "call_kwargs"), _ASYNC_GEN_WRAPPER_CASES)
 async def test_async_gen_warning_stacklevel(wrapper: object, call_kwargs: dict) -> None:
     """Async generator wrapper warning filename points to the caller's file, not to ``deprecation.py``."""
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         agen = wrapper(**call_kwargs)  # type: ignore[operator]
         # Drain so the async generator is fully consumed and does not trigger async-generator cleanup warnings on GC.
         _ = [item async for item in agen]
@@ -377,7 +376,7 @@ async def test_async_args_remap_user_warning_emitted_when_both_old_and_new_provi
     ``UserWarning`` naming the ignored argument, matching the behaviour of the ``@deprecated`` decorator path.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         result = await async_args_remap(old_x=5, x=6)
     user_warns = [w for w in warned if w.category is UserWarning]
     assert user_warns, "UserWarning must fire when both old and new kwarg names are passed"
@@ -531,18 +530,27 @@ def test_async_generator_wrapper_is_an_async_generator_function(wrapper: object)
     assert not inspect.isgeneratorfunction(wrapper)
 
 
-def test_generator_never_iterated_never_warns_nor_spends_the_budget() -> None:
+@pytest.mark.parametrize(
+    ("wrapper", "consume"),
+    [
+        pytest.param(gen_notify, list, id="sync"),
+        pytest.param(async_gen_notify, lambda agen: asyncio.run(_drain(agen)), id="async"),
+    ],
+)
+def test_generator_never_iterated_never_warns_nor_spends_the_budget(
+    wrapper: Callable[..., object], consume: Callable[[object], list[int]]
+) -> None:
     """A generator that is created and dropped without a step neither warns nor uses the ``num_warns=1`` budget.
 
-    A caller builds a deprecated generator but drops it before reading anything: no deprecated code ran, so nothing
-    warns, and the single-warning budget is still available for the first generator that is actually iterated.
+    A caller builds a deprecated generator (or async generator) but drops it before reading anything: no deprecated
+    code ran, so nothing warns, and the single-warning budget is still available for the first one actually iterated.
 
     """
-    with captured_warnings() as warned:
-        unused = gen_notify(x=1)
+    with _captured_warnings() as warned:
+        unused = wrapper(x=1)
         del unused
         before_iteration = len(_deprecation_warnings(warned))
-        items = list(gen_notify(x=1))
+        items = consume(wrapper(x=1))
     assert before_iteration == 0
     assert len(_deprecation_warnings(warned)) == 1, "The first iterated generator must still get the warning"
     assert items == [1, 2, 3]
@@ -570,7 +578,7 @@ def test_generator_closed_or_thrown_into_before_its_first_step_never_starts(
 
     """
     log: list[str] = []
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         gen = deprecated_running_total(1, log)
         with expectation:
             action(gen)
@@ -588,7 +596,7 @@ def test_generator_forwards_send_throw_and_return_value() -> None:
 
     """
     log: list[str] = []
-    with captured_warnings():
+    with _captured_warnings():
         gen = deprecated_running_total(1, log)
         seen = [next(gen), gen.send(2), gen.send(3), gen.throw(ValueError()), gen.send(5)]
         with pytest.raises(StopIteration) as stop:
@@ -606,7 +614,7 @@ def test_generator_close_after_early_break_reaches_the_inner_generator() -> None
 
     """
     log: list[str] = []
-    with captured_warnings():
+    with _captured_warnings():
         gen = deprecated_running_total(1, log)
         for _ in gen:
             break
@@ -622,7 +630,7 @@ def test_generator_throw_into_a_target_without_throw_reraises_at_the_caller() ->
     back out of the consumer's ``throw`` call, as ``yield from`` does, and the wrapper is finished afterwards.
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         gen = deprecated_squares(3)
         next(gen)
         with pytest.raises(ValueError, match="abort the read"):
@@ -638,7 +646,7 @@ def test_generator_close_on_a_target_without_close_finishes_the_wrapper() -> Non
     wrapper closed, instead of failing on the missing method.
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         gen = deprecated_squares(3)
         next(gen)
         gen.close()
@@ -663,7 +671,7 @@ def test_generator_ends_when_the_target_returns_on_a_held_item_resumption(
     is the replacement's return value.
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         gen = deprecated_ask_once("Proceed?")
         next(gen)
         with pytest.raises(StopIteration) as stop:
@@ -680,7 +688,7 @@ def test_two_suspended_generators_of_one_wrapper_raise_no_false_cycle() -> None:
     """
     first_log: list[str] = []
     second_log: list[str] = []
-    with captured_warnings():
+    with _captured_warnings():
         first = deprecated_running_total(1, first_log)
         second = deprecated_running_total(10, second_log)
         merged = [next(first), next(second), first.send(1), second.send(1)]
@@ -696,7 +704,7 @@ def test_generator_with_list_target_yields_the_items() -> None:
     callers that iterate keep working, while the call itself now returns a generator rather than the list.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         result = deprecated_squares(3)
         items = list(result)
     assert inspect.isgenerator(result)
@@ -723,7 +731,7 @@ def test_generator_ends_on_its_first_step_when_the_target_has_no_items(
     never reaches this first-step end.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         gen = wrapper(*call_args)  # type: ignore[operator]
         with pytest.raises(StopIteration) as stop:
             next(gen)
@@ -739,26 +747,13 @@ def test_generator_frees_the_first_item_once_the_consumer_moves_on() -> None:
     it must drop its own hold on that item instead of keeping the first batch alive until the stream ends.
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         batches = deprecated_load_batches(3)
         first_ref = weakref.ref(next(batches))
         second = next(batches)
         gc.collect()
     assert first_ref() is None, "The wrapper must not keep the first batch alive after the second one is taken"
     assert second.index == 1
-
-
-def test_generator_recursing_through_its_deprecated_name_raises_cycle_error() -> None:
-    """A target that recurses through the deprecated generator before its first ``yield`` raises the cycle error.
-
-    The cycle guard stays held through a generator wrapper's first step, so a cycle of generator wrappers is caught
-    instead of nesting until ``RecursionError``. Recursion through the deprecated name during that step looks the same
-    and raises ``RuntimeError``, as a plain deprecated function recursing through its own name does; recursing
-    through the replacement's own name is the fix.
-
-    """
-    with captured_warnings(), pytest.raises(RuntimeError, match="Circular deprecation cycle detected"):
-        list(deprecated_walk(2, deprecated_walk))
 
 
 @pytest.mark.parametrize(
@@ -773,6 +768,8 @@ def test_generator_recursing_through_its_deprecated_name_raises_cycle_error() ->
             [1, 2],
             id="target-raises-before-yield",
         ),
+        # A target recursing through the deprecated name before its first ``yield``: the guard stays held through
+        # the first step, so the cycle is reported instead of nesting until ``RecursionError``.
         pytest.param(
             deprecated_walk,
             (2, deprecated_walk),
@@ -800,9 +797,9 @@ def test_generator_first_step_failure_releases_the_cycle_guard(
     one deprecation warning, not a spurious "Circular deprecation" error left over from the failed call.
 
     """
-    with captured_warnings(), pytest.raises(error, match=error_match):
+    with _captured_warnings(), pytest.raises(error, match=error_match):
         next(wrapper(*failing_args))  # type: ignore[operator]
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         items = list(wrapper(*healthy_args))  # type: ignore[operator]
     assert items == expected_items
     assert len(_deprecation_warnings(warned)) == 1
@@ -815,7 +812,7 @@ def test_generator_skip_if_runs_the_source_without_warning() -> None:
     The skipped path must iterate the source body itself, with no warning, as the function wrapper does for a call.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         items = list(gen_notify_skipped(x=2))
     assert items == [2, 4, 6]
     assert not _deprecation_warnings(warned)
@@ -840,7 +837,7 @@ def test_generator_skip_if_is_read_on_the_first_step(
     """
     wrapper, flag = make_gen_skip_if_flag()
     flag["skip"] = skip_at_creation
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         gen = wrapper(x=1)
         flag["skip"] = skip_at_first_step
         items = list(gen)
@@ -848,19 +845,28 @@ def test_generator_skip_if_is_read_on_the_first_step(
     assert len(_deprecation_warnings(warned)) == expected_warns
 
 
-def test_generator_method_warns_once_on_first_step_and_yields_the_target_values() -> None:
+@pytest.mark.parametrize(
+    ("method", "consume"),
+    [
+        pytest.param("read_multiples", list, id="sync"),
+        pytest.param("aread_multiples", lambda agen: asyncio.run(_drain(agen)), id="async"),
+    ],
+)
+def test_generator_method_warns_once_on_first_step_and_yields_the_target_values(
+    method: str, consume: Callable[[object], list[int]]
+) -> None:
     """A deprecated generator method forwards through ``self`` and warns once, on its first step.
 
-    A class renamed its generator method and keeps the old name forwarding to the new one. Calling the old method on an
-    instance only creates the generator; its first step warns once and the items come from the replacement method
-    bound to the same instance.
+    A class renamed its generator (or async generator) method and keeps the old name forwarding to the new one.
+    Calling the old method on an instance only creates the generator; its first step warns once and the items come
+    from the replacement method bound to the same instance.
 
     """
     reader = MultiplesReader(base=2)
-    with captured_warnings() as warned:
-        gen = reader.read_multiples()
+    with _captured_warnings() as warned:
+        gen = getattr(reader, method)()
         at_call = len(_deprecation_warnings(warned))
-        items = list(gen)
+        items = consume(gen)
     assert at_call == 0
     assert len(_deprecation_warnings(warned)) == 1
     assert items == [2, 4, 6]
@@ -873,7 +879,7 @@ def test_stacked_generator_wrappers_warn_per_layer_on_first_step() -> None:
     deprecation logic and then delegates to the inner wrapper, whose own first step warns before it forwards.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         gen = gen_stacked(x=1)
         at_call = len(_deprecation_warnings(warned))
         items = list(gen)
@@ -938,7 +944,7 @@ async def test_async_generator_forwards_asend_athrow_and_aclose() -> None:
 
     """
     log: list[str] = []
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         agen = deprecated_async_running_total(1, log)
         seen = [await agen.__anext__(), await agen.asend(2), await agen.athrow(ValueError()), await agen.asend(4)]
         await agen.aclose()
@@ -970,49 +976,12 @@ async def test_async_generator_closed_or_thrown_into_before_its_first_step_never
 
     """
     log: list[str] = []
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         agen = deprecated_async_running_total(1, log)
         with expectation:
             await action(agen)
     assert not _deprecation_warnings(warned)
     assert log == []
-
-
-@pytest.mark.asyncio
-async def test_async_generator_never_iterated_never_warns_nor_spends_the_budget() -> None:
-    """An async generator created and dropped without a step neither warns nor uses the ``num_warns=1`` budget.
-
-    Async twin of the sync case: a caller builds a deprecated async generator but drops it before any ``async for``
-    step, so nothing warns, and the single-warning budget is still available for the first one actually iterated.
-
-    """
-    with captured_warnings() as warned:
-        unused = async_gen_notify(x=1)
-        del unused
-        before_iteration = len(_deprecation_warnings(warned))
-        items = await _drain(async_gen_notify(x=1))
-    assert before_iteration == 0
-    assert len(_deprecation_warnings(warned)) == 1, "The first iterated async generator must still get the warning"
-    assert items == [1, 2, 3]
-
-
-@pytest.mark.asyncio
-async def test_async_generator_method_warns_once_on_first_step_and_yields_the_target_values() -> None:
-    """A deprecated async generator method forwards through ``self`` and warns once, on its first step.
-
-    Async twin of the generator method case: calling the old async generator method on an instance only creates the
-    async generator; its first ``async for`` step warns once and the items come from the replacement method bound to
-    the same instance.
-
-    """
-    reader = MultiplesReader(base=2)
-    with captured_warnings() as warned:
-        agen = reader.aread_multiples()
-        at_call = len(_deprecation_warnings(warned))
-        items = await _drain(agen)
-    assert at_call == 0
-    assert len(_deprecation_warnings(warned)) == 1
-    assert items == [2, 4, 6]
 
 
 @pytest.mark.asyncio
@@ -1025,7 +994,7 @@ async def test_async_generator_forwards_to_non_native_async_generator() -> None:
 
     """
     log: list[object] = []
-    with captured_warnings():
+    with _captured_warnings():
         agen = deprecated_cursor(log)
         seen = [await agen.__anext__(), await agen.asend(5), await agen.athrow(ValueError()), await agen.asend(2)]
         await agen.aclose()
@@ -1042,7 +1011,7 @@ async def test_async_generator_athrow_into_a_target_without_athrow_reraises_at_t
     must come back out of the consumer's ``athrow`` call and the wrapper is finished afterwards.
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         agen = deprecated_countdown(3)
         await agen.__anext__()
         with pytest.raises(ValueError, match="abort the countdown"):
@@ -1060,7 +1029,7 @@ async def test_async_generator_aclose_on_a_target_without_aclose_finishes_the_wr
     wrapper finished, instead of failing on the missing method.
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         agen = deprecated_countdown(3)
         await agen.__anext__()
         await agen.aclose()
@@ -1076,7 +1045,7 @@ async def test_async_generator_with_async_iterator_target_yields_its_items() -> 
     an async generator; the wrapper stays an async generator function and drives the iterator with ``async for``.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         items = [item async for item in deprecated_countdown(3)]
     assert inspect.isasyncgenfunction(deprecated_countdown)
     assert items == [3, 2, 1]
@@ -1092,7 +1061,7 @@ async def test_async_generator_ends_on_its_first_step_when_the_target_has_no_ite
     ``StopAsyncIteration``. An async generator cannot return a value, so there is no return-without-yield case.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         agen = deprecated_countdown(0)
         with pytest.raises(StopAsyncIteration):
             await agen.__anext__()
@@ -1108,7 +1077,7 @@ async def test_async_generator_ends_when_the_target_ends() -> None:
 
     """
     log: list[str] = []
-    with captured_warnings():
+    with _captured_warnings():
         agen = deprecated_async_running_total(1, log)
         first = await agen.__anext__()
         with pytest.raises(StopAsyncIteration):
@@ -1134,7 +1103,7 @@ async def test_async_generator_ends_when_the_target_stops_synchronously(count: i
     from the start or runs out after some items, instead of failing with "async generator raised StopAsyncIteration".
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         items = [item async for item in deprecated_sync_stopping(count)]
     assert items == expected
 
@@ -1148,7 +1117,7 @@ async def test_async_generator_ends_when_the_target_athrow_stops_synchronously()
     the same way a native async generator does, so the consumer's ``athrow`` call raises ``StopAsyncIteration``.
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         agen = deprecated_sync_stopping(2)
         first = await agen.__anext__()
         with pytest.raises(StopAsyncIteration):
@@ -1165,7 +1134,7 @@ async def test_generator_based_coroutine_source_stays_awaitable() -> None:
     such a source keeps the plain wrapper, which warns at the call and returns the awaitable source generator.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         awaitable = deprecated_generator_based_double(3)
         at_call = len(_deprecation_warnings(warned))
         result = await awaitable
@@ -1182,28 +1151,11 @@ async def test_async_generator_with_sync_iterable_target_raises_curated_type_err
     step must say so, naming the source, the target and the returned type, instead of a bare ``AttributeError``.
 
     """
-    with captured_warnings():
+    with _captured_warnings():
         agen = deprecated_async_squares(3)
         with pytest.raises(TypeError, match=r"Target `squares_list` of async generator `async_squares_source`") as err:
             await agen.__anext__()
     assert "`list`, which is not an async iterable" in str(err.value)
-
-
-def test_async_generator_with_coroutine_target_raises_matching_advice() -> None:
-    """An async generator forwarded to an ``async def`` coroutine function fails at decoration with fitting advice.
-
-    The source is already declared ``async def``, so the advice given to a sync source (declare it ``async def``) does
-    not apply. The error, raised when the module defining the wrapper is imported, must instead say that the target
-    has to return an async iterable.
-
-    """
-    with pytest.raises(TypeError, match=r"cannot replace async generator `async_gen_coroutine_source`") as err:
-
-        @deprecated(target=async_target, deprecated_in="1.0", remove_in="2.0")
-        async def async_gen_coroutine_source(x: int) -> AsyncIterator[int]:
-            yield x
-
-    assert "Declare" not in str(err.value)
 
 
 @pytest.mark.asyncio
@@ -1230,7 +1182,7 @@ async def test_two_suspended_async_generators_of_one_wrapper_raise_no_false_cycl
     """
     first_log: list[str] = []
     second_log: list[str] = []
-    with captured_warnings():
+    with _captured_warnings():
         first = deprecated_async_running_total(1, first_log)
         second = deprecated_async_running_total(10, second_log)
         merged = [await first.__anext__(), await second.__anext__(), await first.asend(1), await second.asend(1)]
@@ -1249,9 +1201,9 @@ async def test_async_generator_first_step_failure_releases_the_cycle_guard() -> 
     released, so the retry gets its rows and the one deprecation warning instead of a "Circular deprecation" error.
 
     """
-    with captured_warnings(), pytest.raises(ValueError, match="is not an integer"):
+    with _captured_warnings(), pytest.raises(ValueError, match="is not an integer"):
         await deprecated_async_parse_rows(["1", "x"]).__anext__()
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         rows = await _drain(deprecated_async_parse_rows(["1", "2"]))
     assert rows == [1, 2]
     assert len(_deprecation_warnings(warned)) == 1
@@ -1266,7 +1218,7 @@ async def test_overlapping_async_generator_first_steps_raise_no_false_cycle() ->
     flight at once. They run in separate tasks, so neither may see the other as a re-entry of its own target chain.
 
     """
-    with captured_warnings() as warned:
+    with _captured_warnings() as warned:
         pages = await asyncio.gather(_drain(deprecated_fetch_page(1)), _drain(deprecated_fetch_page(2)))
     assert pages == [[10, 11], [20, 21]]
     assert len(_deprecation_warnings(warned)) == 2

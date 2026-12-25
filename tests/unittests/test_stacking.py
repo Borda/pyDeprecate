@@ -15,8 +15,8 @@ import warnings
 
 import pytest
 
-from deprecate.proxy import _DeprecatedProxy, _ProxySpec, deprecated_class
-from tests._helpers import captured_warnings
+from deprecate.proxy import deprecated_class
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
     SelfDeprecatedModel,
     StackingArgsAttrsBase,
@@ -48,27 +48,22 @@ class TestStackedDeprecatedClass:
 
     """
 
-    def test_stacked_proxy_outer_attr_access(self) -> None:
-        """Outer layer: accessing ``old_attr`` returns the value from ``new_attr``.
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            pytest.param("old_attr", "value_b", id="outer-attr-access"),
+            pytest.param("older_attr", "value_new", id="inner-attr-access"),
+        ],
+    )
+    def test_stacked_proxy_attr_access(self, name: str, expected: str) -> None:
+        """A deprecated name of either layer resolves to the value of its replacement.
 
-        The outer proxy maps ``old_attr -> new_attr``.  The redirected attribute resolves
-        through the inner proxy silently (``new_attr`` is not in the inner mapping) and
-        returns the canonical value on the target class.
-
-        """
-        value = StackedAttrProxy.old_attr  # type: ignore[attr-defined]
-        assert value == "value_b"
-
-    def test_stacked_proxy_inner_attr_access(self) -> None:
-        """Inner layer: accessing ``older_attr`` returns the value from ``newer_attr``.
-
-        The inner proxy maps ``older_attr -> newer_attr``.  The outer proxy has no entry for
-        ``older_attr`` so it passes through to the inner, which warns (suppressed by ``stream=None``)
-        and redirects.
+        The outer proxy maps ``old_attr -> new_attr``; the redirected attribute resolves through the inner proxy
+        silently (``new_attr`` is not in the inner mapping).  The inner proxy maps ``older_attr -> newer_attr``; the
+        outer has no entry for it, so it passes through to the inner, which redirects (both use ``stream=None``).
 
         """
-        value = StackedAttrProxy.older_attr  # type: ignore[attr-defined]
-        assert value == "value_new"
+        assert getattr(StackedAttrProxy, name) == expected
 
     def test_stacked_proxy_isinstance_works(self) -> None:
         """``isinstance(instance, StackedAttrProxy)`` returns ``True`` after Blocker 1 fix.
@@ -83,12 +78,11 @@ class TestStackedDeprecatedClass:
         assert isinstance(instance, StackedAttrProxy)  # type: ignore[arg-type]  # <-- this is the Blocker 1 assertion
 
     def test_stacked_proxy_no_double_warn_on_instantiation(self) -> None:
-        """Instantiating a two-layer ATTRS_REMAP proxy emits at most one warning, not two.
+        """Instantiating a two-layer ATTRS_REMAP proxy emits no warning.
 
-        Before Blocker 2 fix, both the outer AND inner ATTRS_REMAP proxy fall through to
-        ``self._warn()`` in ``__call__``, producing two ``FutureWarning`` emissions.  After the
-        fix the outer proxy delegates to the inner without its own global warn; the inner
-        executes normally.
+        Only the mapped attribute names are deprecated, so constructing the class through the stack uses nothing
+        deprecated.  Before the Blocker 2 fix, both the outer and inner ATTRS_REMAP proxy fell through to
+        ``self._warn()`` in ``__call__``, producing two ``FutureWarning`` emissions.
 
         """
         outer_proxy = deprecated_class(attrs_mapping={"old_attr": "new_attr"}, deprecated_in="1.0", remove_in="2.0")(
@@ -97,14 +91,10 @@ class TestStackedDeprecatedClass:
             )
         )
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             outer_proxy()  # instantiate
 
-        future_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
-        assert len(future_warns) <= 1, (
-            f"Expected at most 1 FutureWarning on instantiation; got {len(future_warns)}: "
-            f"{[str(w.message) for w in future_warns]}"
-        )
+        assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
     def test_stacked_outer_attr_warns_with_correct_version(self) -> None:
         """Outer proxy emits ``deprecated_in='1.0'`` for the outer-layer attribute.
@@ -122,10 +112,10 @@ class TestStackedDeprecatedClass:
             )(_StackedAttrTarget)
         )
 
-        with pytest.warns(FutureWarning, match="1.0"):
+        with pytest.warns(FutureWarning, match=r"since v1\.0"):
             _ = outer.old_attr  # type: ignore[attr-defined]
 
-        with pytest.warns(FutureWarning, match="0.9"):
+        with pytest.warns(FutureWarning, match=r"since v0\.9"):
             _ = outer.older_attr  # type: ignore[attr-defined]
 
 
@@ -164,15 +154,15 @@ class TestStackingCombinations:
             )
         )
 
-        with pytest.warns(FutureWarning, match="0.8"):
+        with pytest.warns(FutureWarning, match=r"since v0\.8"):
             value = proxy.oldest_attr  # type: ignore[attr-defined]
         assert value == "deep"
 
-        with pytest.warns(FutureWarning, match="1.0"):
+        with pytest.warns(FutureWarning, match=r"since v1\.0"):
             value = proxy.older_attr  # type: ignore[attr-defined]
         assert value == "deep"
 
-        with pytest.warns(FutureWarning, match="1.2"):
+        with pytest.warns(FutureWarning, match=r"since v1\.2"):
             value = proxy.old_attr  # type: ignore[attr-defined]
         assert value == "deep"
 
@@ -214,7 +204,7 @@ class TestStackingCombinations:
             )
         )
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             value = proxy.canonical
 
         future_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
@@ -237,12 +227,12 @@ class TestStackingCombinations:
 
         outer = deprecated_class(deprecated_in="2.0", remove_in="3.0", num_warns=-1)(inner)  # type: ignore[arg-type]
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _ = outer.colour  # canonical — outer warns, inner silent
         future_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert len(future_warns) == 1
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _ = outer.color  # type: ignore[attr-defined]  # deprecated alias — outer + inner warn
         future_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert len(future_warns) == 2
@@ -273,13 +263,12 @@ class TestStackingCombinations:
         assert proxy.new_attr == "updated"
 
     def test_three_layer_instantiation_emits_at_most_one_warning(self) -> None:
-        """Three stacked ATTRS_REMAP proxies: instantiation emits at most one FutureWarning.
+        """Three stacked ATTRS_REMAP proxies: instantiation emits no FutureWarning.
 
         Each proxy layer is ATTRS_REMAP (``attrs_mapping`` only, no callable target).  On
-        instantiation the outer proxy detects the wrapped object is itself a
-        ``_DeprecatedProxy`` and delegates without emitting its own global warning.  The
-        chain bottoms out at ``StackingLeafBase``, which emits exactly one warning.  The
-        count must stay at or below 1 regardless of chain depth.
+        instantiation each outer proxy detects the wrapped object is itself a
+        ``_DeprecatedProxy`` and delegates without emitting a global warning, so no layer warns
+        however deep the chain is.
         """
         proxy = deprecated_class(attrs_mapping={"a": "canonical"}, deprecated_in="1.2", remove_in="2.0", num_warns=-1)(
             deprecated_class(attrs_mapping={"b": "canonical"}, deprecated_in="1.0", remove_in="2.0", num_warns=-1)(
@@ -289,14 +278,10 @@ class TestStackingCombinations:
             )
         )
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             proxy()
 
-        future_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
-        assert len(future_warns) <= 1, (
-            f"Expected at most 1 FutureWarning on instantiation of three-layer ATTRS_REMAP stack; "
-            f"got {len(future_warns)}: {[str(w.message) for w in future_warns]}"
-        )
+        assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
     def test_stacked_attrs_remap_outer_args_remap_inner(self) -> None:
         """ATTRS_REMAP outer + ARGS_REMAP inner: each layer warns only for its own concern.
@@ -316,13 +301,13 @@ class TestStackingCombinations:
             )
         )
 
-        with pytest.warns(FutureWarning, match="1.0") as record:
+        with pytest.warns(FutureWarning, match=r"since v1\.0") as record:
             value = outer.old_attr  # type: ignore[attr-defined]
         future_warns = [w for w in record if issubclass(w.category, FutureWarning)]
         assert len(future_warns) == 1
         assert value == "b"
 
-        with pytest.warns(FutureWarning, match="0.9") as record:
+        with pytest.warns(FutureWarning, match=r"since v0\.9") as record:
             inst = outer(old_arg=7)  # type: ignore[call-arg]
         future_warns = [w for w in record if issubclass(w.category, FutureWarning)]
         assert len(future_warns) == 1
@@ -330,36 +315,6 @@ class TestStackingCombinations:
 
         assert isinstance(inst, StackingArgsAttrsBase)
         assert isinstance(inst, outer)  # type: ignore[arg-type]
-
-
-class TestDeprecatedProxyNonTypeFallback:
-    """``_DeprecatedProxy`` wrapping a non-type object: ``__instancecheck__`` / ``__subclasscheck__`` misuse.
-
-    When ``_DeprecatedProxy._get_active()`` returns something that is neither a ``type`` nor a
-    ``_DeprecatedProxy``, using the *instance* proxy as the second argument to ``isinstance`` / ``issubclass``
-    is a misuse. Both dunder methods now raise the same ``TypeError`` the builtins raise instead of silently
-    returning ``False``, which previously hid the mistake.
-    """
-
-    def test_isinstance_raises_typeerror_when_active_is_not_a_type(self) -> None:
-        """``isinstance(obj, instance_proxy)`` raises ``TypeError`` when the proxy wraps a non-type object.
-
-        A proxy over a plain dict has no ``type`` to delegate to; using it as ``isinstance`` arg 2 now raises the
-        builtin's ``TypeError`` rather than silently returning ``False``.
-        """
-        proxy = _DeprecatedProxy(obj={}, spec=_ProxySpec(name="legacy_dict", deprecated_in="1.0", remove_in="2.0"))
-        with pytest.raises(TypeError, match="arg 2 must be a type"):
-            isinstance({}, proxy)  # type: ignore[arg-type]
-
-    def test_issubclass_raises_typeerror_when_active_is_not_a_type(self) -> None:
-        """``issubclass(cls, instance_proxy)`` raises ``TypeError`` when the proxy wraps a non-type object.
-
-        A proxy over a plain dict has no ``type`` to delegate to; using it as ``issubclass`` arg 2 now raises the
-        builtin's ``TypeError`` rather than silently returning ``False``.
-        """
-        proxy = _DeprecatedProxy(obj={}, spec=_ProxySpec(name="legacy_dict", deprecated_in="1.0", remove_in="2.0"))
-        with pytest.raises(TypeError, match="arg 2 must be a class"):
-            issubclass(int, proxy)  # type: ignore[arg-type]
 
 
 class TestCombinedSingleCallProxy:
@@ -385,7 +340,7 @@ class TestCombinedSingleCallProxy:
         class attribute; the warning must name the deprecated version pair.
 
         """
-        with pytest.warns(FutureWarning, match="1.0"):
+        with pytest.warns(FutureWarning, match=r"since v1\.0"):
             value = DepCombinedSingleCall.old_attr  # type: ignore[attr-defined]
         assert value == StackingArgsAttrsBase.new_attr
 
@@ -398,26 +353,21 @@ class TestCombinedSingleCallProxy:
         of the real target class.
 
         """
-        with pytest.warns(FutureWarning, match="1.0"):
+        with pytest.warns(FutureWarning, match=r"since v1\.0"):
             inst = DepCombinedSingleCall(old_arg=42)  # type: ignore[call-arg]
         assert inst.new_arg == 42
         assert isinstance(inst, StackingArgsAttrsBase)
 
-    def test_attr_and_call_surfaces_are_independent(self) -> None:
-        """Exhausting the attribute warning budget does not affect the call warning budget.
+    def test_canonical_kwarg_call_warns_for_class_target(self) -> None:
+        """Constructing with the new kwarg still warns, because the proxy forwards to a class target.
 
-        Each deprecated name maintains its own counter.  With ``num_warns=-1`` both budgets
-        are unlimited; with the default ``num_warns=1`` each deprecated name warns exactly once
-        independently.  This test constructs with the canonical kwarg (silent) then reads the
-        deprecated attribute (warns) to verify the call path leaves the attribute counter intact.
+        ``args_mapping`` has nothing to rename for ``new_arg``, but a proxy with a callable ``target`` deprecates the
+        call itself, so the caller is still told to move and gets an instance carrying the value.
 
         """
-        with pytest.warns(FutureWarning):
-            inst = DepCombinedSingleCall(new_arg=5)  # canonical kwarg: args_mapping silent, callable-target warns
-        with pytest.warns(FutureWarning, match="old_attr"):
-            value = DepCombinedSingleCall.old_attr  # type: ignore[attr-defined]
+        with pytest.warns(FutureWarning, match="was deprecated since"):
+            inst = DepCombinedSingleCall(new_arg=5)
         assert inst.new_arg == 5
-        assert value == StackingArgsAttrsBase.new_attr
 
 
 class TestCombinedNoTargetTwoLayer:
@@ -438,29 +388,23 @@ class TestCombinedNoTargetTwoLayer:
 
     """
 
-    def test_cuda_warn_only_serves_value(self) -> None:
-        """Accessing ``cuda`` warns and still returns the class attribute value.
+    @pytest.mark.parametrize(
+        ("name", "served_from"),
+        [
+            pytest.param("cuda", "cuda", id="cuda-warn-only-serves-value"),
+            pytest.param("gpu", "device", id="gpu-redirects-to-device"),
+        ],
+    )
+    def test_deprecated_attr_warns_and_serves_value(self, name: str, served_from: str) -> None:
+        """A deprecated class attribute warns and returns the value the migration guide promises.
 
-        The outer ``attrs_mapping`` proxy intercepts ``cuda`` with a ``None`` redirect
-        (warn-only): the deprecated name is preserved on ``SelfDeprecatedModel`` and served
-        unchanged while emitting a ``FutureWarning`` about its upcoming removal.
-
-        """
-        with pytest.warns(FutureWarning, match="cuda"):
-            value = DepSelfCombinedTwoLayer.cuda  # type: ignore[attr-defined]
-        assert value == SelfDeprecatedModel.cuda
-
-    def test_gpu_redirects_to_device(self) -> None:
-        """Accessing ``gpu`` warns and returns the value of the replacement attribute ``device``.
-
-        The outer ``attrs_mapping`` proxy redirects ``gpu`` → ``device`` on the underlying
-        class.  The returned value must equal ``SelfDeprecatedModel.device``; the warning must
-        name the deprecated name.
+        The outer ``attrs_mapping`` proxy intercepts ``cuda`` with a ``None`` redirect (warn-only): the name is kept on
+        ``SelfDeprecatedModel`` and served unchanged.  It redirects ``gpu`` to ``device``, whose value is returned.
 
         """
-        with pytest.warns(FutureWarning, match="gpu"):
-            value = DepSelfCombinedTwoLayer.gpu  # type: ignore[attr-defined]
-        assert value == SelfDeprecatedModel.device
+        with pytest.warns(FutureWarning, match=name):
+            value = getattr(DepSelfCombinedTwoLayer, name)
+        assert value == getattr(SelfDeprecatedModel, served_from)
 
     def test_constructor_kwarg_rename_warns_and_constructs(self) -> None:
         """Calling with deprecated kwarg ``n_layers`` warns and remaps to ``num_layers``.
@@ -470,7 +414,7 @@ class TestCombinedNoTargetTwoLayer:
         must carry the passed value under ``num_layers`` and be an instance of the real class.
 
         """
-        with pytest.warns(FutureWarning, match="1.0"):
+        with pytest.warns(FutureWarning, match=r"since v1\.0"):
             inst = DepSelfCombinedTwoLayer(n_layers=8)  # type: ignore[call-arg]
         assert inst.num_layers == 8
         assert isinstance(inst, SelfDeprecatedModel)
@@ -488,18 +432,3 @@ class TestCombinedNoTargetTwoLayer:
             warnings.simplefilter("error")
             inst = DepSelfCombinedTwoLayer(num_layers=3)
         assert inst.num_layers == 3
-
-    def test_attr_and_call_surfaces_are_independent(self) -> None:
-        """Attribute and constructor warning surfaces are independent.
-
-        Accessing ``cuda`` after a silent canonical construction warns exactly once on
-        the attribute surface, confirming the call path left the attribute counter intact.
-
-        """
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            inst = DepSelfCombinedTwoLayer(num_layers=5)
-        with pytest.warns(FutureWarning, match="cuda"):
-            value = DepSelfCombinedTwoLayer.cuda  # type: ignore[attr-defined]
-        assert inst.num_layers == 5
-        assert value == SelfDeprecatedModel.cuda

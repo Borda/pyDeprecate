@@ -4,7 +4,7 @@
 # The step runs in the job's current Python, after the caller's `actions/setup-python` and project install: the scan
 # imports the audited package, so its runtime dependencies must already be importable there.
 # All logic lives in `.github/scripts/action_runner.py`; inputs reach it only through `env:` (never interpolated into
-# the script), and `tests/integration/test_action.py` keeps inputs, defaults and env names in lockstep with it.
+# the script), and `tests/integration/audit/test_action.py` keeps inputs, defaults and env names in lockstep with it.
 # Findings, gaps, the job-summary table and the step outputs come from the CLI's `--report-json` file, never from its
 # console output; the step keeps a copy of that file (and the SARIF file) in RUNNER_TEMP for later steps.
 # The step exits with the CLI's code, except: a `path` starting with `-` exits 2, a failed install returns pip's exit

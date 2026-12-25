@@ -14,7 +14,7 @@ if sys.version_info >= (3, 11):
 else:  # the `audit` extra installs the backport on Python 3.9-3.10
     import tomli as tomllib
 
-_ROOT = Path(__file__).parent.parent.parent
+_ROOT = Path(__file__).resolve().parents[3]
 _README = _ROOT / "README.md"
 _SETUP = _ROOT / "setup.py"
 _PYPROJECT = _ROOT / "pyproject.toml"

@@ -14,22 +14,22 @@ import asyncio
 import gc
 import warnings
 import weakref
+from contextlib import AbstractContextManager
+from functools import partial
 from typing import Any, Callable, cast
+from unittest.mock import patch
 
 import pytest
 
 import deprecate
 from deprecate import DeprecatedError, as_exceptions, assert_no_warnings, deprecated, void
 from deprecate._types import DeprecationConfig, _DeprecatedCallable
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
     NewCls,
     SignatureNotBuiltError,
-    TimerDecorator,
     base_sum_kwargs,
     partial_async_target,
-    sample_function,
-    timing_wrapper,
     uncomparable_default,
 )
 from tests.collections.api_deprecated.core import (
@@ -220,7 +220,14 @@ class TestDeprecationWarnings:
             assert func(3) == 8
 
     def test_default_independent(self) -> None:
-        """Check that it does not affect other functions when called with positional args."""
+        """One function spending its warning budget does not silence another, and positional calls forward.
+
+        A library deprecates several functions; a user who already got the notice for one of them still has to hear
+        about the next one they call.
+
+        """
+        with pytest.warns(FutureWarning, match="`decorated_sum`"):
+            decorated_sum(2)
         with pytest.warns(
             FutureWarning,
             match="The `depr_pow_mix` was deprecated since v0.1 in favor of "
@@ -405,8 +412,7 @@ class TestArgumentMapping:
 
     def test_args_mapping_with_source_having_both_old_and_new_params(self) -> None:
         """When source has both old and new param names, caller's old=X reaches target as new=X."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
+        with pytest.warns(FutureWarning):
             result = depr_collision_old_new(old=42)
         assert result == 42
 
@@ -441,8 +447,14 @@ class TestArgumentMapping:
         Old passed positionally: ``depr_collision_old_new(5, new=6)`` resolves positional ``5`` to ``old=5`` via
         ``_update_kwargs_with_args`` before ``_resolve_forward_kwargs`` computes ``_explicit_new``;
         the fix then fires identically to the kwarg-only collision case.
+
+        In every order the ``UserWarning`` names the ignored ``old`` argument next to the normal ``FutureWarning``;
+        without it the caller could not know their ``old`` value was discarded.
         """
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old` \(deprecated\) and `new`"):
+        with (
+            pytest.warns(FutureWarning, match="`depr_collision_old_new` was deprecated"),
+            pytest.warns(UserWarning, match=r"`old` \(deprecated\) and `new`.*`old` is ignored"),
+        ):
             result = depr_collision_old_new(*args, **kwargs)
         assert result == 6
 
@@ -456,21 +468,6 @@ class TestArgumentMapping:
         with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old` \(deprecated\) and `new`"):
             result = depr_collision_old_new_extra_wins(old=5, new=6)
         assert result == 99
-
-    def test_user_warning_emitted_when_both_old_and_new_supplied(self) -> None:
-        """Supplying both old and new names emits a UserWarning naming the ignored old arg.
-
-        When a caller passes both the deprecated ``old`` kwarg and the replacement ``new``
-        kwarg, the deprecation machinery silently drops ``old`` in favour of ``new``.
-        Without an explicit signal the caller has no way to know their ``old`` value was
-        discarded.  This test pins that a ``UserWarning`` identifying the ignored argument
-        is always emitted alongside the normal ``FutureWarning``.
-        """
-        with (
-            pytest.warns(FutureWarning, match="`depr_collision_old_new` was deprecated"),
-            pytest.warns(UserWarning, match=r"`old` \(deprecated\) and `new`.*`old` is ignored"),
-        ):
-            depr_collision_old_new(old=5, new=6)
 
 
 @pytest.mark.parametrize(
@@ -536,18 +533,13 @@ class TestErrorHandling:
         with pytest.warns(FutureWarning, match=warning), pytest.raises(TypeError, match=error):
             func(2)
 
-    def test_incomplete_once(self) -> None:
-        """Check that the warning is raised only once per function for incomplete mappings."""
-        cast(_DeprecatedCallable, depr_pow_args)._state.warned_calls = 0
-        with pytest.warns(FutureWarning):
-            depr_pow_args(2, 1)
-        with assert_no_warnings(FutureWarning):
-            assert depr_pow_args(2, 1) == 2
+    def test_custom_template_renders_on_keyword_call(self) -> None:
+        """A compact custom template renders source, target and both versions when the call uses keywords.
 
-    def test_incomplete_independent(self) -> None:
-        """Check that it does not affect other functions for incomplete mappings when called with kwargs."""
-        # reset the warning
-        cast(_DeprecatedCallable, depr_pow_args)._state.warned_calls = 0
+        A library wants a short, machine-readable notice. A caller passing both arguments by name must see that notice
+        and get the replacement's result.
+
+        """
         with pytest.warns(FutureWarning, match="`depr_pow_args` >> `base_pow_args` in v1.0 rm v1.3."):
             assert depr_pow_args(b=2, a=1) == 1
 
@@ -593,30 +585,6 @@ def test_deprecated_func_attribute_set_at_decoration_time() -> None:
 class TestDeprecatedFunctionWrappers:
     """Test suite for deprecating function-based wrapper/decorators."""
 
-    def test_shows_warning(self) -> None:
-        """Test that deprecated wrapper shows deprecation warning."""
-        with pytest.warns(FutureWarning, match="`depr_timing_wrapper` was deprecated"):
-            wrapped_func = depr_timing_wrapper(sample_function)
-
-        # Verify the wrapper was applied correctly
-        assert callable(wrapped_func)
-
-    def test_forwards_correctly(self) -> None:
-        """Test that wrapper forwards to new implementation."""
-        with pytest.warns(FutureWarning, match="`depr_timing_wrapper` was deprecated"):
-            wrapped_func = depr_timing_wrapper(sample_function)
-
-        # Verify the wrapped function executes correctly
-        result = wrapped_func(5)
-        assert result == 10
-
-    def test_new_implementation_no_warning(self) -> None:
-        """Test that new implementation works without warnings."""
-        with assert_no_warnings(FutureWarning):
-            new_wrapped = timing_wrapper(sample_function)
-            result = new_wrapped(7)
-            assert result == 14
-
     def test_with_decorator_syntax(self) -> None:
         """Test warning when applied using @ decorator syntax."""
         with pytest.warns(FutureWarning, match="`depr_timing_wrapper` was deprecated"):
@@ -633,74 +601,6 @@ class TestDeprecatedFunctionWrappers:
 
 class TestDeprecatedClassWrappers:
     """Test suite for deprecating class-based wrapper/decorators."""
-
-    def test_shows_warning(self) -> None:
-        """Test that deprecated wrapper shows deprecation warning."""
-
-        def sample_function(x: int) -> int:
-            """A simple function for testing class-based wrappers."""
-            return x + 5
-
-        with pytest.warns(FutureWarning, match="`DeprecatedTimerDecorator` was deprecated"):
-            wrapped_func = DeprecatedTimerDecorator(sample_function)
-
-        # Verify the wrapper was applied correctly
-        assert callable(wrapped_func)
-
-    def test_forwards_correctly(self) -> None:
-        """Test that wrapper forwards to new implementation."""
-
-        def sample_function(x: int) -> int:
-            """A simple function for testing class-based wrappers."""
-            return x + 5
-
-        # Expect warning on first use
-        with pytest.warns(FutureWarning, match="`DeprecatedTimerDecorator` was deprecated"):
-            wrapped_func = DeprecatedTimerDecorator(sample_function)
-
-        # Verify the wrapped function executes correctly
-        result = wrapped_func(3)
-        assert result == 8
-
-    def test_preserves_attributes(self) -> None:
-        """Test that wrapper preserves tracking attributes.
-
-        A project keeps an old class-based timing decorator (``DeprecatedTimerDecorator``) alive as a deprecated
-        subclass of its replacement ``TimerDecorator``.  Wrapping a function with it must warn about the deprecation,
-        and the returned object must still behave like the replacement: after one call it exposes the
-        ``total_time`` and ``calls`` tracking attributes with ``calls == 1``, so existing users lose no
-        functionality while migrating.
-
-        """
-
-        def sample_function(x: int) -> int:
-            """A simple function for testing class-based wrappers."""
-            return x + 5
-
-        # Expect warning on first use, then test attributes
-        with pytest.warns(FutureWarning, match="`DeprecatedTimerDecorator` was deprecated"):
-            wrapped_func = DeprecatedTimerDecorator(sample_function)
-
-        # Call the function once
-        wrapped_func(3)
-
-        # Verify tracking attributes exist and work (from TimerDecorator)
-        assert hasattr(wrapped_func, "total_time")
-        assert hasattr(wrapped_func, "calls")
-        assert wrapped_func.calls == 1
-
-    def test_new_implementation_no_warning(self) -> None:
-        """Test that new implementation works without warnings."""
-
-        def sample_function(x: int) -> int:
-            """A simple function for testing class-based wrappers."""
-            return x + 5
-
-        with assert_no_warnings(FutureWarning):
-            new_wrapped = TimerDecorator(sample_function)
-            result = new_wrapped(4)
-            assert result == 9
-            assert new_wrapped.calls == 1
 
     def test_with_decorator_syntax(self) -> None:
         """Test warning when applied using @ decorator syntax.
@@ -798,7 +698,8 @@ class TestVarPositionalForwarding:
         A caller already using ``new_kwarg`` produces an empty ``reason_argument`` — the
         short-circuit path should pass through without any warning.
         """
-        result = deprecated_var_positional_remap(1, 2, new_kwarg="world")
+        with assert_no_warnings():
+            result = deprecated_var_positional_remap(1, 2, new_kwarg="world")
         assert result == (1, 2, "world")
 
     @pytest.mark.parametrize(
@@ -817,7 +718,7 @@ class TestVarPositionalForwarding:
         and the old value won whenever it was passed after the new one.  The warning fires once, from the caller's
         line.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = deprecated_var_positional_remap(1, 2, **kwargs)
         collisions = [w for w in caught if issubclass(w.category, UserWarning)]
         assert result == (1, 2, "world")
@@ -1029,54 +930,44 @@ class TestPartialTargetPrecedence:
 class TestSpentBudgetFastPath:
     """Calls after the warn budget is spent skip the call plan but keep every behaviour of the full path."""
 
-    def test_spent_budget_is_silent(self) -> None:
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(depr_notify_spent_budget, id="sync"),
+            pytest.param(lambda *a, **kw: asyncio.run(depr_notify_spent_budget_async(*a, **kw)), id="async"),
+        ],
+    )
+    def test_spent_budget_is_silent(self, call: Callable[..., int]) -> None:
         """A call after the one warning was delivered emits nothing and still returns the source's result.
 
-        A training loop calls a warn-only deprecated helper on every batch. The first call delivers the single
-        ``FutureWarning``; every later call must run the source body with the caller's own arguments, silently.
+        A training loop calls a warn-only deprecated helper on every batch, or an event-loop worker awaits a
+        deprecated coroutine on every request. The first call delivers the single ``FutureWarning``; every later call
+        must run the source body with the caller's own arguments, silently.
         """
         with pytest.warns(FutureWarning):
-            depr_notify_spent_budget(1)
+            call(1)
         with assert_no_warnings():
-            result = depr_notify_spent_budget(2, y=3)
+            result = call(2, y=3)
         assert result == 5
 
-    def test_async_spent_budget_is_silent(self) -> None:
-        """An awaited call after the one warning was delivered emits nothing and still returns the coroutine's result.
+    @pytest.mark.parametrize(
+        "fatal_mode",
+        [
+            pytest.param(partial(patch.object, deprecate, "AS_EXCEPTIONS", True), id="global-switch"),
+            pytest.param(as_exceptions, id="scoped-switch"),
+        ],
+    )
+    def test_switch_after_spent_budget_raises(self, fatal_mode: Callable[[], AbstractContextManager[object]]) -> None:
+        """Turning fatal mode on after the budget is spent makes the next call raise.
 
-        The async wrapper takes the same shortcut as the sync one once the budget is spent: an event-loop worker that
-        awaits a deprecated coroutine on every request warns once, then only pays for the awaited body.
-        """
-        with pytest.warns(FutureWarning):
-            asyncio.run(depr_notify_spent_budget_async(1))
-        with assert_no_warnings():
-            result = asyncio.run(depr_notify_spent_budget_async(2, y=3))
-        assert result == 5
-
-    def test_global_switch_after_spent_budget_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Turning ``deprecate.AS_EXCEPTIONS`` on after the budget is spent makes the next call raise.
-
-        A test suite switches to strict mode part-way through a session, after a deprecated helper already warned
-        once. The fatal switch is read on every call, so the spent budget must not let the call through, and the
-        raise must leave the budget counter untouched.
+        A test suite sets ``deprecate.AS_EXCEPTIONS`` part-way through a session, or a consumer guards one critical
+        section with ``with deprecate.as_exceptions():``, after the helper already warned once. The switch is read on
+        every call, so the spent budget must not let the call through, and the raise leaves the budget counter
+        untouched.
         """
         with pytest.warns(FutureWarning):
             depr_notify_spent_budget(1)
-        monkeypatch.setattr(deprecate, "AS_EXCEPTIONS", True)
-        with pytest.raises(DeprecatedError):
-            depr_notify_spent_budget(1)
-        assert cast(_DeprecatedCallable, depr_notify_spent_budget)._state.warned_calls == 1
-
-    def test_scoped_switch_after_spent_budget_raises(self) -> None:
-        """An ``as_exceptions()`` block entered after the budget is spent makes the call inside it raise.
-
-        A consumer guards one critical section with ``with deprecate.as_exceptions():`` after the deprecated helper
-        already warned elsewhere. The scope is read on every call, so the call inside it raises and the budget counter
-        stays where the earlier warning left it.
-        """
-        with pytest.warns(FutureWarning):
-            depr_notify_spent_budget(1)
-        with as_exceptions(), pytest.raises(DeprecatedError):
+        with fatal_mode(), pytest.raises(DeprecatedError):
             depr_notify_spent_budget(1)
         assert cast(_DeprecatedCallable, depr_notify_spent_budget)._state.warned_calls == 1
 

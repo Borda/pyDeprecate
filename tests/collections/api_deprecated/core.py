@@ -69,6 +69,7 @@ from tests.collections.api_current.core import (
     DerivedPositionalOnlyTarget,
     GenericBox,
     ImmutablePositionalOnlyTarget,
+    InnerOrderPropTarget,
     MixedPositionalOnlyTarget,
     MutableAttrsList,
     NewCls,
@@ -83,7 +84,6 @@ from tests.collections.api_current.core import (
     TagList,
     ThemeSettings,
     TimerDecorator,
-    _InnerOrderPropTarget,
     add_values,
     base_pow_args,
     base_sum_kwargs,
@@ -228,7 +228,7 @@ SelfMappedEnum = deprecated_class(
 
 
 # Form-equivalence pairs — shared instance ensures decorator and wrapper form use identical config
-class _OriginalEnum(Enum):
+class OriginalEnum(Enum):
     """Original enum class that gets wrapped by deprecated_class in wrapper form."""
 
     ALPHA = "alpha"
@@ -243,11 +243,11 @@ class DecoratedEnum(Enum):
     BETA = "beta"
 
 
-WrappedEnum = _class_deprecation_enum(_OriginalEnum)
+WrappedEnum = _class_deprecation_enum(OriginalEnum)
 
 
 @dataclass
-class _OriginalDataClass:
+class OriginalDataClass:
     """Original dataclass that gets wrapped by deprecated_class in wrapper form."""
 
     label: str
@@ -263,7 +263,7 @@ class DecoratedDataClass:
     total: int = 0
 
 
-WrappedDataClass = _class_deprecation_dataclass(_OriginalDataClass)
+WrappedDataClass = _class_deprecation_dataclass(OriginalDataClass)
 
 
 @deprecated_class(**_DEPRS_CASE_PROXY_LEGACY_ARGS)
@@ -454,6 +454,12 @@ def depr_target_mode_args_only_warns_when_old_arg_passed(x: int = 0, old_x: int 
     return increment_value(x)
 
 
+@deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_TGT_MODE_INF_ARGS, args_mapping={"old_x": "x"})
+def depr_target_mode_args_only_warns_on_every_old_arg_call(x: int = 0, old_x: int = 0) -> int:
+    """TargetMode.ARGS_REMAP wrapper that repeats its warning on every call with the old name."""
+    return double_value(x)
+
+
 @deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_TGT_MODE_ARGS, args_mapping={"old_x": "x"})
 def depr_target_mode_args_only_silent_when_new_arg_passed(x: int = 0, old_x: int = 0) -> int:
     """TargetMode.ARGS_REMAP wrapper used when callers already use the new name."""
@@ -502,18 +508,6 @@ def make_target_mode_whole_with_args_extra_warns() -> Callable[[int], int]:
         return return_z(z)
 
     return fn
-
-
-@deprecated(target=TargetMode.NOTIFY, **_DEPRS_CASE_STD_INF_ARGS)
-def depr_class_whole_mode_warns_on_call(x: int) -> int:
-    """TargetMode.NOTIFY wrapper used by class integration tests."""
-    return double_value(x)
-
-
-@deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_STD_INF_ARGS, args_mapping={"old_x": "x"})
-def depr_class_args_only_mode_warns_on_deprecated_arg(x: int = 0, old_x: int = 0) -> int:
-    """TargetMode.ARGS_REMAP wrapper used by class integration tests."""
-    return double_value(x)
 
 
 @deprecated(target=base_pow_args, deprecated_in="1.0", remove_in="1.3", message_template=_SHORT_MSG_FUNC)
@@ -665,9 +659,9 @@ def make_depr_compute_power_stacked() -> Callable:
     Examples:
         Calling with the old arg name raises two warnings.
 
-        >>> from tests._helpers import captured_warnings
+        >>> from tests._helpers import _captured_warnings
         >>> fn = make_depr_compute_power_stacked()
-        >>> with captured_warnings() as w:
+        >>> with _captured_warnings() as w:
         ...     result = fn(2.0, factor=3.0)
         >>> result
         8.0
@@ -692,9 +686,9 @@ def make_depr_notify_callable_stacked() -> Callable:
     Examples:
         Calling the stacked wrapper emits two FutureWarnings and returns the computed value.
 
-        >>> from tests._helpers import captured_warnings
+        >>> from tests._helpers import _captured_warnings
         >>> fn = make_depr_notify_callable_stacked()
-        >>> with captured_warnings() as w:
+        >>> with _captured_warnings() as w:
         ...     result = fn(2.0, scale=3.0)
         >>> result
         8.0
@@ -716,9 +710,9 @@ def make_depr_args_remap_notify_with_extra() -> Callable:
     Examples:
         Calling with the deprecated arg name fires two warnings and returns the injected-base result.
 
-        >>> from tests._helpers import captured_warnings
+        >>> from tests._helpers import _captured_warnings
         >>> fn = make_depr_args_remap_notify_with_extra()
-        >>> with captured_warnings() as w:
+        >>> with _captured_warnings() as w:
         ...     result = fn(factor=3.0)
         >>> result
         8.0
@@ -746,12 +740,12 @@ def make_async_stacked_notify() -> Callable:
         Building the stack flags the duplicate NOTIFY layers; awaiting the result emits two FutureWarnings.
 
         >>> import asyncio
-        >>> from tests._helpers import captured_warnings
-        >>> with captured_warnings() as build:
+        >>> from tests._helpers import _captured_warnings
+        >>> with _captured_warnings() as build:
         ...     fn = make_async_stacked_notify()
         >>> "duplicate @deprecated(NOTIFY) layers" in str(build[0].message)
         True
-        >>> with captured_warnings() as w:
+        >>> with _captured_warnings() as w:
         ...     _ = asyncio.run(fn(x=1))
         >>> len(w)
         2
@@ -1456,7 +1450,7 @@ async def async_source_notify(x: int) -> int:
 # whose ``fset`` / ``fdel`` are *not* deprecation-wrapped, so writes and deletes must be silent.
 
 
-class InnerOrderDeprecatedPropCls(_InnerOrderPropTarget):
+class InnerOrderDeprecatedPropCls(InnerOrderPropTarget):
     """Inner-order ``@property @deprecated`` with chain-style setter and deleter (H2 fixture).
 
     Inner-order wrapping wraps ``fget`` only.  ``@value.setter`` and ``@value.deleter`` rebuild the
@@ -1603,23 +1597,23 @@ _dep_cycle["b"] = dep_cycle_fn_b
 _dep_async_cycle: dict[str, Any] = {}
 
 
-async def _async_cycle_a_target(x: int) -> int:
+async def async_cycle_a_target(x: int) -> int:
     """Async target for dep_async_cycle_fn_a — delegates to dep_async_cycle_fn_b."""
     return await _dep_async_cycle["b"](x)
 
 
-async def _async_cycle_b_target(x: int) -> int:
+async def async_cycle_b_target(x: int) -> int:
     """Async target for dep_async_cycle_fn_b — delegates to dep_async_cycle_fn_a."""
     return await _dep_async_cycle["a"](x)
 
 
-@deprecated(target=_async_cycle_a_target, **_DEPRS_CASE_STD_ARGS)
+@deprecated(target=async_cycle_a_target, **_DEPRS_CASE_STD_ARGS)
 async def dep_async_cycle_fn_a(x: int) -> int:
     """Async deprecated cycle node A — forwards to dep_async_cycle_fn_b; never reached directly."""
     return x
 
 
-@deprecated(target=_async_cycle_b_target, **_DEPRS_CASE_STD_ARGS)
+@deprecated(target=async_cycle_b_target, **_DEPRS_CASE_STD_ARGS)
 async def dep_async_cycle_fn_b(x: int) -> int:
     """Async deprecated cycle node B — forwards to dep_async_cycle_fn_a; never reached directly."""
     return x
@@ -1685,7 +1679,7 @@ def make_deprecated_notify_args_extra_alone_on_class() -> type:
 # ========== Characterization fixtures: warning locations and call shapes ==========
 #
 # One wrapper per pyDeprecate warn site for ``tests/integration/test_warning_locations.py`` (where does the warning
-# point?) and one per call shape for ``tests/integration/test_call_transparency.py`` (what does the source receive?).
+# point?) and one per call shape for ``tests/integration/calls/test_call_transparency.py`` (what the source gets).
 # Both files pin today's behaviour so internal refactors of the dispatch and stacklevel machinery are proven against it.
 #
 # Budgets: module-level ``@deprecated`` wrappers below (including the inner layers of stacks, bound to their own module
@@ -1770,7 +1764,7 @@ loc_stack_remap_over_remap = deprecated(target=TargetMode.ARGS_REMAP, args_mappi
 )
 
 
-def _loc_positional_only_source(x: int, y: int = 0) -> int:
+def loc_positional_only_source(x: int, y: int = 0) -> int:
     """Source forwarding to ``positional_only_target``, whose ``x`` parameter is positional-only."""
     return void(x, y)
 
@@ -1799,7 +1793,7 @@ def make_loc_missing_deprecated_in() -> Callable[..., Any]:
 def make_loc_positional_only_target() -> Callable[..., Any]:
     """Decorate with a target that declares a positional-only parameter — decoration-time ``UserWarning``."""
     decorator = deprecated(target=positional_only_target, **_DEPRS_CASE_STD_ARGS)
-    return decorator(_loc_positional_only_source)  # warn-site
+    return decorator(loc_positional_only_source)  # warn-site
 
 
 def make_loc_class_dispatch_notice() -> Any:  # noqa: ANN401

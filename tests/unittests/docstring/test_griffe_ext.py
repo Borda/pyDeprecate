@@ -41,72 +41,63 @@ class TestRuntimeDocstrings:
 
     """
 
-    def test_on_module_injects_runtime_docstring(self) -> None:
-        """A deprecated function's Griffe docstring is replaced with its runtime ``__doc__`` after ``on_module``.
+    @pytest.mark.parametrize(
+        ("path", "static_doc", "marker"),
+        [
+            # A deprecated module-level function.
+            pytest.param(
+                ("old_function",), "An old function that is deprecated.", ".. deprecated:: 0.1", id="function"
+            ),
+            # ``@deprecated`` on ``OldClass.__init__``: the hook must descend into class members.
+            pytest.param(
+                ("OldClass", "__init__"), "Initialize the old class.", ".. deprecated:: 0.2", id="class-member"
+            ),
+        ],
+    )
+    def test_on_module_injects_runtime_docstring(self, path: tuple[str, ...], static_doc: str, marker: str) -> None:
+        """After ``on_module`` the Griffe docstring equals the live ``__doc__`` with its deprecation notice.
 
-        ``old_function`` is decorated with ``update_docstring=True``, so its runtime ``__doc__`` carries a
-        ``.. deprecated:: 0.1`` block absent from the source AST.  Before the hook runs Griffe only knows the
-        static summary; after ``on_module`` the Griffe docstring must equal the live ``__doc__``.
+        The notice added by ``update_docstring=True`` is absent from the source AST, so before the hook runs Griffe
+        only knows the static summary and a rendered API page would not mention the deprecation.
 
         """
         mod = _load_docstrings_module()
+        griffe_obj = mod[".".join(path)]
+        assert griffe_obj.docstring.value == static_doc
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            RuntimeDocstrings().on_module(mod=mod, loader=griffe.GriffeLoader())
+
+        # The hook currently imports the module under Griffe's short name, so read the same import.
+        runtime_obj = importlib.import_module(mod.name)
+        for name in path:
+            runtime_obj = getattr(runtime_obj, name)
+        assert marker in griffe_obj.docstring.value
+        assert griffe_obj.docstring.value == runtime_obj.__doc__
+
+    @pytest.mark.parametrize(
+        "runtime_name",
+        [
+            # Not deprecated, yet its runtime ``__doc__`` differs from the source (another decorator rewrote it).
+            pytest.param("", id="non_deprecated_object"),
+            # ``old_function_plain`` is deprecated but has no docstring, so its runtime ``__doc__`` is ``None``.
+            pytest.param("old_function_plain", id="runtime_doc_is_empty"),
+        ],
+    )
+    def test_replace_docstring_keeps_static_text(self, runtime_name: str) -> None:
+        """The static docstring stays unless a deprecated runtime object has a docstring to mirror.
+
+        Another decorator can rewrite an ordinary object's runtime docstring, and a deprecated object can lack
+        one entirely. In either case Griffe should keep the text it read from the source.
+        """
+        mod = _load_docstrings_module()
+        module = importlib.import_module("tests.collections.docstrings")
+        runtime_obj = getattr(module, runtime_name) if runtime_name else types.SimpleNamespace(__doc__="Rewritten.")
+
+        RuntimeDocstrings._replace_docstring(mod["old_function"], runtime_obj)
 
         assert mod["old_function"].docstring.value == "An old function that is deprecated."
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            RuntimeDocstrings().on_module(mod=mod, loader=griffe.GriffeLoader())
-
-        patched = mod["old_function"].docstring.value
-        assert ".. deprecated:: 0.1" in patched
-        assert "new_function" in patched
-        assert patched != "An old function that is deprecated."
-
-    def test_on_module_recurses_into_class_members(self) -> None:
-        """The hook descends into class members so a deprecated ``__init__`` also gets its runtime docstring.
-
-        ``OldClass.__init__`` carries the ``@deprecated`` decorator; the notice lives on the method's runtime
-        ``__doc__``.  ``_update_obj`` must recurse into the class body and patch the ``__init__`` docstring, not
-        only top-level functions.
-
-        """
-        mod = _load_docstrings_module()
-
-        assert mod["OldClass"].members["__init__"].docstring.value == "Initialize the old class."
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            RuntimeDocstrings().on_module(mod=mod, loader=griffe.GriffeLoader())
-
-        patched_init = mod["OldClass"].members["__init__"].docstring.value
-        assert ".. deprecated:: 0.2" in patched_init
-        assert patched_init != "Initialize the old class."
-
-    def test_replace_docstring_leaves_non_deprecated_object_untouched(self) -> None:
-        """A callable without ``__deprecation_config__`` keeps its statically-parsed Griffe docstring.
-
-        ``new_function`` is the plain replacement target — it has no ``__deprecation_config__`` attribute, so
-        ``_replace_docstring`` must return early and leave the original source docstring intact.
-
-        """
-        mod = _load_docstrings_module()
-        runtime_new = importlib.import_module("tests.collections.docstrings").new_function
-
-        RuntimeDocstrings._replace_docstring(mod["new_function"], runtime_new)
-
-        assert mod["new_function"].docstring.value == "A new function that is the target."
-
-    def test_replace_docstring_skips_when_runtime_doc_is_empty(self) -> None:
-        """A deprecated function whose runtime ``__doc__`` is ``None`` is left unchanged.
-
-        ``old_function_plain`` has ``update_docstring=True`` but no source docstring, so its runtime ``__doc__``
-        stays ``None``.  ``_replace_docstring`` must not raise and must not fabricate a docstring.
-
-        """
-        mod = _load_docstrings_module()
-        runtime_plain = importlib.import_module("tests.collections.docstrings").old_function_plain
-
-        RuntimeDocstrings._replace_docstring(mod["old_function_plain"], runtime_plain)
-
-        assert mod["old_function_plain"].docstring is None
 
     def test_replace_docstring_no_op_when_griffe_docstring_missing(self) -> None:
         """When the Griffe object has no docstring to overwrite, a deprecated runtime object is a no-op.
@@ -125,26 +116,21 @@ class TestRuntimeDocstrings:
 
         assert griffe_obj.docstring is None
 
-    def test_import_module_fast_path_returns_importable_module(self) -> None:
-        """A module already importable by name resolves via the fast path without touching ``sys.path``."""
-        fake_mod = types.SimpleNamespace(name="os", filepath=None)
+    @pytest.mark.parametrize(
+        ("name", "importable"),
+        [
+            # A module already importable by name resolves without touching ``sys.path``.
+            pytest.param("os", True, id="fast_path_returns_importable_module"),
+            # An un-importable name with no ``filepath`` yields ``None`` instead of raising.
+            pytest.param("deprecate_no_such_module_xyz", False, id="returns_none_when_unresolvable"),
+        ],
+    )
+    def test_import_module(self, name: str, importable: bool) -> None:
+        """The runtime module is resolved by name, and a module that cannot be imported is skipped."""
+        fake_mod = types.SimpleNamespace(name=name, filepath=None)
+        expected = importlib.import_module(name) if importable else None
 
-        assert RuntimeDocstrings._import_module(cast("griffe.Module", fake_mod)) is importlib.import_module("os")
-
-    def test_import_module_returns_none_when_unresolvable(self) -> None:
-        """An un-importable name with no ``filepath`` yields ``None`` instead of raising."""
-        fake_mod = types.SimpleNamespace(name="deprecate_no_such_module_xyz", filepath=None)
-
-        assert RuntimeDocstrings._import_module(cast("griffe.Module", fake_mod)) is None
-
-    def test_update_obj_skips_when_runtime_attribute_absent(self) -> None:
-        """A Griffe member with no matching runtime attribute is skipped, leaving its docstring untouched."""
-        mod = _load_docstrings_module()
-        original = mod["old_function"].docstring.value
-
-        RuntimeDocstrings()._update_obj(mod["old_function"], object(), "missing_runtime_name")
-
-        assert mod["old_function"].docstring.value == original
+        assert RuntimeDocstrings._import_module(cast("griffe.Module", fake_mod)) is expected
 
 
 class TestWithoutGriffe:

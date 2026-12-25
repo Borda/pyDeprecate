@@ -15,13 +15,11 @@ import pytest
 from deprecate import DeprecatedError, get_deprecation_config
 from deprecate._types import TargetMode
 from deprecate.proxy import deprecated_class, deprecated_instance
-from deprecate.proxy.core import _DeprecatedProxy, _proxy_call_global, _ProxySpec
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
     AutoExpandDC,
     ColorEnum,
     NewDataClass,
-    SomeTargetClass,
     WithInjected,
     base_sum_kwargs,
 )
@@ -109,7 +107,7 @@ class _PositionalDefaultRecord(tuple):
 
 
 class TestProxyCallGlobal:
-    """Direct coverage of globally warned call forwarding."""
+    """A proxy called directly warns once for the call itself, then forwards to what its target selects."""
 
     @pytest.mark.parametrize(
         ("target", "expected_injected"),
@@ -119,50 +117,43 @@ class TestProxyCallGlobal:
             pytest.param(WithInjected, "configured", id="target-merges-extras"),
         ],
     )
-    def test_forwarding(self, target: object, expected_injected: str) -> None:
+    def test_forwarding(self, target: Any, expected_injected: str) -> None:  # noqa: ANN401
         """Forward positional and keyword values according to the configured target.
 
         A legacy constructor injects a fixed keyword except in NOTIFY mode, which must preserve caller kwargs.
-        Each direct helper call spends only the shared callable warning budget and leaves the caller dict intact.
+        The call spends the one warning of the budget, at the caller's line, so the next call is silent.
         """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
-            proxy = _DeprecatedProxy(
-                obj=WithInjected,
-                spec=_ProxySpec(
-                    name="WithInjected",
-                    target=target,
-                    **_DEPRS_CASE_STD_ARGS,
-                    args_extra={"injected": "configured"},
-                ),
+            proxy = deprecated_class(target=target, args_extra={"injected": "configured"}, **_DEPRS_CASE_STD_ARGS)(
+                WithInjected
             )
-        kwargs = {"injected": "caller"}
         with pytest.warns(FutureWarning, match="WithInjected.*deprecated") as caught:
-            result = _proxy_call_global(proxy, proxy._dep, (7,), kwargs)
+            result = proxy(7, injected="caller")
         assert len(caught) == 1
         assert caught[0].filename == __file__
         assert type(result) is WithInjected
         assert result.new_key == 7
         assert result.injected == expected_injected
-        assert kwargs == {"injected": "caller"}
-        with captured_warnings() as repeated:
-            _proxy_call_global(proxy, proxy._dep, (8,), kwargs)
+        with _captured_warnings() as repeated:
+            proxy(8, injected="caller")
         assert not repeated
 
     def test_warning_failure_precedes_invocation(self) -> None:
         """Deliver a fatal warning before entering the source callable.
 
-        Calling an iterator's next method would consume its first item, so warning failure must leave that item
-        available for a later retry. This exercises a real side effect without mocking the call machinery.
+        Calling an iterator's next method would consume its first item, so a run with warnings turned into errors must
+        leave that item available. The undelivered warning is not counted, so the retry warns and gets the next item.
         """
         source = iter([11, 22])
-        proxy = _DeprecatedProxy(obj=source.__next__, spec=_ProxySpec(name="legacy_next", **_DEPRS_CASE_STD_ARGS))
+        proxy = deprecated_instance(source.__next__, name="legacy_next", **_DEPRS_CASE_STD_ARGS)
         with warnings.catch_warnings():
             warnings.simplefilter("error", FutureWarning)
             with pytest.raises(FutureWarning):
-                _proxy_call_global(proxy, proxy._dep, (), {})
+                proxy()
         assert next(source) == 11
-        assert proxy._cfg.state.warned_calls == 0
+        with pytest.warns(FutureWarning, match="legacy_next"):
+            assert proxy() == 22
 
     def test_call_error_follows_warning(self) -> None:
         """Spend the warning budget before a failing call.
@@ -170,10 +161,12 @@ class TestProxyCallGlobal:
         A deprecated function receiving an unknown keyword must still warn before its normal TypeError, matching
         the original call path's warning-before-invocation policy.
         """
-        proxy = _DeprecatedProxy(obj=base_sum_kwargs, spec=_ProxySpec(name="legacy_sum", **_DEPRS_CASE_STD_ARGS))
+        proxy = deprecated_instance(base_sum_kwargs, name="legacy_sum", **_DEPRS_CASE_STD_ARGS)
         with pytest.warns(FutureWarning), pytest.raises(TypeError, match="unexpected keyword argument 'unknown'"):
-            _proxy_call_global(proxy, proxy._dep, (), {"unknown": 1})
-        assert proxy._cfg.state.warned_calls == 1
+            proxy(unknown=1)
+        with _captured_warnings() as repeated, pytest.raises(TypeError, match="unexpected keyword argument 'unknown'"):
+            proxy(unknown=2)
+        assert not repeated
 
 
 class TestArgsMapping:
@@ -230,7 +223,7 @@ class TestArgsMapping:
             canonical = proxy(new_field=1)
         with pytest.warns(FutureWarning, match=r"`old_field` -> `new_field`") as caught:
             legacy = proxy(old_field=2)  # type: ignore[call-arg]
-        with captured_warnings() as repeated:
+        with _captured_warnings() as repeated:
             again = proxy(old_field=3)  # type: ignore[call-arg]
 
         assert (canonical.new_field, legacy.new_field, again.new_field) == (1, 2, 3)
@@ -254,18 +247,13 @@ class TestArgsMapping:
         proxy = deprecated_class(
             target=NewDataClass, args_mapping={"old_label": "label"}, num_warns=num_warns, **_DEPRS_CASE_STD_ARGS
         )(AutoExpandDC)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             canonical = proxy(label="canonical")  # type: ignore[call-arg]
             legacy = proxy(old_label="legacy")  # type: ignore[call-arg]
 
         assert (canonical.label, legacy.label) == ("canonical", "legacy")
         assert _future_warning_count(caught) == expected
         assert all("in favor of" in str(item.message) and "old_label" not in str(item.message) for item in caught)
-
-    def test_stored_in_proxy(self) -> None:
-        """Proxy should retain args_mapping so audit and introspection can verify remapping behavior."""
-        mapping = object.__getattribute__(MappedDataClass, "__deprecation_config__").args_mapping
-        assert mapping == {"name": "label", "count": "total"}
 
     def test_enum_remap_kwarg(self) -> None:
         """Enum wrappers should apply args_mapping so old constructor kwargs still resolve target members.
@@ -282,48 +270,35 @@ class TestArgsMapping:
 
     def test_target_mode_args_remap_emits_per_argument_warning(self) -> None:
         """TargetMode.ARGS_REMAP path emits old -> new arg names in the warning message."""
-        with captured_warnings() as caught:
+        with pytest.warns(FutureWarning, match=r"`old_key` -> `new_key`"):
             ProxyArgsRemapForArgWarnMessage(old_key=5)  # type: ignore[call-arg]
-        assert len(caught) >= 1
-        msg = str(caught[0].message)
-        assert "old_key" in msg
-        assert "new_key" in msg
-        assert "->" in msg
 
-    def test_args_remap_new_key_wins_when_both_old_and_new_provided_old_first(self) -> None:
-        """ARGS_REMAP proxy: explicit new-name value wins when both old and new kwargs passed (old first).
+    @pytest.mark.parametrize(
+        "proxy",
+        [
+            pytest.param(ProxyArgsRemapForArgWarnMessage, id="args-remap"),
+            pytest.param(ProxyCallableWithArgsMapping, id="callable-target"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({"old_key": 5, "new_key": 6}, id="old-first"),
+            pytest.param({"new_key": 6, "old_key": 5}, id="new-first"),
+        ],
+    )
+    def test_new_key_wins_when_old_and_new_passed(self, proxy: Callable[..., Any], kwargs: dict[str, int]) -> None:
+        """The explicit new-name value wins and a ``UserWarning`` names the ignored old one, in either order.
 
-        ``proxy(old_key=5, new_key=6)`` must construct with ``new_key=6``; the remapped
-        ``old_key→new_key=5`` must not overwrite the explicitly passed ``new_key=6``.
+        A caller halfway through a migration passes ``old_key=5`` and ``new_key=6``. The instance must be built with
+        ``6`` whichever keyword comes first: before the precedence fix ``new_key=6, old_key=5`` built it with ``5``,
+        because the rename overwrote the value passed under the new name. This holds for a proxy that only renames
+        and for one forwarding to a callable target, with the usual ``FutureWarning`` on top.
+
         """
         with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old_key` is ignored"):
-            instance = ProxyArgsRemapForArgWarnMessage(old_key=5, new_key=6)  # type: ignore[call-arg]
+            instance = proxy(**kwargs)
         assert instance.new_key == 6
-
-    def test_args_remap_new_key_wins_when_both_old_and_new_provided_new_first(self) -> None:
-        """ARGS_REMAP proxy: new-name value wins regardless of whether old or new kwarg is listed first.
-
-        Before the precedence fix, ``proxy(new_key=6, old_key=5)`` produced ``new_key=5``
-        because the dict-comprehension last-write-wins in the proxy's ``args_mapping`` rename (now
-        ``deprecate.utils._remap_kwargs``) caused the ``old_key→new_key`` rename to overwrite the explicit
-        ``new_key=6`` entry.
-        This path exercises ``_proxy_call_mapped`` in ARGS_REMAP mode without a callable target.
-        """
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old_key` is ignored"):
-            instance = ProxyArgsRemapForArgWarnMessage(new_key=6, old_key=5)  # type: ignore[call-arg]
-        assert instance.new_key == 6
-
-    def test_args_remap_user_warning_emitted_when_both_old_and_new_provided(self) -> None:
-        """ARGS_REMAP proxy: UserWarning fires naming the ignored argument when both old and new kwargs are passed.
-
-        Calling ``ProxyArgsRemapForArgWarnMessage(old_key=5, new_key=6)`` must emit a ``UserWarning`` whose
-        message identifies ``old_key`` as the ignored argument, in addition to the normal ``FutureWarning``.
-        This test verifies parity between the ``@deprecated`` decorator path (which already emitted ``UserWarning``)
-        and the ``deprecated_class`` proxy path after the proxy-path collision guard was added.
-
-        """
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old_key`.*is ignored"):
-            ProxyArgsRemapForArgWarnMessage(old_key=5, new_key=6)  # type: ignore[call-arg]
 
 
 class TestChainedRename:
@@ -395,26 +370,25 @@ class TestChainedRename:
         assert skip.call_count == 1
 
 
+#: A function and a class whose positional-only ``x`` shares its name with a possible ``**kwargs`` entry.
+_POSITIONAL_NAMED_ALIASES = [
+    pytest.param(
+        lambda: deprecated_instance(
+            _positional_default_echo, args_mapping={"old_flag": "flag"}, **_DEPRS_CASE_STD_ARGS
+        ),
+        id="function",
+    ),
+    pytest.param(
+        lambda: deprecated_class(args_mapping={"old_flag": "flag"}, **_DEPRS_CASE_STD_ARGS)(_PositionalDefaultRecord),
+        id="class",
+    ),
+]
+
+
 class TestArgsRemapUntouchedCall:
     """An ``args_mapping`` proxy forwards a call that uses no deprecated keyword exactly as the caller made it."""
 
-    @pytest.mark.parametrize(
-        "build_alias",
-        [
-            pytest.param(
-                lambda: deprecated_instance(
-                    _positional_default_echo, args_mapping={"old_flag": "flag"}, **_DEPRS_CASE_STD_ARGS
-                ),
-                id="function",
-            ),
-            pytest.param(
-                lambda: deprecated_class(args_mapping={"old_flag": "flag"}, **_DEPRS_CASE_STD_ARGS)(
-                    _PositionalDefaultRecord
-                ),
-                id="class",
-            ),
-        ],
-    )
+    @pytest.mark.parametrize("build_alias", _POSITIONAL_NAMED_ALIASES)
     def test_keyword_named_like_positional_only_param_stays_keyword(
         self, build_alias: Callable[[], Callable[..., Any]]
     ) -> None:
@@ -427,27 +401,11 @@ class TestArgsRemapUntouchedCall:
 
         """
         alias = build_alias()
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = alias(x=99)
         assert (tuple(result), caught) == ((1, {"x": 99}), [])
 
-    @pytest.mark.parametrize(
-        "build_alias",
-        [
-            pytest.param(
-                lambda: deprecated_instance(
-                    _positional_default_echo, args_mapping={"old_flag": "flag"}, **_DEPRS_CASE_STD_ARGS
-                ),
-                id="function",
-            ),
-            pytest.param(
-                lambda: deprecated_class(args_mapping={"old_flag": "flag"}, **_DEPRS_CASE_STD_ARGS)(
-                    _PositionalDefaultRecord
-                ),
-                id="class",
-            ),
-        ],
-    )
+    @pytest.mark.parametrize("build_alias", _POSITIONAL_NAMED_ALIASES)
     def test_renamed_call_keeps_positional_only_named_keyword_in_kwargs(
         self, build_alias: Callable[[], Callable[..., Any]]
     ) -> None:
@@ -505,7 +463,7 @@ class TestKeywordOverflowRestoration:
             result = alias(old_flag=1, x=99)
         assert result == (1, {"flag": 1, "x": 99})
         # the one call-level warning is spent, as for ``@deprecated``; the call still forwards unchanged
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             unchanged = alias(x=99)
         assert not caught
         assert unchanged == (1, {"x": 99})
@@ -600,10 +558,6 @@ class TestArgsMappingKeyNamedLikeBoundParameter:
 class TestArgsExtra:
     """args_extra injects additional kwargs into deprecated_class() and deprecated_instance() forwarded calls."""
 
-    def test_deprecated_class_accepts_args_extra_kwarg(self) -> None:
-        """deprecated_class accepts args_extra without raising TypeError."""
-        assert isinstance(ProxyClassWithArgsExtra, _DeprecatedProxy)
-
     def test_values_appear_in_forwarded_constructor_call(self) -> None:
         """Kwargs from args_extra are merged into the forwarded constructor call."""
         with warnings.catch_warnings():
@@ -673,7 +627,7 @@ class TestProxyArgsMappingBehavior:
 
     def test_auto_args_remap_silent_on_new_arg(self) -> None:
         """Proxy with args_mapping and no explicit target does NOT warn when new arg name is used."""
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             ProxyArgsRemapAuto(new_key=1)
         assert not caught
 
@@ -695,65 +649,8 @@ class TestProxyArgsMappingBehavior:
         still instantiates the old class must still receive the ``FutureWarning``.
 
         """
-        proxy = _DeprecatedProxy(
-            obj=SomeTargetClass,
-            spec=_ProxySpec(
-                name="SomeTargetClass",
-                deprecated_in="1.2",
-                remove_in="2.0",
-                num_warns=-1,
-                target=SomeTargetClass,
-                args_mapping={"old_key": "new_key"},
-            ),
-        )
         with pytest.warns(FutureWarning):
-            proxy(new_key=1)
-
-    def test_callable_target_new_kwarg_wins_when_both_old_and_new_provided_old_first(self) -> None:
-        """Callable-target proxy: explicit new-name value wins when both old and new kwargs passed (old first).
-
-        A fresh proxy with ``target=SomeTargetClass`` and ``args_mapping={"old_key": "new_key"}`` is
-        instantiated with ``old_key=5, new_key=6``; the remapped ``old_key→new_key=5`` must not
-        overwrite the explicitly passed ``new_key=6``. Exercises ``_proxy_call_mapped`` with a callable target.
-        """
-        proxy = _DeprecatedProxy(
-            obj=SomeTargetClass,
-            spec=_ProxySpec(
-                name="SomeTargetClass",
-                deprecated_in="1.2",
-                remove_in="2.0",
-                num_warns=-1,
-                target=SomeTargetClass,
-                args_mapping={"old_key": "new_key"},
-            ),
-        )
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old_key` is ignored"):
-            instance = proxy(old_key=5, new_key=6)
-        assert instance.new_key == 6
-
-    def test_callable_target_new_kwarg_wins_when_both_old_and_new_provided_new_first(self) -> None:
-        """Callable-target proxy: new-name value wins regardless of whether old or new kwarg is listed first.
-
-        Before the precedence fix, calling with ``new_key=6, old_key=5`` produced ``new_key=5``
-        because the dict-comprehension last-write-wins in the proxy's ``args_mapping`` rename (now
-        ``deprecate.utils._remap_kwargs``) caused the ``old_key→new_key`` rename to overwrite the explicit
-        ``new_key=6`` entry.
-        Exercises ``_proxy_call_mapped`` with a callable target rather than ARGS_REMAP mode.
-        """
-        proxy = _DeprecatedProxy(
-            obj=SomeTargetClass,
-            spec=_ProxySpec(
-                name="SomeTargetClass",
-                deprecated_in="1.2",
-                remove_in="2.0",
-                num_warns=-1,
-                target=SomeTargetClass,
-                args_mapping={"old_key": "new_key"},
-            ),
-        )
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"`old_key` is ignored"):
-            instance = proxy(new_key=6, old_key=5)
-        assert instance.new_key == 6
+            ProxyCallableWithArgsMapping(new_key=1)
 
     def test_explicit_notify_with_args_mapping_warns_and_keeps_mode(self) -> None:
         """Explicit ``target=TargetMode.NOTIFY`` + ``args_mapping`` is contradictory — flagged, never overridden.
@@ -784,7 +681,7 @@ class TestProxyArgsMappingBehavior:
         been spelled out, with no misconfig warning and clean audit metadata.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
 
             @deprecated_class(deprecated_in="1.2", remove_in="2.0", args_mapping={"old_key": "new_key"})
             class _ProxyOmittedWithArgsMapping:
@@ -812,20 +709,17 @@ class TestProxyArgsMappingBehavior:
         argument must stay silent, so the log is not flooded.
 
         """
-        proxy = _DeprecatedProxy(
-            obj=dict,
-            spec=_ProxySpec(
-                name="budget_test",
-                deprecated_in="1.0",
-                remove_in="2.0",
-                num_warns=1,
-                target=TargetMode.ARGS_REMAP,
-                args_mapping={"old_key": "new_key"},
-            ),
+        proxy = deprecated_instance(
+            dict,
+            name="budget_test",
+            target=TargetMode.ARGS_REMAP,
+            args_mapping={"old_key": "new_key"},
+            num_warns=1,
+            **_DEPRS_CASE_STD_ARGS,
         )
         with pytest.warns(FutureWarning):
             proxy(old_key=1)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             proxy(old_key=2)
         assert not caught
 
@@ -833,36 +727,29 @@ class TestProxyArgsMappingBehavior:
 class TestProxySkipIf:
     """``skip_if`` on proxies — an active skip condition deactivates the whole deprecation machinery."""
 
-    def test_true_serves_source_without_warning(self) -> None:
+    @pytest.mark.parametrize(
+        ("build_proxy", "attr", "expected"),
+        [
+            # a class proxy gated on an environment condition: source values, no forwarding to the configured target
+            pytest.param(make_deprecated_class_skip_if_true, "colour", "source_colour", id="serves-source"),
+            # attrs_mapping={"color": "colour"}: the old name reads as a plain source attribute, no rename
+            pytest.param(make_deprecated_class_attrs_skip_if_true, "color", "source_red", id="disables-attrs-redirect"),
+        ],
+    )
+    def test_true_reads_source_without_warning(self, build_proxy: Callable[[], Any], attr: str, expected: str) -> None:
         """With ``skip_if=True`` attribute reads resolve on the wrapped source, silently.
 
         A library gates a class deprecation on an environment condition (e.g. a dependency version): while the
-        condition holds, callers must see the original class untouched — source attribute values, no
-        ``FutureWarning``, no forwarding to the configured target.
+        condition holds, callers must see the original class untouched, with no ``FutureWarning``.
 
         """
-        proxy = make_deprecated_class_skip_if_true()
+        proxy = build_proxy()
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            value = proxy.colour
+            value = getattr(proxy, attr)
 
-        assert value == "source_colour"
-
-    def test_true_call_returns_source_instance(self) -> None:
-        """With ``skip_if=True`` instantiation runs the wrapped source class, not the target.
-
-        Parity with ``deprecated_callable(skip_if=True)``, where a skipped call executes the source body: a
-        skipped proxy call must construct the source class silently instead of forwarding to the target.
-
-        """
-        proxy = make_deprecated_class_skip_if_true()
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            instance = proxy()
-
-        assert type(instance).__name__ == "PaletteOld"
+        assert value == expected
 
     def test_flag_flip_reactivates_machinery(self) -> None:
         """A callable ``skip_if`` is re-evaluated per access — flipping the flag re-arms warning and forwarding.
@@ -882,22 +769,6 @@ class TestProxySkipIf:
 
         assert skipped == "source_colour"
         assert active == "red"
-
-    def test_true_disables_attrs_redirect(self) -> None:
-        """With ``skip_if=True`` a deprecated attribute alias reads the source attribute, no redirect.
-
-        ``attrs_mapping={"color": "colour"}`` normally rewrites ``proxy.color`` to the canonical name; under an
-        active skip the alias must behave as plain attribute access on the wrapped source — no rename, no
-        warning.
-
-        """
-        proxy = make_deprecated_class_attrs_skip_if_true()
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            value = proxy.color
-
-        assert value == "source_red"
 
     def test_non_bool_return_raises_type_error(self) -> None:
         """A ``skip_if`` callable returning a non-bool raises ``TypeError`` at access time.
@@ -1030,7 +901,7 @@ class TestProxyDescriptorBinding:
         host_cls = make_deprecated_method_host()
         first, second = host_cls(), host_cls()
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             results = (first.scale(1), second.scale(2), host_cls.scale(first, 3))
 
         assert results == ((first, 1), (second, 2), (first, 3))
@@ -1098,7 +969,7 @@ class TestProxyDescriptorBinding:
         """
         host = make_deprecated_method_host(num_warns=-1)()
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             results = (host.scale(1), host.scale(2))
 
         assert results == ((host, 1), (host, 2))

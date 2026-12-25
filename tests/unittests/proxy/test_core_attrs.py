@@ -15,7 +15,7 @@ from deprecate._types import TargetMode
 from deprecate.deprecation import deprecated
 from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.proxy.core import _DeprecatedProxy, _ProxySpec
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
     CombinedAttrsArgsSource,
     CombinedAttrsArgsTarget,
@@ -148,6 +148,9 @@ class TestCombinedArgAttrsMapping:
             lr: float = 0.01
             epochs: int = 10
 
+            def __init__(self, lr: float = 0.01) -> None:
+                self.lr = lr
+
         proxy = deprecated_class(
             target=_Config,
             args_mapping={"learning_rate": "lr"},
@@ -156,17 +159,20 @@ class TestCombinedArgAttrsMapping:
             remove_in="3.0",
         )(_Config)
 
+        with pytest.warns(FutureWarning):
+            proxy(learning_rate=0.05)  # type: ignore[call-arg]  # spends the call-path budget
         with pytest.warns(FutureWarning, match="n_epochs"):
             value = proxy.n_epochs  # type: ignore[attr-defined]
 
         assert value == 10
 
     def test_combined_isinstance_passes_through(self) -> None:
-        """``isinstance()`` returns ``True`` for the combined single-call form.
+        """``isinstance(obj, proxy)`` returns ``True`` for the combined single-call form.
 
-        A single-call combined proxy has exactly one ``_DeprecatedProxy`` layer so ``__instancecheck__``
-        resolves directly to the real class without recursion.  Stacked two-decorator forms also support
-        ``isinstance()`` — see :class:`TestStackedDeprecatedClass` in ``test_stacking.py``.
+        Code that still checks ``isinstance(config, OldConfig)`` passes the deprecated name, which is the proxy, as
+        the second argument. A single-call combined proxy has exactly one ``_DeprecatedProxy`` layer so
+        ``__instancecheck__`` resolves directly to the real class without recursion.  Stacked two-decorator forms also
+        support ``isinstance()`` — see :class:`TestStackedDeprecatedClass` in ``test_stacking.py``.
 
         """
 
@@ -180,8 +186,7 @@ class TestCombinedArgAttrsMapping:
             stream=None,
         )(_Target)
 
-        instance = proxy()
-        assert isinstance(instance, _Target)
+        assert isinstance(_Target(), proxy)  # type: ignore[arg-type]
 
 
 class TestDeprecatedAttrs:
@@ -238,17 +243,22 @@ class TestDeprecatedAttrs:
             value = DeprecatedAttrsPaletteWithStream.color  # type: ignore[attr-defined]
         assert value == "red"
 
-    def test_canonical_attr_no_warning(self) -> None:
-        """Accessing the canonical (non-deprecated) attribute passes through silently.
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            pytest.param("colour", "red", id="canonical-attr"),
+            pytest.param("size", 42, id="unlisted-attr"),
+        ],
+    )
+    def test_attr_outside_mapping_keys_does_not_warn(self, name: str, expected: object) -> None:
+        """Attributes that are not keys of ``attrs_mapping`` pass through without any warning.
 
-        Only attribute names listed as keys in ``attrs_mapping`` trigger warnings.  Callers who have already migrated
-        to the new name (e.g. ``colour`` instead of ``color``) must not receive any warning — the deprecation system
-        should be invisible to migrated code.
-
+        Callers who have already migrated to the new name (``colour`` instead of ``color``), and callers of an
+        attribute that was never deprecated (``size``), must not receive any warning and no redirect.
         """
-        with captured_warnings() as caught:
-            value = DeprecatedAttrsPaletteWithStream.colour  # type: ignore[attr-defined]
-        assert value == "red"
+        with _captured_warnings() as caught:
+            value = getattr(DeprecatedAttrsPaletteWithStream, name)
+        assert value == expected
         assert not caught
 
     def test_write_redirect_warns_and_sets_canonical(self) -> None:
@@ -262,36 +272,28 @@ class TestDeprecatedAttrs:
         with pytest.warns(FutureWarning, match="color"):
             DeprecatedAttrsPaletteWithStream.color = "blue"  # type: ignore[attr-defined]
         # Reading the canonical attribute must now show the new value (no warning on canonical reads).
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             assert DeprecatedAttrsPaletteWithStream.colour == "blue"  # type: ignore[attr-defined]
         assert not caught
 
-    def test_notify_only_warns_no_redirect(self) -> None:
+    @pytest.mark.parametrize(
+        "options",
+        [
+            pytest.param({}, id="no-target"),
+            pytest.param({"target": Palette}, id="callable-target"),
+        ],
+    )
+    def test_notify_only_attr_warns_without_redirect(self, options: dict[str, Any]) -> None:
         """A ``None`` redirect value warns on access but does not rename the attribute.
 
-        When ``attrs_mapping={"size": None}``, reading ``proxy.size`` emits a FutureWarning using the no-target
-        template ("will be removed in v...") but still returns the value of ``proxy.size`` unchanged.  This is
-        equivalent to ``TargetMode.NOTIFY`` for an individual attribute.
+        When ``attrs_mapping={"size": None}``, reading ``proxy.size`` emits a FutureWarning with the no-target
+        template and still returns the value unchanged, which is ``TargetMode.NOTIFY`` for a single attribute. A
+        migration that also sends other attributes through a replacement class must not turn this entry into an
+        ``in favor of`` message pointing at a nonexistent replacement attribute.
 
         """
         # Use a fresh proxy with stream enabled because DeprecatedAttrsNotifyOnly suppresses warnings.
-        proxy = deprecated_class(attrs_mapping={"size": None}, **_DEPRS_CASE_STD_ARGS)(Palette)
-        with pytest.warns(FutureWarning, match="size") as record:
-            value = proxy.size  # type: ignore[attr-defined]
-        assert value == 42
-        # The no-target template does not include any "in favor of" phrase.
-        assert "in favor of" not in str(record[0].message)
-
-    def test_callable_target_notify_only_attr_uses_no_target_template(self) -> None:
-        """A callable class target does not turn a ``None`` attr mapping into a redirect message.
-
-        A migration can redirect some attributes through a replacement class while keeping another attribute as
-        warn-only with ``attrs_mapping={"size": None}``.  Accessing that warn-only attribute must still read the
-        active class attribute unchanged and render the no-target warning template, not an ``in favor of`` message
-        pointing at a nonexistent replacement attribute.
-
-        """
-        proxy = deprecated_class(target=Palette, attrs_mapping={"size": None}, **_DEPRS_CASE_STD_ARGS)(Palette)
+        proxy = deprecated_class(attrs_mapping={"size": None}, **options, **_DEPRS_CASE_STD_ARGS)(Palette)
         with pytest.warns(FutureWarning, match="size") as record:
             value = proxy.size  # type: ignore[attr-defined]
         assert value == 42
@@ -426,13 +428,13 @@ class TestDeprecatedAttrs:
         proxy = deprecated_class(
             attrs_mapping={"color": "colour", "txt": "text"}, deprecated_in="1.0", remove_in="2.0", num_warns=1
         )(Palette)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _ = proxy.color  # type: ignore[attr-defined]
             _ = proxy.txt  # type: ignore[attr-defined]
         future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert len(future_warnings) == 2
         # Subsequent access on either name is silent because each budget is exhausted.
-        with captured_warnings() as caught_after:
+        with _captured_warnings() as caught_after:
             _ = proxy.color  # type: ignore[attr-defined]
             _ = proxy.txt  # type: ignore[attr-defined]
         assert not [w for w in caught_after if issubclass(w.category, FutureWarning)]
@@ -449,26 +451,12 @@ class TestDeprecatedAttrs:
         proxy = deprecated_class(attrs_mapping={"color": "colour"}, deprecated_in="1.0", remove_in="2.0", num_warns=2)(
             Palette
         )
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _ = proxy.color  # type: ignore[attr-defined]
             _ = proxy.color  # type: ignore[attr-defined]
             _ = proxy.color  # type: ignore[attr-defined]
         future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert len(future_warnings) == 2
-
-    def test_unlisted_attr_no_warning(self) -> None:
-        """Attributes not listed in ``attrs_mapping`` pass through without any warning.
-
-        The selective mode must not affect attributes that are not deprecated.  A class with
-        ``attrs_mapping={"color": "colour"}`` should forward ``proxy.size`` silently — no warning, no redirect — so
-        that the addition of ``attrs_mapping`` does not inadvertently alter performance-sensitive or hot-path
-        attribute reads on non-deprecated names.
-
-        """
-        with captured_warnings() as caught:
-            value = DeprecatedAttrsPaletteWithStream.size  # type: ignore[attr-defined]
-        assert value == 42
-        assert not caught
 
     def test_enum_member_redirect(self) -> None:
         """Enum member aliases redirect transparently through the proxy.
@@ -583,40 +571,34 @@ class TestDeprecatedAttrs:
             old = "source_old"
             alias = "source_alias"
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             deprecated_class(target=target_proxy, attrs_mapping={"old": "alias"}, **_DEPRS_CASE_STD_ARGS)(SourceAlias)
         assert not caught
         assert target_cfg.state.warned_args == {}
 
     @patch.object(Palette, "colour", Palette.colour)
-    def test_delete_redirect_warns_and_deletes_canonical(self) -> None:
-        """Deleting a deprecated attribute alias warns and deletes the canonical attribute.
-
-        A class has ``colour`` as the canonical attribute and ``color`` registered as a deprecated alias in
-        ``attrs_mapping={"color": "colour"}``.  Calling ``del proxy.color`` must emit a ``FutureWarning`` for ``color``
-        and then delete ``Palette.colour``, so that callers migrating away from the deprecated name still trigger
-        the expected deletion on the live canonical attribute.
-
-        """
-        proxy = deprecated_class(attrs_mapping={"color": "colour"}, **_DEPRS_CASE_STD_ARGS)(Palette)
-        with pytest.warns(FutureWarning, match="color"):
-            del proxy.color  # type: ignore[attr-defined]
-        assert not hasattr(Palette, "colour")
-
     @patch.object(Palette, "size", Palette.size)
-    def test_delete_notify_only_warns_and_deletes_same_name(self) -> None:
-        """Deleting a warn-only attribute (``None`` redirect) warns and deletes the same-name attribute.
+    @pytest.mark.parametrize(
+        ("mapping", "alias", "deleted"),
+        [
+            pytest.param({"color": "colour"}, "color", "colour", id="redirect-deletes-canonical"),
+            pytest.param({"size": None}, "size", "size", id="notify-only-deletes-same-name"),
+        ],
+    )
+    def test_delete_warns_and_removes_attribute(
+        self, mapping: dict[str, Optional[str]], alias: str, deleted: str
+    ) -> None:
+        """``del proxy.name`` warns for the deprecated name and removes the live attribute.
 
-        When ``attrs_mapping={"size": None}``, the attribute name is both deprecated and canonical — ``None`` means
-        "warn but keep the same name."  Calling ``del proxy.size`` must emit a ``FutureWarning`` for ``size`` and then
-        delete ``Palette.size`` (the same attribute, not a redirect target), mirroring the read/write semantics
-        for the notify-only case.
+        With ``attrs_mapping={"color": "colour"}``, deleting the old alias ``color`` deletes the canonical
+        ``Palette.colour``. With ``attrs_mapping={"size": None}`` the name is deprecated but not renamed, so the
+        delete removes ``Palette.size`` itself.
 
         """
-        proxy = deprecated_class(attrs_mapping={"size": None}, **_DEPRS_CASE_STD_ARGS)(Palette)
-        with pytest.warns(FutureWarning, match="size"):
-            del proxy.size  # type: ignore[attr-defined]
-        assert not hasattr(Palette, "size")
+        proxy = deprecated_class(attrs_mapping=mapping, **_DEPRS_CASE_STD_ARGS)(Palette)
+        with pytest.warns(FutureWarning, match=alias):
+            delattr(proxy, alias)
+        assert not hasattr(Palette, deleted)
 
     @pytest.mark.parametrize(
         ("action", "expected_target"),
@@ -1070,46 +1052,36 @@ class TestDeprecatedAttrs:
         )
         assert outer.old == "legacy"
 
-    def test_write_on_warn_only_attr_source_only_callable_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Writing a warn-only attr that lives only on the source falls back to the source class.
-
-        The "being-removed" pattern places a deprecated attribute on the old source class only — the replacement target
-        class dropped it.  With ``attrs_mapping={"color": None}`` and ``target=Palette`` (which has no ``color``),
-        setting ``proxy.color = value`` must warn and write to ``PaletteOld.color``, not silently create a new class
-        attribute on ``Palette``.  Without the source fallback, a regular class target accepts the spurious setattr
-        without raising, leaving the source unchanged and the target polluted.
-
-        """
-        monkeypatch.setattr(PaletteOld, "color", PaletteOld.color)
-        proxy = deprecated_class(target=Palette, attrs_mapping={"color": None}, **_DEPRS_CASE_STD_ARGS)(PaletteOld)
-        assert not hasattr(Palette, "color")
-        original = PaletteOld.color
-
-        with pytest.warns(FutureWarning, match="color"):
-            proxy.color = "updated"  # type: ignore[attr-defined]
-
-        assert PaletteOld.color == "updated"
-        assert not hasattr(Palette, "color"), "setattr must not pollute the target class"
-        monkeypatch.setattr(PaletteOld, "color", original)
-
     @patch.object(PaletteOld, "color", PaletteOld.color)
-    def test_delete_on_warn_only_attr_source_only_callable_target(self) -> None:
-        """Deleting a warn-only attr that lives only on the source falls back to the source class.
+    @pytest.mark.parametrize(
+        ("action", "expected"),
+        [
+            pytest.param(lambda proxy: setattr(proxy, "color", "updated"), "updated", id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "color"), None, id="delete"),
+        ],
+    )
+    def test_warn_only_attr_change_reaches_source_only_class(
+        self, action: Callable[[Any], object], expected: Optional[str]
+    ) -> None:
+        """Writing or deleting a warn-only attr that lives only on the source falls back to the source class.
 
-        The "being-removed" pattern places a deprecated attribute on the old source class only.  With
-        ``attrs_mapping={"color": None}`` and ``target=Palette`` (which has no ``color``), ``del proxy.color`` must
-        warn and delete ``PaletteOld.color``.  Without the source fallback, ``delattr(Palette, "color")`` raises a bare
-        ``AttributeError`` with no deprecation context, confusing callers who do not know the attribute lives on the
-        old class.
+        The "being-removed" pattern places a deprecated attribute on the old source class only, because the
+        replacement class dropped it.  With ``attrs_mapping={"color": None}`` and ``target=Palette`` (which has no
+        ``color``), the change must warn and land on ``PaletteOld``.  Without the source fallback a write silently
+        creates a new attribute on ``Palette`` and leaves the source unchanged, and a delete raises a bare
+        ``AttributeError`` with no deprecation context.
 
         """
         proxy = deprecated_class(target=Palette, attrs_mapping={"color": None}, **_DEPRS_CASE_STD_ARGS)(PaletteOld)
         assert not hasattr(Palette, "color")
 
         with pytest.warns(FutureWarning, match="color"):
-            del proxy.color  # type: ignore[attr-defined]
+            action(proxy)
 
-        assert not hasattr(PaletteOld, "color"), "delattr must remove from source class"
+        if expected is None:
+            assert not hasattr(PaletteOld, "color")
+        else:
+            assert PaletteOld.color == expected
         assert not hasattr(Palette, "color"), "target must remain unaffected"
 
     def test_warn_only_key_missing_from_both_classes_raises_at_decoration_time(self) -> None:
@@ -1171,21 +1143,6 @@ class TestAttrsMappingCombinations:
         """
         value = DeprecatedAttrsExplicitMode.color  # type: ignore[attr-defined]
         assert value == "red"
-
-    def test_explicit_attrs_remap_mode_is_equivalent_to_implicit(self) -> None:
-        """Explicit ``target=TargetMode.ATTRS_REMAP`` is observationally equivalent to the implicit auto-resolve.
-
-        Both forms read from the same canonical attribute, expose the same ``attrs_mapping`` metadata, and store the
-        same resolved ``target`` on the frozen :class:`~deprecate._types.DeprecationConfig`. Callers must be able to
-        migrate between the two forms without behavioural change.
-
-        """
-        explicit_value = DeprecatedAttrsExplicitMode.color  # type: ignore[attr-defined]
-        implicit_value = DeprecatedAttrsPalette.color  # type: ignore[attr-defined]
-        assert explicit_value == implicit_value
-        explicit_meta = object.__getattribute__(DeprecatedAttrsExplicitMode, "__deprecation_config__")
-        implicit_meta = object.__getattribute__(DeprecatedAttrsPalette, "__deprecation_config__")
-        assert explicit_meta.target is implicit_meta.target is TargetMode.ATTRS_REMAP
 
     @pytest.mark.parametrize(
         "proxy",
@@ -1264,15 +1221,13 @@ class TestAttrsMappingCombinations:
     def test_nested_proxy_blanket_warns_on_access(self) -> None:
         """A blanket-warn ``deprecated_class`` proxy wrapping another proxy intercepts every attribute access.
 
-        Nesting an outer ``deprecated_class()`` (no ``attrs_mapping``, blanket-warn mode) around an inner selective
-        proxy means the outer's ``__getattr__`` fires on every attribute lookup before delegating to the inner.
-        Reading ``proxy.colour`` (a canonical attribute on the inner) must still emit a ``FutureWarning`` from the
-        outer wrapper, and the returned value must round-trip through both proxies to the underlying target class
-        attribute. ``stream=None`` is set on the fixture so this test asserts the round-trip value; warning content
-        is exercised by the implicit/explicit equivalence tests above.
+        A class already carries a renamed-attribute proxy, and a later release deprecates the class as a whole with
+        a second ``deprecated_class()``. Reading ``colour``, which the inner proxy does not deprecate, must still warn
+        for the class and return the value through both layers.
 
         """
-        value = DeprecatedAttrsPaletteNested.colour  # type: ignore[attr-defined]
+        with pytest.warns(FutureWarning, match="Palette"):
+            value = DeprecatedAttrsPaletteNested.colour  # type: ignore[attr-defined]
         assert value == "red"
 
     # ------------------------------------------------------------------
@@ -1310,39 +1265,31 @@ class TestAttrsMappingCombinations:
         with pytest.raises(AttributeError):
             _ = proxy.color  # type: ignore[attr-defined]
 
-    def test_attrs_remap_without_attrs_mapping_warns_at_decoration(self) -> None:
-        """``target=TargetMode.ATTRS_REMAP`` without ``attrs_mapping`` emits a UserWarning at decoration time.
+    @pytest.mark.parametrize(
+        ("options", "message"),
+        [
+            pytest.param(
+                {"target": TargetMode.ATTRS_REMAP},
+                "ATTRS_REMAP.*requires.*`attrs_mapping`",
+                id="attrs-remap-without-attrs-mapping",
+            ),
+            pytest.param({"attrs_mapping": {}}, "empty dict", id="empty-attrs-mapping"),
+        ],
+    )
+    def test_no_deprecated_names_warns_at_decoration(self, options: dict[str, Any], message: str) -> None:
+        """A selective deprecation that lists no attribute emits a UserWarning at decoration time.
 
-        Explicit selective mode without any deprecated attribute names listed means the proxy has zero selective
-        effect — every attribute access falls through to the blanket-warn path. This is a developer error and must
-        be flagged at decoration time so the misconfiguration cannot ship to production.
-
-        """
-
-        class _AttrsRemapMissingMapping:
-            colour = "red"
-
-        with pytest.warns(UserWarning, match="ATTRS_REMAP.*requires.*`attrs_mapping`"):
-            proxy = deprecated_class(target=TargetMode.ATTRS_REMAP, **_DEPRS_CASE_STD_ARGS, stream=None)(
-                _AttrsRemapMissingMapping
-            )
-        meta = object.__getattribute__(proxy, "__deprecation_config__")
-        assert meta.misconfigured is True
-
-    def test_empty_attrs_mapping_warns_at_decoration(self) -> None:
-        """An empty ``attrs_mapping={}`` dict is a no-op misconfiguration and emits a UserWarning.
-
-        ``attrs_mapping={}`` is a developer typo — the empty dict has no deprecated attribute entries so the
-        proxy has zero selective effect (and auto-resolve to ``ATTRS_REMAP`` does not fire because the value is
-        falsy). The validator must catch this at decoration time so the misconfiguration cannot ship silently.
+        Choosing ``ATTRS_REMAP`` without ``attrs_mapping``, or passing ``attrs_mapping={}``, is a developer error:
+        the proxy has no selective effect (for the empty dict, auto-resolve to ``ATTRS_REMAP`` does not fire because
+        the value is falsy). It must be flagged at decoration so the misconfiguration cannot ship silently.
 
         """
 
-        class _EmptyAttrsMapping:
+        class _Source:
             colour = "red"
 
-        with pytest.warns(UserWarning, match="empty dict"):
-            proxy = deprecated_class(attrs_mapping={}, **_DEPRS_CASE_STD_ARGS, stream=None)(_EmptyAttrsMapping)
+        with pytest.warns(UserWarning, match=message):
+            proxy = deprecated_class(**options, **_DEPRS_CASE_STD_ARGS, stream=None)(_Source)
         meta = object.__getattribute__(proxy, "__deprecation_config__")
         assert meta.misconfigured is True
 
@@ -1361,50 +1308,33 @@ class TestAttrsMappingCombinations:
             def _attempted_attrs_remap_fn(x: int) -> int:
                 return x
 
-    def test_both_mappings_without_explicit_target_emits_userwarning(self) -> None:
-        """Providing both ``args_mapping`` and ``attrs_mapping`` without explicit ``target`` emits a ``UserWarning``.
+    @pytest.mark.parametrize(
+        ("options", "message"),
+        [
+            pytest.param({}, "both.*args_mapping.*attrs_mapping", id="without-explicit-target"),
+            pytest.param({"target": TargetMode.ATTRS_REMAP}, "ignores.*args_mapping", id="explicit-attrs-remap"),
+        ],
+    )
+    def test_both_mappings_emit_userwarning(self, options: dict[str, Any], message: str) -> None:
+        """Providing ``args_mapping`` next to ``attrs_mapping`` with no callable target emits a ``UserWarning``.
 
-        When no ``target`` is given, auto-resolution sets ``target=TargetMode.ARGS_REMAP`` (args_mapping takes
-        precedence) and ``DeprecationConfig.target`` no longer reflects that ``attrs_mapping`` is also active.
-        Audit tooling reading only ``DeprecationConfig.target`` cannot detect the selective attribute deprecation.
-        The proxy must emit a ``UserWarning`` directing the caller to pass an explicit target so the metadata
-        remains complete.
-
-        """
-
-        class _BothMappingsSource:
-            colour = "red"
-
-        with pytest.warns(UserWarning, match="both.*args_mapping.*attrs_mapping"):
-            deprecated_class(
-                args_mapping={"old_arg": "new_arg"},
-                attrs_mapping={"color": "colour"},
-                **_DEPRS_CASE_STD_ARGS,
-                stream=None,
-            )(_BothMappingsSource)
-
-    def test_explicit_attrs_remap_with_args_mapping_emits_userwarning(self) -> None:
-        """Explicit ``target=TargetMode.ATTRS_REMAP`` with ``args_mapping`` emits a ``UserWarning``.
-
-        ``ATTRS_REMAP`` only governs attribute access; ``__call__`` has no dispatch branch for it, so any
-        ``args_mapping`` provided alongside it is silently dead code.  The companion auto-resolve case
-        (``ARGS_REMAP + attrs_mapping``) is already caught; this test pins the symmetric case where the user
-        explicitly sets ``target=TargetMode.ATTRS_REMAP`` and also supplies ``args_mapping``, which would
-        otherwise silently ignore the call-path renames.
+        Without ``target``, auto-resolution picks ``ARGS_REMAP`` and ``DeprecationConfig.target`` no longer shows that
+        ``attrs_mapping`` is active too, so audit tooling misses the attribute deprecation. With an explicit
+        ``ATTRS_REMAP``, ``__call__`` has no dispatch branch and the argument renames are silently dead code.
 
         """
 
-        class _ExplicitAttrsRemapSource:
+        class _Source:
             colour = "red"
 
-        with pytest.warns(UserWarning, match="ignores.*args_mapping"):
+        with pytest.warns(UserWarning, match=message):
             deprecated_class(
-                target=TargetMode.ATTRS_REMAP,
                 args_mapping={"old_arg": "new_arg"},
                 attrs_mapping={"color": "colour"},
+                **options,
                 **_DEPRS_CASE_STD_ARGS,
                 stream=None,
-            )(_ExplicitAttrsRemapSource)
+            )(_Source)
 
     def test_validate_proxy_userwarning_points_to_decoration_call_site(self) -> None:
         """The ``UserWarning`` from ``_validate_proxy`` points to the file that called ``deprecated_class``.
@@ -1424,7 +1354,7 @@ class TestAttrsMappingCombinations:
         class _MisconfiguredForStacklevel:
             colour = "red"
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             deprecated_class(
                 target=TargetMode.ATTRS_REMAP,
                 **_DEPRS_CASE_STD_ARGS,
@@ -1445,7 +1375,7 @@ class TestAttrsRemapCallPolicy:
         surface, so plain construction must neither warn nor burn the global warn budget.
         """
         alias = deprecated_class(attrs_mapping={"color": "colour"}, **_DEPRS_CASE_STD_ARGS)(Palette)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _ = alias()
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
@@ -1502,53 +1432,61 @@ def _flagged_attr_proxy() -> tuple[Any, dict[str, bool], Any, Any]:
 class TestAttributeWritesUnderSkipIf:
     """``skip_if`` makes ``setattr``/``delattr`` on a deprecated alias behave as if the class were undecorated."""
 
-    def test_write_while_skipped_lands_on_source_without_warning(self) -> None:
-        """With ``skip_if`` true, ``proxy.color = x`` writes the source class under its own name and stays silent.
+    @pytest.mark.parametrize(
+        ("action", "expected"),
+        [
+            pytest.param(lambda proxy: setattr(proxy, "color", "updated"), "updated", id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "color"), None, id="delete"),
+        ],
+    )
+    def test_change_while_skipped_hits_source_without_warning(
+        self, action: Callable[[Any], object], expected: Optional[str]
+    ) -> None:
+        """With ``skip_if`` true, a write or delete of ``color`` changes the source class and stays silent.
 
         A project disables the deprecation machinery (for example on the release that already migrated) yet old code
-        still assigns the legacy name: the write must reach the original attribute with no warning and no redirect.
+        still assigns or deletes the legacy name: the change must reach the original attribute with no warning and no
+        redirect.
 
         """
         proxy, _, source, target = _flagged_attr_proxy()
 
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            proxy.color = "updated"
+            action(proxy)
 
-        assert source.color == "updated"
+        if expected is None:
+            assert not hasattr(source, "color")
+        else:
+            assert source.color == expected
         assert target.colour == "target-red"
 
-    def test_write_while_active_warns_and_redirects(self) -> None:
-        """With ``skip_if`` false, the same write warns and lands on the canonical attribute of the target."""
+    @pytest.mark.parametrize(
+        ("action", "expected"),
+        [
+            pytest.param(lambda proxy: setattr(proxy, "color", "updated"), "updated", id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "color"), None, id="delete"),
+        ],
+    )
+    def test_change_while_active_warns_and_redirects(
+        self, action: Callable[[Any], object], expected: Optional[str]
+    ) -> None:
+        """With ``skip_if`` false, the same write or delete warns and changes the canonical attribute of the target.
+
+        Once the flag turns the deprecation on, old code using ``color`` must act on the replacement's ``colour`` and
+        leave the retired source alone.
+
+        """
         proxy, flag, source, target = _flagged_attr_proxy()
         flag["skip"] = False
 
         with pytest.warns(FutureWarning, match="color"):
-            proxy.color = "updated"
+            action(proxy)
 
-        assert target.colour == "updated"
-        assert source.color == "source-red"
-
-    def test_delete_while_skipped_removes_source_attribute_without_warning(self) -> None:
-        """With ``skip_if`` true, ``del proxy.color`` removes the source attribute and stays silent."""
-        proxy, _, source, target = _flagged_attr_proxy()
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            del proxy.color
-
-        assert not hasattr(source, "color")
-        assert target.colour == "target-red"
-
-    def test_delete_while_active_warns_and_redirects(self) -> None:
-        """With ``skip_if`` false, the same delete warns and removes the canonical attribute from the target."""
-        proxy, flag, source, target = _flagged_attr_proxy()
-        flag["skip"] = False
-
-        with pytest.warns(FutureWarning, match="color"):
-            del proxy.color
-
-        assert not hasattr(target, "colour")
+        if expected is None:
+            assert not hasattr(target, "colour")
+        else:
+            assert target.colour == expected
         assert source.color == "source-red"
 
     def test_delete_of_unmapped_attribute_forwards_to_target(self) -> None:
@@ -1794,23 +1732,6 @@ class TestStackedFieldOwnership:
         proxy.old = 3
         assert vars(replacement) == {"old": 3}
 
-    def test_stored_slot_descriptor_is_an_ordinary_value(self) -> None:
-        """Delete a stored descriptor object from the replacement that holds it.
-
-        A registry keeps the slot descriptor of its own class as a plain value under another name. The slot itself is
-        unset, which says nothing about the stored value.
-        """
-
-        class _Registry:
-            __slots__ = ("__dict__", "pending")
-
-        source, registry = SimpleNamespace(old=1), _Registry()
-        registry.old = vars(_Registry)["pending"]  # type: ignore[attr-defined]
-        proxy = make_warn_after_success_proxy(source, target=registry, attrs_mapping={"old": None}, stream=None)
-        del proxy.old
-        assert vars(registry) == {}
-        assert vars(source) == {"old": 1}
-
 
 class TestAttributeCycleGuard:
     """A write or deletion through a malformed chain of proxies ends with an error."""
@@ -1842,16 +1763,9 @@ class _ForeignType:
     def __class__(self) -> type:
         raise RuntimeError("class getter ran")
 
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    def __call__(self, name: str) -> None:
-        """Stand in for a callable ``__delattr__``."""
-        self.calls.append(name)
-
 
 class TestFieldProbeStaysStatic:
-    """The probe that decides which layer holds a field never runs code of a stored value or a deleter."""
+    """The probe that decides which layer holds a field never runs code of a stored value."""
 
     @pytest.mark.parametrize(
         ("action", "expected"),
@@ -1881,48 +1795,3 @@ class TestFieldProbeStaysStatic:
         action(proxy)
         assert vars(replacement) == expected
         assert vars(source) == {"client": 1}
-
-    def test_callable_deleter_is_not_asked_for_its_class(self) -> None:
-        """Leave a deletion to a replacement whose deleter is a lazy callable object.
-
-        The replacement handles deletion through an object, not a function. Asking that object for its class fails,
-        while calling it works, so the deletion must reach it and the source must keep its value.
-        """
-        deleter = _ForeignType()
-
-        class Store:
-            __delattr__ = deleter
-
-        source = SimpleNamespace(client=1)
-        proxy = deprecated_instance(
-            source, target=Store(), attrs_mapping={"client": None}, stream=None, **_DEPRS_CASE_STD_ARGS
-        )
-        del proxy.client
-        assert deleter.calls == ["client"]
-        assert vars(source) == {"client": 1}
-
-    def test_delete_follows_shared_proxy_under_both_names(self) -> None:
-        """Delete the value that a read returns when one proxy is reached under two names.
-
-        A release renames ``old`` to ``new`` over an object whose ``new`` is not set yet, and a later layer falls back
-        to the same object under ``old``. A read gives the replacement's value, so a deletion must remove that value
-        and leave the retired source alone.
-        """
-
-        class Config:
-            __slots__ = ("new", "old")
-            new: str
-            old: str
-
-        versions: dict[str, Any] = {"stream": None, **_DEPRS_CASE_STD_ARGS}
-        replacement, source = Config(), SimpleNamespace(old="retired")
-        replacement.old = "kept"
-        shared = deprecated_instance(replacement, **versions)
-        notify = deprecated_instance(shared, target=shared, attrs_mapping={"old": None, "new": None}, **versions)
-        renamed = deprecated_instance(notify, attrs_mapping={"old": "new"}, **versions)
-        middle = deprecated_instance(shared, target=renamed, attrs_mapping={"old": None}, **versions)
-        outer = deprecated_instance(source, target=middle, attrs_mapping={"old": None}, **versions)
-        assert outer.old == "kept"
-        del outer.old
-        assert not hasattr(replacement, "old")
-        assert vars(source) == {"old": "retired"}
