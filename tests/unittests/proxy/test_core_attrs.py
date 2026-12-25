@@ -39,6 +39,7 @@ from tests.collections.api_deprecated.forwarding import (
     DeprecatedAttrsPaletteAllThree,
     DeprecatedAttrsPaletteCallableTarget,
     DeprecatedAttrsPaletteEnum,
+    DeprecatedAttrsPaletteNested,
     DeprecatedAttrsPaletteWithStream,
 )
 from tests.collections.api_deprecated.regressions import make_warn_after_success_proxy
@@ -1225,9 +1226,8 @@ class TestAttrsMappingCombinations:
         for the class and return the value through both layers.
 
         """
-        proxy = deprecated_class(**_DEPRS_CASE_STD_ARGS)(DeprecatedAttrsPaletteWithStream)
         with pytest.warns(FutureWarning, match="Palette"):
-            value = proxy.colour  # type: ignore[attr-defined]
+            value = DeprecatedAttrsPaletteNested.colour  # type: ignore[attr-defined]
         assert value == "red"
 
     # ------------------------------------------------------------------
