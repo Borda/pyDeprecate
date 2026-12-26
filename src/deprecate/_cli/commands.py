@@ -221,7 +221,8 @@ def _save_table(markdown: str, output: str) -> None:
     """
     out_path = Path(output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(markdown, encoding="utf-8")
+    # a name UTF-8 cannot encode is written escaped, as on the console
+    out_path.write_text(markdown, encoding="utf-8", errors="backslashreplace")
     _print(f"→ Saved to: {out_path}", stderr=True)
 
 

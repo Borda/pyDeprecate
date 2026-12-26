@@ -80,33 +80,33 @@ def cli() -> None:
     from deprecate._cli.report import _print, _record_run, _run_active, _write_report
     from deprecate._cli.scan import _ScanError
 
-    _ensure_utf8_streams()
-    parsed = _parse_cli_args(sys.argv[1:])
-    if parsed is None:  # bare `pydeprecate`: the help was printed
-        return
-    command, kwargs, (report_path, sarif_path) = parsed
-    if _run_active():
-        # an audited package whose import runs the CLI again sees the outer `sys.argv`; only the outermost run may
-        # write the report, or the nested run's report would pass for the outer scan's
-        report_path = sarif_path = None
-    with _record_run() as run_record:
-        run_record.command = command.function.__name__.replace("cmd_", "", 1)
-        run_record.wants_report = report_path is not None or sarif_path is not None
-        try:
-            exit_code = command.function(**kwargs)
-        except _ScanError as exc:
-            _print(f"pydeprecate: scan error: {exc}", stderr=True)
-            exit_code = _CRASH_EXIT
-        except Exception as exc:  # SystemExit is BaseException — argparse's own exits pass through untouched
-            # The type prefix keeps the line meaningful for an exception that carries no message.
-            _print(f"pydeprecate: internal error: {type(exc).__name__}: {exc}", stderr=True)
-            _print(f"  please report this at {_ISSUES}", stderr=True)
-            exit_code = _CRASH_EXIT
-    # never written for a usage error (exit 2): nothing was scanned
-    if report_path is not None and exit_code in (0, 1):
-        _write_report(report_path, run_record, exit_code)
-    if sarif_path is not None and exit_code in (0, 1):
-        from deprecate._cli.sarif import _write_sarif
+    with _ensure_utf8_streams():
+        parsed = _parse_cli_args(sys.argv[1:])
+        if parsed is None:  # bare `pydeprecate`: the help was printed
+            return
+        command, kwargs, (report_path, sarif_path) = parsed
+        if _run_active():
+            # an audited package whose import runs the CLI again sees the outer `sys.argv`; only the outermost run may
+            # write the report, or the nested run's report would pass for the outer scan's
+            report_path = sarif_path = None
+        with _record_run() as run_record:
+            run_record.command = command.function.__name__.replace("cmd_", "", 1)
+            run_record.wants_report = report_path is not None or sarif_path is not None
+            try:
+                exit_code = command.function(**kwargs)
+            except _ScanError as exc:
+                _print(f"pydeprecate: scan error: {exc}", stderr=True)
+                exit_code = _CRASH_EXIT
+            except Exception as exc:  # SystemExit is BaseException — argparse's own exits pass through untouched
+                # The type prefix keeps the line meaningful for an exception that carries no message.
+                _print(f"pydeprecate: internal error: {type(exc).__name__}: {exc}", stderr=True)
+                _print(f"  please report this at {_ISSUES}", stderr=True)
+                exit_code = _CRASH_EXIT
+        # never written for a usage error (exit 2): nothing was scanned
+        if report_path is not None and exit_code in (0, 1):
+            _write_report(report_path, run_record, exit_code)
+        if sarif_path is not None and exit_code in (0, 1):
+            from deprecate._cli.sarif import _write_sarif
 
-        _write_sarif(sarif_path, run_record, exit_code)
-    sys.exit(exit_code)
+            _write_sarif(sarif_path, run_record, exit_code)
+        sys.exit(exit_code)

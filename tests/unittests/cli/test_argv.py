@@ -571,3 +571,37 @@ class TestEnsureUtf8Streams:
             _ensure_utf8_streams()
             stream.reconfigure.assert_called_once_with(encoding="utf-8", errors="backslashreplace")
             assert stderr.encoding == "utf-8"
+
+    @pytest.mark.parametrize(
+        ("encoding", "errors"),
+        [
+            pytest.param("utf-8", "strict", id="utf8-strict"),
+            pytest.param("cp1252", "replace", id="legacy-console"),
+        ],
+    )
+    def test_streams_get_their_settings_back(self, encoding: str, errors: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A caller running the CLI in its own process gets its streams back with the settings it chose.
+
+        A build script calls ``cli()`` and then prints its own text. Its strict stream must still raise on text it
+        cannot encode; silently escaped output would reach the build's log instead.
+        """
+        with io.TextIOWrapper(io.BytesIO(), encoding=encoding, errors=errors) as stdout, monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", stdout)
+            with _ensure_utf8_streams():
+                assert (stdout.encoding, stdout.errors) == ("utf-8", "backslashreplace")
+                stdout.write("✓\udcff")
+            assert (stdout.encoding, stdout.errors) == (encoding, errors)
+            assert stdout.buffer.getvalue() == "✓".encode() + rb"\udcff"
+
+    def test_stream_closed_during_the_run_is_tolerated(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A stream the audited package closed cannot be restored, and that must not raise.
+
+        Module-level code of a scanned package may close or detach the standard streams. An error while restoring them
+        would replace the exit code of the run.
+        """
+        stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", stdout)
+            with _ensure_utf8_streams():
+                stdout.close()
+        assert stdout.closed
