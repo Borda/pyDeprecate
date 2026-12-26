@@ -13,6 +13,7 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Collection, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -683,13 +684,16 @@ def _skipped_wrapper_ids(gaps: list[_Gap], candidates: Collection[str] = ()) -> 
         if not (separator and aliases.startswith("[")):
             continue
         cls, _, hook = hook_symbol.rpartition(".")
+        # a field hook, whose class or whole module a gap of this rule left out
         if hook in {"__init__", "__setstate__"} and not field_classes.isdisjoint(
-            {(rule, module, cls), (rule, module, "*")}
+            {(rule, module, cls), (rule, module, "*")}  # `*`: the gap does not know the public class name
         ):
             skipped.add(candidate)
             # Only a hook ID tells a renamed field from an ordinary member, because the gap may not know the old names.
-            names = (unquote(alias, errors="surrogatepass") for alias in aliases[1:].split(","))
-            skipped.update(f"{rule}:{module}:{cls}.{name}" for name in names)
+            # A hand-edited baseline can hold an alias that decodes to no name, so it covers no field.
+            with suppress(UnicodeDecodeError):
+                names = [unquote(alias, errors="surrogatepass") for alias in aliases[1:].split(",")]
+                skipped.update(f"{rule}:{module}:{cls}.{name}" for name in names)
     return skipped
 
 
