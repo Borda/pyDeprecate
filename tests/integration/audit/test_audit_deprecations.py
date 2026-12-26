@@ -169,7 +169,11 @@ class TestFindings:
     """Findings are typed records with an id that names one wrapper and one rule."""
 
     def test_cached_dotted_module_needs_no_parent(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A plugin loader can register a module without loading its parent package."""
+        """A dotted module that is already imported is audited although its parent package is not.
+
+        A plugin loader can register ``vendor.ext`` in ``sys.modules`` itself. Importing the missing parent first would
+        fail on a module that is ready to be scanned.
+        """
         name = "audit_probe_vendor.ext"
         module = ModuleType(name)
         monkeypatch.setitem(sys.modules, name, module)
@@ -417,10 +421,21 @@ class TestInvalidCalls:
         with pytest.raises(ValueError, match=message):
             audit_deprecations("shop_that_does_not_exist", **arguments)
 
-    def test_class_target_is_refused(self) -> None:
-        """Importing a class in place of its module raises before a CI audit can report a clean result."""
-        with pytest.raises(TypeError, match="module or its dotted path"):
-            audit_deprecations(TestInvalidCalls, rules=[FindingRule.INVALID_ARGS])
+    @pytest.mark.parametrize(
+        ("target", "named"),
+        [
+            pytest.param(json.dumps, "the function `dumps`", id="function"),
+            pytest.param(Path, "type", id="class"),
+        ],
+    )
+    def test_target_that_is_no_module_is_refused(self, target: object, named: str) -> None:
+        """A function or class imported in place of its module raises, and the error says what was passed.
+
+        ``from shop import checkout`` can bind a function where the author meant the submodule of that name. A scan of
+        it finds nothing, so a CI audit would read as clean.
+        """
+        with pytest.raises(TypeError, match=f"expects a module or its dotted path, got {named}"):
+            audit_deprecations(target, rules=[FindingRule.INVALID_ARGS])
 
     def test_unimportable_package(self) -> None:
         """A package that cannot be imported raises its import error, as in every ``validate_*`` function.

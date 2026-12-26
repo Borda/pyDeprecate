@@ -2540,7 +2540,11 @@ class Parcel(make_base()):
         assert run.baseline_unmatched == stale
 
     def test_class_gap_covers_bracketed_field_alias(self, tmp_path: Path) -> None:
-        """An alias with brackets remains a property ID when a computed mapping cannot be read."""
+        """An alias with brackets remains a property ID when a computed mapping cannot be read.
+
+        A dataclass loaded from table headers can carry a name such as ``weight[lb]``. Its accepted ids hold brackets
+        of their own, which must not be taken for the alias prefix of a hook id.
+        """
         source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(
             '{"weight": "mass"}', 'dict([("weight[lb]", "mass")])'
         )

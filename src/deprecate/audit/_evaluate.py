@@ -29,7 +29,7 @@ from deprecate.audit._policy import (
     _policy_findings,
     _PolicySpec,
 )
-from deprecate.audit._scan import _collect_skipped_modules, find_deprecation_wrappers
+from deprecate.audit._scan import _collect_skipped_modules, _reject_function_target, find_deprecation_wrappers
 from deprecate.audit._static import StaticScanResult
 from deprecate.audit._version import _resolve_package_version
 from deprecate.audit._wrappers import DeprecationWrapperInfo, _format_subject
@@ -157,6 +157,7 @@ def _evaluate_expiry(
         )
         log.report(_FoundGap(_GapKind.VERSION_INVALID, detail))
     else:
+        # the findings at the parsed version; a wrapper with an unreadable `remove_in` goes to the log as a gap
         return _expiry_findings(
             wrappers, version, on_unparsable=partial(_report_remove_in, log), parsed_version=parsed_version
         )
@@ -308,6 +309,7 @@ def audit_deprecations(
             "`audit_deprecations` cannot judge a `StaticScanResult`: its rows carry no configuration checks. Pass it to"
             " `validate_deprecation_expiry` or `validate_deprecation_policy` instead."
         )
+    _reject_function_target(module)
     if not issubclass(type(module), (ModuleType, str)):
         raise TypeError(f"The audit expects a module or its dotted path, got {type(module).__name__}.")
 
@@ -333,6 +335,7 @@ def audit_deprecations(
         version = current_version if current_version is not None else _detect_version(module)
 
     with _collect_skipped_modules() as skipped:
+        # every wrapper of the one scan that all rules share
         wrappers = find_deprecation_wrappers(
             module, recursive=recursive, include_members=include_members, exclude=exclude
         )
@@ -347,6 +350,7 @@ def audit_deprecations(
     found += _evaluate_policy(wrappers, spec, log, derive=_policy_findings) or []
     # one record per id, the first one, as in the report: a wrapper can be listed more than once
     by_id = {finding.id: finding for finding in reversed(found) if finding.rule in selected}
+    # findings sorted by id, and each gap as one line of text
     return AuditResult(
         findings=tuple(by_id[finding_id] for finding_id in sorted(by_id)),
         gaps=tuple(f"{gap.kind.value}: {gap.detail}".replace("\n", " ") for gap in gaps),

@@ -595,6 +595,7 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
         )
         entries |= {entry.text for entry in plan.suppressor.ignore}
         used_entries |= plan.suppressor.used_entries
+        # the accepted ids this path could have matched: their rule ran and their module was audited
         expected = plan.suppressor.evaluated_baseline(
             evaluated - skipped, partial(plan.audits, not_audited=not_audited)
         )
@@ -709,8 +710,8 @@ def _expiry_derive(
     """Record and return the active ``expired`` findings, or ``None`` when the check could not run (gap printed).
 
     A ``--static`` scan (*static*) checks the wrappers whose ``remove_in`` the source settled; a ``not statically
-    resolvable`` gap names each one it left out, printed only once the check has run — when it could not (no version, an
-    invalid one, no ``packaging``) it has already printed why, and a gap per wrapper would imply that the others were
+    resolvable`` gap names each one it left out, printed only once the check has run — when it could not (no version,
+    an invalid one, no ``packaging``) it has already printed why, and a gap per wrapper would imply that the others were
     checked.
 
     """
