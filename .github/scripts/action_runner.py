@@ -618,7 +618,8 @@ def append_summary(table: str, env: dict[str, str]) -> None:
         annotate("warning", "`summary: true` needs GITHUB_STEP_SUMMARY, which is not set; skipping the job summary")
         return
     try:
-        with open(target, "a", encoding="utf-8") as handle:
+        # the report hands back a field alias with a lone surrogate, which UTF-8 cannot encode, unchanged
+        with open(target, "a", encoding="utf-8", errors="backslashreplace") as handle:
             handle.write(f"## pyDeprecate deprecation status\n\n{table}\n")
     except OSError as err:
         annotate("warning", f"could not write the job summary: {err}")

@@ -698,7 +698,7 @@ def _member_rows(
                 kind=_GapKind.STATIC_UNRESOLVED,
                 detail=f"{module}.{name}: members inherited from {base} are not audited",
                 subject=(module, name),
-                field_class=name,
+                field_class=name if claim_fields else None,  # a second name of the class never carries its fields
             )
         )
     # A nested class also exposed at module level already has a direct scan there.

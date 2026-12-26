@@ -276,7 +276,7 @@ class TestStaleBaselineScope:
                 id="field-rename-static-unknown-class-decorator",
             ),
             pytest.param(
-                {"__init__.py": _FIELD_RENAME_UNKNOWN_BASE},
+                {"__init__.py": _FIELD_RENAME_UNKNOWN_BASE + "\nLegacyParcel = Parcel\n"},
                 cmd_expiry,
                 {"version": "3.0", "static": True},
                 [
@@ -284,8 +284,9 @@ class TestStaleBaselineScope:
                     "expired:gappkg:[weight]Parcel.__setstate__",
                     "expired:gappkg:Parcel.weight",
                     "expired:gappkg:Parcel.removed_method",
+                    "expired:gappkg:[weight]LegacyParcel.__init__",  # the import scan names the hooks once, on `Parcel`
                 ],
-                1,
+                2,
                 id="field-rename-static-unread-base",
             ),
         ],
@@ -357,6 +358,19 @@ class TestStaleBaselineScope:
             result = command(path=str(pkg), baseline=str(baseline))
         assert result == 0
         assert run.baseline_unmatched == 1
+        assert "resolve the gaps affecting accepted baseline entries before regenerating" in capsys.readouterr().err
+
+    def test_unlisted_field_name_is_not_advised_away(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        """An old field name accepted without its hooks must not lead to advice that would drop it.
+
+        A team ignores ``Parcel.__init__`` and ``Parcel.__setstate__``, so its baseline lists only the old field name.
+        A static scan cannot read the computed mapping and cannot tell that name from a removed method. A baseline
+        regenerated from this scan would lose the accepted entry.
+        """
+        source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"')
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source.replace('"mass"}', 'str("mass")}')})
+        baseline = _write_baseline(tmp_path / "baseline.json", ["expired:gappkg:Parcel.weight"])
+        assert cmd_expiry(path=str(pkg), version="3.0", static=True, baseline=str(baseline)) == 0
         assert "resolve the gaps affecting accepted baseline entries before regenerating" in capsys.readouterr().err
 
     @pytest.mark.parametrize(

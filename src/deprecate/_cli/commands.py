@@ -718,6 +718,7 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
     expected_ids: set[str] = set()
     used_ids: set[str] = set()
     skipped_ids: set[str] = set()
+    unlisted_modules: set[str] = set()
     for plan in plans:
         if plan.suppressor is None:
             continue
@@ -739,15 +740,19 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
             in_scope = plan.suppressor.evaluated_baseline(evaluated, plan.audits)
             skipped_ids.update(in_scope - candidates)
         expected_ids.update(candidates - skipped_here)
+        unlisted_modules.update(gap.subject[0] for gap in own_gaps if gap.subject and gap.field_class)
         used_ids |= plan.suppressor.used_ids
     record.ignore_unmatched = len(entries - used_entries)
-    record.baseline_unmatched = len(expected_ids - used_ids)
+    stale_ids = expected_ids - used_ids
+    record.baseline_unmatched = len(stale_ids)
     if record.baseline_unmatched:
         verb = "entry matches" if record.baseline_unmatched == 1 else "entries match"
-        # A fresh report omits skipped IDs until every check affecting those acceptances actually runs.
+        # A fresh report omits skipped IDs until every check affecting those acceptances actually runs. An ID counted as
+        # stale can also be an old field name, in a module where a gap kept the renamed fields from being listed.
+        unlisted = any(item.partition(":")[2].partition(":")[0] in unlisted_modules for item in stale_ids)
         advice = (
             "resolve the gaps affecting accepted baseline entries before regenerating"
-            if skipped_ids - used_ids
+            if unlisted or skipped_ids - used_ids
             else "regenerate the baseline from a full-scope run"
         )
         _print(
