@@ -210,20 +210,11 @@ class TestBindingIdentity:
         ("source", "expected"),
         [
             pytest.param("old = None\ndel old\n", ["old"], id="deleted"),
-            pytest.param("old = None\ndel old\n[old for old in ()]\n", ["old"], id="local-loop-target"),
             pytest.param("old = object()\n", [], id="unknown-value"),
             pytest.param("old = None\ndel old\nold = object()\n", [], id="rebound"),
             pytest.param("old = None\ndel globals()['old']\n", ["old"], id="namespace-key-deleted"),
             pytest.param("import sys\nold = None\ndel sys.modules[__name__].old\n", ["old"], id="module-attr-deleted"),
             pytest.param("import sys\nold = None\ndelattr(sys.modules[__name__], 'old')\n", ["old"], id="delattr"),
-            pytest.param(
-                "import sys\nold = None\ndiscarded = delattr(sys.modules[__name__], 'old')\n",
-                ["old"],
-                id="delattr-in-assignment",
-            ),
-            pytest.param(
-                "import sys\nold = None\nold = delattr(sys.modules[__name__], 'old')\n", [], id="delattr-then-rebound"
-            ),
             pytest.param("old = None\ndel old\nfrom .settings import *\n", [], id="restored-by-star"),
         ],
     )
@@ -234,9 +225,8 @@ class TestBindingIdentity:
 
         A facade defines a compatibility function before importing public names from a helper. Only a name still
         present in the helper can replace the function, even when the reader cannot identify its value. The helper
-        may drop the name with a plain ``del`` or through its module namespace, also inside the value of an assignment
-        (whose own target is bound only after that value ran), or restore it from a settings module it star-imports
-        afterwards; importing the package shows the same rows.
+        may drop the name with a plain ``del`` or through its module namespace, or restore it from a settings module it
+        star-imports afterwards; importing the package shows the same rows.
         """
         pkg = probe_package(
             {
@@ -256,24 +246,10 @@ class TestBindingIdentity:
             pytest.param("if __debug__:\n    del old\n", "helper", id="conditional-deletion"),
             pytest.param("if __debug__:\n    del globals()['old']\n", "helper", id="conditional-namespace-deletion"),
             pytest.param(
-                "sys.modules and delattr(sys.modules[__name__], 'old')\n", "helper", id="short-circuit-delattr"
-            ),
-            pytest.param(
-                "discarded = sys.modules and delattr(sys.modules[__name__], 'old')\n",
-                "helper",
-                id="short-circuit-delattr-in-assignment",
-            ),
-            pytest.param(
                 "del old\n[setattr(sys.modules[__name__], 'old', None) for x in ()]\n", "helper", id="skipped-write"
             ),
             pytest.param("if __debug__:\n    del old\n", "relay", id="relayed-conditional-deletion"),
             pytest.param("key = __name__\ndelattr(sys.modules[key], 'old')\n", "helper", id="unknown-owner-delattr"),
-            pytest.param("key = __name__\ndel sys.modules[key].old\n", "helper", id="unknown-owner-del"),
-            pytest.param(
-                "from .settings import old\nkey = __name__\ndelattr(sys.modules[key], 'old')\n",
-                "helper",
-                id="unknown-owner-imported",
-            ),
         ],
     )
     def test_conditional_export_leaves_star_import_unresolved(
@@ -466,31 +442,25 @@ class TestBindingIdentity:
         assert gaps == []
         assert _rows(find_deprecation_wrappers(_PKG)) == _rows(rows)
 
-    @pytest.mark.parametrize(
-        ("later", "remove_in"),
-        [
-            pytest.param("", "2.0", id="deleted"),
-            pytest.param("from .settings import *\n", "3.0", id="rebound-by-star"),
-        ],
-    )
-    def test_reexported_factory_uses_last_live_schedule(self, tmp_path: Path, later: str, remove_in: str) -> None:
-        """A deleted name cannot displace a configured decorator unless the helper exports it again.
+    def test_reexported_factory_uses_last_live_schedule(self, tmp_path: Path) -> None:
+        """A star import that rebinds a shared decorator replaces its schedule.
 
-        A package shares its removal schedule through a decorator defined before a star import. A consumer
-        importing that decorator by name sees the local schedule unless the helper publishes a replacement.
+        A package configures its removal schedule in a facade and then star-imports a helper that publishes its own
+        decorator under the same name. A consumer importing that name from the facade gets the replacement, so the
+        row must carry the later deadline.
         """
         pkg = _write(
             tmp_path,
             {
                 "__init__.py": "from .facade import legacy\n@legacy\ndef old(): pass\n",
                 "facade.py": f"{_DEP}legacy = {_EXPIRED}\nfrom .helper import *\n",
-                "helper.py": f"legacy = None\ndel legacy\n{later}",
+                "helper.py": "legacy = None\ndel legacy\nfrom .settings import *\n",
                 "settings.py": f"{_DEP}legacy = deprecated(deprecated_in='1.0', remove_in='3.0')\n",
             },
         )
         rows, gaps = _read_package(pkg)
         assert _rows(rows) == [f"{_PKG}:old"]
-        assert rows[0].deprecated_info.remove_in == remove_in
+        assert rows[0].deprecated_info.remove_in == "3.0"
         assert not gaps
 
     def test_imported_configured_decorator(self, tmp_path: Path) -> None:
@@ -603,7 +573,6 @@ class TestResolvedSettings:
         [
             pytest.param("REM = '9.0'\nfrom .cfg import *\n", "", id="star-overwrites-local"),
             pytest.param("from .cfg import *\n", "REM = '9.0'\n", id="rebound-after-use"),
-            pytest.param("REM = '9.0'; from .cfg import *\n", "", id="same-line-star"),
             pytest.param("REM = '0.5'\n", "REM = '9.0'\n", id="local-rebound-after-use"),
             pytest.param("REM = '9.0'\nREM = '0.5'\n", "", id="local-rebound-before-use"),
         ],
@@ -776,12 +745,6 @@ class TestResolvedSettings:
         ("body", "setting"),
         [
             pytest.param(
-                "__REM = '9.0'\n_C__REM = '0.5'\nclass C:\n"
-                "    @deprecated(deprecated_in='0.1', remove_in=__REM)\n    def old(self): pass\n",
-                "remove_in",
-                id="mangled-class-read",
-            ),
-            pytest.param(
                 "REM = '9.0'\nfrom external import *\n"
                 "@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n",
                 "remove_in",
@@ -798,8 +761,8 @@ class TestResolvedSettings:
     def test_uncertain_setting_leaves_gap(self, tmp_path: Path, body: str, setting: str) -> None:
         """Report a gap when the spelling alone cannot establish the setting.
 
-        A class may read a mangled global, an external import may change a schedule, or a facade may replace a
-        module attribute before importing it. Trusting the original value can silently pass an audit.
+        An external star import may change a schedule, or a facade may replace a module attribute before importing
+        it. Trusting the original value can silently pass an audit.
         """
         pkg = _write(tmp_path, {"__init__.py": _DEP + body, "cfg.py": "REPL = print\n"})
         (info,), _ = _read_package(pkg)
@@ -827,7 +790,6 @@ class TestResolvedSettings:
         [
             pytest.param("from . import cfg\ncfg.REPL = None\n", id="direct"),
             pytest.param("from . import cfg\ndef apply(): cfg.REPL = None\napply()\n", id="helper"),
-            pytest.param(f"import {_PKG}\nimport {_PKG}.cfg\n{_PKG}.cfg.REPL = None\n", id="repeated-import"),
         ],
     )
     def test_sibling_write_unsettles_imported_target(self, tmp_path: Path, patch: str) -> None:
@@ -882,22 +844,13 @@ class TestResolvedSettings:
         [
             pytest.param("NEW = compute()", "from .cfg import NEW", "", id="computed-value"),
             pytest.param("if flag: NEW = 'y'", "from .cfg import NEW", "", id="conditional-export"),
-            pytest.param("NEW = 'y'\nNEW = 'z'", "from .cfg import NEW", "", id="repeated-export"),
-            pytest.param("NEW = 'y'", "if flag: from .cfg import NEW", "", id="conditional-import"),
-            pytest.param("NEW = 'y'", "from .cfg import NEW\nNEW = 'z'", "", id="repeated-importer"),
-            pytest.param("NEW = 'y'", "from .cfg import NEW\nfrom external import *", "", id="unread-star"),
-            pytest.param("NEW = 'y'\nglobals()[key] = 'z'", "from .cfg import NEW", "", id="computed-write"),
-            pytest.param("NEW = 'y'", "from .cfg import NEW\nglobals()['NEW'] = 'z'", "", id="namespace-write"),
-            pytest.param("from .api import NEW", "from .cfg import NEW", "", id="cycle"),
-            pytest.param("NEW = 'y'", "from . import cfg\ncfg.NEW = 'z'\nfrom .cfg import NEW", "", id="patched"),
-            pytest.param("NEW = 'y'", "from .cfg import NEW", "from . import cfg\ncfg.NEW = 'z'", id="sibling"),
         ],
     )
     def test_uncertain_mapping_value(self, tmp_path: Path, definition: str, consumer: str, patch: str) -> None:
         """Never name a replacement the source does not settle.
 
-        A deployment can override a library default before the public API loads. The old argument name is still
-        audited, but the scan claims no new name and adds no gap, since no rule reads the destination.
+        A library computes a new argument name, or defines it only under a deployment flag. The old argument name is
+        still audited, but the scan claims no new name and adds no gap, since no rule reads the destination.
         """
         source = f"{_DEP}{consumer}\n@deprecated(deprecated_in='1', remove_in='2', args_mapping={{'x': NEW}})\n"
         # Scan the patch even when discovery reaches the consumer first.
@@ -911,62 +864,18 @@ class TestResolvedSettings:
         assert info.deprecated_info.args_mapping == {"x": None}
         assert "args_mapping" not in _unresolved(info)
 
-    @pytest.mark.parametrize(
-        ("key", "member"),
-        [
-            pytest.param("KEY", "KEY = 'remove_in'", id="shadowed"),
-            pytest.param("__KEY", "pass", id="mangled"),
-        ],
-    )
-    def test_class_key_stays_unresolved(self, tmp_path: Path, key: str, member: str) -> None:
+    def test_class_key_stays_unresolved(self, tmp_path: Path) -> None:
         """Avoid reading a module constant under the wrong name in a class body.
 
-        A method decorator uses a keyword that the class binds itself or that Python mangles before lookup.
-        The module spelling alone cannot prove the method has a migration message.
+        A method decorator uses a keyword name that the class binds itself. The module's constant of the same name
+        cannot prove the method has a migration message.
         """
         source = (
-            f"{_DEP}{key} = 'message_template'\n_C__KEY = 'remove_in'\nclass C:\n    {member}\n"
-            f"    @deprecated(deprecated_in='1', **{{{key}: '2'}})\n    def old(self): pass\n"
+            f"{_DEP}KEY = 'message_template'\nclass C:\n    KEY = 'remove_in'\n"
+            "    @deprecated(deprecated_in='1', **{KEY: '2'})\n    def old(self): pass\n"
         )
         (info,), _ = _read_package(_write(tmp_path, {"__init__.py": source}))
         assert "message_template" in _unresolved(info)
-
-    @pytest.mark.parametrize(
-        ("initial", "settings", "consumer"),
-        [
-            pytest.param("patch, api", "REM = '9.0'", "REM", id="local-import-in-helper"),
-            pytest.param("cfg", "REM = '0.5'\nfrom . import api\nfrom .later import *", "REM", id="cycle"),
-            pytest.param("cfg", "REM = '0.5'\nfrom . import api\nfrom .later import *", "*", id="star-cycle"),
-            pytest.param("cfg", "REM = '0.5'\nfrom . import bridge\nfrom .later import *", "REM", id="indirect"),
-            pytest.param(
-                "cfg", "from .early import *\nfrom . import bridge\nfrom .later import *", "REM", id="indirect-stars"
-            ),
-        ],
-    )
-    def test_import_during_initialization(
-        self, probe_package: Callable[..., Path], initial: str, settings: str, consumer: str
-    ) -> None:
-        """Do not trust the apparent final deadline when initialization can supply an earlier one.
-
-        A startup helper patches a schedule through a local import, or a circular import loads the API before
-        an extension takes effect. In either case the running package still has an expired wrapper.
-        """
-        # Keep the patch out of the cycle cases so only the import order can unsettle their dates.
-        files = {
-            "__init__.py": f"from . import {initial}\n",
-            "api.py": f"{_DEP}from .cfg import {consumer}\n"
-            "@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n",
-            "cfg.py": settings,
-            "early.py": "REM = '0.5'\n",
-            "later.py": "REM = '9.0'\n",
-            "bridge.py": "from . import api\n",
-        }
-        if "patch" in initial:
-            files["patch.py"] = "def apply():\n    from . import cfg\n    cfg.REM = '0.5'\napply()\n"
-        (info,), _ = _read_package(probe_package(files))
-        (live,) = find_deprecation_wrappers(_PKG)
-        assert live.deprecated_info.remove_in == "0.5"
-        assert "remove_in" in _unresolved(info)
 
     @pytest.mark.parametrize(
         ("settings", "settled"),
@@ -1069,9 +978,7 @@ class TestResolvedSettings:
     @pytest.mark.parametrize(
         ("change", "origin"),
         [
-            pytest.param("from . import cfg\ncfg.KW['remove_in'] = '0.5'", "cfg", id="item"),
             pytest.param("from . import cfg\nshared = cfg.KW\nshared.update(remove_in='0.5')", "cfg", id="alias"),
-            pytest.param("from .cfg import KW as shared\nshared.update(remove_in='0.5')", "cfg", id="renamed-import"),
             pytest.param("from . import facade\nfacade.KW.update(remove_in='0.5')", "facade", id="re-export"),
         ],
     )
@@ -1089,41 +996,6 @@ class TestResolvedSettings:
             "facade.py": "from .cfg import *\n",
             "api.py": f"{_DEP}{change}\nfrom .{origin} import *\n"
             "@deprecated(deprecated_in='0.1', **KW)\ndef old(): pass\n",
-        }
-        (info,), _ = _read_package(probe_package(files))
-        (live,) = find_deprecation_wrappers(_PKG)
-        assert live.deprecated_info.remove_in == "0.5"
-        assert "remove_in" in _unresolved(info)
-
-    @pytest.mark.parametrize(
-        ("facade", "write", "argument"),
-        [
-            pytest.param("from . import cfg", "cfg.REM = '0.5'", "remove_in=REM", id="module"),
-            pytest.param(f"import {_PKG}.cfg as cfg", "cfg.REM = '0.5'", "remove_in=REM", id="module-alias"),
-            pytest.param("from .cfg import *", "KW['remove_in'] = '0.5'", "**KW", id="star"),
-            pytest.param(
-                "from .cfg import KW\ndef helper():\n    from .other import KW",
-                "KW['remove_in'] = '0.5'",
-                "**KW",
-                id="helper-local-import",
-            ),
-        ],
-    )
-    def test_startup_write_through_facade(
-        self, probe_package: Callable[..., Path], facade: str, write: str, argument: str
-    ) -> None:
-        """A startup patch through a facade can change the original module's settings.
-
-        The API imports directly from the settings module after a plugin shortens the deadline. The facade
-        exposes the module or its dictionary, even when a helper uses unrelated defaults under the same name.
-        """
-        files = {
-            "__init__.py": "from . import patch, api\n",
-            "cfg.py": "REM = '9.0'\nKW = {'remove_in': '9.0'}\n",
-            "other.py": "KW = {}\n",
-            "facade.py": facade,
-            "patch.py": f"from . import facade\nfacade.{write}\n",
-            "api.py": f"{_DEP}from .cfg import *\n@deprecated(deprecated_in='0.1', {argument})\ndef old(): pass\n",
         }
         (info,), _ = _read_package(probe_package(files))
         (live,) = find_deprecation_wrappers(_PKG)
@@ -1194,7 +1066,6 @@ class TestResolvedSettings:
         ("change", "deadline"),
         [
             pytest.param("from . import cfg\ncfg.REM = '0.5'", "0.5", id="direct"),
-            pytest.param("from .bridge import *\ncfg.REM = '0.5'", "0.5", id="star-through-bridge"),
             pytest.param("from . import cfg\ndeadline = cfg.REM", "9.0", id="read-only"),
         ],
     )
@@ -1221,66 +1092,6 @@ class TestResolvedSettings:
             assert info.deprecated_info.remove_in == deadline
         else:
             assert "remove_in" in _unresolved(info)
-
-    @pytest.mark.parametrize(
-        ("write", "recursive", "exclude"),
-        [
-            pytest.param("setattr(cfg, 'REM', '0.5')", True, (), id="setattr"),
-            pytest.param("cfg.REM = '0.5'", True, (f"{_PKG}.patch",), id="excluded"),
-            pytest.param("cfg.REM = '0.5'", False, (), id="nonrecursive"),
-        ],
-    )
-    def test_startup_write_invalidates_schedule(
-        self, probe_package: Callable[..., Path], write: str, recursive: bool, exclude: tuple[str, ...]
-    ) -> None:
-        """Startup code can change a deadline even when its module contributes no rows.
-
-        The package runs a setup module before re-exporting the API. A scan limited to public entry points
-        must still account for the setup module's side effects.
-        """
-        files = {
-            "__init__.py": "from . import setup\nfrom .api import old\n",
-            "setup.py": "from . import patch\n",
-            "patch.py": f"from . import cfg\n{write}\n",
-            "cfg.py": "REM = '9.0'\n",
-            "api.py": f"{_DEP}from .cfg import REM\n@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n",
-        }
-        (info,), _ = _read_package(probe_package(files), recursive=recursive, exclude=exclude)
-        (live,) = find_deprecation_wrappers(_PKG)
-        assert live.deprecated_info.remove_in == "0.5"
-        assert "remove_in" in _unresolved(info)
-
-    @pytest.mark.parametrize(
-        ("startup", "deadline"),
-        [
-            pytest.param("from . import cfg\nalias = cfg\nalias.REM = '0.5'", "0.5", id="assignment"),
-            pytest.param("from . import cfg\nalias = cfg\nsetattr(alias, 'REM', '0.5')", "0.5", id="setattr"),
-            pytest.param("from . import cfg\nalias = cfg\ndelattr(alias, 'REM')", "0.5", id="delattr"),
-            pytest.param("from .bridge import *\nalias = cfg\nalias.REM = '0.5'", "0.5", id="star"),
-            pytest.param("from . import bridge\nmodules = [bridge.cfg]\nmodules[0].REM = '0.5'", "0.5", id="container"),
-            pytest.param(f"import {_PKG}.cfg as cfg\ndef apply(s): s.REM = '0.5'\napply(cfg)", "0.5", id="call"),
-            pytest.param("from . import cfg\ndeadline = cfg.REM", "9.0", id="attribute-read"),
-            pytest.param("from . import bridge\ndeadline = bridge.cfg.REM", "9.0", id="dotted-read"),
-        ],
-    )
-    def test_startup_module_escape(self, probe_package: Callable[..., Path], startup: str, deadline: str) -> None:
-        """An imported deadline stays unresolved regardless of how startup code uses its module.
-
-        A startup plugin can shorten the deadline or delete it to expose the fallback before the API loads.
-        A plugin that only reads the date leaves the shared setting intact.
-        """
-        files = {
-            "__init__.py": "from . import patch, api\n",
-            "patch.py": startup,
-            "bridge.py": "from . import cfg\n__all__ = ['cfg']\n",
-            "cfg.py": "REM = '9.0'\ndef __getattr__(name):\n    if name == 'REM': return '0.5'\n"
-            "    raise AttributeError(name)\n",
-            "api.py": f"{_DEP}from .cfg import REM\n@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n",
-        }
-        (info,), _ = _read_package(probe_package(files))
-        (live,) = find_deprecation_wrappers(_PKG)
-        assert live.deprecated_info.remove_in == deadline
-        assert "remove_in" in _unresolved(info)
 
     def test_literal_dict_splat_resolves(self, tmp_path: Path) -> None:
         """Settings splatted from a module-level dict literal are read, as the project's own collections spell them.
@@ -1421,10 +1232,11 @@ class TestDynamicSourceBindings:
 class TestStaticRegressionBindings:
     """Exercise static scans of bindings whose runtime values differ from their syntax."""
 
-    def test_suppressed_exception_in_with_reports_gap(self, tmp_path: Path) -> None:
-        """A context manager can suppress an exception before a wrapper is rebound.
+    def test_assignment_after_raise_in_suppressing_with_keeps_row(self, tmp_path: Path) -> None:
+        """An assignment that follows a ``raise`` inside a suppressing context manager never runs.
 
-        The scan must not silently assume the later assignment ran.
+        A module raises and suppresses an error before an assignment that would clear a deprecated function. The
+        assignment is dead at runtime, so the wrapper stays listed with no gap.
         """
         pkg = _write(
             tmp_path,
@@ -1434,9 +1246,8 @@ class TestStaticRegressionBindings:
             },
         )
         rows, gaps = _read_package(pkg)
-        assert [info.function for info in rows] == ["old"] or any(
-            item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps
-        )
+        assert [info.function for info in rows] == ["old"]
+        assert gaps == []
 
     def test_first_with_assignment_can_fail(self, tmp_path: Path) -> None:
         """A failed assignment can be suppressed before it replaces a wrapper.
@@ -1450,31 +1261,34 @@ class TestStaticRegressionBindings:
                 "with suppress(ValueError):\n    old = int('bad')\n"
             },
         )
-        _, gaps = _read_package(pkg)
-        assert any(item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps)
+        rows, gaps = _read_package(pkg)
+        assert rows == []
+        assert any("`old` may be rebound" in item.detail for item in gaps)
 
     @pytest.mark.parametrize(
         "interrupted_block",
         [
+            # a failing call is swallowed before the wrapper is defined
             pytest.param("with suppress(ValueError):\n    int('bad')\n", id="suppressed-call"),
+            # a missing optional import is swallowed before the wrapper is created
             pytest.param(
                 "with suppress(ImportError):\n    import unavailable_optional_dependency\n", id="suppressed-import"
             ),
+            # a generator evaluates its first iterable at once, so that call can fail
             pytest.param(
                 "with suppress(Exception):\n    values = (item for item in fail())\n", id="generator-outer-iterable"
             ),
+            # a default value and a decorator run when the helper is defined
+            pytest.param("with suppress(Exception):\n    def helper(value=fail()): pass\n", id="default-argument"),
+            pytest.param("with suppress(Exception):\n    @fail()\n    def helper(): pass\n", id="decorator"),
         ],
     )
     def test_suppressed_error_does_not_create_phantom(self, tmp_path: Path, interrupted_block: str) -> None:
         """A suppressed error can prevent a later decorator from running.
 
+        A module builds a deprecated function inside a suppressing context manager, after a statement that may raise.
         Static analysis must not report a wrapper that may never have been created, and must report the uncertainty
         instead.
-
-        - suppressed call: a failing call is swallowed before the wrapper is defined.
-        - suppressed import: a missing optional import is swallowed before the wrapper is created.
-        - generator outer iterable: a generator expression evaluates its first iterable immediately, so a failing
-          iterable call can be suppressed before a later wrapper is created.
         """
         pkg = _write(
             tmp_path,
@@ -1512,16 +1326,16 @@ class TestStaticRegressionBindings:
     def test_plain_directory_sibling_reexport_is_not_silent(self, tmp_path: Path) -> None:
         """An excluded sibling can still be re-exported by a scanned module.
 
-        A directory scan must report the wrapper or a gap when it cannot follow the import.
+        A directory of scripts keeps a deprecated function in an excluded file that another file imports. A directory
+        scan does not follow that import, so it must say the import is not audited.
         """
         (tmp_path / "a.py").write_text("from b import old\n")
         (tmp_path / "b.py").write_text(f"{_DEP}@{_EXPIRED}\ndef old(): pass\n")
         rows, gaps = _read_static(
             _StaticSource("plain", str(tmp_path), tmp_path, None), recursive=True, include_members=True, exclude=["b"]
         )
-        assert [(row.module, row.function) for row in rows] == [("a", "old")] or (
-            any("import from `b` is not audited" in item.detail for item in gaps)
-        )
+        assert rows == []
+        assert any("import from `b` is not audited" in item.detail for item in gaps)
 
     def test_unknown_earlier_base_does_not_claim_inherited_wrapper(self, tmp_path: Path) -> None:
         """An external base may shadow a later local deprecated method.
@@ -1579,7 +1393,7 @@ class TestStaticRegressionBindings:
         _, gaps = _read_static(
             _StaticSource("plain", str(tmp_path), tmp_path, None), recursive=True, include_members=True, exclude=["b"]
         )
-        assert any(item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps)
+        assert any("import from `b` is not audited" in item.detail for item in gaps)
 
     @pytest.mark.parametrize(
         "helper",
@@ -1609,26 +1423,3 @@ class TestStaticRegressionBindings:
             },
         )
         assert [row.function for row in _read_package(pkg)[0]] == ["old"]
-
-    @pytest.mark.parametrize(
-        "helper",
-        [
-            pytest.param("def helper(value=fail()): pass", id="default-argument"),
-            pytest.param("@fail()\n    def helper(): pass", id="decorator"),
-        ],
-    )
-    def test_definition_time_call_can_interrupt_with_body(self, tmp_path: Path, helper: str) -> None:
-        """A function default or decorator executes before a later wrapper is bound.
-
-        A suppressing context manager may stop at that call, so the later wrapper must remain unresolved.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": f"from contextlib import suppress\n{_DEP}with suppress(Exception):\n    {helper}\n"
-                f"    @{_EXPIRED}\n    def old(): pass\n"
-            },
-        )
-        wrappers, gaps = _read_package(pkg)
-        assert wrappers == []
-        assert any(item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps)

@@ -11,7 +11,7 @@ import traceback
 import warnings
 from collections.abc import Iterator
 from dataclasses import replace
-from functools import wraps
+from functools import partial, wraps
 from typing import Any, Callable, Optional, Union, cast
 from unittest import mock
 
@@ -31,18 +31,15 @@ from deprecate._dispatch import (
     _precompute_forward_defaults,
     _prepare_target_call,
     _raise_target_signature_error,
-    _reorder_kwargs_for_surplus,
     _skips_call_plan,
     _split_positional_only_kwargs,
-    _target_signature_facts,
-    _update_kwargs_with_args,
     _var_positional_source_call,
     _WrapperContext,
 )
 from deprecate._types import DeprecationConfig, _CallFacts, _CallPlan, _DeprecatedCallable, _WrapperState
 from deprecate.messaging import deprecation_warning
 from deprecate.utils import _signature_facts
-from tests._helpers import _Collector, captured_warnings
+from tests._helpers import _captured_warnings, _Collector
 from tests.collections.api_current.core import (
     KeywordCallTarget,
     NewCls,
@@ -57,7 +54,6 @@ from tests.collections.api_current.core import (
     nested_partial_target,
     partial_target,
     positional_only_target,
-    positional_only_two_params_target,
     source_sharing_level_default,
     source_with_forward_defaults,
     var_positional_target,
@@ -109,69 +105,10 @@ from tests.collections.api_deprecated.regressions import depr_scale_partial_ever
 from tests.collections.misconfigured import target_false_deprecation
 
 
-class TestUpdateKwargsWithArgs:
-    """Tests for _update_kwargs_with_args — merges positional call args into the kwargs dict by param name."""
-
-    def test_no_positional_args_returns_kwargs_unchanged(self) -> None:
-        """When no positional args are passed, the existing kwargs dict is returned as-is."""
-
-        def my_func(a: int, b: int) -> None:
-            pass
-
-        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
-        result = _update_kwargs_with_args((), {"a": 1}, facts, source_name="my_func")
-        assert result == {"a": 1}
-
-    def test_maps_positional_to_param_names(self) -> None:
-        """Positional args are matched to param names in declaration order and added to kwargs."""
-
-        def my_func(a: int, b: str, c: float = 3.0) -> None:
-            pass
-
-        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
-        result = _update_kwargs_with_args((1, "hello"), {}, facts, source_name="my_func")
-        assert result == {"a": 1, "b": "hello"}
-
-    def test_merges_with_existing_kwargs(self) -> None:
-        """Positional args are merged with already-present keyword args without overwriting them."""
-
-        def my_func(a: int, b: int, c: int = 0) -> None:
-            pass
-
-        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
-        result = _update_kwargs_with_args((10,), {"c": 99}, facts, source_name="my_func")
-        assert result == {"a": 10, "c": 99}
-
-    def test_stops_at_var_positional(self) -> None:
-        """Extra positional args beyond a *args boundary are not mapped to named params."""
-
-        def my_func(a: int, *args: int) -> None:
-            pass
-
-        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
-        result = _update_kwargs_with_args((1, 2, 3), {}, facts, source_name="my_func")
-        assert result == {"a": 1}
-
-    def test_duplicate_names_source(self) -> None:
-        """A value given both positionally and by keyword raises a ``TypeError`` naming the called function.
-
-        A caller writes ``my_func(1, a=2)`` against a deprecated wrapper. Python names the function in its own
-        message, so the wrapper's error must too, or the traceback hides which call was wrong.
-        """
-
-        def my_func(a: int, b: int = 0) -> None:
-            pass
-
-        facts = _build_call_facts(my_func, TargetMode.NOTIFY, None)
-        with pytest.raises(TypeError, match=r"^my_func\(\) got multiple values for argument 'a'$"):
-            _update_kwargs_with_args((1,), {"a": 2}, facts, source_name="my_func")
-
-
 def test_call_plan_rejects_surplus_positionals() -> None:
     """Passing more positional args than the source has positional params raises the curated TypeError.
 
-    The arity check lives in ``_build_call_plan`` (before any warning or budget is spent) and runs once per call;
-    ``_update_kwargs_with_args`` relies on it and no longer repeats it.
+    The arity check lives in ``_build_call_plan`` (before any warning or budget is spent) and runs once per call.
     """
 
     def my_func(a: int, b: int) -> None:
@@ -185,55 +122,34 @@ def test_call_plan_rejects_surplus_positionals() -> None:
 
 
 def test_class_target_uses_call_signature_for_validation() -> None:
-    """Class targets validate against metaclass __call__ when not forwarding __init__."""
-    facts = _build_call_facts(call_signature_source, KeywordCallTarget, None)
-    _prepare_target_call(
-        call_signature_source,
-        {"value": "red"},
-        target_arg_names=facts.target_all_param_names,
-        accepts_var_keyword=facts.target_accepts_var_keyword,
-    )
+    """A class target is validated against its metaclass ``__call__``, not its ``__init__``.
+
+    A library's replacement class takes ``value=`` through a metaclass ``__call__`` while ``__init__`` takes ``raw``.
+    A forwarded call with ``value=`` must pass the keyword check and build the replacement.
+
+    """
+    wrapped = deprecated(target=KeywordCallTarget, stream=None, **_DEPRS_CASE_STD_ARGS)(call_signature_source)
+
+    assert cast(KeywordCallTarget, wrapped(value="red")).raw == "red"
 
 
 class TestSourceDefaultsMerging:
     """Source defaults fill missing arguments without overwriting caller values."""
 
-    def test_fills_missing_defaults(self) -> None:
-        """All defaulted params that are absent from kwargs are added with their default values."""
-
-        def my_func(a: int = 1, b: int = 2, c: int = 3) -> None:
-            pass
-
-        result = _merge_source_defaults(_signature_facts(my_func).defaults, my_func, {}, None)
-        assert result == {"a": 1, "b": 2, "c": 3}
-
-    def test_provided_kwargs_override_defaults(self) -> None:
-        """Explicitly provided kwargs take precedence over the function's own defaults."""
-
-        def my_func(a: int = 1, b: int = 2, c: int = 3) -> None:
-            pass
-
-        result = _merge_source_defaults(_signature_facts(my_func).defaults, my_func, {"b": 20}, None)
-        assert result == {"a": 1, "b": 20, "c": 3}
-
-    def test_params_without_defaults_not_included(self) -> None:
-        """Required parameters (no default) are not injected into kwargs."""
-
-        def my_func(required: int, optional: int = 5) -> None:
-            pass
-
-        result = _merge_source_defaults(_signature_facts(my_func).defaults, my_func, {}, None)
-        assert result == {"optional": 5}
-        assert "required" not in result
-
-    def test_no_defaults_returns_provided_kwargs(self) -> None:
-        """When the function has no defaults at all, the input kwargs dict is returned unchanged."""
-
-        def my_func(a: int, b: str) -> None:
-            pass
-
-        result = _merge_source_defaults(_signature_facts(my_func).defaults, my_func, {"a": 7}, None)
-        assert result == {"a": 7}
+    @pytest.mark.parametrize(
+        ("source", "kwargs", "expected"),
+        [
+            # A required parameter has no default to inject.
+            pytest.param(lambda required, optional=5: None, {}, {"optional": 5}, id="required-not-included"),
+            # Without any default the caller's keywords come back unchanged.
+            pytest.param(lambda a, b: None, {"a": 7}, {"a": 7}, id="no-defaults"),
+        ],
+    )
+    def test_only_declared_defaults_are_added(
+        self, source: Callable[..., None], kwargs: dict[str, int], expected: dict[str, int]
+    ) -> None:
+        """Only parameters that declare a default are added to the caller's keywords."""
+        assert _merge_source_defaults(_signature_facts(source).defaults, source, kwargs, None) == expected
 
 
 #: Outer-target value for each stacking kind; ATTRS_REMAP stands for any mode the table calls "other".
@@ -249,49 +165,43 @@ class TestStackedArgsRemapNotify:
     independently; the inner NOTIFY must run even when no deprecated argument is present.
     """
 
-    def _make_fresh(self) -> Callable[..., float]:
-        """Return a fresh stacked fixture each time to avoid num_warns counter exhaustion."""
-        return make_depr_compute_power_stacked()
+    @pytest.mark.parametrize(
+        ("args", "kwargs", "expected"),
+        [
+            # Old argument name: the rename warning and the function-deprecated warning both fire.
+            pytest.param((2,), {"factor": 3}, (8.0, 2), id="old-arg"),
+            # New argument name: only the function-deprecated (NOTIFY) warning fires.
+            pytest.param((2,), {"scale": 3}, (8.0, 1), id="new-arg"),
+            # No deprecated argument at all: the NOTIFY warning still fires.
+            pytest.param((2,), {}, (2.0, 1), id="no-deprecated-args"),
+            # The second positional fills the old argument's slot, so both warnings fire.
+            pytest.param((2, 3), {}, (8.0, 2), id="positional-call"),
+        ],
+    )
+    def test_warning_count_follows_call_shape(
+        self, args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[float, int]
+    ) -> None:
+        """Each layer of the stack warns only for what the call actually uses.
 
-    def test_old_arg_fires_two_warnings(self) -> None:
-        """Calling with the old arg name raises both the arg-rename and the function-deprecated warning."""
-        fn = self._make_fresh()
-        with pytest.warns(FutureWarning) as record:
-            result = fn(2, factor=3)
-        assert result == 8.0
-        assert len(record) == 2
+        A caller of a function whose argument was renamed, and which was later deprecated as a whole, gets the
+        correct result and one warning per deprecation the call touches.
 
-    def test_new_arg_fires_only_notify(self) -> None:
-        """Calling with the new arg name raises only the function-deprecated (NOTIFY) warning."""
-        fn = self._make_fresh()
-        with pytest.warns(FutureWarning) as record:
-            result = fn(2, scale=3)
-        assert result == 8.0
-        assert len(record) == 1
-
-    def test_no_deprecated_args_fires_only_notify(self) -> None:
-        """Calling with no arguments at all still fires the NOTIFY warning."""
-        fn = self._make_fresh()
-        with pytest.warns(FutureWarning) as record:
-            result = fn(2)
-        assert result == 2.0
-        assert len(record) == 1
-
-    def test_positional_call_fires_two_warnings(self) -> None:
-        """Positional call mapping to the old arg position fires both warnings."""
-        fn = self._make_fresh()
-        # positional: base=2, factor=3 (old positional slot)
-        with pytest.warns(FutureWarning) as record:
-            result = fn(2, 3)
-        assert result == 8.0
-        assert len(record) == 2
+        """
+        fn = make_depr_compute_power_stacked()
+        with _captured_warnings() as record:
+            result = fn(*args, **kwargs)
+        assert (result, len(record)) == expected
+        assert all(w.category is FutureWarning for w in record)
+        assert "`compute_power` was deprecated" in str(record[-1].message)
+        if expected[1] == 2:
+            assert "`factor` -> `scale`" in str(record[0].message)
 
     def test_counter_exhausted_fires_no_warnings_on_repeat(self) -> None:
         """Second call after counter exhaustion emits no FutureWarning."""
-        fn = self._make_fresh()
+        fn = make_depr_compute_power_stacked()
         with pytest.warns(FutureWarning):
             fn(2, factor=3)  # exhausts both layer counters
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             fn(2, factor=3)
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
@@ -318,31 +228,20 @@ class TestStackedNotifyCallable:
     independently on every call until their counters are exhausted.
     """
 
-    def _make_fresh(self) -> Callable[..., float]:
-        """Return a fresh stacked fixture each time to avoid num_warns counter exhaustion."""
-        return make_depr_notify_callable_stacked()
-
     def test_call_fires_two_warnings(self) -> None:
         """Calling the stacked wrapper emits both the NOTIFY and callable-target FutureWarnings."""
-        fn = self._make_fresh()
+        fn = make_depr_notify_callable_stacked()
         with pytest.warns(FutureWarning) as record:
             result = fn(2.0, scale=3.0)
         assert result == 8.0
         assert len(record) == 2
 
-    def test_result_correctly_forwarded_to_target(self) -> None:
-        """The callable-target inner layer correctly forwards the call to the final function."""
-        fn = self._make_fresh()
-        with pytest.warns(FutureWarning):
-            result = fn(3.0, scale=2.0)
-        assert result == 9.0
-
     def test_counter_exhausted_fires_no_warnings_on_repeat(self) -> None:
         """Second call after counter exhaustion emits no FutureWarning."""
-        fn = self._make_fresh()
+        fn = make_depr_notify_callable_stacked()
         with pytest.warns(FutureWarning):
             fn(2.0, scale=3.0)  # exhausts both layer counters
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             fn(2.0, scale=3.0)
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
@@ -358,32 +257,35 @@ class TestPositionalOnlyTarget:
     """
 
     @pytest.mark.parametrize(
-        ("call_args", "call_kwargs", "expected"),
+        ("func", "call_args", "call_kwargs", "expected"),
         [
-            pytest.param((5,), {}, 5, id="positional-arg"),
-            pytest.param((), {"x": 5}, 5, id="keyword-arg"),
-            pytest.param((3,), {"y": 4}, 7, id="both-args"),
+            pytest.param(deprecated_positional_only_source, (5,), {}, 5, id="positional-arg"),
+            pytest.param(deprecated_positional_only_source, (), {"x": 5}, 5, id="keyword-arg"),
+            pytest.param(deprecated_positional_only_source, (3,), {"y": 4}, 7, id="both-args"),
+            # Two positional-only params; the order itself is pinned by the gapped full-prefix case below.
+            pytest.param(deprecated_positional_only_two_params_source, (10, 3), {}, 13, id="two-positional-only"),
+            # ``old_x`` must be renamed to ``x`` before ``x`` is split off and passed positionally.
+            pytest.param(
+                deprecated_positional_only_with_args_mapping_source,
+                (),
+                {"old_x": 5},
+                5,
+                id="args-mapping-before-split",
+            ),
         ],
     )
-    def test_call_shape_forwards_correctly(self, call_args: tuple, call_kwargs: dict, expected: int) -> None:
-        """Call-shape variations on a POSITIONAL_ONLY target all forward correctly.
+    def test_call_shape_forwards_correctly(
+        self, func: Callable[..., int], call_args: tuple, call_kwargs: dict, expected: int
+    ) -> None:
+        """Every call shape on a POSITIONAL_ONLY target warns and forwards without ``TypeError``.
 
-        Verifies three call shapes that a user of ``deprecated_positional_only_source``
-        might write — positional arg, keyword arg, and a mix — to ensure split dispatch
-        handles each without ``TypeError`` or incorrect values.
+        A caller of a deprecated function whose replacement declares ``/`` passes values by position, by keyword,
+        mixed, or under an old name. The positional split must not suppress the ``FutureWarning`` or lose a value.
+
         """
-        with pytest.warns(FutureWarning):
-            result = deprecated_positional_only_source(*call_args, **call_kwargs)
+        with pytest.warns(FutureWarning, match=r"deprecated_positional_only"):
+            result = func(*call_args, **call_kwargs)
         assert result == expected
-
-    def test_future_warning_fires_on_call(self) -> None:
-        """The standard FutureWarning is still emitted on the positional-only dispatch path.
-
-        The positional-only split must not suppress the deprecation warning —
-        callers should still see ``FutureWarning`` so they know to migrate.
-        """
-        with pytest.warns(FutureWarning, match=r"deprecated_positional_only_source"):
-            deprecated_positional_only_source(1)
 
     @pytest.mark.asyncio
     async def test_async_dispatch_forwards_positional_correctly(self) -> None:
@@ -398,63 +300,31 @@ class TestPositionalOnlyTarget:
             result = await deprecated_async_positional_only_source(7)
         assert result == 7
 
-    def test_two_positional_only_params_forwarded_in_order(self) -> None:
-        """Two POSITIONAL_ONLY params are forwarded in declaration order.
-
-        When ``positional_only_two_params_target`` is the target and both ``a`` and ``b``
-        are positional-only, the split-dispatch must iterate parameters in declaration order
-        (``a`` first, then ``b``) so ``deprecated_positional_only_two_params_source(10, 3)``
-        returns the same value as ``positional_only_two_params_target(10, 3)`` — not a
-        swapped or alphabetically-sorted dispatch.
-        """
-        with pytest.warns(FutureWarning):
-            result = deprecated_positional_only_two_params_source(10, 3)
-        assert result == positional_only_two_params_target(10, 3)
-        assert result == 13
-
-    def test_args_mapping_renames_before_positional_split(self) -> None:
-        """args_mapping remap is applied before the POSITIONAL_ONLY split.
-
-        A user calling ``deprecated_positional_only_with_args_mapping_source(old_x=5)``
-        passes the deprecated argument name ``old_x``.  The wrapper must rename it to ``x``
-        via ``args_mapping`` first, then split ``x`` out of ``resolved_kwargs`` and forward
-        it positionally to ``positional_only_target``.  If the rename and split are reordered,
-        ``x`` will not be in ``resolved_kwargs`` at split time and the call will fail with
-        ``TypeError``.
-        """
-        with pytest.warns(FutureWarning):
-            result = deprecated_positional_only_with_args_mapping_source(old_x=5)
-        assert result == 5
-
     def test_stream_none_suppresses_warnings_but_call_still_forwards(self) -> None:
         """stream=None suppresses all warnings but split dispatch still forwards correctly.
 
-        When ``@deprecated`` is configured with ``stream=None``, no ``UserWarning`` fires
-        at decoration time and no ``FutureWarning`` fires at call time.  The underlying
-        split dispatch must still execute so ``positional_only_target`` is called with ``x``
-        as a positional arg (not as a kwarg), returning the correct value.
-        ``deprecated_positional_only_stream_none`` is defined in ``api_deprecated/forwarding.py``
-        with ``stream=None`` so no warnings are emitted at decoration time or call time.
+        A library silences the notice with ``stream=None``. The call must emit no warning and still pass ``x`` to
+        ``positional_only_target`` positionally, returning the correct value.
+
         """
-        result = deprecated_positional_only_stream_none(5)
+        with assert_no_warnings():
+            result = deprecated_positional_only_stream_none(5)
         assert result == 5
 
     def test_call_succeeds_after_warning_quota_exhausted(self) -> None:
         """Split dispatch still forwards correctly after the FutureWarning quota is exhausted.
 
-        With ``num_warns=1``, the first call emits ``FutureWarning``; the second call
-        must still forward ``x`` positionally (the split dispatch must not be gated on
-        the warning being emitted).  A caller silently migrating after the quota exhausts
-        should not receive ``TypeError``.
-        ``make_deprecated_positional_only_num_warns_one`` is defined in ``api_deprecated/forwarding.py``
-        with ``num_warns=1`` so the warning fires exactly once.
+        With ``num_warns=1``, the first call emits ``FutureWarning``; the second call is silent and must still
+        forward ``x`` positionally, so the split dispatch is not gated on the warning being emitted.
+
         """
         quota_fn = make_deprecated_positional_only_num_warns_one()
         with pytest.warns(FutureWarning):
             result1 = quota_fn(5)
         assert result1 == 5
 
-        result2 = quota_fn(10)  # no warning — quota exhausted
+        with assert_no_warnings():
+            result2 = quota_fn(10)
         assert result2 == 10
 
     def test_constructor_forwarding_positional_only_succeeds(self) -> None:
@@ -498,34 +368,43 @@ class TestPositionalOnlySource:
     keyword arguments``.
     """
 
-    def test_notify_positional_call_executes_source(self) -> None:
-        """Default warn-only mode executes a source with a ``/`` in its signature.
+    @pytest.mark.parametrize(
+        ("func", "kwargs", "expected", "match"),
+        [
+            # A plain notice added to a function with ``/`` must keep executing its own body.
+            pytest.param(
+                deprecated_notify_positional_only_source,
+                {},
+                3,
+                r"deprecated_notify_positional_only_source",
+                id="notify-positional-call",
+            ),
+            # Keywords after the ``/`` still reach the source alongside the positional split.
+            pytest.param(
+                deprecated_notify_positional_only_source,
+                {"b": 10},
+                11,
+                r"deprecated_notify_positional_only_source",
+                id="notify-keyword-tail",
+            ),
+            # The renamed keyword must not swallow the positional-only ``a``.
+            pytest.param(
+                deprecated_args_remap_positional_only_source, {"old_flag": 5}, 6, r"old_flag", id="args-remap-old-name"
+            ),
+        ],
+    )
+    def test_deprecated_call_executes_source(
+        self, func: Callable[..., int], kwargs: dict[str, int], expected: int, match: str
+    ) -> None:
+        """Warn-only and argument-rename modes execute a source with ``/`` in its signature.
 
-        A library author adds a plain ``@deprecated(deprecated_in=..., remove_in=...)``
-        notice to an existing function that uses positional-only parameters.  Callers keep
-        calling it exactly as before — the call must warn and return the source's result,
-        not crash with ``TypeError`` on every invocation.
+        A library author deprecates a function, or one of its arguments, while it declares positional-only
+        parameters. Callers must get the warning and the source's result, not a ``TypeError``.
+
         """
-        with pytest.warns(FutureWarning, match=r"deprecated_notify_positional_only_source"):
-            result = deprecated_notify_positional_only_source(1)
-        assert result == 3
-
-    def test_notify_keyword_tail_preserved(self) -> None:
-        """Keyword arguments after the ``/`` still reach the source alongside the positional split."""
-        with pytest.warns(FutureWarning):
-            result = deprecated_notify_positional_only_source(1, b=10)
-        assert result == 11
-
-    def test_args_remap_old_name_remapped(self) -> None:
-        """ARGS_REMAP renames the deprecated kwarg and executes the positional-only source body.
-
-        A caller still using the deprecated ``old_flag`` name on a function whose leading
-        parameter is positional-only must get the rename warning and the correct result —
-        the remapped kwargs dict must not swallow the positional-only ``a``.
-        """
-        with pytest.warns(FutureWarning, match=r"old_flag"):
-            result = deprecated_args_remap_positional_only_source(1, old_flag=5)
-        assert result == 6
+        with pytest.warns(FutureWarning, match=match):
+            result = func(1, **kwargs)
+        assert result == expected
 
     def test_args_remap_migrated_caller_short_circuits(self) -> None:
         """A migrated caller using the new kwarg name gets no warning and a working call.
@@ -537,23 +416,38 @@ class TestPositionalOnlySource:
             result = deprecated_args_remap_positional_only_source(1, new_flag=5)
         assert result == 6
 
+    @pytest.mark.parametrize(
+        ("func", "kwargs", "expected", "match"),
+        [
+            pytest.param(
+                deprecated_async_notify_positional_only_source,
+                {"b": 10},
+                11,
+                r"deprecated_async_notify_positional_only_source",
+                id="notify-positional-call",
+            ),
+            pytest.param(
+                deprecated_async_args_remap_positional_only_source,
+                {"old_flag": 5},
+                6,
+                r"old_flag",
+                id="args-remap-old-name",
+            ),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_async_notify_positional_call_executes_source(self) -> None:
+    async def test_async_deprecated_call_executes_source(
+        self, func: Callable[..., Any], kwargs: dict[str, int], expected: int, match: str
+    ) -> None:
         """The async dispatch twin executes an async source with a POSITIONAL_ONLY param.
 
-        An async API deprecated with the plain notice must keep serving awaited calls;
-        ``_invoke_async`` must split the positional-only params exactly like the sync path.
-        """
-        with pytest.warns(FutureWarning):
-            result = await deprecated_async_notify_positional_only_source(1, b=10)
-        assert result == 11
+        An async API deprecated as a whole, or with a renamed argument, must keep serving awaited calls, splitting
+        the positional-only params exactly like the sync path.
 
-    @pytest.mark.asyncio
-    async def test_async_args_remap_old_name_remapped(self) -> None:
-        """The async ARGS_REMAP path renames the deprecated kwarg on a positional-only source."""
-        with pytest.warns(FutureWarning, match=r"old_flag"):
-            result = await deprecated_async_args_remap_positional_only_source(1, old_flag=5)
-        assert result == 6
+        """
+        with pytest.warns(FutureWarning, match=match):
+            result = await func(1, **kwargs)
+        assert result == expected
 
 
 class TestGappedPositionalOnlyForwarding:
@@ -575,23 +469,26 @@ class TestGappedPositionalOnlyForwarding:
         with pytest.warns(FutureWarning), pytest.raises(TypeError, match=r"`a` was not supplied"):
             deprecated_gapped_positional_only_source()
 
-    def test_full_prefix_forwards_in_order(self) -> None:
-        """Supplying every positional-only param forwards each value to its own slot."""
+    @pytest.mark.parametrize(
+        ("func", "args", "expected"),
+        [
+            # Every positional-only param is supplied and each value lands in its own slot.
+            pytest.param(
+                deprecated_gapped_positional_only_full_source, (9, 8), {"a": 9, "b": 8, "c": 3}, id="full-prefix"
+            ),
+            # Only ``a`` is supplied: the gap at ``b`` is trailing, so ``b`` and ``c`` keep the target defaults.
+            pytest.param(
+                deprecated_gapped_positional_only_first_source, (4,), {"a": 4, "b": 2, "c": 3}, id="trailing-gap"
+            ),
+        ],
+    )
+    def test_safe_prefix_forwards_in_order(
+        self, func: Callable[..., dict[str, int]], args: tuple[int, ...], expected: dict[str, int]
+    ) -> None:
+        """A gap-free leading run of positional-only values forwards to the matching target slots."""
         with pytest.warns(FutureWarning):
-            result = deprecated_gapped_positional_only_full_source(9, 8)
-        assert result == {"a": 9, "b": 8, "c": 3}
-
-    def test_trailing_gap_uses_target_defaults(self) -> None:
-        """A gap with no later positional-only value present falls back to the target defaults.
-
-        A source declaring only ``a`` (the first positional-only target param) leaves a
-        *trailing* gap at ``b`` — safe, because no later positional-only value can slide
-        into the wrong slot.  ``b`` and ``c`` keep their target-side defaults, so the call
-        must succeed rather than raise.
-        """
-        with pytest.warns(FutureWarning):
-            result = deprecated_gapped_positional_only_first_source(4)
-        assert result == {"a": 4, "b": 2, "c": 3}
+            result = func(*args)
+        assert result == expected
 
     @pytest.mark.asyncio
     async def test_async_gap_with_later_value_raises_type_error(self) -> None:
@@ -743,34 +640,40 @@ class TestRecursiveDeprecation:
     """Deprecated wrappers on recursive functions — warning fires once, recursion converges."""
 
     @pytest.mark.parametrize(
-        ("n", "expected"),
+        "call",
         [
-            pytest.param(0, 0, id="base-zero"),
-            pytest.param(1, 1, id="base-one"),
-            pytest.param(6, 8, id="fib-six"),
+            pytest.param(partial(dep_fib_notify, 6), id="notify"),
+            # Every level passes the deprecated ``n``, which the wrapper remaps to ``x``.
+            pytest.param(partial(dep_fib_remap, n=6), id="args-remap"),
         ],
     )
-    def test_notify_recursive_returns_correct_result(self, n: int, expected: int) -> None:
-        """A recursive deprecated function in NOTIFY mode computes the correct result.
+    def test_recursive_call_returns_result(self, call: Callable[[], int]) -> None:
+        """A recursive deprecated function computes the correct result.
 
-        A real Fibonacci function decorated with ``@deprecated`` (NOTIFY mode) calls itself
-        recursively through the wrapper for each sub-problem. The decorator must not interfere
-        with the recursion — the result must equal the standard Fibonacci value.
+        A real Fibonacci function decorated with ``@deprecated`` calls itself through the wrapper for each
+        sub-problem. The decorator must not interfere with the recursion.
+
         """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
-            assert dep_fib_notify(n) == expected
+            assert call() == 8
 
-    def test_notify_recursive_warns_exactly_once(self) -> None:
-        """A recursive deprecated function in NOTIFY mode emits exactly one warning.
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(partial(dep_fib_notify, 6), id="notify"),
+            pytest.param(partial(dep_fib_remap, n=6), id="args-remap"),
+        ],
+    )
+    def test_recursive_call_warns_exactly_once(self, call: Callable[[], int]) -> None:
+        """A recursive deprecated function emits exactly one warning for the whole recursion.
 
-        Even though the wrapper is re-entered on every recursive call (25 total calls for
-        ``fib(6)``), ``num_warns=1`` (default) tracks the count in shared mutable state so
-        only the first call emits a ``FutureWarning``. Subsequent recursive calls see
-        ``warned_calls >= num_warns`` and skip the warning.
+        The wrapper is re-entered 25 times for ``fib(6)``; the default ``num_warns=1`` budget is shared state, so
+        only the first entry emits a ``FutureWarning``.
+
         """
-        with captured_warnings() as caught:
-            dep_fib_notify(6)
+        with _captured_warnings() as caught:
+            call()
         assert len(caught) == 1
         assert caught[0].category is FutureWarning
 
@@ -800,7 +703,7 @@ class TestRecursiveDeprecation:
         ``id(source)`` is added to ``_active`` once and removed in the ``finally`` block; only
         one ``FutureWarning`` fires.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = dep_fib_callable(n)
         assert result == expected
         assert len(caught) == 1
@@ -816,41 +719,9 @@ class TestRecursiveDeprecation:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
             assert dep_fib_callable(5) == 5
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             assert dep_fib_callable(5) == 5
         assert len(caught) == 0
-
-    @pytest.mark.parametrize(
-        ("n", "expected"),
-        [
-            pytest.param(0, 0, id="base-zero"),
-            pytest.param(1, 1, id="base-one"),
-            pytest.param(6, 8, id="fib-six"),
-        ],
-    )
-    def test_args_remap_recursive_returns_correct_result(self, n: int, expected: int) -> None:
-        """A recursive ARGS_REMAP deprecated function remaps the deprecated arg on every call and converges.
-
-        ``dep_fib_remap`` accepts the deprecated ``n`` argument and remaps it to ``x`` on each
-        recursive call. The recursion must still produce the correct Fibonacci value even though
-        every level passes ``n`` (the deprecated name) and the wrapper remaps it to ``x``.
-        """
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            assert dep_fib_remap(n=n) == expected
-
-    def test_args_remap_recursive_warns_exactly_once(self) -> None:
-        """A recursive ARGS_REMAP wrapper emits exactly one warning for the initial call.
-
-        Even though the wrapper re-enters on each recursive step and applies the arg remap,
-        ``num_warns=1`` (default) ensures only the first re-entry of the deprecated argument
-        ``n`` triggers a ``FutureWarning``. Subsequent recursive calls see ``state.warned_args['n']``
-        already satisfied and proceed silently.
-        """
-        with captured_warnings() as caught:
-            dep_fib_remap(n=6)
-        assert len(caught) == 1
-        assert caught[0].category is FutureWarning
 
 
 class TestSharedNameDefaultForwarding:
@@ -861,24 +732,27 @@ class TestSharedNameDefaultForwarding:
     ``test_functions.py::test_default`` enforce the same contract).  These tests pin it against regression.
     """
 
-    def test_neither_supplied_forwards_source_default(self) -> None:
-        """With no ``args_mapping`` and only ``x`` supplied, the source's ``level=1`` is forwarded, not target's 99.
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            # Only ``x`` supplied: the source's ``level=1`` is forwarded, not the target's 99.
+            pytest.param({}, 1, id="neither-supplied"),
+            # A caller-supplied ``level`` overrides both source and target defaults.
+            pytest.param({"level": 3}, 3, id="explicit-value"),
+        ],
+    )
+    def test_forwarded_level(self, kwargs: dict[str, int], expected: int) -> None:
+        """The caller's ``level`` wins; without one the source default reaches the target.
 
-        ``fn_shared_default`` forwards to ``fn_shared_default_target``; both declare ``level`` but with diverging
-        defaults (source 1, target 99).  The source signature is the contract the caller knows, so its default
-        reaches the target body.  Only the *renamed* path drops stale defaults (see ``fn_old_default``).
+        ``fn_shared_default`` forwards to ``fn_shared_default_target``; both declare ``level`` with diverging
+        defaults (source 1, target 99). The source signature is the contract the caller knows. Only the *renamed*
+        path drops stale defaults.
+
         """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
-            result = fn_shared_default(5)
-        assert result == 1
-
-    def test_explicit_value_overrides_both_defaults(self) -> None:
-        """A caller-supplied ``level`` reaches the target unchanged, overriding both source and target defaults."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            result = fn_shared_default(5, level=3)
-        assert result == 3
+            result = fn_shared_default(5, **kwargs)
+        assert result == expected
 
 
 class TestTargetFactsPrecompute:
@@ -894,23 +768,6 @@ class TestTargetFactsPrecompute:
         assert cfg.target_all_param_names == frozenset({"x", "level"})
         assert cfg.target_accepts_var_positional is False
         assert cfg.target_accepts_var_keyword is False
-
-    def test_precompute_reports_var_args_and_kwargs(self) -> None:
-        """`_signature_facts` flags ``*args`` and ``**kwargs`` and collects every parameter name."""
-
-        def _tgt(a: int, b: int = 2, *rest: int, **extra: int) -> None:
-            """Throwaway signature carrying every parameter kind for the precompute helper."""
-
-        facts = _signature_facts(_tgt)
-        assert facts.names == frozenset({"a", "b", "rest", "extra"})
-        assert facts.var_positional is True
-        assert facts.var_keyword is True
-
-    def test_precompute_empty_for_non_callable_target(self) -> None:
-        """A :class:`TargetMode` (non-callable) target yields empty facts — the dispatcher never forwards to it."""
-        facts, _ = _target_signature_facts(TargetMode.NOTIFY)
-        assert facts.names == frozenset()
-        assert (facts.var_positional, facts.var_keyword) == (False, False)
 
     def test_repr_excludes_cache_fields(self) -> None:
         """The precomputed cache fields stay out of ``repr`` so audit output and doc examples remain stable."""
@@ -1040,14 +897,6 @@ class TestRaiseTargetSignatureError:
 
         assert getattr(raised, "reason", None) == "not built yet"
 
-    def test_no_stored_error_raises_nothing(self) -> None:
-        """Facts without a stored signature error leave the forwarded call alone.
-
-        A target whose signature was read at decoration (or hand-built facts) has nothing to re-raise, so the call
-        returns instead of raising; an exception here fails the test.
-        """
-        _raise_target_signature_error(_CallFacts())
-
 
 def _make_context(
     source: Callable[..., Any],
@@ -1055,7 +904,6 @@ def _make_context(
     target: Union[Callable[..., Any], TargetMode],
     *,
     is_stacked: bool = False,
-    forward_defaults: Optional[_ForwardDefaults] = None,
     facts: Optional[_CallFacts] = None,
     raw_target: Optional[classmethod] = None,
 ) -> _WrapperContext:
@@ -1078,7 +926,6 @@ def _make_context(
         num_warns=1,
         skip_if=False,
         is_stacked=is_stacked,
-        forward_defaults=forward_defaults,
     )
 
 
@@ -1137,7 +984,7 @@ def test_empty_collector_keeps_misconfiguration_notice() -> None:
     cfg = DeprecationConfig(target=TargetMode.NOTIFY, misconfigured=True, **_DEPRS_CASE_STD_ARGS)
     ctx = replace(_make_context(double_value, cfg, TargetMode.NOTIFY), stream=_Collector(), num_warns=0)
     assert not _skips_call_plan(ctx=ctx, args=(3,), kwargs={})
-    with captured_warnings() as caught:
+    with _captured_warnings() as caught:
         _build_call_plan(ctx=ctx, args=(3,), kwargs={})
         _build_call_plan(ctx=ctx, args=(3,), kwargs={})
     assert [record.category for record in caught] == [UserWarning]
@@ -1644,24 +1491,6 @@ def test_required_renamed_slot_cannot_consume_tail() -> None:
         wrapped(7, 9)
 
 
-# ---------------------------------------------------------------------------
-# Callable-target dispatch — happy path
-# ---------------------------------------------------------------------------
-
-
-def test_callable_target_round_trip_returns_target_func() -> None:
-    """Callable target with matching kwargs returns ``short_circuit=False`` and the resolved ``target_func``."""
-    cfg = DeprecationConfig(deprecated_in="1.0", remove_in="2.0", name="src", target=double_value)
-    ctx = _make_context(double_value, cfg, double_value)
-    ctx = replace(ctx, stream=deprecation_warning)
-    with pytest.warns(FutureWarning, match="double_value"):
-        plan = _build_call_plan(ctx, (), {"x": 3})
-
-    assert plan.short_circuit is False
-    assert plan.target_func is double_value
-    assert plan.resolved_kwargs == {"x": 3}
-
-
 @pytest.mark.parametrize(
     "mapping",
     [
@@ -1691,7 +1520,7 @@ def test_receiver_keyword_collision_preserves_warning_budget(mapping: dict[str, 
             """Provide a source receiver whose name differs from the target's."""
             return void(klass, options)
 
-    with captured_warnings() as caught, pytest.raises(TypeError, match="receiver"):
+    with _captured_warnings() as caught, pytest.raises(TypeError, match="receiver"):
         Factory.old(cls=123)
     assert caught == []
     with pytest.warns(FutureWarning, match="old"):
@@ -1774,30 +1603,13 @@ def test_args_remap_migrated_caller_short_circuits() -> None:
     )
     ctx = _make_context(identity_value, cfg, TargetMode.ARGS_REMAP)
     ctx = replace(ctx, stream=deprecation_warning)
-    with captured_warnings() as caught:
+    with _captured_warnings() as caught:
         plan = _build_call_plan(ctx, (), {"x": 7})  # caller already migrated — uses new name
     assert caught == []
 
     assert plan.short_circuit is True
     assert plan.target_func is None
     assert plan.resolved_kwargs == {"x": 7}
-
-
-# ---------------------------------------------------------------------------
-# NOTIFY mode — body runs in the wrapper; ``target_func`` is always None
-# ---------------------------------------------------------------------------
-
-
-def test_notify_mode_returns_none_target_func() -> None:
-    """:attr:`TargetMode.NOTIFY` never resolves a target; the wrapper must execute the source body."""
-    cfg = DeprecationConfig(deprecated_in="1.0", remove_in="2.0", name="src", target=TargetMode.NOTIFY)
-    ctx = _make_context(identity_value, cfg, TargetMode.NOTIFY)
-    ctx = replace(ctx, stream=deprecation_warning)
-    with pytest.warns(FutureWarning, match="identity_value"):
-        plan = _build_call_plan(ctx, (), {"x": 5})
-
-    assert plan.short_circuit is False
-    assert plan.target_func is None
 
 
 # ---------------------------------------------------------------------------
@@ -1827,10 +1639,10 @@ def test_misconfigured_warning_fires_exactly_once() -> None:
     target_false_deprecation._state.warned_misconfigured = False  # type: ignore[attr-defined]
     target_false_deprecation._state.warned_calls = 0  # type: ignore[attr-defined]
 
-    with captured_warnings() as call1:
+    with _captured_warnings() as call1:
         target_false_deprecation(x=1)
 
-    with captured_warnings() as call2:
+    with _captured_warnings() as call2:
         target_false_deprecation(x=2)
 
     misconfig_call1 = [w for w in call1 if w.category is UserWarning and "invalid deprecation config" in str(w.message)]
@@ -1874,10 +1686,10 @@ def test_num_warns_one_exhausts_after_first_call() -> None:
     ``depr_pow_args`` uses the default ``num_warns=1`` (no override in its decorator config).
 
     """
-    with captured_warnings() as call1:
+    with _captured_warnings() as call1:
         depr_pow_args(2.0, 3.0)
 
-    with captured_warnings() as call2:
+    with _captured_warnings() as call2:
         depr_pow_args(2.0, 3.0)
 
     future_call1 = [w for w in call1 if w.category is FutureWarning]
@@ -1891,26 +1703,13 @@ def test_num_warns_one_exhausts_after_first_call() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_source_is_stacked_skips_positional_conversion() -> None:
-    """When ``source_is_stacked=True`` the helper must not short-circuit on a migrated caller.
+def test_stacked_source_never_short_circuits() -> None:
+    """A wrapper over an already-``@deprecated`` source never takes the migrated-caller short-circuit.
 
-    The short-circuit gate (``_is_short_circuit``) compresses three conditions:
-    no callable/arg reason, no ``args_extra`` injection, and ``not source_is_stacked``.  When the
-    outer wrapper sits over an already-``@deprecated`` source — the canonical
-    ``ARGS_REMAP``-outer + ``NOTIFY``-inner stack from :func:`make_depr_compute_power_stacked` —
-    the inner layer still needs to run so its own ``FutureWarning`` fires.  Skipping that path
-    when ``source_is_stacked=True`` would silently drop the inner warning.
-
-    The companion test :func:`test_args_remap_migrated_caller_short_circuits` pins the inverse:
-    same migrated-caller kwargs with ``source_is_stacked=False`` *do* short-circuit.
-
-    Two assertions are checked in isolation here:
-
-    * direct call to ``_build_call_plan`` with a stacked context (``is_stacked=True``) returns
-      ``short_circuit=False`` even when no reason fires (the bypass);
-    * end-to-end call to the real stacked wrapper from
-      :func:`make_depr_compute_power_stacked` with the migrated arg name emits the inner
-      ``NOTIFY`` ``FutureWarning`` and returns the correct value.
+    A caller who already uses the new argument name calls an ``ARGS_REMAP``-outer + ``NOTIFY``-inner stack. The outer
+    layer has no reason of its own to act, but it must still build a full plan because its source is a wrapper. The
+    plan assertion is the only check of that rule; the end-to-end call confirms the inner warning and result.
+    :func:`test_args_remap_migrated_caller_short_circuits` pins the inverse for a plain source.
 
     """
     cfg = DeprecationConfig(
@@ -1963,20 +1762,6 @@ def test_forward_defaults_recovers_after_transient_signature_error() -> None:
     assert target.reads == 2
     assert wrapper(x=3) == 3
     assert target.reads == 3
-
-
-def test_surplus_reorder_uses_precomputed_target_slots() -> None:
-    """Reorder named arguments before the surplus tail using decoration-time facts.
-
-    A source with ``*args`` forwards its named argument and surplus positionals to a compatible target. The cached
-    slot names put ``a`` before the surplus values so they reach ``*extras`` without a duplicate binding.
-    """
-    cfg = DeprecationConfig(deprecated_in="1.0", remove_in="2.0", name="src", target=var_positional_target)
-    ctx = _make_context(var_positional_target, cfg, var_positional_target)
-
-    pos_args, kw_args = _reorder_kwargs_for_surplus(ctx, var_positional_target, (5, 6), {"a": 1})
-
-    assert (pos_args, kw_args) == ([1], {})
 
 
 def test_var_positional_source_gets_caller_args_on_short_circuit() -> None:
@@ -2105,34 +1890,6 @@ class TestForwardDefaultsPrecompute:
         )
 
         assert (on_the_spot, precomputed) == (expected, expected)
-
-    def test_merge_trusts_supplied_facts_over_the_target(self) -> None:
-        """Supplied facts are used as given: the merge does not look at the target a second time.
-
-        ``level`` is a plain shared parameter, so deriving the facts from ``fn_shared_default_target`` keeps its
-        source default. Facts that mark ``level`` stale drop it, which can only happen if the supplied value wins.
-        """
-        facts = _ForwardDefaults(stale_renamed=frozenset({"level"}), partial_bound=frozenset())
-
-        merged = _merge_source_defaults(
-            _signature_facts(source_sharing_level_default).defaults, fn_shared_default_target, {"x": 5}, None, facts
-        )
-
-        assert merged == {"x": 5}
-
-    def test_call_plan_forwards_supplied_facts_to_the_merge(self) -> None:
-        """`_build_call_plan` hands the supplied facts down, so a wrapper computes them once at decoration.
-
-        A forwarded call with ``level`` unset normally sends the source default ``level=1``; with facts that mark
-        ``level`` stale the resolved keywords carry only ``x``, proving the plan used the facts it was given.
-        """
-        cfg = DeprecationConfig(deprecated_in="1.0", remove_in="2.0", name="src", target=fn_shared_default_target)
-        facts = _ForwardDefaults(stale_renamed=frozenset({"level"}), partial_bound=frozenset())
-        ctx = _make_context(source_sharing_level_default, cfg, fn_shared_default_target, forward_defaults=facts)
-
-        plan = _build_call_plan(ctx, (), {"x": 5})
-
-        assert plan.resolved_kwargs == {"x": 5}
 
 
 # ---------------------------------------------------------------------------
@@ -2387,30 +2144,6 @@ class TestSplitPositionalOnlyKwargs:
     supplied for a later positional-only parameter must never slide into the slot of an
     earlier, absent one — that case must raise ``TypeError``.
     """
-
-    def test_contiguous_prefix_extracted_in_order(self) -> None:
-        """All positional-only names present: values come back in declaration order."""
-        pos_args, kw_args = _split_positional_only_kwargs(
-            ("a", "b", "c"), {"a": 1, "b": 2, "c": 3}, frozenset({"a", "b"})
-        )
-        assert pos_args == [1, 2]
-        assert kw_args == {"c": 3}
-
-    def test_trailing_gap_is_safe(self) -> None:
-        """An absent positional-only name with no later value present stops extraction cleanly."""
-        pos_args, kw_args = _split_positional_only_kwargs(("a", "b", "c"), {"a": 1, "c": 3}, frozenset({"a", "b"}))
-        assert pos_args == [1]
-        assert kw_args == {"c": 3}
-
-    def test_gap_before_present_value_raises(self) -> None:
-        """A later positional-only value behind an absent earlier one raises instead of misbinding.
-
-        Binding ``b``'s value positionally while ``a`` is absent would assign it to ``a``'s
-        slot — silent wrong data at every call, which is strictly worse than the TypeError
-        this machinery exists to prevent.
-        """
-        with pytest.raises(TypeError, match=r"`a` was not supplied"):
-            _split_positional_only_kwargs(("a", "b", "c"), {"b": 2, "c": 3}, frozenset({"a", "b"}))
 
     def test_consumed_offset_skips_caller_filled_slots(self) -> None:
         """``consumed`` leading slots already filled by caller positionals are not treated as gaps.

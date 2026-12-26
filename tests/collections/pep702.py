@@ -268,12 +268,12 @@ class Pep702ExplicitHooks:
 
 
 @typing_extensions.deprecated("Use `pep702_target` instead.", category=None)
-def _pep702_foreign_helper() -> None:
+def pep702_foreign_helper() -> None:
     """Deprecated helper that another top-level package defines and this module merely exposes."""
 
 
 # Pretend a dependency defined the helper: the scan attributes a PEP 702 marker to the callable's defining package.
-_pep702_foreign_helper.__module__ = "foreign_pkg.helpers"
+pep702_foreign_helper.__module__ = "foreign_pkg.helpers"
 
 
 class Pep702ForeignMember:
@@ -283,7 +283,7 @@ class Pep702ForeignMember:
 
     """
 
-    alias = staticmethod(_pep702_foreign_helper)
+    alias = staticmethod(pep702_foreign_helper)
 
     @typing_extensions.deprecated("Use `pep702_target` instead.", category=None)
     def local_old(self) -> None:

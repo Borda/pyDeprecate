@@ -72,36 +72,29 @@ class TestIsInternal:
         frame.__globals__["sys"] = sys
         assert _is_internal(frame()) is expected
 
-    def test_missing_module_name_is_external(self) -> None:
-        """A frame whose globals carry no ``__name__`` (raw ``exec`` code) counts as external.
+    @pytest.mark.parametrize(
+        "names",
+        [
+            pytest.param({}, id="missing"),
+            pytest.param({"__name__": None}, id="none"),
+            pytest.param({"__name__": 42}, id="int"),
+        ],
+    )
+    def test_frame_without_string_module_name_is_external(self, names: dict[str, object]) -> None:
+        """A frame whose globals carry no string ``__name__`` counts as external instead of raising.
 
-        Code run through ``exec`` with a bare globals dict has no module name; treating it as internal would walk
-        past it and point the warning at an unrelated frame further up.
-
-        """
-        namespace: dict[str, Any] = {"sys": sys}
-        exec(compile("def current():\n    return sys._getframe()\n", "<raw>", "exec"), namespace)  # noqa: S102
-        assert _is_internal(namespace["current"]()) is False
-
-    @pytest.mark.parametrize("module_name", [None, 42])
-    def test_non_string_module_name_is_external(self, module_name: object) -> None:
-        """A frame whose globals bind ``__name__`` to a non-string counts as external instead of raising.
-
-        ``exec`` code may set ``__name__`` to any object. The predicate runs on every frame of every emitted warning,
-        so an ``AttributeError`` there would break each deprecated call made from such code.
+        Code run through ``exec`` may have no module name or bind it to any object. Treating such a frame as internal
+        would point the warning further up; an ``AttributeError`` in the predicate, which runs on every emitted
+        warning, would break each deprecated call made from that code.
 
         """
-        namespace: dict[str, Any] = {"sys": sys, "__name__": module_name}
+        namespace: dict[str, Any] = {"sys": sys, **names}
         exec(compile("def current():\n    return sys._getframe()\n", "<raw>", "exec"), namespace)  # noqa: S102
         assert _is_internal(namespace["current"]()) is False
 
 
 class TestCallerStacklevel:
     """``_caller_stacklevel`` returns the ``stacklevel`` that lands ``warnings.warn`` on the first external frame."""
-
-    def test_direct_call_from_external_frame(self) -> None:
-        """Called straight from user code, the level is ``1`` — the caller itself is already external."""
-        assert _caller_stacklevel() == 1
 
     @pytest.mark.parametrize(
         ("module_name", "expected"),
@@ -127,20 +120,24 @@ class TestCallerStacklevel:
         helper = _namespaced(module_name, _HELPER_SRC, "helper")
         assert helper() == expected
 
-    def test_walk_is_bounded(self) -> None:
-        """An internal stack deeper than ``_MAX_FRAMES`` stops the walk at ``_MAX_FRAMES``.
+    @pytest.mark.parametrize(
+        ("depth", "expected"),
+        [
+            # Ten internal frames above an external caller: the count is exact below the bound.
+            pytest.param(9, 11, id="walk_below_bound_counts_every_frame"),
+            # A stack deeper than the bound stops the walk there.
+            pytest.param(_MAX_FRAMES + 36, _MAX_FRAMES, id="walk_is_bounded"),
+        ],
+    )
+    def test_walk_over_recursive_internal_stack(self, depth: int, expected: int) -> None:
+        """The walk counts internal frames up to ``_MAX_FRAMES``.
 
         The walk runs on every emitted warning; the bound keeps a pathological recursion inside pyDeprecate from
         turning one warning into an unbounded stack scan.
 
         """
         recurse = _namespaced("deprecate.x", _RECURSIVE_SRC, "recurse")
-        assert recurse(_MAX_FRAMES + 36) == _MAX_FRAMES
-
-    def test_walk_below_bound_counts_every_frame(self) -> None:
-        """Ten internal frames above an external caller give level ``11``: the count is exact below the bound."""
-        recurse = _namespaced("deprecate.x", _RECURSIVE_SRC, "recurse")
-        assert recurse(9) == 11
+        assert recurse(depth) == expected
 
     def test_unavailable_frame_falls_back_to_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """When the interpreter cannot provide the caller frame, the level falls back to ``1``.

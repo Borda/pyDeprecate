@@ -29,14 +29,15 @@ from deprecate._types import DeprecationConfig, TargetMode, _DeprecatedCallable
 from deprecate.proxy import _DeprecatedProxy, _ProxySpec, deprecated_class
 
 # Shared version kwargs for the misconfiguration fixtures (see the Unification pattern in CONTRIBUTING). Defined here
-# rather than imported from `tests.collections.api_deprecated.core`: `tests/integration/test_action.py` copies this file
-# into a standalone package, so it may import only from `deprecate`.
+# rather than imported from `tests.collections.api_deprecated.core`: `tests/integration/audit/test_action.py` copies
+# this file into a standalone package, so it may import only from `deprecate`.
 _DEPRS_CASE_OLD_ARGS: dict[str, Any] = {"deprecated_in": "0.1", "remove_in": "0.5"}
 
 # Construction-time UserWarning is expected for empty/None args_mapping; it is suppressed via the
 # targeted `filterwarnings` entries in pyproject.toml (scoped by message + `deprecate._types` module).
 
 
+# The underscore keeps this callable out of the audit scan of the module: a public name would add a row for it.
 def _legacy_metadata_only(value: int = 1) -> int:
     """Represent a callable decorated by pyDeprecate before the v0.13 metadata split.
 
@@ -54,8 +55,8 @@ _legacy_metadata_only.__deprecated__ = DeprecationConfig(  # type: ignore[attr-d
     target=TargetMode.NOTIFY,
 )
 
-_legacy_metadata_module = types.ModuleType("legacy_metadata_module")
-_legacy_metadata_module.__deprecated__ = DeprecationConfig(  # type: ignore[attr-defined]
+legacy_metadata_module = types.ModuleType("legacy_metadata_module")
+legacy_metadata_module.__deprecated__ = DeprecationConfig(  # type: ignore[attr-defined]
     name="legacy_metadata_module",
     deprecated_in="0.12",
     remove_in="1.0",
@@ -183,12 +184,12 @@ def partial_identity_mapping_deprecation(arg1: int = 1, arg2: int = 0, new_arg2:
     return arg1 + new_arg2
 
 
-def _self_ref_target(a: int = 1, b: int = 2) -> int:
+def self_ref_target(a: int = 1, b: int = 2) -> int:
     """Target function for self-reference test."""
     return a + b
 
 
-@deprecated(target=_self_ref_target, **_DEPRS_CASE_OLD_ARGS, args_mapping={"old_arg": "new_arg"})
+@deprecated(target=self_ref_target, **_DEPRS_CASE_OLD_ARGS, args_mapping={"old_arg": "new_arg"})
 def self_referencing_deprecation(old_arg: int = 1, new_arg: int = 2) -> int:
     """Self-referencing deprecation (wrapper targets itself).
 

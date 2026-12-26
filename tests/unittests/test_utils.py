@@ -17,7 +17,7 @@ from deprecate.utils import (
     get_func_arguments_types_defaults,
     void,
 )
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
     HostileSignatureCallable,
     RequiredPositionalOnlyTarget,
@@ -78,7 +78,7 @@ class TestRemapKwargs:
         A half-migrated caller passes both names; the keyword order must not decide the outcome, and the warning
         must point at the line that made the call.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = _remap_kwargs(_RENAME_AND_DROP, kwargs, name="old_func", stream=warnings.warn)
         assert result == {"new": 6}
         assert [str(w.message) for w in caught] == [
@@ -126,7 +126,7 @@ class TestRemapKwargs:
     def test_empty_mapping_returns_copy(self) -> None:
         """An empty mapping returns an equal but separate dict.
 
-        Callers merge ``args_extra`` into the result, so it must never alias the caller's keyword dict.
+        Callers merge ``args_extra`` into the result, so it must never alias the keyword dict they passed in.
         """
         kwargs = {"keep": 1}
         result = _remap_kwargs({}, kwargs, name="old_func", stream=warnings.warn)
@@ -213,104 +213,73 @@ class TestSignatureFacts:
 class TestWarnsRepr:
     """Tests for _warns_repr — converts caught WarningMessage records to string representations."""
 
-    def test_extracts_message_from_single_warning(self) -> None:
-        """String representation of a single captured warning matches the original message."""
-        with captured_warnings() as caught:
-            warnings.warn("hello world", UserWarning)
-
-        result = _warns_repr(caught)
-        assert len(result) == 1
-        assert str(result[0]) == "hello world"
-
-    def test_empty_list_returns_empty(self) -> None:
-        """Empty input produces an empty list — no warnings captured means nothing to format."""
-        assert _warns_repr([]) == []
-
     def test_preserves_order_for_multiple_warnings(self) -> None:
-        """Multiple warnings are returned in emission order, not sorted or reversed."""
-        with captured_warnings() as caught:
+        """Captured records become their messages, in emission order.
+
+        ``assert_no_warnings`` lists what it caught in its failure message; the list must read in the order the
+        warnings fired.
+        """
+        with _captured_warnings() as caught:
             warnings.warn("first", UserWarning)
             warnings.warn("second", FutureWarning)
 
-        result = _warns_repr(caught)
-        assert len(result) == 2
-        assert str(result[0]) == "first"
-        assert str(result[1]) == "second"
+        assert [str(message) for message in _warns_repr(caught)] == ["first", "second"]
 
 
 class TestVoid:
     """Tests for void() — the decorator companion that silences IDE/mypy unused-argument warnings."""
 
-    def test_returns_none_with_no_args(self) -> None:
-        """``void()`` with no arguments returns None, satisfying its role as a no-op stub body."""
-        assert void() is None
+    @pytest.mark.parametrize(
+        ("args", "kwargs"),
+        [
+            pytest.param((), {}, id="no_args"),
+            pytest.param((1, "two", 3.0), {}, id="positional_args"),
+            pytest.param((), {"x": 1, "label": "hello"}, id="keyword_args"),
+            pytest.param((42,), {"key": "value", "flag": True}, id="mixed_args"),
+        ],
+    )
+    def test_returns_none(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        """``void()`` accepts whatever a stub body hands it and returns None."""
+        assert void(*args, **kwargs) is None
 
-    def test_returns_none_with_positional_args(self) -> None:
-        """``void()`` accepts any positional arguments and still returns None."""
-        assert void(1, "two", 3.0) is None
 
-    def test_returns_none_with_keyword_args(self) -> None:
-        """``void()`` accepts any keyword arguments and still returns None."""
-        assert void(x=1, label="hello") is None
+def _partly_annotated(x: int, y: str = "hello", z=42) -> None:  # type: ignore[no-untyped-def]  # noqa: ANN001
+    """Signature with a required, an annotated-with-default and an unannotated parameter."""
 
-    def test_returns_none_with_mixed_args(self) -> None:
-        """``void()`` accepts mixed positional and keyword arguments and still returns None."""
-        assert void(42, key="value", flag=True) is None
+
+def _without_params() -> None:
+    """Signature with no parameters."""
+
+
+def _with_variadics(a: int, b: str = "x", *args: int, **kwargs: int) -> None:
+    """Signature whose ``*args`` / ``**kwargs`` must not be listed."""
+
+
+_EMPTY = inspect.Parameter.empty
 
 
 class TestGetFuncArgumentsTypesDefaults:
     """Tests for get_func_arguments_types_defaults — extracts (name, annotation, default) triples."""
 
-    def test_extracts_names_types_and_defaults(self) -> None:
-        """Fully annotated and partially annotated params are all extracted with correct types and defaults."""
-
-        def my_func(x: int, y: str = "hello", z=42) -> None:  # type: ignore[no-untyped-def]  # noqa: ANN001
-            pass
-
-        result = get_func_arguments_types_defaults(my_func)
-        assert len(result) == 3
-        names = [r[0] for r in result]
-        assert names == ["x", "y", "z"]
-        assert result[0][1] is int
-        assert result[1][2] == "hello"
-        assert result[2][2] == 42
-
-    def test_unannotated_param_has_empty_annotation(self) -> None:
-        """A parameter with no type annotation yields inspect.Parameter.empty as its annotation slot."""
-
-        def my_func(a, b: int) -> None:  # type: ignore[no-untyped-def]  # noqa: ANN001
-            pass
-
-        result = get_func_arguments_types_defaults(my_func)
-        assert result[0][1] is inspect.Parameter.empty
-
-    def test_param_without_default_has_empty_default(self) -> None:
-        """A required parameter (no default value) yields inspect.Parameter.empty in the default slot."""
-
-        def my_func(required: str) -> None:
-            pass
-
-        result = get_func_arguments_types_defaults(my_func)
-        assert result[0][2] is inspect.Parameter.empty
-
-    def test_no_params_returns_empty_list(self) -> None:
-        """A function with no parameters returns an empty list rather than raising."""
-
-        def my_func() -> None:
-            pass
-
-        assert get_func_arguments_types_defaults(my_func) == []
-
-    def test_excludes_var_positional_and_var_keyword(self) -> None:
-        """``*args`` / ``**kwargs`` are excluded as the docstring promises.
-
-        The helper backs caller-argument validation; leaking the VAR_POSITIONAL / VAR_KEYWORD parameter names
-        into that check made a forwarded call raise a raw ``TypeError`` on ``args``/``kwargs`` instead of the
-        curated "argument not accepted by target" message, so only the concrete named parameters must appear.
-        """
-
-        def my_func(a: int, b: str = "x", *args: int, **kwargs: int) -> None:
-            pass
-
-        names = [name for name, _type, _default in get_func_arguments_types_defaults(my_func)]
-        assert names == ["a", "b"]
+    @pytest.mark.parametrize(
+        ("func", "expected"),
+        [
+            # A missing default or annotation is reported as ``inspect.Parameter.empty``.
+            pytest.param(
+                _partly_annotated,
+                [("x", int, _EMPTY), ("y", str, "hello"), ("z", _EMPTY, 42)],
+                id="extracts_names_types_and_defaults",
+            ),
+            pytest.param(_without_params, [], id="no_params_returns_empty_list"),
+            # The helper backs caller-argument validation: leaking the VAR_POSITIONAL / VAR_KEYWORD names into that
+            # check made a forwarded call raise a raw ``TypeError`` instead of the curated message.
+            pytest.param(
+                _with_variadics,
+                [("a", int, _EMPTY), ("b", str, "x")],
+                id="excludes_var_positional_and_var_keyword",
+            ),
+        ],
+    )
+    def test_lists_named_parameters(self, func: Callable[..., Any], expected: list[tuple[str, Any, Any]]) -> None:
+        """Every concrete named parameter is returned in signature order."""
+        assert get_func_arguments_types_defaults(func) == expected

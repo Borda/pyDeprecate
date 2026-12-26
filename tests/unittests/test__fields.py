@@ -31,9 +31,16 @@ _REQUIRES_SLOTS = pytest.mark.skipif(sys.version_info < (3, 10), reason="Datacla
 _COLD_SLOTS = pytest.mark.skipif(sys.version_info < (3, 11), reason="documented limit of Python 3.10")
 
 
+_ARGUMENT_NOTICE = (
+    "The `Record` uses deprecated arguments: `data` -> `payload`."
+    " They were deprecated since v0.17 and will be removed in v0.19."
+)
+_ATTRIBUTE_NOTICE = "The `data` was deprecated since v0.17 in favor of `Record.payload`. It will be removed in v0.19."
+
+
 @contextmanager
-def _notice() -> Iterator[None]:
-    """Require one rename warning on the line immediately following the context manager."""
+def _notice(message: str = _ARGUMENT_NOTICE) -> Iterator[None]:
+    """Require exactly this rename warning on the line immediately following the context manager."""
     caller = sys._getframe(2)
     location = caller.f_code.co_filename, caller.f_lineno + 1
     with warnings.catch_warnings(record=True) as seen:
@@ -41,7 +48,7 @@ def _notice() -> Iterator[None]:
         yield
     assert [item.category for item in seen] == [FutureWarning]
     assert (seen[0].filename, seen[0].lineno) == location
-    assert all(word in str(seen[0].message) for word in ("Record", "data", "payload", "0.17", "0.19"))
+    assert str(seen[0].message) == message
 
 
 class TestFieldUse:
@@ -63,12 +70,12 @@ class TestFieldUse:
         assert get_deprecation_config(alias.fdel) is config
         with _notice():
             item = record(data=3, payload=4)
-        with _notice():
+        with _notice(_ATTRIBUTE_NOTICE):
             assert item.data == item.payload == 3
-        with _notice():
+        with _notice(_ATTRIBUTE_NOTICE):
             item.data = 5
         assert item.payload == 5
-        with _notice():
+        with _notice(_ATTRIBUTE_NOTICE):
             del item.data
         assert not hasattr(item, "payload")
 

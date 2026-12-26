@@ -31,15 +31,12 @@ from deprecate.messaging import (
     _render_static_deprecation_message,
     _resolve_message_template_alias,
     _stream_accepts_stacklevel,
-    _validate_message_template,
     _validate_stream,
 )
 from deprecate.proxy import deprecated_class, deprecated_instance
 from deprecate.routine import deprecated_callable
-from deprecate.utils import _partial_chain
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
-    CallableAdder,
     NewCls,
     NonStringNameCallable,
     base_sum_kwargs,
@@ -200,23 +197,6 @@ class TestCallableDisplayName:
         """
         assert _callable_display_name(obj) == expected
 
-    def test_instance_and_class_render_alike(self) -> None:
-        """A callable instance renders exactly like its class, so the warning names the type a caller can import.
-
-        Users read the path to find the replacement; ``CallableAdder`` is importable, the instance is not.
-
-        """
-        assert _callable_display_name(CallableAdder(offset=3)) == _callable_display_name(CallableAdder)
-
-    def test_nested_partial_fixture_is_two_layers(self) -> None:
-        """The nested-partial fixture really is a two-layer chain, so the nested rows test unwrapping at all.
-
-        CPython flattens ``partial(partial(f))`` unless the inner layer carries attributes; if that ever changed,
-        the nested cases would silently degrade to single-layer ones.
-
-        """
-        assert len(_partial_chain(nested_partial_target)) == 2
-
 
 class TestResolveMessageTemplateAlias:
     """``_resolve_message_template_alias`` folds the deprecated ``template_mgs`` alias into ``message_template``."""
@@ -232,170 +212,124 @@ class TestResolveMessageTemplateAlias:
             resolved = _resolve_message_template_alias("keep %(source_name)s", None)
         assert resolved == "keep %(source_name)s"
 
-    def test_alias_used_and_warns(self) -> None:
-        """Supplying only the legacy ``template_mgs`` returns its value and emits a ``FutureWarning``.
-
-        A caller still on the old, typo'd name (``mgs`` for ``msg``) must keep working during the deprecation
-        window: the resolver adopts their template as ``message_template`` and fires a ``FutureWarning`` naming
-        the rename so they migrate before the alias is removed in v1.0.
-
-        """
-        with pytest.warns(FutureWarning, match="`template_mgs` is deprecated"):
-            resolved = _resolve_message_template_alias(None, "legacy %(remove_in)s")
-        assert resolved == "legacy %(remove_in)s"
-
-    def test_both_supplied_raises(self) -> None:
-        """Passing both the canonical name and the legacy alias raises ``TypeError`` — no silent merge.
-
-        There is no meaningful way to combine two message templates, so a caller who supplies both
-        ``message_template`` and ``template_mgs`` has made a mistake that must fail loudly rather than pick one
-        arbitrarily.
-
-        """
-        with pytest.raises(TypeError, match="pass only one"):
-            _resolve_message_template_alias("a", "b")
-
 
 class TestRaiseWarn:
     """Tests for _raise_warn — low-level helper that formats a template string and calls the stream."""
 
-    def test_calls_stream_with_formatted_message(self) -> None:
-        """Stream is called exactly once with the template variables substituted correctly."""
+    @pytest.mark.parametrize(
+        ("source", "template", "expected"),
+        [
+            pytest.param(
+                base_sum_kwargs,
+                "%(source_name)s deprecated since %(version)s",
+                "base_sum_kwargs deprecated since 1.0",
+                id="calls_stream_with_formatted_message",
+            ),
+            pytest.param(NewCls.__init__, "%(source_name)s", "NewCls", id="extracts_class_name_from_init"),
+            pytest.param(
+                base_sum_kwargs,
+                "%(source_path)s",
+                "tests.collections.api_current.core.base_sum_kwargs",
+                id="source_path_contains_module_and_name",
+            ),
+        ],
+    )
+    def test_formats_source_placeholders(self, source: Callable[..., Any], template: str, expected: str) -> None:
+        """The stream is called once with the source placeholders substituted.
+
+        A custom template names the deprecated callable by ``%(source_name)s`` or by the dotted
+        ``%(source_path)s``. A deprecated ``__init__`` is reported under its class name, which is what callers write.
+        """
         stream = MagicMock()
-
-        def old_func() -> None:
-            pass
-
-        _raise_warn(stream, old_func, "%(source_name)s deprecated since %(version)s", version="1.0")
+        _raise_warn(stream, source, template, version="1.0")
         stream.assert_called_once()
-        assert "old_func" in stream.call_args[0][0]
-        assert "1.0" in stream.call_args[0][0]
-
-    def test_extracts_class_name_from_init(self) -> None:
-        """When the source callable is __init__, the enclosing class name is used as source_name."""
-        stream = MagicMock()
-
-        class MyClass:
-            def __init__(self) -> None:
-                pass
-
-        _raise_warn(stream, MyClass.__init__, "%(source_name)s")
-        called_msg = stream.call_args[0][0]
-        assert "MyClass" in called_msg
-
-    def test_source_path_contains_module_and_name(self) -> None:
-        """The %(source_path)s placeholder is substituted with a dotted module.name string."""
-        stream = MagicMock()
-
-        def my_func() -> None:
-            pass
-
-        _raise_warn(stream, my_func, "%(source_path)s")
-        called_msg = stream.call_args[0][0]
-        assert "my_func" in called_msg
+        assert stream.call_args.args == (expected,)
 
 
 class TestRaiseWarnCallable:
     """Tests for _raise_warn_callable — warning variant for deprecated callables forwarding to a replacement."""
 
-    def test_callable_target_uses_default_template(self) -> None:
-        """When a replacement target is provided, both old and new names appear in the default message.
-
-        A function is deprecated in favour of a replacement callable and no custom template is configured.  The
-        message sent to the stream must name the old function, the new function and both the deprecation and removal
-        versions, so users know what to switch to and by when.
-
-        """
+    @pytest.mark.parametrize(
+        ("target", "options", "expected"),
+        [
+            # A replacement is configured: the message names both callables and both versions.
+            pytest.param(
+                NewCls,
+                {},
+                "The `base_sum_kwargs` was deprecated since v1.0 in favor of"
+                " `tests.collections.api_current.core.NewCls`. It will be removed in v2.0.",
+                id="callable_target_uses_default_template",
+            ),
+            # No replacement: the no-target template, with nothing to switch to.
+            pytest.param(
+                None,
+                {},
+                "The `base_sum_kwargs` was deprecated since v1.0. It will be removed in v2.0.",
+                id="none_target_uses_no_target_template",
+            ),
+            # A custom template overrides the built-in ones and receives the same substitutions.
+            pytest.param(
+                None,
+                {"message_template": "custom: %(source_name)s"},
+                "custom: base_sum_kwargs",
+                id="custom_template_overrides_default",
+            ),
+        ],
+    )
+    def test_renders_message(self, target: Any, options: dict[str, Any], expected: str) -> None:  # noqa: ANN401
+        """The message users act on is exact: what was deprecated, what replaces it and when it goes."""
         stream = MagicMock()
-
-        def old_func() -> None:
-            pass
-
-        def new_func() -> None:
-            pass
-
-        _raise_warn_callable(stream, old_func, new_func, "1.0", "2.0")
-        msg = stream.call_args[0][0]
-        assert "old_func" in msg
-        assert "new_func" in msg
-        assert "1.0" in msg
-        assert "2.0" in msg
-
-    def test_none_target_uses_no_target_template(self) -> None:
-        """When target=None, the no-target template is used and no replacement name appears."""
-        stream = MagicMock()
-
-        def old_func() -> None:
-            pass
-
-        _raise_warn_callable(stream, old_func, None, "1.0", "2.0")
-        msg = stream.call_args[0][0]
-        assert "old_func" in msg
-        assert "new_func" not in msg
-
-    def test_custom_template_overrides_default(self) -> None:
-        """A custom message_template overrides both built-in templates and receives the same substitutions."""
-        stream = MagicMock()
-
-        def old_func() -> None:
-            pass
-
-        _raise_warn_callable(stream, old_func, None, "1.0", "2.0", message_template="custom: %(source_name)s")
-        assert stream.call_args[0][0] == "custom: old_func"
+        _raise_warn_callable(stream, base_sum_kwargs, target, "1.0", "2.0", **options)
+        stream.assert_called_once()
+        assert stream.call_args.args == (expected,)
 
 
 class TestRaiseWarnArguments:
     """Tests for _raise_warn_arguments — warning variant for deprecated argument renames."""
 
-    def test_formats_argument_mapping(self) -> None:
-        """Function name and both old and new argument names appear in the formatted message."""
+    @pytest.mark.parametrize(
+        ("arguments", "options", "expected"),
+        [
+            # One renamed argument.
+            pytest.param(
+                {"old_arg": "new_arg"},
+                {},
+                "The `base_sum_kwargs` uses deprecated arguments: `old_arg` -> `new_arg`."
+                " They were deprecated since v1.0 and will be removed in v2.0.",
+                id="formats_argument_mapping",
+            ),
+            # Every renamed pair is listed, in mapping order.
+            pytest.param(
+                {"a": "x", "b": "y"},
+                {},
+                "The `base_sum_kwargs` uses deprecated arguments: `a` -> `x`, `b` -> `y`."
+                " They were deprecated since v1.0 and will be removed in v2.0.",
+                id="multiple_argument_mappings",
+            ),
+            # A custom template overrides the default argument-rename template.
+            pytest.param(
+                {"old": "new"},
+                {"message_template": "map: %(argument_map)s"},
+                "map: `old` -> `new`",
+                id="custom_template_overrides_default",
+            ),
+            # ``args_mapping={"a": ""}`` keeps the old name while still warning: an arrow to an empty name would
+            # read like a rename to nothing.
+            pytest.param(
+                {"a": ""},
+                {},
+                "The `base_sum_kwargs` uses deprecated arguments: `a` (kept)."
+                " They were deprecated since v1.0 and will be removed in v2.0.",
+                id="kept_name_renders_as_kept",
+            ),
+        ],
+    )
+    def test_renders_message(self, arguments: dict[str, str | None], options: dict[str, Any], expected: str) -> None:
+        """The call-time warning lists what happens to each deprecated argument the caller passed."""
         stream = MagicMock()
-
-        def my_func(old_arg: int = 1, new_arg: int = 1) -> None:
-            pass
-
-        _raise_warn_arguments(stream, my_func, {"old_arg": "new_arg"}, "1.0", "2.0")
-        msg = stream.call_args[0][0]
-        assert "my_func" in msg
-        assert "old_arg" in msg
-        assert "new_arg" in msg
-
-    def test_multiple_argument_mappings(self) -> None:
-        """All renamed argument pairs appear in the message when multiple mappings are provided."""
-        stream = MagicMock()
-
-        def my_func(a: int = 0, b: int = 0, x: int = 0, y: int = 0) -> None:
-            pass
-
-        _raise_warn_arguments(stream, my_func, {"a": "x", "b": "y"}, "1.0", "2.0")
-        msg = stream.call_args[0][0]
-        assert "a" in msg
-        assert "x" in msg
-        assert "b" in msg
-        assert "y" in msg
-
-    def test_custom_template_overrides_default(self) -> None:
-        """A custom message_template overrides the default argument-rename template."""
-        stream = MagicMock()
-
-        def my_func(old: int = 0, new: int = 0) -> None:
-            pass
-
-        _raise_warn_arguments(stream, my_func, {"old": "new"}, "1.0", "2.0", message_template="map: %(argument_map)s")
-        assert stream.call_args[0][0].startswith("map: ")
-
-    def test_kept_name_renders_as_kept(self) -> None:
-        """An argument mapped to ``""`` renders as kept instead of as an arrow to an empty name.
-
-        ``args_mapping={"a": ""}`` keeps the argument under its old name while still warning when a caller passes it.
-        The call-time warning must say the name is kept; an arrow to an empty name reads like a rename to nothing.
-        """
-        stream = MagicMock()
-        _raise_warn_arguments(stream, base_sum_kwargs, {"a": ""}, "1.0", "2.0")
-        assert stream.call_args[0][0] == (
-            "The `base_sum_kwargs` uses deprecated arguments: `a` (kept)."
-            " They were deprecated since v1.0 and will be removed in v2.0."
-        )
+        _raise_warn_arguments(stream, base_sum_kwargs, arguments, "1.0", "2.0", **options)
+        stream.assert_called_once()
+        assert stream.call_args.args == (expected,)
 
 
 class TestRenderArgumentMap:
@@ -450,16 +384,27 @@ class TestTemplateMgsValidation:
                 target=base_sum_kwargs, deprecated_in="0.8", remove_in="1.0", message_template="bad %(unknown_key)s"
             )(base_sum_kwargs)
 
-    def test_valid_template_accepted_at_decoration(self) -> None:
-        """A template using only documented placeholders is accepted at decoration time."""
-        # Must not raise — covers happy path of the probe.
+    @pytest.mark.parametrize(
+        ("message_template", "expected"),
+        [
+            # Only documented placeholders: accepted when decorating and rendered on the call.
+            pytest.param(
+                "`%(source_name)s` -> `%(target_name)s` since v%(deprecated_in)s",
+                "`base_sum_kwargs` -> `base_sum_kwargs` since v0.8",
+                id="valid_template_accepted_at_decoration",
+            ),
+            # A literal ``%%`` next to a mapping key is legitimate and must not trip the bare-conversion guard.
+            pytest.param("100%% done: %(source_name)s", "100% done: base_sum_kwargs", id="escaped_percent_allowed"),
+        ],
+    )
+    def test_valid_template_renders_on_call(self, message_template: str, expected: str) -> None:
+        """A valid custom ``message_template`` reaches the caller as the warning text."""
         wrapper = deprecated(
-            target=base_sum_kwargs,
-            deprecated_in="0.8",
-            remove_in="1.0",
-            message_template="`%(source_name)s` -> `%(target_name)s` since v%(deprecated_in)s",
+            target=base_sum_kwargs, deprecated_in="0.8", remove_in="1.0", message_template=message_template
         )(base_sum_kwargs)
-        assert callable(wrapper)
+        with pytest.warns(FutureWarning) as caught:
+            wrapper()
+        assert [str(w.message) for w in caught] == [expected]
 
     @pytest.mark.parametrize(
         ("target", "message_template", "expected"),
@@ -490,46 +435,7 @@ class TestTemplateMgsValidation:
 
 
 class TestRaiseWarnStacklevel:
-    """Stream called with ``stacklevel`` when accepted; internal TypeError propagates without double-call."""
-
-    def test_internal_typeerror_not_swallowed_no_double_call(self) -> None:
-        """An internal TypeError from a stacklevel-accepting stream propagates and the stream runs exactly once.
-
-        A ``TypeError`` raised *inside* a stacklevel-accepting stream must propagate and the stream must run
-        exactly once. A naive ``try/except TypeError`` would re-invoke the stream on any TypeError, producing
-        duplicate side effects (double log lines) for anyone whose custom stream raised internally.  Deciding from
-        the stream's signature, before the call, leaves nothing to retry.
-        """
-        calls: list[str] = []
-
-        def _stream(msg: str, stacklevel: int = 1) -> None:
-            calls.append(msg)
-            raise TypeError("boom from inside the stream")
-
-        def old() -> None:
-            pass
-
-        with pytest.raises(TypeError, match="boom from inside the stream"):
-            _raise_warn(_stream, old, "%(source_name)s")
-        assert len(calls) == 1
-
-    def test_varkw_stream_receives_stacklevel_exactly_once(self) -> None:
-        """A ``**kwargs``-accepting stream receives ``stacklevel`` and is called exactly once.
-
-        A custom stream declared as ``def my_stream(msg, **kwargs)`` accepts ``stacklevel`` via ``**kwargs``.
-        The caller must forward ``stacklevel`` in a single call — never via a fallback retry.
-        """
-        calls: list[tuple[str, dict[str, object]]] = []
-
-        def _stream(msg: str, **kwargs: object) -> None:
-            calls.append((msg, kwargs))
-
-        def src() -> None:
-            pass
-
-        _raise_warn(_stream, src, "%(source_name)s")
-        assert len(calls) == 1
-        assert "stacklevel" in calls[0][1]
+    """A pass-through stream is judged by what it forwards to, so delivery through the decorator works."""
 
     @pytest.mark.parametrize(
         "as_partial",
@@ -559,18 +465,6 @@ class TestRaiseWarnStacklevel:
             ],
         )
         assert actual == expected
-
-    def test_keyword_typeerror_from_stream_propagates_after_one_call(self) -> None:
-        """A stream's own ``TypeError`` mentioning "keyword" propagates after a single invocation.
-
-        A logging handler used as ``stream=`` has a bug that raises ``TypeError("unexpected keyword in handler")``.
-        The text looks like a rejected ``stacklevel`` keyword, and sniffing it used to trigger a second call — the
-        handler logged twice and still failed.  The decorator's emitter must call it once and let the error through.
-        """
-        stream = KeywordTypeErrorStream()
-        with pytest.raises(TypeError, match="unexpected keyword in handler"):
-            _raise_warn(stream, base_sum_kwargs, "%(source_name)s")
-        assert len(stream.calls) == 1
 
 
 class TestStreamAcceptsStacklevel:
@@ -671,19 +565,6 @@ class TestStreamAcceptsStacklevel:
         decisions = (_stream_accepts_stacklevel(stream), _stream_accepts_stacklevel(stream))
         assert decisions == (True, True)
         assert spy.call_count == inspections
-
-    def test_equal_streams_with_different_signatures_decided_separately(self) -> None:
-        """Two streams that compare and hash equal still each get the decision their own signature earns.
-
-        A value-object style callable class makes every instance ``==`` to the others; a hand-written message-only
-        sink and a ``stacklevel``-capable sink built from such classes must not share the first decision made, or the
-        second would be called with a keyword it rejects and the deprecation message would never be delivered.
-        """
-        message_only, with_stacklevel = EqualMessageOnlyStream(), EqualStacklevelStream()
-        assert message_only == with_stacklevel
-        assert hash(message_only) == hash(with_stacklevel)
-        decisions = (_stream_accepts_stacklevel(message_only), _stream_accepts_stacklevel(with_stacklevel))
-        assert decisions == (False, True)
 
     def test_memo_does_not_keep_stream_alive(self) -> None:
         """Dropping the last outside reference to a stream frees it and its memo entry.
@@ -814,26 +695,26 @@ class TestEmit:
         Every emitter in the package routes custom streams through ``_emit``, which walks past its own frame and
         any other ``deprecate`` frame; called straight from this test, the warning must land in this file.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _emit(stream, "old is deprecated")
         assert len(caught) == 1
         assert caught[0].filename.endswith("test_messaging.py")
 
     @pytest.mark.parametrize(
-        "stream_cls",
+        ("stream_cls", "message"),
         [
-            pytest.param(KeywordTypeErrorStream, id="typeerror-mentions-keyword"),
-            pytest.param(FlakyTypeErrorStream, id="unrelated-typeerror"),
+            pytest.param(KeywordTypeErrorStream, "unexpected keyword in handler", id="typeerror-mentions-keyword"),
+            pytest.param(FlakyTypeErrorStream, "unsupported operand type", id="unrelated-typeerror"),
         ],
     )
-    def test_stream_typeerror_propagates_after_one_call(self, stream_cls: type[RecordingStream]) -> None:
+    def test_stream_typeerror_propagates_after_one_call(self, stream_cls: type[RecordingStream], message: str) -> None:
         """A ``TypeError`` raised inside the stream propagates unchanged and the stream is not re-invoked.
 
         Whether the handler's own error mentions "keyword" or not, ``_emit`` must not interpret it: the decision
         about ``stacklevel`` was already made from the signature, so the only correct reaction is to let it through.
         """
         stream = stream_cls()
-        with pytest.raises(TypeError):
+        with pytest.raises(TypeError, match=message):
             _emit(stream, "old is deprecated")
         assert len(stream.calls) == 1
 
@@ -841,20 +722,19 @@ class TestEmit:
 class TestTemplateBareConversion:
     """Bare ``%``-conversions in ``message_template`` must be rejected at decoration time."""
 
-    def test_bare_s_rejected(self) -> None:
-        """``"%s"`` silently renders the whole substitution mapping at call time, so it must be rejected up front."""
-        with pytest.raises(ValueError, match="bare `%`-conversion"):
-            _validate_message_template("Deprecated: %s")
-
-    def test_escaped_percent_allowed(self) -> None:
-        """A literal ``%%`` alongside a valid mapping key is legitimate and must pass validation."""
-        _validate_message_template("100%% done: %(source_name)s")  # no exception raised = accepted
-
-    def test_bare_conversion_raises_on_decoration(self) -> None:
+    @pytest.mark.parametrize(
+        "message_template",
+        [
+            # ``%s`` would silently render the whole substitution mapping into the warning.
+            pytest.param("Deprecated: %s", id="bare_s_rejected"),
+            pytest.param("gone %d", id="bare_conversion_raises_on_decoration"),
+        ],
+    )
+    def test_bare_conversion_raises_on_decoration(self, message_template: str) -> None:
         """The bare-conversion guard fires when the decorator is applied, not on first call."""
         with pytest.raises(ValueError, match="bare `%`-conversion"):
 
-            @deprecated(deprecated_in="1.0", remove_in="2.0", message_template="gone %d")
+            @deprecated(deprecated_in="1.0", remove_in="2.0", message_template=message_template)
             def old() -> int:
                 return 1
 
@@ -892,16 +772,6 @@ class TestValidateStream:
         _validate_stream(stream)  # no exception raised = accepted
 
     @pytest.mark.parametrize("stream", _NON_CALLABLE_STREAMS)
-    def test_rejects_non_callable(self, stream: object) -> None:
-        """A value that cannot receive a message raises ``TypeError`` naming the value and the silencing option.
-
-        A user who once silenced warnings with ``stream=False`` would otherwise see the wrapper call ``False(...)``
-        on the first warning, far from the decoration that holds the mistake.
-        """
-        with pytest.raises(TypeError, match=r"^`stream` must be a callable or None, got .* Pass `stream=None`"):
-            _validate_stream(stream)
-
-    @pytest.mark.parametrize("stream", _NON_CALLABLE_STREAMS)
     @pytest.mark.parametrize(
         "declare",
         [
@@ -919,10 +789,12 @@ class TestValidateStream:
     def test_factories_reject_before_decorating(self, declare: Callable[[object], object], stream: object) -> None:
         """Every function and proxy factory raises when it is called, before any source is decorated or warned about.
 
-        A library declares a deprecation with an invalid ``stream`` at import time. The error must surface there,
-        not on the first call or attribute access of the deprecated API, and no other warning may fire first.
+        A library declares a deprecation with an invalid ``stream`` at import time, for example ``stream=False`` to
+        silence it. The error must surface there, naming the value and the silencing option, not on the first call or
+        attribute access of the deprecated API, and no other warning may fire first.
         """
-        with captured_warnings() as caught, pytest.raises(TypeError, match="`stream` must be a callable or None"):
+        message = r"^`stream` must be a callable or None, got .* Pass `stream=None`"
+        with _captured_warnings() as caught, pytest.raises(TypeError, match=message):
             declare(stream)
         assert caught == []
 

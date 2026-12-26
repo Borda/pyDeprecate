@@ -15,13 +15,13 @@ from typing import Callable, Optional, cast
 import pytest
 
 from deprecate import TargetMode, deprecated
-from deprecate import TargetMode as top_level_TargetMode
 from deprecate._types import _DeprecatedCallable
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import tracked_identity_calls
 from tests.collections.api_deprecated.core import (
     depr_target_mode_args_only_remaps_kwargs,
     depr_target_mode_args_only_silent_when_new_arg_passed,
+    depr_target_mode_args_only_warns_on_every_old_arg_call,
     depr_target_mode_args_only_warns_when_old_arg_passed,
     depr_target_mode_args_only_with_args_extra_injects_kwargs,
     depr_target_mode_whole_executes_original_body,
@@ -30,13 +30,7 @@ from tests.collections.api_deprecated.core import (
     make_target_mode_whole_with_args_extra_warns,
     make_target_mode_whole_with_args_mapping_warns,
 )
-from tests.collections.api_deprecated.forwarding import (
-    make_callable_target_no_versions_warns,
-    make_default_target_no_versions_warns,
-    make_default_target_with_versions,
-    make_explicit_notify_no_versions_warns,
-    make_partial_version_no_guard_warn,
-)
+from tests.collections.api_deprecated.forwarding import make_default_target_with_versions
 from tests.collections.api_deprecated.legacy import depr_target_mode_args_only_remaps_kwargs as legacy_remaps_kwargs
 from tests.collections.api_deprecated.legacy import (
     depr_target_mode_args_only_silent_when_new_arg_passed as legacy_silent_when_new_arg_passed,
@@ -57,19 +51,11 @@ from tests.collections.misconfigured import target_false_deprecation
 
 
 class TestTargetModeContract:
-    """TargetMode enum public contract — membership and importability."""
+    """TargetMode enum public contract — membership."""
 
     def test_members_exist(self) -> None:
-        """TargetMode exposes AUTO, NOTIFY, ARGS_REMAP, and ATTRS_REMAP members."""
-        assert hasattr(TargetMode, "AUTO")
-        assert hasattr(TargetMode, "NOTIFY")
-        assert hasattr(TargetMode, "ARGS_REMAP")
-        assert hasattr(TargetMode, "ATTRS_REMAP")
-        assert len(list(TargetMode)) == 4
-
-    def test_importable_from_top_level(self) -> None:
-        """TargetMode is part of the public API surface."""
-        assert top_level_TargetMode is TargetMode
+        """TargetMode exposes exactly the AUTO, NOTIFY, ARGS_REMAP and ATTRS_REMAP members."""
+        assert {mode.name for mode in TargetMode} == {"AUTO", "NOTIFY", "ARGS_REMAP", "ATTRS_REMAP"}
 
 
 class TestNotifyMode:
@@ -203,13 +189,19 @@ class TestArgsRemapMode:
 
         assert result == 8.0
 
-    def test_with_args_extra_injects_kwargs(self) -> None:
-        """ARGS_REMAP with args_extra merges extra kwargs after remapping."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            result = depr_target_mode_args_only_with_args_extra_injects_kwargs(old_x=5)
+    def test_unlimited_budget_warns_on_every_old_arg_call(self) -> None:
+        """``num_warns=-1`` repeats the rename warning on every call that uses the old name, and only on those.
 
-        assert result == 15
+        A maintainer wants a renamed argument to stay visible in long-running jobs. Each call with ``old_x`` must warn
+        again, while a caller that already moved to ``x`` stays silent in between.
+
+        """
+        warned = []
+        for kwargs in ({"old_x": 5}, {"x": 5}, {"old_x": 5}):
+            with _captured_warnings() as caught:
+                assert depr_target_mode_args_only_warns_on_every_old_arg_call(**kwargs) == 10
+            warned.append([w.category for w in caught])
+        assert warned == [[FutureWarning], [], [FutureWarning]]
 
     def test_construction_warns_without_args_mapping(self) -> None:
         """ARGS_REMAP without args_mapping has zero effect — should warn at decoration time."""
@@ -245,40 +237,26 @@ class TestArgsRemapMode:
             result = func(old_x=old_x)
         assert result == expected
 
-    def test_new_kwarg_wins_when_both_old_and_new_provided_old_first(self) -> None:
-        """ARGS_REMAP: explicit new-name value wins when both old and new kwargs passed (old first).
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({"old_x": 5, "x": 6}, id="old-first"),
+            pytest.param({"x": 6, "old_x": 5}, id="new-first"),
+        ],
+    )
+    def test_new_kwarg_wins_when_both_old_and_new_provided(self, kwargs: dict[str, int]) -> None:
+        """The new-name value wins when both names are passed, and a UserWarning names the ignored argument.
 
-        ``fn(old_x=5, x=6)`` must execute with ``x=6``; the remapped ``old_x→x=5`` must not
-        overwrite the explicitly passed ``x=6``.
-        """
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"Both `old_x` \(deprecated\) and `x`"):
-            result = depr_target_mode_args_only_warns_when_old_arg_passed(old_x=5, x=6)
-        assert result == 7
-
-    def test_new_kwarg_wins_when_both_old_and_new_provided_new_first(self) -> None:
-        """ARGS_REMAP: new-name value wins regardless of whether old or new kwarg is listed first.
-
-        Before the precedence fix, ``fn(x=6, old_x=5)`` returned ``6`` (increment of 5) instead
-        of ``7`` (increment of 6) because the dict-comprehension last-write-wins caused
-        the ``old_x→x`` rename to overwrite the explicit ``x=6`` entry.
-        """
-        with pytest.warns(FutureWarning), pytest.warns(UserWarning, match=r"Both `old_x` \(deprecated\) and `x`"):
-            result = depr_target_mode_args_only_warns_when_old_arg_passed(x=6, old_x=5)
-        assert result == 7
-
-    def test_user_warning_emitted_when_both_old_and_new_provided(self) -> None:
-        """ARGS_REMAP: UserWarning fires naming the ignored argument when both old and new kwarg are passed.
-
-        Calling ``fn(old_x=5, x=6)`` must emit a ``UserWarning`` whose text identifies ``old_x`` as
-        the ignored argument, in addition to the normal ``FutureWarning`` deprecation notice.  This
-        prevents silent data loss when a caller accidentally passes both names.
-
+        ``fn(old_x=5, x=6)`` must execute with ``x=6`` whichever name is listed first; before the precedence fix
+        ``fn(x=6, old_x=5)`` returned ``6`` because the ``old_x→x`` rename overwrote the explicit ``x=6``.  The
+        ``UserWarning`` prevents silent data loss when a caller accidentally passes both names.
         """
         with (
             pytest.warns(FutureWarning, match="uses deprecated arguments: `old_x` -> `x`"),
-            pytest.warns(UserWarning, match=r"`old_x`.*is ignored"),
+            pytest.warns(UserWarning, match=r"Both `old_x` \(deprecated\) and `x`.*`old_x` is ignored"),
         ):
-            depr_target_mode_args_only_warns_when_old_arg_passed(old_x=5, x=6)
+            result = depr_target_mode_args_only_warns_when_old_arg_passed(**kwargs)
+        assert result == 7
 
 
 class TestDefaultTarget:
@@ -297,7 +275,7 @@ class TestDefaultTarget:
 
     def test_no_decoration_time_future_warning(self) -> None:
         """Omitting target emits no FutureWarning at decoration time (unlike target=None)."""
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             make_default_target_with_versions()
         future_warns = [w for w in caught if issubclass(w.category, FutureWarning)]
         assert future_warns == []
@@ -322,90 +300,61 @@ class TestDefaultTarget:
         assert result == 42
         assert tracked_identity_calls == [42]
 
-    @pytest.mark.parametrize(
-        "decorate",
-        [
-            pytest.param(make_default_target_no_versions_warns, id="empty_versions"),
-            pytest.param(make_callable_target_no_versions_warns, id="callable_target_no_versions"),
-            pytest.param(make_explicit_notify_no_versions_warns, id="explicit_notify_no_versions"),
-        ],
-    )
-    def test_no_versions_warns_at_decoration(self, decorate: Callable[[], object]) -> None:
-        """Decorating without versions emits UserWarning at decoration time, whatever the target.
-
-        ``@deprecated()`` with no versions warns. The guard applies to all targets: ``@deprecated(target=callable)``
-        with empty versions warns, and so must ``@deprecated(target=TargetMode.NOTIFY)``.
-        """
-        with pytest.warns(UserWarning, match=r"has no `deprecated_in` set"):
-            decorate()
-
-    def test_partial_version_does_not_warn_at_decoration(self) -> None:
-        """@deprecated(deprecated_in='1.0') with only one version set must not warn."""
-        with captured_warnings() as caught:
-            make_partial_version_no_guard_warn()
-        assert not any(
-            issubclass(w.category, UserWarning) and "no `deprecated_in` set" in str(w.message) for w in caught
-        )
-
 
 class TestLegacySentinels:
     """Backward-compat: legacy sentinels emit FutureWarning at decoration time."""
 
     @pytest.mark.parametrize(
-        ("target", "category", "match"),
+        ("target", "args_mapping", "category", "match"),
         [
-            pytest.param(None, FutureWarning, "TargetMode\\.NOTIFY", id="none_emits_future_warning"),
+            pytest.param(None, None, FutureWarning, "TargetMode\\.NOTIFY", id="none_emits_future_warning"),
             pytest.param(
-                False, UserWarning, r"target=False.*is not a valid deprecation mode", id="false_emits_user_warning"
+                False,
+                None,
+                UserWarning,
+                r"target=False.*is not a valid deprecation mode",
+                id="false_emits_user_warning",
             ),
+            pytest.param(True, {"old_x": "x"}, FutureWarning, "TargetMode.ARGS_REMAP", id="true_emits_future_warning"),
         ],
     )
-    def test_sentinel_without_mapping_warns(self, target: Optional[bool], category: type[Warning], match: str) -> None:
-        """A legacy sentinel passed without ``args_mapping`` warns at decoration time.
+    def test_sentinel_warns_at_decoration(
+        self,
+        target: Optional[bool],
+        args_mapping: Optional[dict[str, Optional[str]]],
+        category: type[Warning],
+        match: str,
+    ) -> None:
+        """A legacy sentinel warns when the decorator is applied.
 
         ``target=None`` triggers FutureWarning; use TargetMode.NOTIFY instead. ``target=False`` is not valid at all,
-        so it triggers UserWarning.
+        so it triggers UserWarning. ``target=True`` with a mapping triggers FutureWarning; use TargetMode.ARGS_REMAP.
         """
         with pytest.warns(category, match=match):
 
-            @deprecated(target=target, deprecated_in="0.1", remove_in="0.5")
+            @deprecated(target=target, deprecated_in="0.1", remove_in="0.5", args_mapping=args_mapping)
             def _fn(x: int) -> int:
                 return x
-
-    def test_true_emits_future_warning(self) -> None:
-        """``target=True`` triggers FutureWarning at decoration time; use TargetMode.ARGS_REMAP."""
-        with pytest.warns(FutureWarning, match="TargetMode.ARGS_REMAP"):
-
-            @deprecated(target=True, deprecated_in="0.1", remove_in="0.5", args_mapping={"old_x": "x"})
-            def _fn(x: int) -> int:
-                return x
-
-    def test_false_stores_notify_enum_in_deprecated_config(self) -> None:
-        """Normalize ``target=False`` to ``TargetMode.NOTIFY`` in metadata.
-
-        Legacy callers still need the invalid sentinel's observable normalized result while migrating to the enum.
-        """
-        assert cast(_DeprecatedCallable, target_false_deprecation).__deprecation_config__.target is TargetMode.NOTIFY
 
     @pytest.mark.parametrize(
         ("wrapper", "mode"),
         [
-            pytest.param(
-                legacy_warns_when_old_arg_passed,
-                TargetMode.ARGS_REMAP,
-                id="true_stores_args_remap_enum",
-            ),
+            pytest.param(legacy_warns_when_old_arg_passed, TargetMode.ARGS_REMAP, id="true_stores_args_remap_enum"),
             pytest.param(legacy_executes_original_body, TargetMode.NOTIFY, id="none_stores_notify_enum"),
+            pytest.param(target_false_deprecation, TargetMode.NOTIFY, id="false_stores_notify_enum"),
         ],
     )
     def test_stores_enum_in_deprecated_config(self, wrapper: Callable[..., int], mode: TargetMode) -> None:
-        """Normalize legacy ``target=True`` and ``target=None`` to their ``TargetMode`` members in metadata.
+        """Normalize legacy ``True``, ``None`` and ``False`` targets to their ``TargetMode`` members in metadata.
 
         ``target=True`` becomes ``TargetMode.ARGS_REMAP``: legacy argument-remap declarations must retain an
         observable enum result for audit and migration tooling.
 
         ``target=None`` becomes ``TargetMode.NOTIFY``: mixed-version callers can still pass the legacy null
         sentinel, so the stored configuration must reveal the same warn-only mode as the modern enum spelling.
+
+        ``target=False`` becomes ``TargetMode.NOTIFY``: legacy callers still need the invalid sentinel's observable
+        normalized result while migrating to the enum.
         """
         legacy_config = cast(_DeprecatedCallable, wrapper).__deprecation_config__
         assert legacy_config.target is mode

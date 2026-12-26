@@ -15,7 +15,7 @@ import json
 import pytest
 
 import deprecate
-from tests._helpers import run_isolated_python
+from tests._helpers import _run_isolated_python
 
 #: Modules that a plain ``import deprecate`` must not load.
 _HEAVY_MODULES = ("importlib.metadata", "zipfile", "json", "tempfile")
@@ -40,7 +40,7 @@ class TestLazyAuditImport:
             "if name in ('deprecate._static', 'deprecate._cli') "
             "or name.startswith(('deprecate._static.', 'deprecate._cli.')))))\n"
         )
-        assert json.loads(run_isolated_python(code)) == []
+        assert json.loads(_run_isolated_python(code)) == []
 
     @pytest.mark.subprocess
     def test_plain_import_skips_audit_and_metadata(self) -> None:
@@ -58,7 +58,7 @@ class TestLazyAuditImport:
             "print(json.dumps(sorted(set(sys.modules) - before)))\n"
         )
         # ``json`` is imported by the probe itself before the snapshot, so its absence here is checked separately below
-        loaded = json.loads(run_isolated_python(code))
+        loaded = json.loads(_run_isolated_python(code))
         assert [name for name in loaded if name.startswith("deprecate.audit")] == []
         assert [name for name in loaded if name in _HEAVY_MODULES] == []
 
@@ -71,7 +71,7 @@ class TestLazyAuditImport:
 
         """
         code = "import sys\nimport deprecate\nprint('json' in sys.modules, 'deprecate.audit' in sys.modules)\n"
-        assert run_isolated_python(code) == "False False"
+        assert _run_isolated_python(code) == "False False"
 
     @pytest.mark.subprocess
     @pytest.mark.parametrize("name", ["find_deprecation_wrappers", "audit", "DeprecatedCallableInfo"])
@@ -93,7 +93,7 @@ class TestLazyAuditImport:
             f"expected = audit if {name!r} == 'audit' else getattr(audit, {name!r})\n"
             "print(value is expected)\n"
         )
-        assert run_isolated_python(code) == "True"
+        assert _run_isolated_python(code) == "True"
 
     @pytest.mark.subprocess
     def test_star_import_binds_every_public_name(self) -> None:
@@ -109,15 +109,20 @@ class TestLazyAuditImport:
             "import deprecate\n"
             "print(sorted(set(deprecate.__all__) - set(ns)))\n"
         )
-        assert run_isolated_python(code) == "[]"
+        assert _run_isolated_python(code) == "[]"
 
-    def test_dir_lists_audit_names(self) -> None:
+    def test_dir_lists_audit_names(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``dir(deprecate)`` lists the lazily served audit names before they are loaded.
 
         Editors, ``help()`` and API-listing tools enumerate a module with ``dir()``; the audit names must appear there
-        even while the audit tooling has not been imported yet.
+        even while the audit tooling has not been imported yet. Earlier tests in this process have cached those names
+        on the package, so they are removed for this test to restore the not-yet-loaded state.
 
         """
+        lazy = {"audit", *(set(deprecate.__all__) & set(deprecate.audit.__all__))}
+        for name in lazy:
+            monkeypatch.delitem(vars(deprecate), name, raising=False)
+
         listed = set(dir(deprecate))
         assert {"audit", "find_deprecation_wrappers", "validate_deprecation_expiry"} <= listed
         assert set(deprecate.__all__) <= listed
@@ -149,4 +154,4 @@ def test_proxy_carries_wrapped_object_dunders() -> None:
         "print(proxy + [3], hasattr(type(lock), '__enter__'), hasattr(type(proxy), '__enter__'))\n"
     )
     # A list has no context protocol, so its proxy carries no ``__enter__``; a lock does, so its proxy carries one.
-    assert run_isolated_python(code) == "[1, 2, 3] True False"
+    assert _run_isolated_python(code) == "[1, 2, 3] True False"

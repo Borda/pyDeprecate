@@ -23,14 +23,14 @@ import sys
 import threading
 import warnings
 from collections.abc import Iterator
-from typing import Callable, cast
+from typing import Any, Callable, cast
 
 import pytest
 
 from deprecate import TargetMode, assert_no_warnings
 from deprecate._types import _DeprecatedCallable
 from deprecate.audit import validate_deprecation_wrapper
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_deprecated.core import decorated_sum
 from tests.collections.api_deprecated.forwarding import fn_old_default, fn_remap_with_extra
 from tests.collections.api_deprecated.legacy import fn_remap_with_extra as legacy_fn_remap_with_extra
@@ -72,14 +72,14 @@ def _call_from_threads(func: Callable[[int], int], threads: int, calls: int) -> 
     """Call *func* ``calls`` times from each of ``threads`` workers released together; re-raise any worker error."""
     barrier = threading.Barrier(threads, timeout=30)
 
-    def hammer() -> None:
+    def _hammer() -> None:
         """Wait for every worker, then call *func* back to back."""
         barrier.wait()
         for value in range(calls):
             func(value)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as executor:
-        futures = [executor.submit(hammer) for _ in range(threads)]
+        futures = [executor.submit(_hammer) for _ in range(threads)]
         for future in futures:
             future.result()
 
@@ -87,45 +87,32 @@ def _call_from_threads(func: Callable[[int], int], threads: int, calls: int) -> 
 class TestFix1StaleSourceDefault:
     """Fix 1 — source default for the deprecated arg must not shadow the target's default."""
 
-    def test_no_args_uses_target_default(self) -> None:
-        """When caller supplies neither name, target's own default wins."""
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            pytest.param({}, 99, id="no-args-uses-target-default"),
+            pytest.param({"old_arg": 5}, 5, id="old-arg-renamed-to-new"),
+            pytest.param({"new_arg": 7}, 7, id="new-arg-passed-directly"),
+        ],
+    )
+    def test_target_receives_caller_value_or_own_default(self, kwargs: dict[str, int], expected: int) -> None:
+        """The target gets the caller's value under the new name, and its own default when neither name is passed."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
-            result = fn_old_default()
-        assert result == 99
-
-    def test_old_arg_renamed_to_new(self) -> None:
-        """Caller using the deprecated name still has the rename applied."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            result = fn_old_default(old_arg=5)
-        assert result == 5
-
-    def test_new_arg_passed_directly(self) -> None:
-        """Caller using the new name passes through to the target unchanged."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            result = fn_old_default(new_arg=7)
-        assert result == 7
+            result = fn_old_default(**kwargs)
+        assert result == expected
 
 
 class TestFix2ArgsExtraOnArgsRemap:
     """Fix 2 — ``args_extra`` must be injected on ARGS_REMAP regardless of caller arg name."""
 
     @pytest.mark.parametrize(
-        "func",
+        "kwargs",
         [
-            pytest.param(fn_remap_with_extra, id="modern"),
-            pytest.param(legacy_fn_remap_with_extra, id="legacy"),
+            pytest.param({"old_arg": 5}, id="old-name"),
+            pytest.param({"new_arg": 5}, id="new-name"),
         ],
     )
-    def test_old_name_merges_args_extra(self, func: Callable[..., int]) -> None:
-        """Caller using the deprecated name receives ``args_extra``."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)
-            result = func(old_arg=5)
-        assert result == 105
-
     @pytest.mark.parametrize(
         "func",
         [
@@ -133,11 +120,11 @@ class TestFix2ArgsExtraOnArgsRemap:
             pytest.param(legacy_fn_remap_with_extra, id="legacy"),
         ],
     )
-    def test_new_name_merges_args_extra(self, func: Callable[..., int]) -> None:
-        """Caller using the new name still receives ``args_extra`` (regression case)."""
+    def test_merges_args_extra(self, func: Callable[..., int], kwargs: dict[str, int]) -> None:
+        """A caller receives ``args_extra`` with the deprecated name and with the new one (the regression case)."""
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", FutureWarning)
-            result = func(new_arg=5)
+            result = func(**kwargs)
         assert result == 105
 
 
@@ -160,36 +147,37 @@ class TestFix3aTargetNoneWithArgsMappingOnClass:
             make_class_target_none_with_args_mapping()
 
     def test_construction_does_not_emit_misconfig_warning(self) -> None:
-        """NOTIFY+args_mapping no longer emits a misconfig UserWarning (since 2026-07-20)."""
-        with captured_warnings() as caught:
+        """NOTIFY+args_mapping no longer emits a misconfig UserWarning (since 2026-07-20).
+
+        The only ``UserWarning`` left is the notice that ``@deprecated`` on a class dispatches to
+        ``@deprecated_class``, so no other wording of the old complaint can slip back in.
+        """
+        with _captured_warnings() as caught:
             make_class_target_none_with_args_mapping()
 
-        misconfig_warns = [w for w in caught if "ignores `args_mapping`" in str(w.message)]
-        assert not misconfig_warns
+        assert [str(w.message) for w in caught if w.category is UserWarning] == [
+            "`@deprecated` on class `_NoneArgsMappingClass` now dispatches to `@deprecated_class`."
+        ]
 
-    def test_proxy_target_auto_promotes_to_args_remap(self) -> None:
-        """Promote a legacy null target with a mapping to ``ARGS_REMAP``.
+    @pytest.mark.parametrize(
+        ("field", "expected"),
+        [
+            pytest.param("target", TargetMode.ARGS_REMAP, id="target-auto-promotes-to-args-remap"),
+            pytest.param("args_mapping", {"old": "new"}, id="args-mapping-preserved"),
+        ],
+    )
+    def test_proxy_config_after_promotion(self, field: str, expected: Any) -> None:  # noqa: ANN401
+        """A legacy null target with a mapping is stored as ``ARGS_REMAP`` and keeps the rename map.
 
         Existing class declarations combined ``target=None`` with ``args_mapping``; migration must preserve their
-        remapping behavior instead of silently reducing the proxy to warn-only mode.
+        remapping behavior instead of silently reducing the proxy to warn-only mode. The proxy contract requires the
+        original rename map at call time and in audit metadata, so normalization cannot discard it.
         """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             cls = make_class_target_none_with_args_mapping()
         dep = object.__getattribute__(cls, "__deprecation_config__")
-        assert dep.target is TargetMode.ARGS_REMAP
-
-    def test_args_mapping_preserved_on_proxy(self) -> None:
-        """Preserve ``args_mapping`` on the auto-promoted proxy.
-
-        The proxy contract requires the original rename map at call time and in audit metadata, so normalization
-        cannot discard it while converting the legacy target sentinel.
-        """
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            cls = make_class_target_none_with_args_mapping()
-        dep = object.__getattribute__(cls, "__deprecation_config__")
-        assert dep.args_mapping == {"old": "new"}
+        assert getattr(dep, field) == expected
 
     def test_instantiation_with_old_arg_warns_and_remaps(self) -> None:
         """ARGS_REMAP proxy emits FutureWarning and remaps ``old`` -> ``new`` when called with the old keyword."""

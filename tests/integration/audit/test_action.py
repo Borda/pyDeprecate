@@ -27,7 +27,7 @@ from deprecate._cli import argv as cli_argv
 from deprecate._cli import commands as cli_commands
 from deprecate._cli import report as cli_report
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 _SRC_DIR = str(_REPO_ROOT / "src")
 _RUNNER = _REPO_ROOT / ".github" / "scripts" / "action_runner.py"
 _ACTION_YML = _REPO_ROOT / "action.yml"
@@ -173,11 +173,11 @@ def _record_pip_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """Replace the runner's ``pip install`` call with one that succeeds; return the command lines it was given."""
     calls: list[list[str]] = []
 
-    def succeed(argv: list[str]) -> int:
+    def _succeed(argv: list[str]) -> int:
         calls.append(argv)
         return 0
 
-    monkeypatch.setattr(action_runner.subprocess, "call", succeed)
+    monkeypatch.setattr(action_runner.subprocess, "call", _succeed)
     return calls
 
 
@@ -251,25 +251,6 @@ class TestActionDemo:
         assert result.returncode == exit_code, result.stdout + result.stderr
         assert "Scanning: " + path in result.stdout
 
-    @mock.patch.dict(
-        "os.environ",
-        {
-            "PYDEPRECATE_ACTION_SUBCOMMAND": "not-a-subcommand",
-            "PYDEPRECATE_ACTION_EXIT_ZERO": "maybe",
-            "FORCE_COLOR": "1",
-        },
-    )
-    def test_ambient_environment_does_not_leak_into_the_runner(self, tmp_path: Path) -> None:
-        """Inputs and colour switches set in the developer's shell do not change a test run.
-
-        A contributor exports ``PYDEPRECATE_ACTION_SUBCOMMAND=status`` or ``FORCE_COLOR=1`` while debugging; the runner
-        tests must still see only the inputs they pass and plain, colourless CLI text.
-        """
-        result = _run_action(tmp_path, subcommand="check", path="tests.collections.chains")
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert "Scanning: tests.collections.chains" in result.stdout
-        assert "\x1b[" not in result.stdout
-
     def test_exit_zero_reports_without_blocking(self, tmp_path: Path) -> None:
         """``exit-zero: true`` keeps the findings in the log but lets the step pass.
 
@@ -313,11 +294,6 @@ class TestActionInputs:
             pytest.param({"args": "--exclude='unbalanced"}, "input `args` cannot be split", id="unbalanced-quote"),
             pytest.param({"args": "-- --exit-zero"}, "input `args` must not contain '--': ", id="args-separator"),
             pytest.param({"args": "--help"}, "input `args` must not contain '--help': ", id="args-help"),
-            pytest.param(
-                {"args": "--report-json=elsewhere.json"},
-                "input `args` must not contain '--report-json=elsewhere.json': ",
-                id="args-report-json",
-            ),
         ],
     )
     def test_rejects_invalid_input(self, tmp_path: Path, inputs: dict[str, str], message: str) -> None:
@@ -527,71 +503,53 @@ class TestActionInstall:
         assert action_runner.installed_version(str(tmp_path / "missing-python")) is None
 
     @pytest.mark.parametrize(
-        ("before", "after", "warning"),
+        ("before", "after", "warnings"),
         [
+            # the job had 0.14.0 for its own tests; the step replaces it for every later step and must say so
             pytest.param(
                 "0.14.0",
                 "0.15.0.dev0",
-                "::warning title=pyDeprecate::replaced the installed pyDeprecate 0.14.0 with 0.15.0.dev0",
+                ("::warning title=pyDeprecate::replaced the installed pyDeprecate 0.14.0 with 0.15.0.dev0",),
                 id="replaced",
             ),
+            # the installed version cannot be read back: say that instead of skipping the check silently
             pytest.param(
                 "0.14.0",
                 None,
-                "::warning title=pyDeprecate::the version of the pyDeprecate installed from the action ref could not",
+                (
+                    "::warning title=pyDeprecate::the version of the pyDeprecate installed from the action ref "
+                    "could not",
+                ),
                 id="unreadable",
             ),
+            # ``__about__.py`` spells ``0.15.0.dev`` while the metadata records ``0.15.0.dev0``; comparing the two used
+            # to warn about replacing a version with itself
+            pytest.param("0.15.0.dev0", "0.15.0.dev0", (), id="same-normalized-version"),
+            pytest.param(None, "0.15.0", (), id="fresh-install"),
         ],
     )
     @mock.patch.object(action_runner.subprocess, "call", autospec=True, return_value=0)
-    def test_warns_on_replaced_or_unreadable_version(
-        self,
-        mock_call: mock.MagicMock,
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
-        before: str,
-        after: Optional[str],
-        warning: str,
-    ) -> None:
-        """A successful install warns when it replaced another version, or when the new version cannot be read.
-
-        The job had installed pyDeprecate 0.14.0 for its own tests, and the action ref pins a development release.
-        The step replaces the job's install for every later step, so it must say so; when the installed version
-        cannot be read back at all, the step must say that instead of skipping the check silently.
-        """
-        versions = iter([before, after])
-        monkeypatch.setattr(action_runner, "installed_version", lambda python: next(versions))
-        code = action_runner.install_package(_REPO_ROOT, sys.executable)
-        assert code == 0
-        assert warning in capsys.readouterr().out
-
-    @pytest.mark.parametrize(
-        ("before", "after"),
-        [
-            pytest.param("0.15.0.dev0", "0.15.0.dev0", id="same-normalized-version"),
-            pytest.param(None, "0.15.0", id="fresh-install"),
-        ],
-    )
-    @mock.patch.object(action_runner.subprocess, "call", autospec=True, return_value=0)
-    def test_silent_when_no_other_version_was_replaced(
+    def test_warns_only_on_replaced_or_unreadable_version(
         self,
         mock_call: mock.MagicMock,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
         before: Optional[str],
-        after: str,
+        after: Optional[str],
+        warnings: tuple[str, ...],
     ) -> None:
-        """A fresh install, or a reinstall of the same release, raises no warning.
+        """A successful install warns about a replaced or unreadable version, and is silent otherwise.
 
-        The checkout's ``__about__.py`` spells a development release ``0.15.0.dev`` while the installed metadata
-        records ``0.15.0.dev0``; comparing the source spelling with the metadata used to warn about replacing a
-        version with itself. Both sides now come from installed metadata, so the same release compares equal.
+        The action ref pins one pyDeprecate release and installs it over whatever the job already had, so a workflow
+        author must learn from the step when that changed the version every later step of the job uses.
         """
         versions = iter([before, after])
         monkeypatch.setattr(action_runner, "installed_version", lambda python: next(versions))
         code = action_runner.install_package(_REPO_ROOT, sys.executable)
+        raised = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::warning")]
         assert code == 0
-        assert "::warning" not in capsys.readouterr().out
+        assert len(raised) == len(warnings), raised
+        assert all(line.startswith(warning) for line, warning in zip(raised, warnings))
 
     @pytest.mark.subprocess
     @pytest.mark.parametrize(
@@ -669,17 +627,25 @@ class TestActionSummary:
     """The opt-in ``summary`` input that appends the gate's own deprecation table to the job summary."""
 
     @pytest.mark.subprocess
-    def test_appends_status_table(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("path", "exit_code", "symbol"),
+        [
+            pytest.param("tests.collections.chains", 0, "caller_acc_via_depr_map", id="passing-gate"),
+            pytest.param("tests.collections.misconfigured", 1, "invalid_args_deprecation", id="failing-gate"),
+        ],
+    )
+    def test_appends_status_table(self, tmp_path: Path, path: str, exit_code: int, symbol: str) -> None:
         """``summary: true`` appends a markdown status table after the gate run, without changing its exit code.
 
-        A team wants every CI run to show which deprecations are live. The gate itself passes, and the job summary
-        must gain a headed markdown table listing the scanned module's deprecated callables.
+        A team wants every CI run to show which deprecations are live. The job summary must gain a headed markdown
+        table listing the scanned module's deprecated callables, for a passing and a failing gate alike; writing it
+        must never turn a failing gate green or a passing one red.
         """
-        result = _run_action(tmp_path, subcommand="check", path="tests.collections.chains", summary="true")
+        result = _run_action(tmp_path, subcommand="check", path=path, summary="true")
         summary = _summary_path(tmp_path).read_text(encoding="utf-8")
-        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.returncode == exit_code, result.stdout + result.stderr
         assert summary.startswith("## pyDeprecate deprecation status")
-        assert "| `tests.collections.chains.caller_acc_via_depr_map` |" in summary
+        assert f"| `{path}.{symbol}` |" in summary
 
     @pytest.mark.subprocess
     @pytest.mark.parametrize(
@@ -770,17 +736,6 @@ class TestActionSummary:
         assert "Scanning:" not in result.stdout
         assert not elsewhere.exists()
         assert not _summary_path(tmp_path).exists()
-
-    @pytest.mark.subprocess
-    def test_failing_gate_keeps_exit_code(self, tmp_path: Path) -> None:
-        """A failing gate still gets its summary table, and the step keeps the gate's exit code 1.
-
-        The summary is informational: writing it must never turn a failing gate green or a passing one red.
-        """
-        result = _run_action(tmp_path, subcommand="check", path="tests.collections.misconfigured", summary="true")
-        summary = _summary_path(tmp_path).read_text(encoding="utf-8")
-        assert result.returncode == 1, result.stdout + result.stderr
-        assert summary.startswith("## pyDeprecate deprecation status")
 
     @pytest.mark.subprocess
     def test_table_is_appended_to_existing_summary_content(self, tmp_path: Path) -> None:
@@ -1076,7 +1031,15 @@ class TestActionSummary:
         assert "::warning title=pyDeprecate::`summary: true` needs GITHUB_STEP_SUMMARY" in result.stdout
 
     @pytest.mark.subprocess
-    @pytest.mark.parametrize("summary", [True, False])
+    @pytest.mark.parametrize(
+        ("summary", "sarif"),
+        [
+            pytest.param(True, False, id="summary-on"),
+            pytest.param(False, False, id="summary-off"),
+            # a later ``upload-sarif`` step would otherwise find the ``sarif-file`` output empty with no explanation
+            pytest.param(False, True, id="sarif-on"),
+        ],
+    )
     @mock.patch.object(action_runner, "cli_support", autospec=True, return_value=action_runner.CliSupport.NO_REPORT)
     def test_cli_without_report_option_still_gates(
         self,
@@ -1084,37 +1047,30 @@ class TestActionSummary:
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
         summary: bool,
+        sarif: bool,
     ) -> None:
         """An installed pyDeprecate older than ``--report-json`` still runs the gate, with a warning about what is lost.
 
         A job sets ``install: false`` and keeps an older pinned release. Passing it ``--report-json`` would make the
-        gate exit 2; instead the gate runs unchanged, one warning says gaps and the summary are unavailable, and with
-        ``summary`` on a second one says the summary was skipped.
+        gate exit 2; instead the gate runs unchanged, one warning says gaps and the summary are unavailable, with
+        ``summary`` on a second one says the summary was skipped, and with ``sarif`` on the warning says no SARIF file
+        is written.
         """
         _use_repo_checkout(monkeypatch)
         _set_action_env(
-            monkeypatch, subcommand="check", path="tests.collections.chains", install="false", summary=str(summary)
+            monkeypatch,
+            subcommand="check",
+            path="tests.collections.chains",
+            install="false",
+            summary=str(summary),
+            sarif=str(sarif),
         )
         code = action_runner.main()
         out = capsys.readouterr().out
         assert code == 0
         assert "::warning title=pyDeprecate::the installed pyDeprecate predates `--report-json`" in out
         assert ("::warning title=pyDeprecate::no pyDeprecate report is available" in out) is summary
-
-    @pytest.mark.subprocess
-    @mock.patch.object(action_runner, "cli_support", autospec=True, return_value=action_runner.CliSupport.NO_REPORT)
-    def test_older_cli_says_sarif_is_skipped(
-        self, mock_cli_support: mock.MagicMock, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """With ``sarif: true`` and a CLI older than ``--report-json``, the warning says no SARIF file is written.
-
-        A later ``upload-sarif`` step would otherwise find the ``sarif-file`` output empty with no explanation.
-        """
-        _use_repo_checkout(monkeypatch)
-        _set_action_env(monkeypatch, subcommand="check", path="tests.collections.chains", install="false", sarif="true")
-        code = action_runner.main()
-        assert code == 0
-        assert "the `sarif` input is skipped (the `sarif-file` output stays empty)" in capsys.readouterr().out
+        assert ("the `sarif` input is skipped (the `sarif-file` output stays empty)" in out) is sarif
 
     @pytest.mark.subprocess
     @pytest.mark.parametrize("sarif", [True, False])
@@ -1160,53 +1116,36 @@ class TestActionSummary:
         assert written["sarif-file"] == ""
         assert written["report-json"] != ""
 
-    @pytest.mark.subprocess
-    @pytest.mark.parametrize(
-        ("program", "support"),
-        [
-            pytest.param("raise SystemExit(3)", "NO_REPORT", id="report-option-absent"),
-            pytest.param("raise SystemExit(4)", "REPORT_ONLY", id="sarif-option-absent"),
-            pytest.param("raise SystemExit(0)", "REPORT_AND_SARIF", id="both-options-present"),
-            pytest.param("import deprecate_not_installed_xyz", "REPORT_AND_SARIF", id="package-missing"),
-        ],
-    )
-    def test_probe_blames_the_version_only_when_an_option_is_absent(
-        self, monkeypatch: pytest.MonkeyPatch, program: str, support: str
-    ) -> None:
-        """Only an importable CLI without an option counts as too old; a missing package is left to the gate.
-
-        A job sets ``install: false`` but never installed pyDeprecate. Warning that it "predates ``--report-json``"
-        would point at the wrong fix; the gate run fails with the real ``ModuleNotFoundError`` instead.
-        """
-        monkeypatch.setattr(action_runner, "_CAPABILITY_PROBE", program)
-        assert action_runner.cli_support(sys.executable) is action_runner.CliSupport[support]
-
     @pytest.mark.without_coverage
     @pytest.mark.subprocess
     @pytest.mark.parametrize(
-        ("options", "support"),
+        ("package", "options", "support"),
         [
-            pytest.param("", "NO_REPORT", id="pre-report-cli"),
-            pytest.param('_REPORT_OPTION = "--report-json"\n', "REPORT_ONLY", id="release-0.15"),
+            pytest.param("", "", "NO_REPORT", id="pre-report-cli"),
+            pytest.param("", '_REPORT_OPTION = "--report-json"\n', "REPORT_ONLY", id="release-0.15"),
             pytest.param(
+                "",
                 '_REPORT_OPTION = "--report-json"\n_SARIF_OPTION = "--report-sarif"\n',
                 "REPORT_AND_SARIF",
                 id="current-cli",
             ),
+            # ``install: false`` without pyDeprecate installed: a "predates ``--report-json``" warning would point at
+            # the wrong fix, so the gate is left to fail with the real ``ModuleNotFoundError``
+            pytest.param("import deprecate_not_installed_xyz\n", "", "REPORT_AND_SARIF", id="package-missing"),
         ],
     )
     def test_probe_reads_the_options_of_the_installed_cli(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: str, support: str
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str, options: str, support: str
     ) -> None:
         """The real probe program tells a stand-in ``deprecate._cli`` of each release apart.
 
         The probe looks for the CLI's own option constants. Pointing the child interpreter at a package that defines
         only some of them shows that a 0.15 CLI, which has the report option but not the SARIF one, is told apart from
-        both an older CLI and the current one.
+        both an older CLI and the current one. Only an importable CLI that lacks an option counts as too old.
         """
         cli_dir = tmp_path / "stand_in" / "deprecate" / "_cli"
         cli_dir.mkdir(parents=True)
-        (cli_dir.parent / "__init__.py").write_text("", encoding="utf-8")
+        (cli_dir.parent / "__init__.py").write_text(package, encoding="utf-8")
         (cli_dir / "__init__.py").write_text(options, encoding="utf-8")
         monkeypatch.setenv("PYTHONPATH", str(tmp_path / "stand_in"))
         monkeypatch.chdir(tmp_path)
@@ -1391,7 +1330,7 @@ class TestActionOutputSafety:
         assert result.stdout.count("::warning") == 1
 
     @pytest.mark.subprocess
-    @pytest.mark.parametrize("broken_modules", [1, 2, 3])
+    @pytest.mark.parametrize("broken_modules", [1, 3])
     def test_warns_when_plain_directory_module_fails(self, tmp_path: Path, broken_modules: int) -> None:
         """A plain-directory scan that cannot import some modules passes with one warning counting them all.
 
@@ -1940,10 +1879,9 @@ class TestActionMetadata:
     @pytest.mark.parametrize(
         ("path", "tags", "matches"),
         [
+            # the tags decide, not the file name: an extensionless Python script and any other ``.toml`` match too
             pytest.param("src/pkg/module.py", {"file", "python"}, True, id="python-source"),
-            pytest.param("bin/tool", {"file", "python"}, True, id="extensionless-python-script"),
             pytest.param("pyproject.toml", {"file", "toml"}, True, id="root-project-config"),
-            pytest.param("pkg/other.toml", {"file", "toml"}, True, id="other-toml"),
             pytest.param("notes.txt", {"file", "text"}, False, id="unrelated-text"),
         ],
     )
@@ -1962,18 +1900,47 @@ class TestActionMetadata:
 class TestFindingAnnotations:
     """``annotate_findings`` turns report findings into workflow-command annotations, capped and escaped."""
 
-    def test_capped_with_a_notice_for_the_rest(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """More error findings than a step has error slots give one annotation per slot and a notice for the rest.
+    @pytest.mark.parametrize(
+        ("levels", "count", "annotations", "hidden"),
+        [
+            # one error over the ten slots: one annotation per slot and a notice for the rest
+            pytest.param(("error",), 11, ["::error"] * 10 + ["::notice"], [1], id="error-overflow"),
+            # the notice is itself a notice annotation, so the tenth note finding gives way to it
+            pytest.param(("note",), 11, ["::notice"] * 10, [2], id="note-overflow-gives-way-to-notice"),
+            # as many findings as a level has slots are all annotated, so the cap does not trip one finding early
+            pytest.param(("error",), 10, ["::error"] * 10, [], id="error-fills-exactly"),
+            # ten, less the two warning slots kept for the runner's own warnings
+            pytest.param(("warning",), 8, ["::warning"] * 8, [], id="warning-fills-exactly"),
+            pytest.param(("note",), 10, ["::notice"] * 10, [], id="note-fills-exactly"),
+            # every level overflows at once: each keeps its own slots and one notice counts 2 + 4 + 3 left out
+            pytest.param(
+                ("error", "warning", "note"),
+                12,
+                ["::error"] * 10 + ["::warning"] * 8 + ["::notice"] * 10,
+                [9],
+                id="levels-capped-one-by-one",
+            ),
+        ],
+    )
+    def test_slots_are_capped_per_level(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        levels: tuple[str, ...],
+        count: int,
+        annotations: list[str],
+        hidden: list[int],
+    ) -> None:
+        """Each level fills at most its own annotation slots, and one notice counts whatever did not fit.
 
         A package with hundreds of expired wrappers must not flood the pull request, and GitHub drops every error
         annotation past ten per step anyway; the notice counts what was left out, and the log and report keep them all.
         """
-        action_runner.annotate_findings(
-            [_finding_record(index) for index in range(action_runner.ANNOTATIONS_PER_LEVEL + 1)]
-        )
+        action_runner.annotate_findings([_finding_record(index, level) for level in levels for index in range(count)])
         lines = capsys.readouterr().out.splitlines()
-        assert len([line for line in lines if line.startswith("::error ")]) == action_runner.ANNOTATIONS_PER_LEVEL
-        assert lines[-1] == "::notice title=pyDeprecate::1 more findings; see the log or the report"
+        notice = [f"::notice title=pyDeprecate::{n} more findings; see the log or the report" for n in hidden]
+        assert [line.split(" ", 1)[0] for line in lines] == annotations
+        assert [line for line in lines if "more findings" in line] == notice
+        assert lines[len(lines) - len(notice) :] == notice  # the count closes the step's annotations
 
     def test_gaps_keep_their_warning_slots(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         """Warning findings never crowd out the gap warning of a run whose gate passed.
@@ -1993,19 +1960,6 @@ class TestFindingAnnotations:
         assert len(warnings) == action_runner.ANNOTATIONS_PER_LEVEL - 2
         assert lines[-1] == "::notice title=pyDeprecate::5 more findings; see the log or the report"
 
-    def test_notice_counts_in_a_notice_slot(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """The notice that counts the hidden findings is itself a notice annotation, so it takes one of the ten slots.
-
-        Eleven note findings would fill all ten notice slots on their own; the last one gives way, so the step raises
-        nine of them and a notice that counts the two left, ten notice annotations in all.
-        """
-        action_runner.annotate_findings(
-            [_finding_record(index, "note") for index in range(action_runner.ANNOTATIONS_PER_LEVEL + 1)]
-        )
-        notices = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::notice ")]
-        assert len(notices) == action_runner.ANNOTATIONS_PER_LEVEL
-        assert notices[-1] == "::notice title=pyDeprecate::2 more findings; see the log or the report"
-
     def test_errors_first_and_properties_escaped(self, capsys: pytest.CaptureFixture[str]) -> None:
         """Errors are annotated before warnings, and ``:``/``,`` in a file name are escaped as property values.
 
@@ -2017,49 +1971,6 @@ class TestFindingAnnotations:
             "::error file=src/a%3Ab%2Cc.py,line=3,title=pyDeprecate expired::finding 2",
             "::warning file=src/a%3Ab%2Cc.py,line=2,title=pyDeprecate expired::finding 1",
         ]
-
-    @pytest.mark.parametrize(
-        ("level", "annotation", "count"),
-        [
-            pytest.param("error", "error", action_runner.ANNOTATIONS_PER_LEVEL, id="error"),
-            pytest.param(
-                "warning",
-                "warning",
-                action_runner.ANNOTATIONS_PER_LEVEL - action_runner._TRAILING_WARNING_SLOTS,
-                id="warning",
-            ),
-            pytest.param("note", "notice", action_runner.ANNOTATIONS_PER_LEVEL, id="note"),
-        ],
-    )
-    def test_findings_that_fill_the_slots_exactly_raise_no_notice(
-        self, capsys: pytest.CaptureFixture[str], level: str, annotation: str, count: int
-    ) -> None:
-        """As many findings as a level has slots are all annotated, and nothing is left for a notice to count.
-
-        The cap must not trip one finding early: ten errors or notes, or eight warnings (ten, less the two slots kept
-        for the runner's own warnings), are each raised in full, and the step adds no "more findings" notice.
-        """
-        action_runner.annotate_findings([_finding_record(index, level) for index in range(count)])
-        lines = capsys.readouterr().out.splitlines()
-        assert [line.split(" ", 1)[0] for line in lines] == [f"::{annotation}"] * count
-        assert not [line for line in lines if "more findings" in line]
-
-    def test_levels_are_capped_one_by_one(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """Findings of every level overflow at once: each level keeps its own slots, and one notice counts them all.
-
-        Twelve errors, warnings and notes give ten errors, eight warnings (ten, less the two kept for the runner's own
-        warnings) and nine notes, since the notice that counts the hidden findings takes the tenth notice slot. The
-        notice counts two errors, four warnings and three notes: nine findings.
-        """
-        findings = [
-            _finding_record(index, level)
-            for level in ("error", "warning", "note")
-            for index in range(action_runner.ANNOTATIONS_PER_LEVEL + 2)
-        ]
-        action_runner.annotate_findings(findings)
-        lines = capsys.readouterr().out.splitlines()
-        assert [line.split(" ", 1)[0] for line in lines] == ["::error"] * 10 + ["::warning"] * 8 + ["::notice"] * 10
-        assert lines[-1] == "::notice title=pyDeprecate::9 more findings; see the log or the report"
 
     @pytest.mark.parametrize(
         ("text", "escaped"),

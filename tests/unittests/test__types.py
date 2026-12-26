@@ -209,7 +209,7 @@ class TestHasDeprecationMeta:
         A mixed-version audit can encounter a module that stores its config only in ``__deprecated__``. The module
         must remain reportable without triggering an ``AttributeError`` for ``__deprecation_config__``.
         """
-        results = find_deprecation_wrappers(clean_module._legacy_metadata_module)
+        results = find_deprecation_wrappers(clean_module.legacy_metadata_module)
 
         assert len(results) == 1
         assert results[0].module == "legacy_metadata_module"
@@ -227,23 +227,16 @@ class TestHasDeprecationMeta:
         assert config is not None
         assert config.target is TargetMode.ARGS_REMAP
 
-    def test_returns_false_for_plain_callable(self) -> None:
-        """Undecorated callables have no __deprecation_config__, so the guard returns False."""
-
-        def plain() -> None:
-            pass
-
-        assert _has_deprecation_meta(plain) is False
-
     @pytest.mark.parametrize(
         "obj",
         [
+            pytest.param(base_sum_kwargs, id="plain_callable"),
             pytest.param("string", id="str"),
             pytest.param(42, id="int"),
         ],
     )
-    def test_returns_false_for_non_callable(self, obj: object) -> None:
-        """Non-callables without __deprecation_config__ return False."""
+    def test_returns_false_without_metadata(self, obj: object) -> None:
+        """Undecorated callables and non-callables have no ``__deprecation_config__``, so the guard returns False."""
         assert _has_deprecation_meta(obj) is False
 
     def test_meta_is_deprecation_info_instance(self) -> None:
