@@ -1,7 +1,9 @@
 """Unit tests for :func:`deprecate._cli.cli`: the argparse entry point and its argv dispatch."""
 
 import inspect
+import io
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,23 @@ class TestCliEntryPoint:
     def test_no_subcommand_shows_help(self) -> None:
         """``cli()`` with no arguments prints help and returns without running a subcommand."""
         cli()  # no SystemExit — the help is printed and the call returns
+
+    @patch("sys.argv", ["pydeprecate", "check", "some_module"])
+    @patch("deprecate._cli.commands.cmd_check", autospec=True, return_value=0)
+    def test_in_process_run_leaves_the_streams_as_they_were(
+        self, mock_check: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``cli()`` called from another program's process hands its stdout back with strict error handling.
+
+        A release script may run the audit in its own process and print afterwards. The escaping the CLI needs for its
+        own output must not hide an encoding error in the script's output.
+        """
+        with io.TextIOWrapper(io.BytesIO(), encoding="utf-8") as stdout, monkeypatch.context() as patched:
+            patched.setattr(sys, "stdout", stdout)
+            with pytest.raises(SystemExit):
+                cli()
+            mock_check.assert_called_once()
+            assert stdout.errors == "strict"
 
     @patch("sys.argv", ["pydeprecate", "--help"])
     def test_help_exits_zero(self) -> None:

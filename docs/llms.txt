@@ -672,7 +672,7 @@ Reading `pyproject.toml` needs a TOML parser: built in on Python 3.11+, the `tom
     | `--baseline FILE` | Use an earlier `--report-json` file with a `findings` list, i.e. since v0.16, matched by finding id. Only ids its own baseline suppressed carry over from `suppressed`. The config equivalent is `baseline = "path"` relative to `pyproject.toml`. |
 
     A comma always splits ignore entries, so write a character class without one (`[ao]`, never `[a,o]`).
-    - Suppressed findings are not printed, counted or gated on. The report lists them under `suppressed`.
+    - Suppressed findings are not printed, counted or gated on. The report lists them under `suppressed`. Resolve gaps affecting accepted entries before replacing the baseline with a new report. A static gap for a class's renamed fields leaves the accepted IDs of its field hooks and old field names out of the stale count; a "may publish the class" gap does so for every class of the module.
     - Prefer fixing the wrapper: generate ignore entries or baselines only when the user asks to accept a finding, never to make a failing gate pass.
 - **`--report-sarif FILE` (since v0.16, not on `status`)**: It writes SARIF 2.1.0 for code scanning, with one result per active finding. Each has `partialFingerprints.pydeprecateFindingId/v1` = finding id and a `%SRCROOT%`-relative URI. Its `startLine` = decorator line, 1 for a module.
     - Suppressed findings are omitted. Gaps become tool notifications. The value of `run.properties.mode` is the report's `mode`.

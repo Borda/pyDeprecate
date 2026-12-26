@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Optional
 from unittest import mock
+from urllib.parse import unquote_to_bytes
 
 import pytest
 
@@ -252,6 +253,34 @@ class TestSarifDocument:
         _write_sarif(str(target), _record("check"), 0)
         assert json.loads(target.read_text(encoding="utf-8"))["version"] == "2.1.0"
 
+    def test_lone_surrogate_is_written_as_readable_text(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        r"""A finding text with a lone surrogate is written with ``\udcff`` spelled out, and nothing is dropped.
+
+        A field alias read from a file name can hold a character UTF-8 has no bytes for. The upload must still list the
+        finding, and it must hold no lone surrogate even after parsing, because a strict reader may refuse it.
+
+        """
+        target = tmp_path / "report.sarif"
+        finding = _finding(_Rule.NO_EFFECT, "old_\udcff", str(tmp_path / "pkg.py"))
+        _write_sarif(str(target), _record("check", finding), 0)
+        (result,) = _run(json.loads(target.read_text(encoding="utf-8")))["results"]
+        assert result["message"] == {"text": r"old_\udcff message"}
+        assert result["partialFingerprints"] == {"pydeprecateFindingId/v1": r"no-effect:pkg:old_\udcff"}
+        assert "Could not write" not in capsys.readouterr().err
+
+    def test_undecodable_file_name_stays_inside_the_root(self) -> None:
+        """A source file whose name is not valid UTF-8 keeps its repository-relative location.
+
+        Linux allows such names. An absolute URI instead would match no repository file, so code scanning would not
+        show the result.
+
+        """
+        location = _artifact_location(PurePosixPath("/repo/old\udcff.py"), PurePosixPath("/repo"))
+        assert location["uriBaseId"] == "%SRCROOT%"
+        assert unquote_to_bytes(location["uri"]) == os.fsencode("old\udcff.py")
+
 
 class TestWriteSarifFailure:
     """``_write_sarif`` turns every failure into a stderr advisory and leaves no partial file for CI to upload."""
@@ -270,19 +299,6 @@ class TestWriteSarifFailure:
         _write_sarif(str(target), _record("check"), 1)
         mock_build.assert_called_once()
         assert f"Could not write the SARIF report {target}: bad value" in capsys.readouterr().err
-        assert not target.exists()
-
-    def test_unencodable_message_leaves_no_file(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """A finding text with a lone surrogate cannot be UTF-8 encoded: advisory, and no empty file is created.
-
-        A symbol name decoded with ``surrogateescape`` reaches the message as is. Writing such text used to truncate the
-        target first and then fail, leaving a 0-byte file the GitHub Action would still publish for upload.
-
-        """
-        target = tmp_path / "report.sarif"
-        finding = _finding(_Rule.NO_EFFECT, "old_\udcff", str(tmp_path / "pkg.py"))
-        _write_sarif(str(target), _record("check", finding), 0)
-        assert "Could not write the SARIF report" in capsys.readouterr().err
         assert not target.exists()
 
     def test_unwritable_target_is_an_advisory(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

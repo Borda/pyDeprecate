@@ -41,24 +41,39 @@ _LIST_METAVARS: dict[str, str] = {"gate": "CHECKS"}
 _VERSION_SHAPE = re.compile(r"[vV]?\d[0-9A-Za-z.!+_-]*")
 
 
-def _ensure_utf8_streams() -> None:
+def _ensure_utf8_streams() -> contextlib.ExitStack:
     """Reconfigure stdout/stderr to UTF-8 on platforms where the default encoding may reject non-ASCII characters.
 
     On Windows the default console codec (``charmap``) cannot encode Unicode emoji used by
     :class:`~deprecate.audit.DeprecationStatus`.  Calling ``reconfigure`` before any output is written ensures emoji
     reach the terminal (or CI log) without a :exc:`UnicodeEncodeError`.
 
-    The call is a no-op when the streams are already UTF-8 or when they lack a ``reconfigure`` method (binary streams,
-    pytest capture wrappers).
+    Use escaped text for lone surrogates from file names and aliases. Leave streams without a ``reconfigure`` method or
+    a known text encoding alone.
+
+    Returns:
+        A context manager that gives each changed stream its own settings back, for a caller running the CLI in its own
+        process.
 
     """
+    restore = contextlib.ExitStack()
     for stream in (sys.stdout, sys.stderr):
         # ``encoding`` may be *present but None* (e.g. some redirected/binary-ish wrappers); ``getattr`` with a
         # default only covers a missing attribute, so guard the ``None`` case with ``or "utf-8"`` before ``.lower()``.
         encoding = (getattr(stream, "encoding", None) or "utf-8").lower()
-        if hasattr(stream, "reconfigure") and encoding != "utf-8":
+        # Encoding changes alone reset the stream to strict error handling on Python's text streams.
+        errors = getattr(stream, "errors", "backslashreplace")
+        if hasattr(stream, "reconfigure") and (encoding != "utf-8" or errors != "backslashreplace"):
             with contextlib.suppress(Exception):
-                stream.reconfigure(encoding="utf-8")
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+                restore.callback(_restore_stream, stream, encoding=encoding, errors=errors)
+    return restore
+
+
+def _restore_stream(stream: Any, *, encoding: str, errors: str) -> None:  # noqa: ANN401
+    """Give *stream* its settings back; one the audited package closed or detached is left as it is."""
+    with contextlib.suppress(Exception):
+        stream.reconfigure(encoding=encoding, errors=errors)
 
 
 def _parse_bool(text: str) -> bool:

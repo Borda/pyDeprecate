@@ -590,7 +590,7 @@ An unmatched baseline entry is reported once on stderr when all these conditions
 - No gap such as `remove_in not PEP 440` or `not statically resolvable` names the wrapper for that rule. A gap skips only the rules it affects, so another rule's entry for the same wrapper can still be reported stale.
 - Its module was audited: it was inside a scanned package, not excluded, and imported without error.
 
-The diagnostic is `… baseline entries match no finding of this run (stale, or outside a narrowed scan); regenerate the baseline from a full-scope run.`
+For a stale entry, the CLI recommends a full-scope run. If a gap left accepted entries unchecked, the CLI asks you to resolve those gaps before regenerating the baseline. A static scan that cannot list a class's renamed fields leaves the accepted IDs of its field hooks and old field names out of the stale count. If the gap says that a line may publish the class, this covers every class of that module, because the public name is not known. Ordinary constructors and methods keep their own audit scope.
 
 The entry is counted as `summary.baseline_unmatched`; it never fails the run. One baseline may therefore be shared by several packages scanned in separate runs. Unused ignore entries are only counted (`summary.ignore_unmatched`).
 

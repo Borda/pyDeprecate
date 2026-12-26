@@ -12,11 +12,12 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Protocol, Union
+from urllib.parse import unquote
 
 from deprecate._cli._pkg import _safe_module_name
 from deprecate._cli.config import (
@@ -78,8 +79,8 @@ from deprecate.audit import (
     PolicyRule,
     TableStyle,
 )
-from deprecate.audit._findings import _Check, _Finding, _Rule, _wrapper_findings
-from deprecate.audit._lifecycle import _expiry_findings
+from deprecate.audit._findings import _Check, _Finding, _id_symbol, _Rule, _wrapper_findings
+from deprecate.audit._lifecycle import _expiry_findings, _InvalidCurrentVersionError
 from deprecate.audit._policy import _build_policy_spec, _policy_findings
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
 from deprecate.audit._scan import _is_excluded
@@ -144,7 +145,7 @@ def _do_expiry_prescanned(wrappers: list[DeprecationWrapperInfo], version: Optio
             "Install it with: `pip install 'pyDeprecate[audit]'`",
         )
         return None
-    except ValueError:
+    except _InvalidCurrentVersionError:
         # Only an auto-detected version reaches here — an explicit one is rejected up front with exit 2.
         # A package whose own metadata version is not PEP 440 is not a usage error, so the check degrades
         # to an advisory skip rather than aborting the run with an unhandled parse failure.
@@ -174,7 +175,7 @@ def _record_remove_in_gap(info: DeprecationWrapperInfo) -> None:
     _print_gap(
         _GapKind.REMOVE_IN_INVALID,
         f"{_invalid_version_subject(info, 'remove_in')} so its removal deadline was not checked.",
-        subject=(info.module, info.function),
+        subject=(info.module, _id_symbol(info.function, info._field_aliases)),
     )
 
 
@@ -186,23 +187,24 @@ def _record_grace_version_gap(info: DeprecationWrapperInfo, field_name: str) -> 
     wrapper, so the policy pass records the gap itself.
 
     """
+    subject = (info.module, _id_symbol(info.function, info._field_aliases))
     if field_name == "epoch":
         config = info.deprecated_info
         _print_gap(
             _GapKind.EPOCH_CHANGE,
             f"{_format_subject(info)} spans `{config.deprecated_in}` to `{config.remove_in}`; "
             "its `min-grace` grace window was not checked.",
-            subject=(info.module, info.function),
+            subject=subject,
         )
         return
     kind = _INVALID_VERSION_GAPS[field_name]
-    subject = _invalid_version_subject(info, field_name)
-    if _gap_recorded(kind, subject):
+    detail_prefix = _invalid_version_subject(info, field_name)
+    if _gap_recorded(kind=kind, detail_prefix=detail_prefix, subject=subject):
         return
     _print_gap(
         kind,
-        f"{subject} so its `{PolicyRule.MIN_GRACE.value}` grace window was not checked.",
-        subject=(info.module, info.function),
+        f"{detail_prefix} so its `{PolicyRule.MIN_GRACE.value}` grace window was not checked.",
+        subject=subject,
     )
 
 
@@ -219,7 +221,8 @@ def _save_table(markdown: str, output: str) -> None:
     """
     out_path = Path(output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(markdown, encoding="utf-8")
+    # a name UTF-8 cannot encode is written escaped, as on the console
+    out_path.write_text(markdown, encoding="utf-8", errors="backslashreplace")
     _print(f"→ Saved to: {out_path}", stderr=True)
 
 
@@ -651,8 +654,8 @@ _SKIPPED_WRAPPER_RULES: dict[_GapKind, frozenset[str]] = {
 }
 
 
-def _skipped_wrapper_ids(gaps: list[_Gap]) -> set[str]:
-    """Return the finding ids the gaps naming one wrapper kept from being derived: each skipped rule of that wrapper.
+def _skipped_wrapper_ids(gaps: list[_Gap], candidates: Collection[str] = ()) -> set[str]:
+    """Return the finding IDs of skipped wrappers, with the renamed fields of a skipped class read from *candidates*.
 
     Examples:
         >>> grace = _Gap(_GapKind.DEPRECATED_IN_INVALID, "...", subject=("pkg", "old"))
@@ -660,12 +663,34 @@ def _skipped_wrapper_ids(gaps: list[_Gap]) -> set[str]:
         {'min-grace:pkg:old'}
 
     """
-    return {
-        f"{rule}:{gap.subject[0]}:{gap.subject[1]}"
-        for gap in gaps
-        if gap.subject is not None
-        for rule in (gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ()))
-    }
+    skipped: set[str] = set()
+    field_classes: set[tuple[str, str, str]] = set()
+    for gap in gaps:
+        if gap.subject is None:
+            continue
+        module, symbol = gap.subject
+        rules = gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ())
+        skipped.update(f"{rule}:{module}:{symbol}" for rule in rules)
+        if gap.field_class is not None:
+            field_classes.update((rule, module, gap.field_class) for rule in rules)
+    if not field_classes:
+        return skipped
+    for candidate in candidates:
+        rule, _, target = candidate.partition(":")
+        module, _, symbol = target.partition(":")
+        aliases, separator, hook_symbol = symbol.partition("]")
+        # Match only qualified field hooks, never an ordinary constructor or a method of the skipped class.
+        if not (separator and aliases.startswith("[")):
+            continue
+        cls, _, hook = hook_symbol.rpartition(".")
+        if hook in {"__init__", "__setstate__"} and not field_classes.isdisjoint(
+            {(rule, module, cls), (rule, module, "*")}
+        ):
+            skipped.add(candidate)
+            # Only a hook ID tells a renamed field from an ordinary member, because the gap may not know the old names.
+            names = (unquote(alias, errors="surrogatepass") for alias in aliases[1:].split(","))
+            skipped.update(f"{rule}:{module}:{cls}.{name}" for name in names)
+    return skipped
 
 
 def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: str) -> None:
@@ -688,6 +713,7 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
     used_entries: set[str] = set()
     expected_ids: set[str] = set()
     used_ids: set[str] = set()
+    skipped_ids: set[str] = set()
     for plan in plans:
         if plan.suppressor is None:
             continue
@@ -698,17 +724,31 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
         )
         entries |= {entry.text for entry in plan.suppressor.ignore}
         used_entries |= plan.suppressor.used_entries
-        expected_ids |= plan.suppressor.evaluated_baseline(
+        # Keep skipped entries apart from genuinely stale IDs and from IDs checked on another path.
+        candidates = plan.suppressor.evaluated_baseline(
             evaluated - skipped, partial(plan.audits, not_audited=not_audited)
-        ) - _skipped_wrapper_ids(own_gaps)
+        )
+        skipped_here = candidates.intersection(_skipped_wrapper_ids(own_gaps, candidates))
+        skipped_ids.update(skipped_here)
+        # Whole-check or module gaps also omit accepted entries that a regenerated report cannot carry forward.
+        if skipped or not_audited:
+            in_scope = plan.suppressor.evaluated_baseline(evaluated, plan.audits)
+            skipped_ids.update(in_scope - candidates)
+        expected_ids.update(candidates - skipped_here)
         used_ids |= plan.suppressor.used_ids
     record.ignore_unmatched = len(entries - used_entries)
     record.baseline_unmatched = len(expected_ids - used_ids)
     if record.baseline_unmatched:
         verb = "entry matches" if record.baseline_unmatched == 1 else "entries match"
+        # A fresh report omits skipped IDs until every check affecting those acceptances actually runs.
+        advice = (
+            "resolve the gaps affecting accepted baseline entries before regenerating"
+            if skipped_ids - used_ids
+            else "regenerate the baseline from a full-scope run"
+        )
         _print(
             f"pydeprecate: {record.baseline_unmatched} baseline {verb} no finding of this run"
-            " (stale, or outside a narrowed scan); regenerate the baseline from a full-scope run.",
+            f" (stale, or outside a narrowed scan); {advice}.",
             stderr=True,
         )
 
