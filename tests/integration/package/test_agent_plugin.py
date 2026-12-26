@@ -26,7 +26,7 @@ from deprecate import (
 from deprecate.audit import __all__ as _audit_all
 from deprecate.audit import find_deprecation_wrappers_static, generate_deprecation_table, validate_deprecation_chains
 
-_ROOT = Path(__file__).resolve().parents[2]
+_ROOT = Path(__file__).resolve().parents[3]
 _PLUGIN = _ROOT / "plugins" / "pydeprecate"
 
 

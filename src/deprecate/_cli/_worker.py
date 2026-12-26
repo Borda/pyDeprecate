@@ -27,12 +27,12 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Any, Optional
 
-from deprecate._cli.commands import _chain_derive, _check_derive, _expiry_derive, _policy_derive, _status_table
+from deprecate._cli.commands import _check_derive, _expiry_derive, _policy_derive, _status_table
 from deprecate._cli.config import _FROM_PYPROJECT
 from deprecate._cli.report import _record_run, _render_recorded_table, _ScanRecord
 from deprecate._cli.scan import _scan_for_command, _ScanError
 from deprecate.audit import TableStyle
-from deprecate.audit._findings import _Finding
+from deprecate.audit._findings import _Finding, _Rule
 from deprecate.audit._policy import _build_policy_spec
 
 
@@ -62,7 +62,7 @@ def _derive(name: str, scan: _ScanRecord, policy: Optional[dict[str, Any]]) -> O
     if name == "expiry":
         return _expiry_derive(scan.wrappers, scan.version)
     if name == "chains":
-        return _chain_derive(scan.wrappers)
+        return _check_derive(scan.wrappers, rule=_Rule.CHAIN)
     if policy is None:
         raise ValueError("policy settings are required for a policy scan")
     return _policy_derive(scan.wrappers, _build_policy_spec(policy["grace"], policy["message"]))

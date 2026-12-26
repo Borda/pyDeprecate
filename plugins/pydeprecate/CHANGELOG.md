@@ -2,6 +2,18 @@
 
 All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
+## [0.11.1] - Unreleased
+
+### Changed
+
+- Clarify how the Python audit handles skipped submodules under warnings-as-errors.
+
+## [0.11.0] - Unreleased
+
+### Added
+
+- `audit` names `audit_deprecations` (since pyDeprecate v0.17) as the one-call Python audit and as the pytest gate, with `pydeprecate all` for older releases.
+
 ## [0.10.0] - Unreleased
 
 ### Added

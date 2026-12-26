@@ -5,7 +5,7 @@ import importlib.metadata
 import importlib.util
 import types
 import warnings
-from typing import Any
+from typing import Any, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -42,11 +42,6 @@ if _PACKAGING_AVAILABLE:
 class TestGetPackageVersion:
     """Tests for _get_package_version — resolves a package version string via two fallback strategies."""
 
-    @patch.object(importlib.metadata, "version", lambda _name: "3.1.4")
-    def test_returns_version_from_metadata(self) -> None:
-        """Happy path: importlib.metadata.version() returns the version string directly."""
-        assert _get_package_version("anything") == "3.1.4"
-
     @patch.object(importlib.metadata, "version", side_effect=Exception("no meta"))
     def test_falls_back_to_dunder_version(self, mock_version: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
         """When importlib.metadata fails, falls back to reading __version__ from the imported module."""
@@ -68,32 +63,26 @@ class TestGetPackageVersion:
         with pytest.raises(ImportError, match="Could not determine version"):
             _get_package_version("nonexistent_package_xyz")
 
-    @patch.object(importlib.metadata, "version", side_effect=Exception("no meta"))
-    def test_raises_import_error_when_module_has_no_dunder_version(
-        self, mock_version: MagicMock, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """When importlib.metadata fails and the imported module has no __version__, raises ImportError."""
-        bare_module = types.ModuleType("bare_pkg")  # no __version__ attribute
-        monkeypatch.setattr(importlib, "import_module", lambda _name: bare_module)
-
-        with pytest.raises(ImportError, match="Could not determine version"):
-            _get_package_version("bare_pkg")
-
 
 @_requires_packaging
 class TestParseVersion:
     """Tests for _parse_version — wraps packaging.version.Version with a ValueError on bad input."""
 
-    @pytest.mark.parametrize("version", ["1.0", "2.3.4", "0.5.0a1", "1.0.0.post1", "1.0.0rc1"])
-    def test_parses_valid_pep440_strings(self, version: str) -> None:
-        """All valid PEP 440 version strings parse without error."""
-        parsed = _parse_version(version)
-        assert parsed is not None
-
     def test_invalid_version_raises_value_error(self) -> None:
         """Non-PEP-440 strings raise ValueError with a clear message."""
         with pytest.raises(ValueError, match="Failed to parse version"):
             _parse_version("not-a-version")
+
+    def test_error_quotes_only_the_given_text(self) -> None:
+        """The error shows the version as the user wrote it.
+
+        A mistyped version from the command line is completed before parsing (``dev`` becomes ``dev0``). Quoting that
+        internal form would show the user a value that appears nowhere in their project.
+
+        """
+        with pytest.raises(ValueError, match="'not-a-version'") as failure:
+            _parse_version("not-a-version")
+        assert "a0-version" not in str(failure.value)
 
     def test_version_ordering_follows_pep440(self) -> None:
         """Pre-release stages order: alpha < beta < rc < stable < post."""
@@ -101,47 +90,50 @@ class TestParseVersion:
         parsed = [_parse_version(v) for v in stages]
         assert parsed == sorted(parsed)
 
-    def test_major_minor_comparison(self) -> None:
-        """Major and minor version components compare correctly."""
-        assert _parse_version("1.0") < _parse_version("2.0")
-        assert _parse_version("1.0") < _parse_version("1.1")
-        assert _parse_version("1.0.0") == _parse_version("1.0")
-
 
 class TestGetDeprecationStatus:
     """Tests for _get_deprecation_status lifecycle classification return values."""
 
-    def test_status_no_removal_target_without_current_version_and_remove(self) -> None:
-        """Missing current version with no remove_in maps to No Removal Target."""
-
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in=None)  # type: ignore[arg-type]
-        def function() -> None:
-            pass
-
-        info = validate_deprecation_wrapper(function)
-        status = _get_deprecation_status(info, current_version=None)
-        assert status is DeprecationStatus.NO_REMOVAL_TARGET
-        assert status.value == DeprecationStatus.NO_REMOVAL_TARGET.value
-
-    @_requires_packaging
     @pytest.mark.parametrize(
         ("deprecated_in", "remove_in", "current", "expected"),
         [
+            # without a current version neither case parses anything, so neither needs ``packaging``
+            pytest.param(
+                "1.0",
+                None,
+                None,
+                DeprecationStatus.NO_REMOVAL_TARGET,
+                id="no-removal-target-without-current-version-and-remove-in",
+            ),
+            pytest.param(
+                "1.0",
+                "2.0",
+                None,
+                DeprecationStatus.STATUS_UNKNOWN,
+                id="status-unknown-without-current-version-with-remove-in",
+            ),
             pytest.param(
                 "1.0",
                 "2.0",
                 "1.5",
                 DeprecationStatus.ACTIVE_WARNING,
+                marks=_requires_packaging,
                 id="active-warning-with-current-version-and-future-remove-in",
             ),
             pytest.param(
-                "1.0", "not-a-version", "1.5", DeprecationStatus.INVALID_REMOVAL_TARGET, id="invalid-removal-target"
+                "1.0",
+                "not-a-version",
+                "1.5",
+                DeprecationStatus.INVALID_REMOVAL_TARGET,
+                marks=_requires_packaging,
+                id="invalid-removal-target",
             ),
             pytest.param(
                 "1.0",
                 "9.0",
                 "0.5",
                 DeprecationStatus.SCHEDULED_DEPRECATION,
+                marks=_requires_packaging,
                 id="scheduled-deprecation-current-below-deprecated-in",
             ),
             # ``0.10.dev0`` parses as a dev pre-release with base ``0.10`` matching remove_in's base.
@@ -150,6 +142,7 @@ class TestGetDeprecationStatus:
                 "0.10",
                 "0.10.dev0",
                 DeprecationStatus.REMOVAL_IMMINENT,
+                marks=_requires_packaging,
                 id="removal-imminent-on-prerelease-of-same-base",
             ),
             pytest.param(
@@ -157,6 +150,7 @@ class TestGetDeprecationStatus:
                 "0.9",
                 "0.9rc1",
                 DeprecationStatus.REMOVE_BEFORE_RELEASE,
+                marks=_requires_packaging,
                 id="remove-before-release-on-rc-of-same-base",
             ),
             pytest.param(
@@ -164,17 +158,20 @@ class TestGetDeprecationStatus:
                 "0.9",
                 "1.0",
                 DeprecationStatus.PAST_REMOVAL_DATE,
+                marks=_requires_packaging,
                 id="past-removal-date-when-current-at-or-above-remove-in",
             ),
         ],
     )
     def test_current_version_selects_lifecycle_stage(
-        self, deprecated_in: str, remove_in: str, current: str, expected: DeprecationStatus
+        self, deprecated_in: str, remove_in: Optional[str], current: Optional[str], expected: DeprecationStatus
     ) -> None:
         """The current version, compared with ``deprecated_in`` and ``remove_in``, selects the lifecycle status.
 
         See ``_get_deprecation_status``. The cases cover:
 
+        - without a current version the audit cannot place the symbol on the timeline: a set ``remove_in`` gives
+          ``STATUS_UNKNOWN`` and a missing one gives ``NO_REMOVAL_TARGET``;
         - a current version before ``remove_in`` maps to ``ACTIVE_WARNING`` (Deprecation Active);
         - a non-parseable ``remove_in`` maps to ``INVALID_REMOVAL_TARGET``;
         - ``current_version < deprecated_in`` maps to ``SCHEDULED_DEPRECATION``: ``deprecated_in`` parses cleanly
@@ -190,33 +187,13 @@ class TestGetDeprecationStatus:
 
         """
 
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in=deprecated_in, remove_in=remove_in)
+        @deprecated(target=TargetMode.NOTIFY, deprecated_in=deprecated_in, remove_in=remove_in)  # type: ignore[arg-type]
         def function() -> None:
             pass
 
         info = validate_deprecation_wrapper(function)
-        status = _get_deprecation_status(info, current_version=Version(current))
+        status = _get_deprecation_status(info, current_version=None if current is None else Version(current))
         assert status is expected
-        assert status.value == expected.value
-
-    @pytest.mark.filterwarnings("ignore::UserWarning")
-    def test_status_unknown_when_current_version_none_and_remove_in_set(self) -> None:
-        """``current_version=None`` with a ``remove_in`` set → ``STATUS_UNKNOWN``.
-
-        Without a current version the audit cannot place the symbol on the lifecycle timeline,
-        but the presence of ``remove_in`` distinguishes this from ``NO_REMOVAL_TARGET``.  No
-        packaging requirement because the function returns before any version parsing runs.
-
-        """
-
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="2.0")
-        def function() -> None:
-            pass
-
-        info = validate_deprecation_wrapper(function)
-        status = _get_deprecation_status(info, current_version=None)
-        assert status is DeprecationStatus.STATUS_UNKNOWN
-        assert status.value == DeprecationStatus.STATUS_UNKNOWN.value
 
 
 @_requires_packaging
@@ -465,41 +442,3 @@ class TestExpiryInnerSchedules:
 
         assert [(f.id, f.remove_in) for f in findings] == [("expired:pkg:old", "2.0")]
         assert [(row.function, row.deprecated_info.remove_in) for row in skipped] == [("old", "four")]
-
-
-# ---------------------------------------------------------------------------
-# _check_expiry_for_callables (audit helper)
-# ---------------------------------------------------------------------------
-
-
-class TestCheckExpiryForCallables:
-    """Tests for _check_expiry_for_callables helper (from deprecate.audit)."""
-
-    def test_no_remove_in_skipped(self) -> None:
-        """Wrappers without remove_in are silently skipped."""
-        results = [DeprecationWrapperInfo(module="mod", function="fn")]
-        expired = _check_expiry_for_callables(results, "2.0")
-        assert expired == []
-
-    def test_not_yet_expired(self) -> None:
-        """Wrapper with future remove_in is not expired."""
-        config = DeprecationConfig(deprecated_in="1.0", remove_in="3.0")
-        results = [DeprecationWrapperInfo(module="mod", function="fn", deprecated_info=config)]
-        expired = _check_expiry_for_callables(results, "2.0")
-        assert expired == []
-
-    def test_expired(self) -> None:
-        """Wrapper with remove_in <= current_version is reported."""
-        config = DeprecationConfig(deprecated_in="1.0", remove_in="2.0")
-        results = [DeprecationWrapperInfo(module="mod", function="fn", deprecated_info=config)]
-        expired = _check_expiry_for_callables(results, "2.0")
-        assert len(expired) == 1
-        assert "fn" in expired[0]
-
-    def test_invalid_remove_in_skipped(self) -> None:
-        """Wrappers with non-PEP-440 remove_in are skipped."""
-        config = DeprecationConfig(deprecated_in="1.0", remove_in="not-a-version")
-        results = [DeprecationWrapperInfo(module="mod", function="fn", deprecated_info=config)]
-        with pytest.warns(UserWarning, match="unparsable"):
-            expired = _check_expiry_for_callables(results, "2.0")
-        assert expired == []

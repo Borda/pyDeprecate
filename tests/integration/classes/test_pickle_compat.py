@@ -37,7 +37,7 @@ from deprecate.proxy import (
     _rebuild_class_instance_ex,
     _reconstruct_proxy,
 )
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import InPlaceAliasSource
 from tests.collections.api_deprecated import regressions as api_deprecated_regressions
 from tests.collections.api_deprecated.core import DepPositionalOnlyRequired, DeprecatedEnum, RedirectedDataClass
@@ -198,7 +198,7 @@ class TestFreshRoundTrip:
 
         """
         restored = pickle.loads(pickle.dumps(make_pickle_settings_proxy(), protocol=protocol))  # noqa: S301 - own round trip
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             values = (restored["threshold"], restored["enabled"])
 
         assert (values, _future_warning_texts(caught)) == ((0.5, True), [_WARNING_TEXT])
@@ -217,7 +217,7 @@ class TestFreshRoundTrip:
             warnings.simplefilter("ignore")
             _ = proxy["threshold"]
         restored = pickle.loads(pickle.dumps(proxy, protocol=protocol))  # noqa: S301 - payload produced in this test
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             values = (restored["threshold"], restored["enabled"])
 
         assert (values, _future_warning_texts(caught)) == ((0.5, True), [])
@@ -263,7 +263,7 @@ class TestPayloadFrom014:
 
         """
         loaded = _load(payload)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             values = (loaded["threshold"], loaded["enabled"])
 
         assert (values, _future_warning_texts(caught)) == ((0.5, True), [_WARNING_TEXT])
@@ -356,11 +356,6 @@ def _build_in_place(build: Callable[[], Any]) -> Any:  # noqa: ANN401
         return build()
 
 
-def _deprecation_messages(caught: list[warnings.WarningMessage]) -> list[str]:
-    """Return the text of every ``FutureWarning`` caught, the category pyDeprecate's default stream emits."""
-    return [str(w.message) for w in caught if issubclass(w.category, FutureWarning)]
-
-
 def _run_in_fresh_interpreter(code: str) -> str:
     """Run *code* in a new interpreter that imports from the same paths as this one and return its stripped stdout.
 
@@ -446,10 +441,10 @@ class TestInPlaceClassInstances:
 
         """
         instance = _build_in_place(build)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             pickle.loads(pickle.dumps(instance, protocol=pickle.HIGHEST_PROTOCOL))  # noqa: S301 - own round trip
 
-        assert _deprecation_messages(caught) == []
+        assert _future_warning_texts(caught) == []
 
     @pytest.mark.subprocess
     def test_loads_in_fresh_interpreter(self) -> None:
@@ -532,10 +527,10 @@ class TestInPlaceClassInstances:
 
         """
         instance = _build_in_place(build)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             duplicate = copier(instance)
 
-        assert (type(duplicate) is type(instance), duplicate == instance, _deprecation_messages(caught)) == (
+        assert (type(duplicate) is type(instance), duplicate == instance, _future_warning_texts(caught)) == (
             True,
             True,
             [],
@@ -673,19 +668,31 @@ class TestInPlaceClassInstances:
         with pytest.raises(error):
             rebuild(module, qualname)
 
-    def test_reduce_added_later_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A ``__reduce__`` the class gains after decoration is honoured instead of the registered reduction.
+    @pytest.mark.parametrize(
+        ("hook", "replacement"),
+        [
+            pytest.param("__reduce__", lambda self: (dict, ({"level": self.level},)), id="reduce"),
+            # ``copyreg.dispatch_table`` takes precedence over an instance's ``__reduce_ex__``, so the registered
+            # reducer must hand over to it
+            pytest.param("__reduce_ex__", lambda self, protocol: (dict, ({"level": self.level},)), id="reduce-ex"),
+        ],
+    )
+    def test_reduction_added_later_is_used(
+        self, monkeypatch: pytest.MonkeyPatch, hook: str, replacement: Callable[..., Any]
+    ) -> None:
+        """A reduction hook the class gains after decoration decides the payload for pickle and copy.
 
         The reducer stays registered, but it starts from ``object.__reduce_ex__``, which defers to an overriding
-        ``__reduce__``; whatever that method returns must pass through untouched.
+        ``__reduce__``; whatever the class's own protocol returns must pass through untouched instead of being
+        silently ignored.
 
         """
         instance = _build_in_place(lambda: InPlaceSettings(level=2))
-        monkeypatch.setattr(type(instance), "__reduce__", lambda self: (dict, ({"level": self.level},)))
+        monkeypatch.setattr(type(instance), hook, replacement)
 
         restored = pickle.loads(pickle.dumps(instance))  # noqa: S301 - payload produced in this test
 
-        assert restored == {"level": 2}
+        assert (restored, copy.copy(instance)) == ({"level": 2}, {"level": 2})
 
     def test_reduce_added_later_for_another_class_is_not_rewritten(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A late ``__reduce__`` naming a different class through ``__newobj__`` reaches pickle unchanged.
@@ -700,20 +707,6 @@ class TestInPlaceClassInstances:
 
         with pytest.raises(pickle.PicklingError, match="__newobj__"):
             pickle.dumps(instance)
-
-    def test_reduce_ex_added_later_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A ``__reduce_ex__`` the class gains after decoration decides the payload for pickle and copy.
-
-        ``copyreg.dispatch_table`` takes precedence over an instance's ``__reduce_ex__``, so the registered reducer must
-        hand over to it; otherwise the class's own protocol would be silently ignored.
-
-        """
-        instance = _build_in_place(lambda: InPlaceSettings(level=2))
-        monkeypatch.setattr(type(instance), "__reduce_ex__", lambda self, protocol: (dict, ({"level": self.level},)))
-
-        restored = pickle.loads(pickle.dumps(instance))  # noqa: S301 - payload produced in this test
-
-        assert (restored, copy.copy(instance)) == ({"level": 2}, {"level": 2})
 
     @pytest.mark.parametrize("protocol", _ALL_PROTOCOLS)
     def test_exception_round_trips(self, protocol: int) -> None:

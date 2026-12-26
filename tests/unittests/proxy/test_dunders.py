@@ -26,13 +26,12 @@ from deprecate import DeprecationProxy
 from deprecate.proxy import _DeprecatedProxy, deprecated_instance
 from deprecate.proxy import core as proxy_core
 from deprecate.proxy import dunders as proxy_dunders
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import ColorEnum, FlakyProtocolBox, GenericBox, TagList, plain_function_target
 from tests.collections.api_current.forwarding import (
     AsyncManagedResource,
     CachedStepIterator,
     DeferredFailureAwaitable,
-    ManagedResource,
     PendingSnapshotBox,
     RecordingEntryContext,
     legacy_snapshot,
@@ -68,7 +67,7 @@ from tests.unittests.proxy._helpers import (
 
 
 class TestOperatorForwarding:
-    """Type-level operator, conversion, and context-manager dunders forward to the active object."""
+    """Type-level operator and conversion dunders forward to the active object."""
 
     @pytest.mark.parametrize("skip", [True, False])
     @pytest.mark.parametrize("stacked", [True, False])
@@ -88,64 +87,43 @@ class TestOperatorForwarding:
         assert len(caught) == 1
 
     @pytest.mark.parametrize(
-        ("op", "expected"),
+        ("source", "op", "expected"),
         [
-            pytest.param(lambda p: p + 2, 5, id="add"),
-            pytest.param(lambda p: p - 1, 2, id="sub"),
-            pytest.param(lambda p: p * 3, 9, id="mul"),
-            pytest.param(lambda p: p // 2, 1, id="floordiv"),
-            pytest.param(lambda p: p % 2, 1, id="mod"),
-            pytest.param(lambda p: p**2, 9, id="pow"),
-            pytest.param(lambda p: p << 1, 6, id="lshift"),
-            pytest.param(lambda p: p & 1, 1, id="and"),
-            pytest.param(lambda p: 10 + p, 13, id="radd"),
-            pytest.param(lambda p: 10 - p, 7, id="rsub"),
-            pytest.param(lambda p: -p, -3, id="neg"),
-            pytest.param(abs, 3, id="abs"),
-            pytest.param(lambda p: ~p, -4, id="invert"),
+            pytest.param(3, lambda p: p + 2, 5, id="add"),
+            pytest.param(3, lambda p: p - 1, 2, id="sub"),
+            pytest.param(3, lambda p: p * 3, 9, id="mul"),
+            pytest.param(3, lambda p: p // 2, 1, id="floordiv"),
+            pytest.param(3, lambda p: p % 2, 1, id="mod"),
+            pytest.param(3, lambda p: p**2, 9, id="pow"),
+            pytest.param(3, lambda p: p << 1, 6, id="lshift"),
+            pytest.param(3, lambda p: p & 1, 1, id="and"),
+            pytest.param(3, lambda p: 10 + p, 13, id="radd"),
+            pytest.param(3, lambda p: 10 - p, 7, id="rsub"),
+            pytest.param(3, lambda p: -p, -3, id="neg"),
+            pytest.param(3, abs, 3, id="abs"),
+            pytest.param(3, lambda p: ~p, -4, id="invert"),
+            pytest.param(3, lambda p: p < 5, True, id="lt"),
+            pytest.param(3, lambda p: p <= 3, True, id="le"),
+            pytest.param(3, lambda p: p > 5, False, id="gt"),
+            pytest.param(3, lambda p: p >= 3, True, id="ge"),
+            pytest.param(3, lambda p: (int(p), float(p), bin(p)), (3, 3.0, "0b11"), id="numeric-conversions"),
+            pytest.param([1, 2, 3], lambda p: list(reversed(p)), [3, 2, 1], id="reversed"),
         ],
     )
-    def test_arithmetic_forwards_to_active(self, op: Callable[[Any], Any], expected: Any) -> None:  # noqa: ANN401
-        """Arithmetic, reflected, and unary operators compute against the wrapped value.
+    def test_operator_forwards_to_active(self, source: object, op: Callable[[Any], Any], expected: object) -> None:
+        """Operators, comparisons, conversions and ``reversed()`` compute against the wrapped value.
 
-        A project deprecating a module-level numeric constant wraps it in ``deprecated_instance``; downstream
-        expressions such as ``THRESHOLD + 2`` must keep working during the migration window rather than raising
-        ``TypeError`` because the operand is a proxy.
+        A project deprecating a module-level constant wraps it in ``deprecated_instance``; downstream expressions such
+        as ``THRESHOLD + 2`` or ``value >= limit``, coercions with ``int()``/``float()``/``bin()`` (``__index__``)
+        and ``reversed()`` over a sequence must keep working during the migration window rather than raising
+        ``TypeError`` because the operand is a proxy. The result type must be the plain one.
         """
-        proxy = deprecated_instance(3, name="n", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert op(proxy) == expected
-
-    @pytest.mark.parametrize(
-        ("op", "expected"),
-        [
-            pytest.param(lambda p: p < 5, True, id="lt"),
-            pytest.param(lambda p: p <= 3, True, id="le"),
-            pytest.param(lambda p: p > 5, False, id="gt"),
-            pytest.param(lambda p: p >= 3, True, id="ge"),
-        ],
-    )
-    def test_ordering_forwards_to_active(self, op: Callable[[Any], Any], expected: bool) -> None:
-        """Ordering comparisons delegate to the wrapped value so sorting and thresholding stay transparent.
-
-        Code that keeps a proxied legacy value in a sorted container or gates on ``value >= limit`` must observe the
-        underlying object's ordering, not a proxy-identity fallback.
-        """
-        proxy = deprecated_instance(3, name="n", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert op(proxy) is expected
-
-    def test_unsupported_binary_op_raises_type_error(self) -> None:
-        """An operator the wrapped object lacks raises the normal ``TypeError`` instead of being masked.
-
-        Because the forwarding dunder returns ``NotImplemented`` when the active type has no implementation, Python's
-        own operand-resolution path runs and produces the same ``TypeError`` a user would see without the proxy —
-        adding a dict and an int here.
-        """
-        proxy: Any = deprecated_instance({"a": 1}, name="d", **_DEPRS_CASE_STD_ARGS, stream=None)
-        with pytest.raises(TypeError):
-            _ = proxy + 1
+        proxy = deprecated_instance(source, name="n", **_DEPRS_CASE_STD_ARGS, stream=None)
+        result = op(proxy)
+        assert (result, type(result)) == (expected, type(expected))
 
     def test_unsupported_binary_op_does_not_warn(self) -> None:
-        """When the wrapped type has no implementation for an operator the proxy returns ``NotImplemented`` silently.
+        """An operator the wrapped object lacks raises the normal ``TypeError``, without a deprecation warning.
 
         A proxy wrapping a ``dict`` has no ``__add__``; Python first tries ``dict.__add__(proxy, 1)`` (the
         forwarding dunder returns ``NotImplemented``), then tries ``int.__radd__(1, proxy)`` (also
@@ -153,7 +131,7 @@ class TestOperatorForwarding:
         ``NotImplemented`` phase because the operation did not succeed.
         """
         proxy: Any = deprecated_instance({"a": 1}, name="d", **_DEPRS_CASE_STD_ARGS)
-        with captured_warnings() as caught, pytest.raises(TypeError):
+        with _captured_warnings() as caught, pytest.raises(TypeError):
             _ = proxy + 1
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
@@ -175,101 +153,43 @@ class TestOperatorForwarding:
         assert (proxy, isinstance(proxy, int)) == (5, True)
 
     def test_inplace_add_on_mutable_mutates_and_returns_active(self) -> None:
-        """``+=`` on a proxied list extends the wrapped list in place and yields the active list result."""
-        proxy: Any = deprecated_instance([1, 2], name="lst", **_DEPRS_CASE_STD_ARGS, stream=None)
+        """``+=`` on a proxied list extends the wrapped list in place and yields that same list.
+
+        Code that appends to a deprecated module-level list must change the list every other caller holds, not a copy.
+        """
+        source = [1, 2]
+        proxy: Any = deprecated_instance(source, name="lst", **_DEPRS_CASE_STD_ARGS, stream=None)
         proxy += [3]
-        assert proxy == [1, 2, 3]
-
-    def test_numeric_and_path_conversions_forward(self) -> None:
-        """``int()``, ``float()``, ``__index__`` (via ``bin``) forward to the wrapped number.
-
-        Legacy numeric handles are frequently passed to APIs that coerce with ``int()``/``float()`` or use the value
-        as an index; all of these must transparently reach the wrapped object.
-        """
-        proxy = deprecated_instance(3, name="n", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert (int(proxy), float(proxy), bin(proxy)) == (3, 3.0, "0b11")
-
-    def test_reversed_forwards(self) -> None:
-        """``reversed()`` iterates the wrapped sequence in reverse."""
-        proxy = deprecated_instance([1, 2, 3], name="lst", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert list(reversed(proxy)) == [3, 2, 1]
-
-    def test_fspath_forwards(self) -> None:
-        """``os.fspath()`` returns the wrapped path string so proxies work with filesystem APIs."""
-        proxy = deprecated_instance("data/legacy.txt", name="p", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert os.fspath(proxy) == "data/legacy.txt"
-
-    def test_context_manager_protocol_forwards(self) -> None:
-        """A proxied context manager forwards ``__enter__``/``__exit__`` so ``with proxy:`` drives the resource.
-
-        Wrapping a legacy resource handle (session, file-like object) in ``deprecated_instance`` must not break
-        callers that still use it in a ``with`` block; both transitions reach the underlying resource.
-        """
-        resource = ManagedResource()
-        proxy = deprecated_instance(resource, name="res", **_DEPRS_CASE_STD_ARGS, stream=None)
-        with proxy as entered:
-            pass
-        assert (resource.entered, resource.exited, entered is resource) == (True, True, True)
-
-    def test_arithmetic_warns_once(self) -> None:
-        """Using the proxy in an arithmetic expression emits one deprecation warning (a data-producing use)."""
-        proxy: Any = deprecated_instance(3, name="n", **_DEPRS_CASE_STD_ARGS)
-        with pytest.warns(FutureWarning, match=r"The `n` was deprecated since v1\.0"):
-            _ = proxy + 1
+        assert proxy is source
+        assert source == [1, 2, 3]
 
     def test_ordering_comparison_is_silent(self) -> None:
         """Ordering comparisons are cheap probes and emit no warning, mirroring ``__eq__`` and ``__len__``."""
         proxy: Any = deprecated_instance(3, name="n", **_DEPRS_CASE_STD_ARGS)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             _ = proxy < 5
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
-    def test_context_entry_warns_once_exit_silent(self) -> None:
-        """Context entry warns once and exit stays silent, so a ``with`` block yields exactly one warning."""
-        resource = ManagedResource()
-        proxy = deprecated_instance(resource, name="res", **_DEPRS_CASE_STD_ARGS)
-        with captured_warnings() as caught, proxy:
-            pass
-        assert len([w for w in caught if issubclass(w.category, FutureWarning)]) == 1
-
-    def test_round_no_ndigits_forwards_and_warns(self) -> None:
-        """``round(proxy)`` routes through ``__round__`` (branch 1: no ndigits) and emits FutureWarning.
-
-        A project deprecating a legacy float constant must still be usable in ``round(LEGACY_CONST)``
-        calls; and the round operation counts as data-producing use, so a warning is expected.
-        """
-        proxy = deprecated_instance(3.7, name="n", **_DEPRS_CASE_STD_ARGS)
-        with pytest.warns(FutureWarning, match=r"The `n` was deprecated since v1\.0"):
-            result = round(proxy)
-        assert result == 4
-
-    def test_round_with_ndigits_forwards_and_warns(self) -> None:
-        """``round(proxy, 2)`` routes through ``__round__`` (branch 2: ndigits given) and emits FutureWarning.
-
-        The two-argument form is the most common rounding call in numerical code; both the forwarding
-        and the warning policy must hold for this signature.
-        """
-        proxy = deprecated_instance(3.789, name="n", **_DEPRS_CASE_STD_ARGS)
-        with pytest.warns(FutureWarning, match=r"The `n` was deprecated since v1\.0"):
-            result = round(proxy, 2)
-        assert result == 3.79
-
     @pytest.mark.parametrize(
-        ("func", "expected"),
+        ("source", "func", "expected"),
         [
-            pytest.param(math.trunc, 3, id="trunc"),
-            pytest.param(math.floor, 3, id="floor"),
-            pytest.param(math.ceil, 4, id="ceil"),
+            pytest.param(3.7, round, 4, id="round-no-ndigits"),
+            pytest.param(3.789, lambda p: round(p, 2), 3.79, id="round-with-ndigits"),
+            pytest.param(3.7, math.trunc, 3, id="trunc"),
+            pytest.param(3.7, math.floor, 3, id="floor"),
+            pytest.param(3.7, math.ceil, 4, id="ceil"),
         ],
     )
-    def test_math_rounding_functions_forward_and_warn(self, func: Callable[[Any], Any], expected: int) -> None:
-        """``math.trunc/floor/ceil`` on a proxy forward to the wrapped value and each emit FutureWarning.
+    def test_rounding_functions_forward_and_warn(
+        self, source: float, func: Callable[[Any], Any], expected: float
+    ) -> None:
+        """``round()`` and ``math.trunc/floor/ceil`` on a proxy forward to the wrapped value and warn.
 
-        Libraries and ORMs that coerce legacy float handles via ``math.floor`` or ``math.ceil`` must
-        still receive the correct integer result; because these are numeric reads, each is a data-use
-        operation that consumes the warn budget.
+        A project deprecating a legacy float constant must keep ``round(LEGACY_CONST)`` and ``round(LEGACY_CONST, 2)``
+        working, as must libraries and ORMs that coerce such handles with ``math.floor`` or ``math.ceil``. These are
+        numeric reads, so each is a data-use operation that warns.
         """
-        proxy = deprecated_instance(3.7, name="n", **_DEPRS_CASE_STD_ARGS)
+        proxy = deprecated_instance(source, name="n", **_DEPRS_CASE_STD_ARGS)
         with pytest.warns(FutureWarning, match=r"The `n` was deprecated since v1\.0"):
             result = func(proxy)
         assert result == expected
@@ -292,33 +212,9 @@ class TestAsyncProtocolForwarding:
 
     The proxy hand-forwards ``__aenter__``/``__aexit__``/``__aiter__``/``__anext__``/``__await__`` to the wrapped
     async resource. These exercise the real asyncio runtime paths, not just structural presence of the
-    methods. Warning policy mirrors the sync analogues: data-driving entry/iteration/await warn once; the
-    ``__aexit__`` cleanup half stays silent.
+    methods. Warning policy mirrors the sync analogues: data-driving iteration/await warn once. ``async with`` is
+    covered with ``with`` in ``TestEntryWarningCleanup``.
     """
-
-    @pytest.mark.asyncio
-    async def test_async_context_manager_forwards(self) -> None:
-        """A proxied async context manager drives ``async with proxy:`` through to the wrapped resource.
-
-        A migration wraps a legacy async session in ``deprecated_instance``; callers that still write
-        ``async with session:`` must reach the underlying ``__aenter__``/``__aexit__`` and receive the real
-        resource as the bound value.
-        """
-        resource = AsyncManagedResource()
-        proxy = deprecated_instance(resource, name="res", **_DEPRS_CASE_STD_ARGS, stream=None)
-        async with proxy as entered:
-            pass
-        assert (resource.entered, resource.exited, entered is resource) == (True, True, True)
-
-    @pytest.mark.asyncio
-    async def test_async_context_entry_warns_once_exit_silent(self) -> None:
-        """Async context entry warns exactly once; the async exit half emits no warning."""
-        resource = AsyncManagedResource()
-        proxy = deprecated_instance(resource, name="res", **_DEPRS_CASE_STD_ARGS)
-        with captured_warnings() as caught:
-            async with proxy:
-                pass
-        assert len([w for w in caught if issubclass(w.category, FutureWarning)]) == 1
 
     @pytest.mark.asyncio
     async def test_async_iteration_forwards(self) -> None:
@@ -458,7 +354,7 @@ class TestEntryWarningCleanup:
         """
         resource = RecordingEntryContext(fail=True)
         proxy = make_warn_after_success_proxy(resource)
-        with captured_warnings() as caught, pytest.raises(RuntimeError, match="^entry failed$"):
+        with _captured_warnings() as caught, pytest.raises(RuntimeError, match="^entry failed$"):
             drive(proxy)
         assert not caught
         assert resource.exits == []
@@ -472,13 +368,14 @@ class TestEntryWarningCleanup:
         ],
     )
     def test_successful_underlying_entry_cleans_up_once(self, drive: Callable[[Any], object]) -> None:
-        """Clean up exactly once after successful entry.
+        """Enter the wrapped resource, warn once and exit it cleanly exactly once.
 
-        Normal entry must still warn once, return the acquired resource and exit
-        without an error.
+        A legacy session, lock or file handle wrapped in ``deprecated_instance`` must keep working in ``with`` and
+        ``async with``: the block binds the real resource and both halves reach it. Only entry warns; the alias warns
+        on every access here (``num_warns=-1``), so a warning from exit would be a second record.
         """
         resource = RecordingEntryContext()
-        proxy = make_warn_after_success_proxy(resource)
+        proxy = make_warn_after_success_proxy(resource, num_warns=-1)
         with pytest.warns(FutureWarning) as caught:
             assert drive(proxy) is resource
         assert len(caught) == 1
@@ -918,7 +815,7 @@ class TestSkippedInplaceReadOnly:
         source = [1, 2]
         flag = {"skip": True}
         proxy = make_read_only_inplace_proxy(source, flag)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = proxy.__iadd__([3])
             flag["skip"] = False
             with pytest.raises(AttributeError, match="read-only"):
@@ -945,7 +842,7 @@ class TestDeferredAsyncWarningTiming:
         with pytest.raises(StopAsyncIteration):
             asyncio.run(pending)
         source.items.append(7)
-        with captured_warnings() as later:
+        with _captured_warnings() as later:
             assert _drive_anext(proxy) == 7
         assert not later
 
@@ -959,7 +856,7 @@ class TestDeferredAsyncWarningTiming:
         with pytest.warns(FutureWarning) as caught, pytest.raises(RuntimeError, match="^deferred await failed$"):
             _drive_await(proxy)
         assert len(caught) == 1
-        with captured_warnings() as later, pytest.raises(RuntimeError, match="^deferred await failed$"):
+        with _captured_warnings() as later, pytest.raises(RuntimeError, match="^deferred await failed$"):
             _drive_await(proxy)
         assert not later
 
@@ -986,71 +883,54 @@ class TestAsyncAcquisitionCleanup:
         """
         stream = KeywordTypeErrorStream()
         proxy = make_warn_after_success_proxy(FlakyProtocolBox(), **({"stream": stream} if raising_stream else {}))
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             warnings.simplefilter("error", FutureWarning)
             with pytest.raises(TypeError if raising_stream else FutureWarning):
                 acquire(proxy)
             gc.collect()
         assert [str(record.message) for record in caught if issubclass(record.category, RuntimeWarning)] == []
 
-    def test_failed_delivery_keeps_async_generator_open(self) -> None:
-        """A failed ``__anext__`` delivery over an async generator leaves every item for the next iteration.
+    @pytest.mark.parametrize(
+        ("make_source", "acquire", "retry"),
+        [
+            # The awaitable an async generator hands out is a view of the generator itself; on CPython 3.13+ closing it
+            # finishes the generator, so a later ``async for`` would end silently with no items.
+            pytest.param(legacy_tick_stream, _acquire_anext, _collect, id="async-generator-open"),
+            # The deprecated object is itself a coroutine, so its await iterator belongs to it.
+            pytest.param(legacy_snapshot, _acquire_await, lambda source: source, id="wrapped-coroutine"),
+            # A custom awaitable creates its coroutine once and returns that coroutine's await iterator from every
+            # ``__await__``; the iterator has the same type as a fresh one.
+            pytest.param(PendingSnapshotBox, _acquire_await, _await_once, id="stored-coroutine"),
+            # A synchronous ``__anext__`` returns a coroutine the iterator keeps instead of creating one per step.
+            pytest.param(
+                CachedStepIterator,
+                _acquire_anext,
+                lambda source: _await_once(source.__anext__()),
+                id="cached-step",
+            ),
+        ],
+    )
+    def test_failed_delivery_keeps_source_usable(
+        self,
+        make_source: Callable[[], Any],
+        acquire: Callable[[Any], object],
+        retry: Callable[[Any], typing.Coroutine[Any, Any, Any]],
+    ) -> None:
+        """A failed ``await`` or ``__anext__`` delivery never closes what the wrapped object still holds.
 
-        The awaitable an async generator hands out is a view of the generator itself; on CPython 3.13+ closing it
-        finishes the generator, so a later ``async for`` would end silently with no items. The proxy must not close it.
+        The warning fails after the proxy acquired the awaitable. Closing a generator or a coroutine that belongs to
+        the wrapped object would make the caller's retry raise ``cannot reuse already awaited coroutine`` or yield
+        nothing, so the retry must still return every item.
         """
-        source = legacy_tick_stream()
+        source = make_source()
         proxy = make_warn_after_success_proxy(source)
         with warnings.catch_warnings(record=True):
             warnings.simplefilter("always")
             warnings.simplefilter("error", FutureWarning)
             with pytest.raises(FutureWarning):
-                _acquire_anext(proxy)
+                acquire(proxy)
             gc.collect()
-        assert asyncio.run(_collect(source)) == [1, 2]
-
-    def test_failed_delivery_keeps_wrapped_coroutine_awaitable(self) -> None:
-        """A failed ``await`` delivery over a wrapped coroutine object leaves that coroutine usable.
-
-        When the deprecated object is itself a coroutine, its await iterator belongs to it; closing that iterator would
-        close the wrapped coroutine, and awaiting it again would raise ``cannot reuse already awaited coroutine``.
-        """
-        source = legacy_snapshot()
-        proxy = make_warn_after_success_proxy(source)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", FutureWarning)
-            with pytest.raises(FutureWarning):
-                _acquire_await(proxy)
-        assert asyncio.run(source) == [1, 2]
-
-    def test_failed_delivery_keeps_stored_coroutine_awaitable(self) -> None:
-        """A failed ``await`` delivery leaves usable a coroutine that the awaitable stores and reuses.
-
-        A custom awaitable creates its coroutine once and returns that coroutine's await iterator from every
-        ``__await__``. The iterator has the same type as one created fresh, but closing it would close the stored
-        coroutine, so the caller's retry would raise ``cannot reuse already awaited coroutine``.
-        """
-        box = PendingSnapshotBox()
-        proxy = make_warn_after_success_proxy(box)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", FutureWarning)
-            with pytest.raises(FutureWarning):
-                _acquire_await(proxy)
-        assert asyncio.run(_await_once(box)) == [1, 2]
-
-    def test_failed_delivery_keeps_cached_step_awaitable(self) -> None:
-        """A failed ``__anext__`` delivery leaves usable a coroutine that the iterator caches for its next step.
-
-        A synchronous ``__anext__`` can return a coroutine the iterator keeps instead of creating one per step. That
-        coroutine is a ``coroutine`` like a fresh one, so the proxy must see that the iterator still holds it.
-        """
-        source = CachedStepIterator()
-        proxy = make_warn_after_success_proxy(source)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", FutureWarning)
-            with pytest.raises(FutureWarning):
-                _acquire_anext(proxy)
-        assert asyncio.run(_await_once(source.__anext__())) == [1, 2]
+        assert asyncio.run(retry(source)) == [1, 2]
 
     @pytest.mark.parametrize("silent_layers", [1, 2])
     def test_failed_delivery_through_stacked_proxy_keeps_wrapped_coroutine(self, silent_layers: int) -> None:
@@ -1206,6 +1086,7 @@ class TestProtocolSurface:
             pytest.param({}, os.PathLike, False, id="dict-not-pathlike"),
             pytest.param({}, collections.abc.Awaitable, False, id="dict-not-awaitable"),
             pytest.param({}, collections.abc.AsyncIterable, False, id="dict-not-async-iterable"),
+            # the type-level hash slot is ``None``: ``functools.lru_cache`` must not cache a dict by proxy identity
             pytest.param({}, collections.abc.Hashable, False, id="dict-not-hashable"),
             pytest.param({}, typing.SupportsInt, False, id="dict-not-supports-int"),
             pytest.param([1], collections.abc.Iterable, True, id="list-iterable"),
@@ -1243,19 +1124,9 @@ class TestProtocolSurface:
 
         """
         proxy = deprecated_instance({}, name="legacy_settings", **_DEPRS_CASE_STD_ARGS)
-        with captured_warnings() as caught, pytest.raises(TypeError, match="not callable"):
+        with _captured_warnings() as caught, pytest.raises(TypeError, match="not callable"):
             proxy()
         assert (callable(proxy), caught) == (False, [])
-
-    def test_unhashable_source_leaves_hash_slot_empty(self) -> None:
-        """A proxy over an unhashable dict has ``__hash__ = None`` on its type, as the dict type does.
-
-        ``collections.abc.Hashable`` and ``functools.lru_cache`` key on the type-level hash slot; an identity-hashable
-        proxy over a dict would silently cache by object identity.
-
-        """
-        proxy = deprecated_instance({}, name="legacy_settings", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert type(proxy).__hash__ is None
 
     @pytest.mark.parametrize(
         ("source", "convert", "expected"),
@@ -1266,22 +1137,6 @@ class TestProtocolSurface:
             pytest.param("1+2j", complex, 1 + 2j, id="complex-from-str"),
             pytest.param("data/legacy.txt", os.fspath, "data/legacy.txt", id="fspath-from-str"),
             pytest.param(b"data", os.fspath, b"data", id="fspath-from-bytes"),
-        ],
-    )
-    def test_text_source_keeps_native_conversions(self, source: object, convert: Callable, expected: object) -> None:
-        """Builtins that accept text natively still convert a proxy over a string or bytes value.
-
-        ``int("5")``, ``float("2.5")`` and ``open("path")`` accept text without the type defining ``__int__``,
-        ``__float__`` or ``__fspath__``. A deprecated ``PORT = "8080"`` or ``DATA_PATH = "data/x.txt"`` constant keeps
-        working with ``int(PORT)`` and ``open(DATA_PATH)`` during the migration window.
-
-        """
-        proxy = deprecated_instance(source, name="legacy_text", **_DEPRS_CASE_STD_ARGS, stream=None)
-        assert convert(proxy) == expected
-
-    @pytest.mark.parametrize(
-        ("source", "convert", "expected"),
-        [
             pytest.param(bytearray(b"7"), int, 7, id="int-from-bytearray"),
             pytest.param(memoryview(b"42"), int, 42, id="int-from-memoryview"),
             pytest.param(array.array("b", b"42"), int, 42, id="int-from-array"),
@@ -1289,16 +1144,18 @@ class TestProtocolSurface:
             pytest.param(array.array("b", b"2.5"), float, 2.5, id="float-from-array"),
         ],
     )
-    def test_buffer_source_keeps_native_conversions(self, source: object, convert: Callable, expected: object) -> None:
-        """``int()`` and ``float()`` still parse a proxy over a bytes-like buffer, as they parse the buffer itself.
+    def test_text_or_buffer_source_keeps_native_conversions(
+        self, source: object, convert: Callable, expected: object
+    ) -> None:
+        """Builtins that accept text or a buffer natively still convert a proxy over such a value.
 
-        Native numeric parsing accepts anything exposing the buffer protocol, not only ``str`` and ``bytes``:
-        ``int(memoryview(b"42"))`` and ``float(array.array("b", b"2.5"))`` work although neither type defines
-        ``__int__`` or ``__float__``. A deprecated wire-format constant held as a ``memoryview`` or an ``array`` must
-        keep converting during the migration window.
+        ``int("5")``, ``float("2.5")`` and ``open("path")`` accept text without the type defining ``__int__``,
+        ``__float__`` or ``__fspath__``. Native numeric parsing also accepts anything exposing the buffer protocol:
+        ``int(memoryview(b"42"))`` and ``float(array.array("b", b"2.5"))`` work. A deprecated ``PORT = "8080"``,
+        ``DATA_PATH = "data/x.txt"`` or wire-format buffer constant keeps converting during the migration window.
 
         """
-        proxy = deprecated_instance(source, name="legacy_buffer", **_DEPRS_CASE_STD_ARGS, stream=None)
+        proxy = deprecated_instance(source, name="legacy_value", **_DEPRS_CASE_STD_ARGS, stream=None)
         assert convert(proxy) == expected
 
     @pytest.mark.parametrize(
@@ -1341,27 +1198,26 @@ class TestProtocolSurface:
         assert "%d" % proxy == "9"  # noqa: UP031  # percent-format reads __int__ directly
         assert complex(proxy) == 9 + 0j
 
-    def test_read_only_value_without_inplace_hook_still_refuses(self) -> None:
-        """``+=`` on a read-only proxy over an ``int`` raises instead of rebinding to the sum.
+    @pytest.mark.parametrize(
+        ("source", "operand"),
+        [
+            # ``int`` has ``__add__`` but no ``__iadd__``: without the in-place forward the name is rebound to the sum
+            pytest.param(3, 1, id="value-without-inplace-hook"),
+            # no arithmetic at all: Python would fall through to the operand's ``__radd__``, which may act on the
+            # deprecated object through the proxy
+            pytest.param(_MatmulOnly(), _ReflectedAddition(), id="value-without-arithmetic-reflected-operand"),
+        ],
+    )
+    def test_read_only_value_refuses_augmented_assignment(self, source: object, operand: object) -> None:
+        """``+=`` on a read-only proxy raises even when the wrapped value has no in-place operator.
 
-        ``int`` has ``__add__`` but no ``__iadd__``; every proxy carries the in-place forwards, so the
-        ``read_only=True`` guard still sees the augmented assignment.
+        Every proxy carries the in-place forwards, so the ``read_only=True`` guard still sees the augmented
+        assignment and neither rebinds the name nor reaches the right operand.
 
         """
-        proxy = deprecated_instance(3, name="legacy_limit", **_DEPRS_CASE_STD_ARGS, read_only=True, stream=None)
+        proxy = deprecated_instance(source, name="legacy_obj", **_DEPRS_CASE_STD_ARGS, read_only=True, stream=None)
         with pytest.raises(AttributeError, match="read-only"):
-            proxy += 1  # type: ignore[operator]
-
-    def test_read_only_value_without_arithmetic_refuses_reflected_operand(self) -> None:
-        """``+=`` on a read-only proxy over a value with no arithmetic raises before the right operand's ``__radd__``.
-
-        Without the in-place forward Python would fall through to ``other.__radd__(proxy)``, which may act on the
-        deprecated object through the proxy and rebind the name, bypassing the ``read_only=True`` contract.
-
-        """
-        proxy = deprecated_instance(_MatmulOnly(), name="legacy_obj", **_DEPRS_CASE_STD_ARGS, read_only=True)
-        with pytest.raises(AttributeError, match="read-only"):
-            proxy += _ReflectedAddition()  # type: ignore[operator]
+            proxy += operand  # type: ignore[operator]
 
     @pytest.mark.parametrize(
         ("source", "use"),
@@ -1412,7 +1268,7 @@ class TestProtocolSurface:
 
         """
         proxy = make_skip_gated_target_proxy(source, target, lambda: False)
-        with captured_warnings():
+        with _captured_warnings():
             assert use(proxy) == expected
 
     @pytest.mark.parametrize(
@@ -1447,7 +1303,7 @@ class TestProtocolSurface:
         ``__iter__``, ``__len__`` and ``__getitem__`` although ``type`` itself defines none of them.
 
         """
-        with captured_warnings():
+        with _captured_warnings():
             members = [member.name for member in DeprecatedEnum]
             assert (members, len(DeprecatedEnum), DeprecatedEnum["BETA"].value) == (["ALPHA", "BETA"], 2, "beta")
 
@@ -1534,7 +1390,7 @@ class TestProtocolSurface:
 
         """
         proxy = make_skip_gated_target_proxy(TagList, _IndexOnly(), lambda: False)
-        with captured_warnings():
+        with _captured_warnings():
             assert use(proxy) == expected
 
     def test_replacement_protocols_join_source_protocols(self) -> None:
@@ -1645,6 +1501,6 @@ class TestProtocolSurface:
 
         """
         proxy = make_skip_gated_target_proxy(source, target, lambda: False)
-        with captured_warnings() as caught, pytest.raises(TypeError, match=error):
+        with _captured_warnings() as caught, pytest.raises(TypeError, match=error):
             use(proxy)
         assert caught == []

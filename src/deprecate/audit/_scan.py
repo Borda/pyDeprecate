@@ -17,7 +17,7 @@ import string
 import types
 import warnings
 import weakref
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -486,7 +486,7 @@ def _pep702_row(
 def _descriptor_underlying_callables(obj: Any) -> tuple[Any, ...]:  # noqa: ANN401
     """Return the underlying callable(s) from a descriptor, or a 1-tuple of *obj* for plain callables.
 
-    Centralises the descriptor-unwrapping logic shared by :func:`_member_has_deprecation_meta` and
+    Centralises the descriptor-unwrapping logic shared by the member scan and
     :func:`_scan_class` so each descriptor type is handled in exactly one place.
 
     Args:
@@ -513,24 +513,6 @@ def _descriptor_underlying_callables(obj: Any) -> tuple[Any, ...]:  # noqa: ANN4
         func = getattr(obj, "func", None)
         return (func,) if func is not None else ()
     return (obj,)
-
-
-def _member_has_deprecation_meta(obj: Any) -> bool:  # noqa: ANN401
-    """Return whether a class member carries deprecation metadata through its descriptor.
-
-    Examples:
-        >>> _member_has_deprecation_meta(classmethod(len))
-        False
-
-    Descriptors store the deprecation metadata on the underlying callable (``classmethod``/``staticmethod``
-    ``__func__``, ``property`` accessors, ``cached_property`` ``func``), so a plain :func:`_has_deprecation_meta`
-    on the raw member would miss deprecated descriptors.
-
-    Args:
-        obj: The raw class member (possibly a descriptor) to inspect.
-
-    """
-    return any(_has_deprecation_meta(c) for c in _descriptor_underlying_callables(obj))
 
 
 def _scan_class_member(
@@ -835,7 +817,11 @@ def _scan_class(
             # skip private helpers and dunders; keep ``__init__``, and any private member that is itself deprecated
             attr_name.startswith("_")
             and attr_name != "__init__"
-            and not (_member_has_deprecation_meta(obj) or pep702_message is not None)
+            # a descriptor keeps the metadata on the callable it wraps, not on itself
+            and not (
+                any(_has_deprecation_meta(func) for func in _descriptor_underlying_callables(obj))
+                or pep702_message is not None
+            )
         ):
             continue
         nested = nested_names.get(id(obj)) == attr_name
@@ -1353,28 +1339,19 @@ def _status(path: Path) -> Optional[os.stat_result]:
         raise
 
 
-def _is_file(path: Path) -> bool:
-    """Return whether *path* leads to a regular file, raising an access error.
+def _has_kind(path: Path, kind: Callable[[int], bool]) -> bool:
+    """Return whether *path* leads to an entry of *kind*, a mode predicate of :mod:`stat`, raising an access error.
 
     Examples:
-        >>> _is_file(Path(inspect.__file__)), _is_file(Path(inspect.__file__).parent)
+        >>> module = Path(inspect.__file__)
+        >>> _has_kind(module, kind=stat.S_ISREG), _has_kind(module.parent, kind=stat.S_ISREG)
         (True, False)
-
-    """
-    status = _status(path)
-    return status is not None and stat.S_ISREG(status.st_mode)
-
-
-def _is_directory(path: Path) -> bool:
-    """Return whether *path* leads to a directory, raising an access error.
-
-    Examples:
-        >>> _is_directory(Path(inspect.__file__)), _is_directory(Path(inspect.__file__).parent)
+        >>> _has_kind(module, kind=stat.S_ISDIR), _has_kind(module.parent, kind=stat.S_ISDIR)
         (False, True)
 
     """
     status = _status(path)
-    return status is not None and stat.S_ISDIR(status.st_mode)
+    return status is not None and kind(status.st_mode)
 
 
 def _is_regular_child(directory: Path, name: str) -> bool:
@@ -1392,7 +1369,8 @@ def _is_regular_child(directory: Path, name: str) -> bool:
     """
     # a package initializer inside the child, or a module file named like it, in any supported suffix
     return any(
-        _is_file(directory / name / f"__init__{suffix}") or _is_file(directory / f"{name}{suffix}")
+        _has_kind(directory / name / f"__init__{suffix}", kind=stat.S_ISREG)
+        or _has_kind(directory / f"{name}{suffix}", kind=stat.S_ISREG)
         for suffix in all_suffixes()
     )
 
@@ -1472,7 +1450,7 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
     """Identify namespace children with importable modules missed by regular package traversal."""
     try:
         # a package path entry can be missing, or a zip archive, which holds no directory to list
-        children = sorted(directory.iterdir()) if _is_directory(directory) else []
+        children = sorted(directory.iterdir()) if _has_kind(directory, kind=stat.S_ISDIR) else []
     except OSError as exc:
         _report_omission(subject=f"{package}.*: {directory}", reason=f"cannot inspect package path: {exc!r}")
         return
@@ -1482,7 +1460,7 @@ def _namespace_omissions(directory: Path, package: str, exclude: Sequence[str]) 
             continue
         # A failed stat or recursive listing must not cost the remaining siblings their inspection.
         try:
-            if not _is_directory(child) or _is_regular_child(directory=directory, name=child.name):
+            if not _has_kind(child, kind=stat.S_ISDIR) or _is_regular_child(directory=directory, name=child.name):
                 continue
             if _holds_module(child=child, package=name, exclude=exclude):
                 yield name
@@ -1539,6 +1517,14 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
             yield from _walk_submodules(submod, exclude)
 
 
+def _reject_function_target(module: object) -> None:
+    """Reject functions and methods that could otherwise pass for clean modules."""
+    # Inspect the actual type so the scan does not run a target's attribute hooks.
+    if issubclass(type(module), (types.FunctionType, types.MethodType, types.BuiltinFunctionType)):
+        name = getattr(module, "__name__")
+        raise TypeError(f"The audit expects a module or its dotted path, got the function `{name}`.")
+
+
 def find_deprecation_wrappers(
     module: Union[Any, str],  # noqa: ANN401
     recursive: bool = True,
@@ -1571,7 +1557,7 @@ def find_deprecation_wrappers(
             descends into a matching package (another module importing it still loads it), and no wrapper whose
             reported ``module`` matches is included (on a
             ``recursive=False`` package scan a re-export is attributed to the package itself, so it stays).
-            ``None`` (default) excludes nothing.
+            ``None`` (default) excludes nothing; a single string is one pattern.
         include_pep702: If True, also report functions, classes, methods and property getters deprecated **only**
             with ``warnings.deprecated`` / ``typing_extensions.deprecated`` (PEP 702). Their rows classify
             ``api_type`` by shape like any other row (``callable``, ``class``, ``class method``, ...) and hold the
@@ -1593,6 +1579,9 @@ def find_deprecation_wrappers(
         List of :class:`~deprecate.audit.DeprecationWrapperInfo` dataclasses, one per deprecated wrapper found: where
         it is defined (``module``, ``function``), its decorator metadata (``deprecated_info``) and every validation
         field its attributes document.
+
+    Raises:
+        TypeError: If ``module`` is a function or method, which has nothing to scan.
 
     Example:
         >>> from deprecate import find_deprecation_wrappers
@@ -1631,13 +1620,15 @@ def find_deprecation_wrappers(
     # Handle string module path
     if isinstance(module, str):
         module = importlib.import_module(module)
+    _reject_function_target(module)
 
     # Disable the attribution filter only when the top module is a package AND recursive=False.
     # In that case the submodules that own the re-exported wrappers will never be visited, so
     # skipping re-exports would silently drop them.  For single-file modules or recursive package
     # scans the old behaviour (attribute re-exports to their defining submodule) is preserved.
     _is_package = hasattr(module, "__path__")
-    patterns = list(exclude or ())
+    # a single pattern is a string too, which would otherwise be read letter by letter
+    patterns = [exclude] if isinstance(exclude, str) else list(exclude or ())
     visited = {module.__name__}
     results.extend(
         _scan_module(

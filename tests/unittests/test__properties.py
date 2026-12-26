@@ -2,8 +2,8 @@
 
 import builtins
 import types
-from functools import cached_property
-from typing import Optional
+from functools import cached_property, partial
+from typing import Any, Callable, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,13 +12,36 @@ from deprecate import TargetMode, assert_no_warnings, deprecated
 from deprecate import property as strict_property
 from deprecate._properties import _DeprecatedProperty, _StrictProperty
 from deprecate.audit import validate_deprecation_expiry
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_deprecated.core import InnerOrderDeprecatedPropCls, ServiceCls
 from tests.collections.api_deprecated.forwarding import (
     DelOnlyDeprecatedPropCls,
     ReceiverNamedFactory,
     ReceiverNamedFactoryChild,
 )
+
+
+def _stack_deprecated(descriptor: Callable[..., Any], outer: bool) -> Callable[..., Any]:
+    """Return a decorator applying ``@deprecated`` outside (``outer``) or inside ``descriptor``."""
+    notice = deprecated(deprecated_in="1.0", remove_in="2.0")
+    if outer:
+        return lambda func: notice(descriptor(func))
+    return lambda func: descriptor(notice(func))
+
+
+def _old_classmethod(cls: type, x: int) -> int:
+    """Old classmethod."""
+    return x
+
+
+def _old_staticmethod(x: int) -> int:
+    """Old staticmethod."""
+    return x
+
+
+def _old_attribute(self: object) -> int:
+    """Old attribute."""
+    return 42
 
 
 class TestDescriptorOrderAgnostic:
@@ -31,89 +54,52 @@ class TestDescriptorOrderAgnostic:
     The deprecation warning fires at call time in both cases; no UserWarning fires at decoration time.
     """
 
-    def test_inner_deprecated_classmethod_fires_on_call(self) -> None:
-        """Inner @classmethod @deprecated order: deprecation FutureWarning fires on call, descriptor preserved."""
+    @pytest.mark.parametrize(
+        ("descriptor", "func", "outer"),
+        [
+            pytest.param(classmethod, _old_classmethod, False, id="inner-deprecated-classmethod"),
+            pytest.param(classmethod, _old_classmethod, True, id="outer-deprecated-classmethod"),
+            pytest.param(staticmethod, _old_staticmethod, False, id="inner-deprecated-staticmethod"),
+            pytest.param(staticmethod, _old_staticmethod, True, id="outer-deprecated-staticmethod"),
+        ],
+    )
+    def test_method_fires_on_call(self, descriptor: type, func: Callable[..., int], outer: bool) -> None:
+        """Both decorator orders warn on the call and keep the descriptor type.
+
+        A maintainer deprecates a ``@classmethod`` or ``@staticmethod`` and writes ``@deprecated`` either closer to
+        ``def`` (inner) or outermost (outer). Calling it on the class must emit the ``FutureWarning``, return the
+        value, and leave a real ``classmethod`` or ``staticmethod`` in the class namespace.
+
+        """
 
         class _Cls:
-            @classmethod
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def old_method(cls, x: int) -> int:
-                """Old classmethod."""
-                return x
+            old_method = _stack_deprecated(descriptor, outer)(func)
 
         with pytest.warns(FutureWarning):
             result = _Cls.old_method(5)
         assert result == 5
-        assert isinstance(_Cls.__dict__["old_method"], classmethod)
+        assert isinstance(_Cls.__dict__["old_method"], descriptor)
 
-    def test_outer_deprecated_classmethod_fires_on_call(self) -> None:
-        """Outer @deprecated @classmethod order: deprecation FutureWarning still fires on call, descriptor preserved."""
+    @pytest.mark.parametrize(
+        ("descriptor", "func"),
+        [
+            pytest.param(classmethod, _old_classmethod, id="classmethod"),
+            pytest.param(staticmethod, _old_staticmethod, id="staticmethod"),
+        ],
+    )
+    def test_outer_deprecated_method_no_decoration_time_warning(
+        self, descriptor: type, func: Callable[..., int]
+    ) -> None:
+        """Outer order emits no ``UserWarning`` at decoration time (transparent unwrap).
 
-        class _Cls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            @classmethod
-            def old_method(cls, x: int) -> int:
-                """Old classmethod."""
-                return x
+        A maintainer stacks ``@deprecated`` above ``@classmethod`` or ``@staticmethod``; importing the module must
+        stay silent.
 
-        with pytest.warns(FutureWarning):
-            result = _Cls.old_method(5)
-        assert result == 5
-        assert isinstance(_Cls.__dict__["old_method"], classmethod)
-
-    def test_outer_deprecated_classmethod_no_decoration_time_warning(self) -> None:
-        """Outer @deprecated @classmethod order: no UserWarning at decoration time (transparent unwrap)."""
-        with captured_warnings() as caught:
+        """
+        with _captured_warnings() as caught:
 
             class _Cls:
-                @deprecated(deprecated_in="1.0", remove_in="2.0")
-                @classmethod
-                def old_method(cls, x: int) -> int:
-                    """Old classmethod."""
-                    return x
-
-        assert not [w for w in caught if issubclass(w.category, UserWarning)]
-
-    def test_inner_deprecated_staticmethod_fires_on_call(self) -> None:
-        """Inner @staticmethod @deprecated order: deprecation FutureWarning fires on call, descriptor preserved."""
-
-        class _Cls:
-            @staticmethod
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def old_method(x: int) -> int:
-                """Old staticmethod."""
-                return x
-
-        with pytest.warns(FutureWarning):
-            result = _Cls.old_method(5)
-        assert result == 5
-        assert isinstance(_Cls.__dict__["old_method"], staticmethod)
-
-    def test_outer_deprecated_staticmethod_fires_on_call(self) -> None:
-        """Outer @deprecated @staticmethod order: deprecation FutureWarning fires on call, descriptor preserved."""
-
-        class _Cls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            @staticmethod
-            def old_method(x: int) -> int:
-                """Old staticmethod."""
-                return x
-
-        with pytest.warns(FutureWarning):
-            result = _Cls.old_method(5)
-        assert result == 5
-        assert isinstance(_Cls.__dict__["old_method"], staticmethod)
-
-    def test_outer_deprecated_staticmethod_no_decoration_time_warning(self) -> None:
-        """Outer @deprecated @staticmethod order: no UserWarning at decoration time (transparent unwrap)."""
-        with captured_warnings() as caught:
-
-            class _Cls:
-                @deprecated(deprecated_in="1.0", remove_in="2.0")
-                @staticmethod
-                def old_method(x: int) -> int:
-                    """Old staticmethod."""
-                    return x
+                old_method = _stack_deprecated(descriptor, outer=True)(func)
 
         assert not [w for w in caught if issubclass(w.category, UserWarning)]
 
@@ -128,30 +114,26 @@ class TestStaticMethodDescriptorTarget:
     longer needed.
     """
 
-    def test_forwards_call(self) -> None:
-        """Calls are forwarded to the underlying static function; FutureWarning names the target.
+    @pytest.mark.parametrize(
+        ("call", "expected"),
+        [
+            # ``old_static_redirect`` passes the raw ``staticmethod`` descriptor as ``target=static_compute``.
+            pytest.param(partial(ServiceCls.old_static_redirect, 5), 10, id="forwards-call"),
+            # ``old_x`` is remapped to ``x`` before the forwarded call reaches ``static_compute.__func__``.
+            pytest.param(partial(ServiceCls.old_static_redirect_mapped, old_x=4), 8, id="with-args-mapping"),
+        ],
+    )
+    def test_forwards_call(self, call: Callable[[], int], expected: int) -> None:
+        """Calls are forwarded to the underlying static function; ``FutureWarning`` names the target.
 
-        ``ServiceCls.old_static_redirect`` passes the raw ``staticmethod`` descriptor as
-        ``target=static_compute`` inside the class body.  ``_normalize_target`` unwraps it to
-        ``static_compute.__func__``, so the call is redirected without ``.__func__`` in user code.
-        The warning message must include the target name — verifies ``_raise_warn_callable`` uses
-        the unwrapped callable for template selection on all Python versions.
+        Inside a class body the maintainer passes the replacement ``staticmethod`` itself as ``target``, without
+        ``.__func__``. The call, with or without an argument rename, must reach it, and the warning must name the
+        target, which verifies the template is chosen from the unwrapped callable.
+
         """
-        with pytest.warns(FutureWarning, match="in favor of") as warning_info:
-            result = ServiceCls.old_static_redirect(5)
-        assert result == 10
-        assert "static_compute" in str(warning_info.list[0].message)
-
-    def test_with_args_mapping(self) -> None:
-        """``args_mapping`` renames the argument before forwarding to the descriptor target.
-
-        ``ServiceCls.old_static_redirect_mapped`` combines descriptor-target unwrapping with
-        ``args_mapping``: ``old_x`` is remapped to ``x`` before the forwarded call reaches
-        ``static_compute.__func__``.
-        """
-        with pytest.warns(FutureWarning, match="in favor of"):
-            result = ServiceCls.old_static_redirect_mapped(old_x=4)
-        assert result == 8
+        with pytest.warns(FutureWarning, match=r"in favor of .*static_compute"):
+            result = call()
+        assert result == expected
 
     def test_no_decoration_time_warning(self) -> None:
         """Descriptor unwrap is silent — no UserWarning fires when the class body is executed.
@@ -162,7 +144,7 @@ class TestStaticMethodDescriptorTarget:
         ``UserWarning`` (such as a misconfiguration notice) at decoration time.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
 
             class _Cls:
                 @staticmethod
@@ -216,29 +198,25 @@ class TestClassMethodDescriptorTarget:
     the call, before any warning is emitted.
     """
 
-    def test_forwards_call(self) -> None:
-        """Calls are forwarded to the underlying classmethod; FutureWarning names the target.
+    @pytest.mark.parametrize(
+        ("call", "expected"),
+        [
+            # ``old_class_redirect`` passes the raw ``classmethod`` descriptor as ``target=class_compute``.
+            pytest.param(partial(ServiceCls.old_class_redirect, 5), 10, id="forwards-call"),
+            # ``old_x`` is remapped to ``x`` before the forwarded call reaches ``class_compute.__func__``.
+            pytest.param(partial(ServiceCls.old_class_redirect_mapped, old_x=4), 8, id="with-args-mapping"),
+        ],
+    )
+    def test_forwards_call(self, call: Callable[[], int], expected: int) -> None:
+        """Calls are forwarded to the underlying classmethod; ``FutureWarning`` names the target.
 
-        ``ServiceCls.old_class_redirect`` passes the raw ``classmethod`` descriptor as
-        ``target=class_compute`` inside the class body.  The symmetric pattern works because
-        the deprecated source is also a classmethod — ``cls`` is supplied by the caller and
-        forwarded to ``class_compute.__func__``.  Warning must name the target.
+        Both the deprecated method and its replacement are classmethods, so the class the call is made on is handed
+        to the replacement. This holds with and without an argument rename.
+
         """
-        with pytest.warns(FutureWarning, match="in favor of") as warning_info:
-            result = ServiceCls.old_class_redirect(5)
-        assert result == 10
-        assert "class_compute" in str(warning_info.list[0].message)
-
-    def test_with_args_mapping(self) -> None:
-        """``args_mapping`` renames the argument before forwarding to the classmethod target.
-
-        ``ServiceCls.old_class_redirect_mapped`` combines descriptor-target unwrapping with
-        ``args_mapping``: ``old_x`` is remapped to ``x`` before the forwarded call reaches
-        ``class_compute.__func__``.
-        """
-        with pytest.warns(FutureWarning, match="in favor of"):
-            result = ServiceCls.old_class_redirect_mapped(old_x=4)
-        assert result == 8
+        with pytest.warns(FutureWarning, match=r"in favor of .*class_compute"):
+            result = call()
+        assert result == expected
 
     def test_no_decoration_time_warning(self) -> None:
         """Descriptor unwrap is silent — no UserWarning fires when the class body is executed.
@@ -249,7 +227,7 @@ class TestClassMethodDescriptorTarget:
         ``UserWarning`` (such as a misconfiguration notice) at decoration time.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
 
             class _Cls:
                 @classmethod
@@ -266,48 +244,77 @@ class TestClassMethodDescriptorTarget:
         assert not [w for w in caught if issubclass(w.category, UserWarning)]
 
     @pytest.mark.parametrize(
-        ("owner", "method", "expected"),
+        ("call", "expected"),
         [
-            pytest.param(ReceiverNamedFactory, "old_make_cls", ("ReceiverNamedFactory", 3), id="cls"),
-            pytest.param(ReceiverNamedFactory, "old_make_klass", ("ReceiverNamedFactory", 3), id="klass"),
-            pytest.param(ReceiverNamedFactory, "old_make_mcs", ("ReceiverNamedFactory", 3), id="mcs-outer-order"),
-            pytest.param(ReceiverNamedFactory, "old_make_to_kls", ("ReceiverNamedFactory", 3), id="target-kls"),
-            pytest.param(ReceiverNamedFactoryChild, "old_make_klass", ("ReceiverNamedFactoryChild", 3), id="subclass"),
+            pytest.param(partial(ReceiverNamedFactory.old_make_cls, 3), ("ReceiverNamedFactory", 3), id="cls"),
+            pytest.param(partial(ReceiverNamedFactory.old_make_klass, 3), ("ReceiverNamedFactory", 3), id="klass"),
             pytest.param(
-                ReceiverNamedFactory,
-                "old_make_posonly_source",
+                partial(ReceiverNamedFactory.old_make_mcs, 3), ("ReceiverNamedFactory", 3), id="mcs-outer-order"
+            ),
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_to_kls, 3), ("ReceiverNamedFactory", 3), id="target-kls"
+            ),
+            pytest.param(
+                partial(ReceiverNamedFactoryChild.old_make_klass, 3), ("ReceiverNamedFactoryChild", 3), id="subclass"
+            ),
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_posonly_source, 3),
                 ("ReceiverNamedFactory", 3),
                 id="positional-only-source",
             ),
             pytest.param(
-                ReceiverNamedFactory, "old_make_to_posonly", ("ReceiverNamedFactory", 3), id="positional-only-target"
+                partial(ReceiverNamedFactory.old_make_to_posonly, 3),
+                ("ReceiverNamedFactory", 3),
+                id="positional-only-target",
+            ),
+            # A ``klass`` receiver and an ``old_value`` rename: the rename must not touch the receiver, and the
+            # receiver must not reach the target as a keyword it does not accept.
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_mapped, old_value=4),
+                ("ReceiverNamedFactory", 4),
+                id="with-args-mapping",
+            ),
+            # ``args_mapping={"klass": "cls"}`` moves the class itself into the target's receiver slot, so the
+            # decoration guard exempts it.
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_receiver_mapped, 5),
+                ("ReceiverNamedFactory", 5),
+                id="mapping-renames-own-receiver",
+            ),
+            # ``@staticmethod`` above ``@deprecated`` looks like a plain function, so a class passed first is taken
+            # as the receiver. This pins the documented limitation.
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_static_cls, ReceiverNamedFactoryChild, 3),
+                ("ReceiverNamedFactoryChild", 3),
+                id="static-source-class-passed-first",
+            ),
+            # The static source writes ``cls: type = ReceiverDefaultKind``; the receiver check runs before the
+            # defaults are merged, so it must look at that default instead of reporting a missing argument.
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_static_default, value=4),
+                ("ReceiverDefaultKind", 4),
+                id="static-source-class-default",
+            ),
+            # A ``cls`` option renamed to ``kind`` moves off the receiver name before the class is put under it.
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_options_mapped, 3, cls="legacy"),
+                ("ReceiverNamedFactory", 3, {"kind": "legacy"}),
+                id="keyword-named-like-target-receiver-renamed",
             ),
         ],
     )
-    def test_forwards_receiver_of_any_name(self, owner: type, method: str, expected: tuple[str, int]) -> None:
-        """The class a classmethod is called on reaches the target, whatever either side names its receiver.
+    def test_forwards_class_as_receiver(self, call: Callable[[], tuple], expected: tuple) -> None:
+        """The class reaches the target's receiver slot, whatever either side names its receiver.
 
         A maintainer renames a factory classmethod and keeps the old one as a deprecated classmethod. Python does
         not force the receiver to be called ``cls``: codebases use ``klass``, metaclass-style ``mcs``, or a target
-        written as ``kls``. Each case must decorate cleanly, warn once on the call, and forward the receiving class,
-        including a subclass the call is made on, into the target's receiver slot.
+        written as ``kls``. Each case must decorate cleanly, warn on the call, and forward the receiving class,
+        including a subclass the call is made on.
 
         """
         with pytest.warns(FutureWarning, match="in favor of"):
-            result = getattr(owner, method)(3)
+            result = call()
         assert result == expected
-
-    def test_receiver_of_any_name_with_args_mapping(self) -> None:
-        """A ``klass`` receiver and an argument rename forward together.
-
-        The deprecated classmethod names its receiver ``klass`` and also renames ``old_value`` to ``value``. The
-        rename must not touch the receiver, and the receiver must not be passed to the target as a keyword it does
-        not accept.
-
-        """
-        with pytest.warns(FutureWarning, match="in favor of"):
-            result = ReceiverNamedFactory.old_make_mapped(old_value=4)
-        assert result == ("ReceiverNamedFactory", 4)
 
     def test_args_mapping_onto_target_parameter_named_like_source_receiver(self) -> None:
         """A rename onto a target parameter that shares the source receiver's name forwards the class and the value.
@@ -318,21 +325,31 @@ class TestClassMethodDescriptorTarget:
         the replacement gets the class as ``cls`` and the value as ``klass``.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = ReceiverNamedFactory.old_make_from("blue")
         assert result == ("ReceiverNamedFactory", "blue")
         assert [w for w in caught if issubclass(w.category, FutureWarning)]
         assert not [w for w in caught if issubclass(w.category, UserWarning)]
 
     @pytest.mark.parametrize(
-        ("args", "kwargs", "problem"),
+        ("call", "problem"),
         [
-            pytest.param((5,), {}, "received a value of type `int`", id="positional"),
-            pytest.param((), {"value": 5}, "received a value of type `int`", id="keyword"),
-            pytest.param((), {}, "supplied no value", id="missing"),
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_static, 5), "received a value of type `int`", id="positional"
+            ),
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_static, value=5), "received a value of type `int`", id="keyword"
+            ),
+            pytest.param(partial(ReceiverNamedFactory.old_make_static), "supplied no value", id="missing"),
+            # The ``None`` default stands in for the receiver the call left out and must pass the same class check.
+            pytest.param(
+                partial(ReceiverNamedFactory.old_make_static_none_default, value=4),
+                "received a value of type `NoneType`",
+                id="none-default",
+            ),
         ],
     )
-    def test_static_source_raises_at_call_time(self, args: tuple, kwargs: dict, problem: str) -> None:
+    def test_static_source_raises_at_call_time(self, call: Callable[[], object], problem: str) -> None:
         """A static source pointed at a classmethod target raises TypeError on the call, before any warning.
 
         The source cannot be told apart from a genuine classmethod at decoration, because the receiver name is free.
@@ -342,49 +359,10 @@ class TestClassMethodDescriptorTarget:
         call that never reaches the target.
 
         """
-        with captured_warnings() as caught, pytest.raises(TypeError, match="leading class argument") as exc_info:
-            ReceiverNamedFactory.old_make_static(*args, **kwargs)
+        with _captured_warnings() as caught, pytest.raises(TypeError, match="leading class argument") as exc_info:
+            call()
         assert problem in str(exc_info.value)
         assert "Either make" in str(exc_info.value)
-        assert not [w for w in caught if issubclass(w.category, FutureWarning)]
-
-    def test_static_source_forwards_class_passed_first(self) -> None:
-        """A class a caller passes as a static source's first argument is forwarded as the target's receiver.
-
-        A static method written ``@staticmethod`` above ``@deprecated`` reaches the decorator as a plain function, so
-        it cannot be told apart from a classmethod source.  The call-time check proves only that the first argument
-        is a class, not that the call was bound, so a caller that passes a subclass explicitly gets that subclass as
-        the replacement's ``cls``.  This pins the documented limitation: the call warns and forwards.
-
-        """
-        with pytest.warns(FutureWarning, match="in favor of"):
-            result = ReceiverNamedFactory.old_make_static_cls(ReceiverNamedFactoryChild, 3)
-        assert result == ("ReceiverNamedFactoryChild", 3)
-
-    def test_static_source_forwards_class_default_of_first_parameter(self) -> None:
-        """A class a static source gives as the default of its first parameter is forwarded as the receiver.
-
-        The static source writes its first parameter as ``cls: type = ReceiverDefaultKind`` and the caller passes only
-        ``value``.  The receiver check runs before the source defaults are merged, so it must look at that default
-        rather than report a missing first argument: the call warns and the replacement gets the default class as its
-        ``cls``.
-
-        """
-        with pytest.warns(FutureWarning, match="in favor of"):
-            result = ReceiverNamedFactory.old_make_static_default(value=4)
-        assert result == ("ReceiverDefaultKind", 4)
-
-    def test_static_source_none_default_raises_at_call_time(self) -> None:
-        """A static source whose first parameter defaults to ``None`` raises on a call that leaves it out.
-
-        The default stands in for the receiver the call did not supply, so it must pass the same class check as a
-        passed value: ``None`` is not a class, and the call raises the curated ``TypeError`` naming its type before
-        any deprecation warning is emitted.
-
-        """
-        with captured_warnings() as caught, pytest.raises(TypeError, match="leading class argument") as exc_info:
-            ReceiverNamedFactory.old_make_static_none_default(value=4)
-        assert "received a value of type `NoneType`" in str(exc_info.value)
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
     def test_staticmethod_object_source_raises_at_decoration_time(self) -> None:
@@ -515,18 +493,6 @@ class TestClassMethodDescriptorTarget:
                     """Deprecated — ``args_extra`` names the shared receiver."""
                     return 0
 
-    def test_args_mapping_renaming_own_receiver_forwards(self) -> None:
-        """An ``args_mapping`` entry that renames the source's own receiver onto the target's receiver forwards.
-
-        The deprecated classmethod names its receiver ``klass`` and spells the rename out explicitly with
-        ``args_mapping={"klass": "cls"}``.  That entry moves the class itself into the target's receiver slot, so the
-        decoration guard exempts it, and the call warns and reaches the replacement with the receiving class.
-
-        """
-        with pytest.warns(FutureWarning, match="in favor of"):
-            result = ReceiverNamedFactory.old_make_receiver_mapped(5)
-        assert result == ("ReceiverNamedFactory", 5)
-
     def test_keyword_named_like_target_receiver_raises_at_call_time(self) -> None:
         """A caller keyword carrying the target's receiver name is rejected on the call, before any warning.
 
@@ -538,24 +504,12 @@ class TestClassMethodDescriptorTarget:
 
         """
         with (
-            captured_warnings() as caught,
+            _captured_warnings() as caught,
             pytest.raises(TypeError, match="also passed `cls`, the target's receiver name") as exc_info,
         ):
             ReceiverNamedFactory.old_make_options(3, cls=123)
         assert "leading class argument" in str(exc_info.value)
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
-
-    def test_keyword_named_like_target_receiver_forwards_when_renamed(self) -> None:
-        """A caller keyword with the target's receiver name forwards when ``args_mapping`` renames it away.
-
-        The deprecated classmethod used to accept a ``cls`` option and now renames it to ``kind``.  The rename moves
-        the caller's value off the receiver name before the class is forwarded under it, so the deprecated spelling
-        keeps working: the class reaches the replacement as ``cls`` and the option arrives as ``kind``.
-
-        """
-        with pytest.warns(FutureWarning, match="in favor of"):
-            result = ReceiverNamedFactory.old_make_options_mapped(3, cls="legacy")
-        assert result == ("ReceiverNamedFactory", 3, {"kind": "legacy"})
 
     @patch("deprecate.routine.inspect.signature", side_effect=ValueError("no sig"))
     def test_uninspectable_source_still_raises_at_decoration_time(self, mock_signature: MagicMock) -> None:
@@ -591,59 +545,27 @@ class TestPropertyOrderAgnostic:
     """
 
     @pytest.mark.parametrize(
-        "descriptor",
+        ("descriptor", "outer"),
         [
-            pytest.param(property, id="property"),
-            pytest.param(cached_property, id="cached_property"),
+            pytest.param(property, False, id="inner-deprecated-property"),
+            pytest.param(cached_property, False, id="inner-deprecated-cached_property"),
+            pytest.param(property, True, id="outer-deprecated-property"),
+            pytest.param(cached_property, True, id="outer-deprecated-cached_property"),
         ],
     )
-    def test_inner_deprecated_descriptor_fires_on_access(self, descriptor: type) -> None:
-        """Inner ``@descriptor @deprecated`` order: FutureWarning fires on attribute access, descriptor preserved.
+    def test_descriptor_fires_on_access(self, descriptor: type, outer: bool) -> None:
+        """Both decorator orders warn on attribute access and keep the descriptor type.
 
         A maintainer deprecates a read-only attribute with ``@property``, or a lazily computed one with
-        ``@cached_property``, on the outside and ``@deprecated`` directly on the function.  Reading the attribute on an
-        instance (the first read, for ``cached_property``) must emit the ``FutureWarning`` and still return the
-        computed value (42), and the class attribute must remain a real ``property`` or ``cached_property`` so
-        introspection and subclassing keep working.
+        ``@cached_property``, and writes ``@deprecated`` either on the function (inner) or outside the descriptor
+        (outer). Reading the attribute (the first read, for ``cached_property``) must emit the ``FutureWarning`` and
+        return 42, and the class attribute must remain a real ``property`` or ``cached_property`` so introspection
+        and subclassing keep working.
 
         """
 
         class _Cls:
-            @descriptor
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def value(self) -> int:
-                """Old attribute."""
-                return 42
-
-        obj = _Cls()
-        with pytest.warns(FutureWarning):
-            result = obj.value
-        assert result == 42
-        assert isinstance(_Cls.__dict__["value"], descriptor)
-
-    @pytest.mark.parametrize(
-        "descriptor",
-        [
-            pytest.param(property, id="property"),
-            pytest.param(cached_property, id="cached_property"),
-        ],
-    )
-    def test_outer_deprecated_descriptor_fires_on_access(self, descriptor: type) -> None:
-        """Outer ``@deprecated @descriptor`` order: FutureWarning fires on attribute access, descriptor preserved.
-
-        A maintainer writes the stacking the other way round, with ``@deprecated`` on the outside of ``@property`` or
-        ``@cached_property``.  Reading the attribute on an instance (the first read, for ``cached_property``) must
-        still emit the ``FutureWarning`` and return the computed value (42), and the class attribute must remain a real
-        ``property`` or ``cached_property``, so both orders behave the same for callers.
-
-        """
-
-        class _Cls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            @descriptor
-            def value(self) -> int:
-                """Old attribute."""
-                return 42
+            value = _stack_deprecated(descriptor, outer)(_old_attribute)
 
         obj = _Cls()
         with pytest.warns(FutureWarning):
@@ -664,7 +586,7 @@ class TestPropertyOrderAgnostic:
         This holds for both ``property`` and ``cached_property``.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
 
             class _UnusedCls:
                 @deprecated(deprecated_in="1.0", remove_in="2.0")
@@ -842,36 +764,33 @@ class TestPropertyOrderAgnostic:
             obj.value = 10
         assert obj._value == 10
         # Second write must be silent after num_warns=1 is exhausted.
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             obj.value = 20
         assert not any(issubclass(w.category, FutureWarning) for w in caught)
         assert obj._value == 20
 
-    def test_inner_deprecated_property_setter_does_not_warn(self) -> None:
-        """Inner ``@property @deprecated`` order: chain-style setter is NOT wrapped — writes are silent.
+    @pytest.mark.parametrize(
+        ("action", "attribute", "expected"),
+        [
+            pytest.param(lambda obj: setattr(obj, "value", 17), "_value", 17, id="setter"),
+            pytest.param(lambda obj: delattr(obj, "value"), "_del_value", None, id="deleter"),
+        ],
+    )
+    def test_inner_order_accessor_does_not_warn(
+        self, action: Callable[[object], None], attribute: str, expected: Optional[int]
+    ) -> None:
+        """Inner ``@property @deprecated`` order: chain-style setter and deleter are NOT wrapped.
 
-        Inner order wraps the ``fget`` accessor only.  ``@value.setter`` afterwards rebuilds a plain
-        :class:`property` whose ``fset`` is the freshly-supplied raw callable — no deprecation closure.
-        Attribute writes must therefore emit no ``FutureWarning`` and the body must still mutate state.
+        Inner order wraps the ``fget`` accessor only. ``@value.setter`` and ``@value.deleter`` afterwards rebuild a
+        plain :class:`property` whose new accessor is the raw callable, so writes and deletes emit no
+        ``FutureWarning`` while the accessor body still runs.
+
         """
         obj = InnerOrderDeprecatedPropCls()
-        with captured_warnings() as caught:
-            obj.value = 17
+        with _captured_warnings() as caught:
+            action(obj)
         assert not any(issubclass(w.category, FutureWarning) for w in caught)
-        assert obj._value == 17
-
-    def test_inner_deprecated_property_deleter_does_not_warn(self) -> None:
-        """Inner ``@property @deprecated`` order: chain-style deleter is NOT wrapped — deletes are silent.
-
-        Symmetric to the setter case: ``@value.deleter`` afterwards rebuilds a plain :class:`property`
-        whose ``fdel`` carries no deprecation closure.  ``del obj.value`` must emit no
-        ``FutureWarning`` while still executing the delete-accessor body.
-        """
-        obj = InnerOrderDeprecatedPropCls()
-        with captured_warnings() as caught:
-            del obj.value
-        assert not any(issubclass(w.category, FutureWarning) for w in caught)
-        assert obj._del_value is None
+        assert getattr(obj, attribute) == expected
 
     def test_deleter_only_property_fires_warning(self) -> None:
         """Deleter-only ``property(None, None, fdel)``: FutureWarning fires on ``del`` via wrapped fdel.
@@ -954,7 +873,7 @@ class TestPropertyOrderAgnostic:
             first_read = obj.value
         assert first_read == 0
         # Second read — fget counter exhausted, silent.
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             second_read = obj.value
         assert second_read == 0
         assert not any(issubclass(w.category, FutureWarning) for w in caught)
@@ -963,7 +882,7 @@ class TestPropertyOrderAgnostic:
             obj.value = 33  # type: ignore[assignment]
         assert obj._value == 33
         # Second write — fset counter now exhausted, silent.
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             obj.value = 44  # type: ignore[assignment]
         assert obj._value == 44
         assert not any(issubclass(w.category, FutureWarning) for w in caught)
@@ -998,7 +917,7 @@ class TestPropertyOrderAgnostic:
 class TestPropertyErrorPaths:
     """``@deprecated`` raises ``TypeError`` for unsupported property configurations.
 
-    Defined inline (not in api_deprecated.py) because all four cases raise at
+    Defined inline (not in api_deprecated.py) because these cases raise at
     decoration time — placing them at module level would abort the entire import.
     This matches the AGENTS.md three-layer-rule exception for error-path tests that
     test the decorator itself raising TypeError.
@@ -1022,94 +941,67 @@ class TestPropertyErrorPaths:
             deprecated(deprecated_in="2.0", remove_in="3.0")(once_wrapped)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
-        ("kwarg_name", "kwarg_value"),
+        ("options", "problem"),
         [
-            ("args_mapping", {"old_arg": "new_arg"}),
-            ("args_extra", {"injected": True}),
+            # Argument remapping needs a function signature; a property exposes accessor callables only.
+            pytest.param(
+                {"args_mapping": {"old_arg": "new_arg"}},
+                r"`args_mapping` is not supported when decorating a `property`",
+                id="args_mapping",
+            ),
+            pytest.param(
+                {"args_extra": {"injected": True}},
+                r"`args_extra` is not supported when decorating a `property`",
+                id="args_extra",
+            ),
+            # A property's accessors cannot be forwarded wholesale to another callable.
+            pytest.param(
+                {"target": _old_staticmethod},
+                r"`target` as a callable is not supported when decorating a `property`",
+                id="callable-target",
+            ),
+            pytest.param(
+                {"target": TargetMode.ARGS_REMAP},
+                r"`target=TargetMode\.ARGS_REMAP` \(or legacy `True`\) is not supported",
+                id="TargetMode.ARGS_REMAP",
+            ),
+            pytest.param(
+                {"target": True},
+                r"`target=TargetMode\.ARGS_REMAP` \(or legacy `True`\) is not supported",
+                id="True_legacy",
+            ),
         ],
     )
-    def test_unsupported_kwarg_with_property_raises(self, kwarg_name: str, kwarg_value: object) -> None:
-        """Passing ``args_mapping`` or ``args_extra`` when decorating a ``property`` raises TypeError.
+    def test_unsupported_option_with_property_raises(self, options: dict, problem: str) -> None:
+        """Options that need one call signature raise TypeError when decorating a ``property``.
 
-        Both kwargs require a function signature to apply argument remapping; properties expose
-        accessor callables only and cannot meaningfully use these kwargs.
+        A developer passes argument remapping, a forwarding target or self-deprecation mode to a deprecated
+        property. The library must reject each at decoration time and name the rejected option.
+
         """
-
-        def _getter(self: object) -> int:
-            """Old property getter."""
-            return 0
-
-        with pytest.raises(TypeError, match=rf"`{kwarg_name}` is not supported when decorating a `property`"):
-            deprecated(deprecated_in="1.0", remove_in="2.0", **{kwarg_name: kwarg_value})(  # type: ignore[arg-type]
-                property(_getter)  # type: ignore[arg-type]
-            )
-
-    def test_callable_target_with_property_raises(self) -> None:
-        """Passing a callable ``target=`` when decorating a ``property`` raises TypeError.
-
-        Call forwarding requires a function to reroute to; a property's accessors cannot be
-        forwarded wholesale to another callable. The error message names the rejected target
-        and suggests ``TargetMode.NOTIFY`` as the supported alternative.
-        """
-
-        def _getter(self: object) -> int:
-            """Old property getter."""
-            return 0
-
-        def _new_getter(self: object) -> int:
-            """New property getter."""
-            return 1
-
-        with pytest.raises(TypeError, match=r"`target` as a callable is not supported when decorating a `property`"):
-            deprecated(target=_new_getter, deprecated_in="1.0", remove_in="2.0")(  # type: ignore[arg-type]
-                property(_getter)  # type: ignore[arg-type]
-            )
-
-    @pytest.mark.parametrize(
-        "target_val",
-        [
-            pytest.param(TargetMode.ARGS_REMAP, id="TargetMode.ARGS_REMAP"),
-            pytest.param(True, id="True_legacy"),
-        ],
-    )
-    def test_args_remap_target_with_property_raises(self, target_val: object) -> None:
-        """Passing ``target=TargetMode.ARGS_REMAP`` or legacy ``True`` when decorating a ``property`` raises TypeError.
-
-        A developer tries to use self-deprecation mode (ARGS_REMAP / ``True``) on a
-        property, expecting argument remapping. Because properties expose three separate
-        accessor callables with no shared call signature, ARGS_REMAP semantics cannot
-        apply. The library must reject this at decoration time with a clear message
-        naming the rejected value and suggesting ``TargetMode.NOTIFY`` as an alternative.
-        """
-
-        def _getter(self: object) -> int:
-            """Old property getter."""
-            return 0
-
-        with pytest.raises(TypeError, match=r"`target=TargetMode\.ARGS_REMAP` \(or legacy `True`\) is not supported"):
-            deprecated(target=target_val, deprecated_in="1.0", remove_in="2.0")(  # type: ignore[arg-type]
-                property(_getter)  # type: ignore[arg-type]
-            )
+        with pytest.raises(TypeError, match=problem):
+            deprecated(deprecated_in="1.0", remove_in="2.0", **options)(property(_old_attribute))  # type: ignore[arg-type]
 
     def test_accessor_with_non_config_deprecated_attr_does_not_raise(self) -> None:
         """Accessor bearing ``__deprecated__`` set to a non-DeprecationConfig value is not rejected.
 
-        A user's getter function carries a ``__deprecated__`` attribute set to an arbitrary
-        value (e.g. a string from a third-party decorator). When wrapping that property with
-        ``@deprecated``, the double-decorate guard must not fire a false positive — only a
-        real ``DeprecationConfig`` instance should trigger the guard.
+        A user's getter carries a ``__deprecated__`` string, as PEP 702 decorators set it. Wrapping that property
+        with ``@deprecated`` must not trip the double-decorate guard, which only a real ``DeprecationConfig`` should
+        trigger, and the property must still warn on access.
+
         """
 
         def _getter(self: object) -> int:
             """Old property getter."""
-            return 0
+            return 3
 
         _getter.__deprecated__ = "not-a-DeprecationConfig"  # type: ignore[attr-defined]
 
-        result = deprecated(deprecated_in="1.0", remove_in="2.0")(  # type: ignore[arg-type]
-            property(_getter)  # type: ignore[arg-type]
-        )
-        assert isinstance(result, _DeprecatedProperty)
+        class _Cls:
+            value = deprecated(deprecated_in="1.0", remove_in="2.0")(property(_getter))  # type: ignore[arg-type]
+
+        with pytest.warns(FutureWarning):
+            assert _Cls().value == 3
 
 
 class TestDescriptorStacklevel:
@@ -1134,7 +1026,7 @@ class TestDescriptorStacklevel:
         extra package frames, so the "missing deprecated_in" UserWarning must point to the
         ``@deprecated`` line in the caller's file — not to an internal frame inside ``deprecate``.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
 
             class _Cls:
                 @deprecated(remove_in="2.0")
@@ -1154,7 +1046,7 @@ class TestDescriptorStacklevel:
         case fires, and the UserWarning must attribute to the decorator application line
         in this test file rather than to an internal frame.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
 
             class _Cls:
                 @deprecated(remove_in="2.0")
@@ -1182,7 +1074,7 @@ class TestDescriptorStacklevel:
         ``_caller_stacklevel()`` makes the resulting UserWarning attribute to the ``@deprecated`` application line in
         this test file, not to an internal frame.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
 
             class _Cls:
                 @deprecated(remove_in="2.0")  # type: ignore[arg-type]

@@ -77,7 +77,7 @@ def cli() -> None:
 
     """
     from deprecate._cli.argv import _ensure_utf8_streams, _parse_cli_args
-    from deprecate._cli.report import _print, _record_run, _run_active, _write_report
+    from deprecate._cli.report import _RUN_RECORD, _print, _record_run, _write_report
     from deprecate._cli.scan import _ScanError
 
     _ensure_utf8_streams()
@@ -85,9 +85,10 @@ def cli() -> None:
     if parsed is None:  # bare `pydeprecate`: the help was printed
         return
     command, kwargs, (report_path, sarif_path) = parsed
-    if _run_active():
-        # an audited package whose import runs the CLI again sees the outer `sys.argv`; only the outermost run may
-        # write the report, or the nested run's report would pass for the outer scan's
+    if _RUN_RECORD.get() is not None:
+        # a run is already being recorded, so this call is nested inside it: an audited package whose import runs the
+        # CLI again sees the outer `sys.argv`; only the outermost run may write the report, or the nested run's report
+        # would pass for the outer scan's
         report_path = sarif_path = None
     with _record_run() as run_record:
         run_record.command = command.function.__name__.replace("cmd_", "", 1)

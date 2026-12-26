@@ -65,6 +65,8 @@ class _Gap(NamedTuple):
     subject: Optional[tuple[str, str]] = None
     #: Rules skipped for this subject, or ``None`` when the gap kind supplies the rules.
     rules: Optional[frozenset[str]] = None
+    #: Own members already settled by the class body when this gap only skips part of it.
+    settled_members: Optional[frozenset[str]] = None
 
     @property
     def hint(self) -> str:
@@ -199,11 +201,6 @@ def _ensure_run_record() -> Iterator[_RunRecord]:
         yield record
 
 
-def _run_active() -> bool:
-    """Tell whether a CLI run is already being recorded, i.e. this ``cli()`` call is nested inside another one."""
-    return _RUN_RECORD.get() is not None
-
-
 def _record_scan(scan: _ScanRecord) -> None:
     """Keep a scan a standalone gate ran; ``all`` and ``status`` record their rendered table instead."""
     record = _RUN_RECORD.get()
@@ -316,7 +313,12 @@ def _record_table(markdown: str, package: str = "") -> None:
 
 
 def _print_gap(
-    kind: _GapKind, detail: str, *, subject: Optional[tuple[str, str]] = None, rules: Optional[frozenset[str]] = None
+    kind: _GapKind,
+    detail: str,
+    *,
+    subject: Optional[tuple[str, str]] = None,
+    rules: Optional[frozenset[str]] = None,
+    settled_members: Optional[frozenset[str]] = None,
 ) -> None:
     """Print one gap line ``pydeprecate gap: <kind>: <detail>`` to stderr, unwrapped, and record it for the run.
 
@@ -326,34 +328,28 @@ def _print_gap(
         subject: ``(module, symbol)`` of the one wrapper the gap left unchecked, so a baseline id of that wrapper is not
             taken for a stale one; ``None`` when the gap names no single wrapper.
         rules: Rules this particular gap skipped, or ``None`` to use the rules associated with its kind.
+        settled_members: Own members the reader could still audit when a base or field schedule was unresolved.
 
     """
     print(f"pydeprecate gap: {kind.value}: {detail}", file=sys.stderr, flush=True)
     record = _RUN_RECORD.get()
     if record is not None:
-        record.gaps.append(_Gap(kind, detail, record.current_path, subject, rules))
+        record.gaps.append(_Gap(kind, detail, record.current_path, subject, rules, settled_members))
 
 
 def _print_found_gaps(gaps: Iterable[_FoundGap]) -> None:
     """Print and record discovered gaps in encounter order for the current scan path."""
     for gap in gaps:
-        _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules)
+        _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules, settled_members=gap.settled_members)
 
 
-def _gap_recorded(kind: _GapKind, detail_prefix: str) -> bool:
-    """Tell whether the run already recorded a *kind* gap for the scan path in progress whose detail starts so.
-
-    Lets a second check that skips the same wrapper for the same reason (``all`` runs ``expiry`` and ``policy`` on one
-    scan) leave the gap the first check printed as the only one. Without an active run record nothing was recorded.
-
-    """
+def _recorded_gaps() -> list[_FoundGap]:
+    """Return the gaps recorded on the current scan path, none without an active run record."""
     record = _RUN_RECORD.get()
     if record is None:
-        return False
-    return any(
-        gap.kind is kind and gap.path == record.current_path and gap.detail.startswith(detail_prefix)
-        for gap in record.gaps
-    )
+        return []
+    gaps = (gap for gap in record.gaps if gap.path == record.current_path)
+    return [_FoundGap(gap.kind, gap.detail, gap.subject, gap.rules, gap.settled_members) for gap in gaps]
 
 
 def _report_nested_files(directory: Path) -> None:
@@ -586,11 +582,10 @@ def _report_location(finding: _Finding, root: Path) -> Optional[dict[str, Any]]:
 
 def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root: Path) -> dict[str, Any]:
     """Return the report record of one finding at the level it has in this run, located relative to *root*."""
-    # Keep the finding even if a decorator supplied a non-string version that schema 1 cannot represent.
     return {
         "id": finding.id,
         "rule": finding.rule.value,
-        "check": finding.check.value,
+        "check": str(finding.check),
         "level": level.value,
         "message": finding.message,
         "details": list(finding.details),
@@ -600,9 +595,8 @@ def _report_finding(finding: _Finding, level: _Level, path: Optional[str], root:
             "api_type": finding.api_type,
             "label": finding.label,
         },
-        # the type itself, since ``isinstance`` would read a ``__class__`` the audited package defines
-        "deprecated_in": finding.deprecated_in if issubclass(type(finding.deprecated_in), str) else None,
-        "remove_in": finding.remove_in if issubclass(type(finding.remove_in), str) else None,
+        "deprecated_in": finding.deprecated_in,
+        "remove_in": finding.remove_in,
         "location": _report_location(finding, root),
         "path": path,
     }

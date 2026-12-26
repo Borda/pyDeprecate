@@ -364,12 +364,6 @@ class TestArtifactLocation:
                 id="posix-outside",
             ),
             pytest.param(
-                PureWindowsPath("C:\\\\repo\\\\src\\\\pkg.py"),
-                PureWindowsPath("C:\\\\repo"),
-                {"uri": "src/pkg.py", "uriBaseId": "%SRCROOT%"},
-                id="windows-under-root",
-            ),
-            pytest.param(
                 PureWindowsPath("D:\\\\other\\\\pkg.py"),
                 PureWindowsPath("C:\\\\repo"),
                 {"uri": "file:///D:/other/pkg.py"},

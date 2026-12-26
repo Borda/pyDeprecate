@@ -7,39 +7,38 @@ description: "Wire deprecation audits into pytest, pre-commit hooks, and GitHub 
 
 ## pytest integration
 
-Add a test that fails the suite when any deprecated wrapper has an invalid configuration. Wrong argument names are **hard errors**; identity mappings are worth a warning.
+Add a test that fails the suite when a deprecated wrapper is misconfigured or overdue, and when part of the package **could not be audited** (since v0.17).
 
 ```python
-import warnings
-
-import pytest
-from deprecate import find_deprecation_wrappers
+from deprecate.audit import FindingRule, audit_deprecations
 
 # For testing purposes, we use the test module; normally you would import your own package
 from tests.collections.api_deprecated import core as my_package
 
+# The rules that fail the suite; leave `rules` out to evaluate all ten
+RULES = [
+    FindingRule.INVALID_ARGS,
+    FindingRule.MISCONFIGURED_TARGET,
+    FindingRule.INNER_ORDER_PROPERTY,
+    FindingRule.EXPIRED,
+]
+# The findings your team accepted; the `id` is the one `pydeprecate all --report-json` writes
+ACCEPTED = {
+    "inner-order-property:tests.collections.api_deprecated.core:InnerOrderDeprecatedPropCls.value",
+}
 
-def test_deprecated_wrappers_are_valid():
-    """Validate all deprecated wrappers have proper configuration."""
-    results = find_deprecation_wrappers(my_package)
 
-    # Collect hard configuration errors; identity mappings are worth a warning
-    wrong_args = [r for r in results if r.invalid_args or r.misconfigured_target or r.inner_order_property]
-    identity_mappings = [r for r in results if r.identity_args_mapping]
-
-    # Raise errors for wrong arguments (critical issues)
-    if wrong_args:
-        for r in wrong_args:
-            print(
-                f"ERROR: {r.module}.{r.function}: invalid_args={r.invalid_args}, "
-                f"misconfigured_target={r.misconfigured_target}, inner_order_property={r.inner_order_property}"
-            )
-        pytest.fail(f"Found {len(wrong_args)} deprecated wrappers with invalid configuration")
-
-    # Warn for identity mappings (less severe)
-    for r in identity_mappings:
-        warnings.warn(f"{r.function} has identity mapping", UserWarning)
+def test_deprecations_are_healthy():
+    """Fail on every open finding and on every part of the package that was not audited."""
+    result = audit_deprecations(my_package, current_version="0.1", rules=RULES)
+    open_findings = [finding.message for finding in result.findings if finding.id not in ACCEPTED]
+    assert not open_findings, "\n".join(open_findings)
+    assert not result.gaps, "\n".join(result.gaps)
 ```
+
+- Leave `current_version` out to audit the *installed* version. A version that cannot be detected is then a gap, which fails this test.
+- `chain` counts as an error in `pydeprecate all` too. The other rules, such as `identity-mapping` and `min-grace`, are warnings there.
+- Before v0.17, check the flags of `find_deprecation_wrappers()` and the messages of `validate_deprecation_expiry()` in separate tests.
 
 ## Enforcing the policy in CI
 

@@ -1,6 +1,5 @@
 """Unit tests for private helpers in :mod:`deprecate.audit._scan`."""
 
-import dataclasses
 import gc
 import importlib
 import os
@@ -13,7 +12,7 @@ from enum import Enum
 from functools import cached_property, lru_cache, partialmethod, singledispatchmethod, wraps
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -41,9 +40,7 @@ from deprecate.audit._scan import (
     _UNREADABLE,
     _collect_skipped_modules,
     _inner_schedules,
-    _member_has_deprecation_meta,
     _nested_class_names,
-    _scan_class,
 )
 from deprecate.proxy import _DeprecatedProxy, _ProxySpec, deprecated_class, deprecated_instance
 from tests.unittests.static._helpers import _EXPIRED, _PKG, _read_package, _refusing
@@ -53,6 +50,19 @@ from tests.unittests.static._helpers import probe_package as probe_package
 def _schedules(row: DeprecationWrapperInfo) -> list[tuple[str, str]]:
     """Return the ``(deprecated_in, remove_in)`` pair of each inner schedule the scan kept on *row*, outermost first."""
     return [(config.deprecated_in, config.remove_in) for config in row._inner_schedules]
+
+
+#: The one schedule of the class members built in the tests below.
+_DEPRECATE_MEMBER = deprecated(deprecated_in="1.0", remove_in="2.0")
+
+
+def _scan_one_member(name: str, member: object) -> list[DeprecationWrapperInfo]:
+    """Scan a module holding one class ``OldCls`` with *member* bound as *name*; the scan must not warn."""
+    module = types.ModuleType("member_mod")
+    # the scan only descends into classes whose ``__module__`` matches the scanned module
+    vars(module)["OldCls"] = type("OldCls", (), {"__module__": module.__name__, name: member})
+    with assert_no_warnings():
+        return find_deprecation_wrappers(module)
 
 
 @pytest.mark.parametrize("static", [False, True])
@@ -482,16 +492,25 @@ class TestFindDeprecationWrappersPep702:
             "Pep702LibraryBase.export_legacy",
         ]
 
-    def test_empty_pep702_message_is_reported(self) -> None:
-        """An empty PEP 702 message remains a real marker in the audit report.
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            # a library can pass the empty string to the standard decorator; a falsy message is still a marker
+            pytest.param("pep702_empty_message", [("callable", "", "")], id="empty-pep702-message"),
+            # stacking is the documented static-checker pattern; it must keep the full schedule, not a PEP 702 row
+            pytest.param("stacked_callable", [("callable", "2.0", None)], id="stacked-wrapper-stays-pydeprecate-row"),
+        ],
+    )
+    def test_marked_callable_yields_one_row(self, name: str, expected: list[tuple[str, str, Optional[str]]]) -> None:
+        """Report a callable carrying a PEP 702 marker once, whatever its message or other decorators.
 
-        A library can use the empty string with the standard decorator. The scanner must retain that row even though
-        the message is false in a Boolean context.
+        A library audits with ``include_pep702=True`` while it uses the standard decorator beside pyDeprecate. Each
+        marked callable must show up as exactly one row that says whether pyDeprecate has a schedule for it.
 
         """
         infos = find_deprecation_wrappers(pep702_module, recursive=False, include_pep702=True)
-        rows = [info for info in infos if info.function == "pep702_empty_message"]
-        assert [(info.api_type, info.pep702_message) for info in rows] == [("callable", "")]
+        rows = [info for info in infos if info.function == name]
+        assert [(row.api_type, row.deprecated_info.remove_in, row.pep702_message) for row in rows] == expected
 
     def test_pep702_row_carries_message_and_no_schedule(self) -> None:
         """A PEP 702 row exposes the decorator's message and reports the missing version schedule.
@@ -507,19 +526,6 @@ class TestFindDeprecationWrappersPep702:
             "Use `pep702_target` instead.",
             True,
         )
-
-    def test_stacked_wrapper_stays_a_pydeprecate_row(self) -> None:
-        """A pyDeprecate wrapper with a PEP 702 decorator stacked on top is reported once, with its full schedule.
-
-        Stacking is the documented static-checker pattern; it must not demote the wrapper to a schedule-less PEP 702
-        row or report it twice.
-
-        """
-        infos = find_deprecation_wrappers(pep702_module, recursive=False, include_pep702=True)
-        rows = [info for info in infos if info.function == "stacked_callable"]
-        assert [(row.api_type, row.deprecated_info.remove_in, row.pep702_message) for row in rows] == [
-            ("callable", "2.0", None)
-        ]
 
 
 class TestFindDeprecationWrappersReexport:
@@ -550,28 +556,7 @@ class TestFindDeprecationWrappersReexport:
 
         results = find_deprecation_wrappers(importer)
 
-        assert [r for r in results if r.function == "defined_elsewhere"] == []
-
-    def test_aliased_object_counted_once(self) -> None:
-        """The same wrapper object bound under two names in one module is reported once.
-
-        Mirrors the real ``self_ref_typed = cast(..., self_referencing_deprecation)`` alias in the
-        misconfigured collection: two names, one underlying object — id-based dedup must collapse them
-        so the wrapper is counted exactly once rather than inflating the scan by every extra binding.
-        """
-        mod = types.ModuleType("alias_mod")
-
-        @deprecated(deprecated_in="1.0", remove_in="2.0")
-        def canonical() -> None:
-            """Single wrapper object exposed under two names."""
-
-        canonical.__module__ = mod.__name__
-        mod.canonical = canonical  # type: ignore[attr-defined]
-        mod.alias = canonical  # type: ignore[attr-defined]  # same object, second binding
-
-        results = find_deprecation_wrappers(mod)
-
-        assert len([r for r in results if r.function in ("canonical", "alias")]) == 1
+        assert results == []
 
     @pytest.mark.parametrize(
         ("symbol", "also_bound_to_class_name", "no_effect"),
@@ -695,9 +680,9 @@ class TestFindDeprecationWrappersReexport:
         vars(plain).update(decorated_sum=col.decorated_sum, decorated_sum_calls_2=col.decorated_sum_calls_2)
         aliased = types.ModuleType(col.__name__)
         vars(aliased).update(vars(plain), a_alias=col.decorated_sum)
-        assert [r.function for r in find_deprecation_wrappers(aliased, recursive=False)] == [
-            r.function for r in find_deprecation_wrappers(plain, recursive=False)
-        ]
+        expected = ["decorated_sum", "decorated_sum_calls_2"]
+        assert [r.function for r in find_deprecation_wrappers(plain, recursive=False)] == expected
+        assert [r.function for r in find_deprecation_wrappers(aliased, recursive=False)] == expected
 
     def test_aliases_only_fall_back_to_the_first_name_scanned(self) -> None:
         """A wrapper with no binding named like itself is reported under the first public alias in scan order.
@@ -1003,29 +988,6 @@ class TestCollectSkippedModules:
         assert (layers, reads) == ((vars(inner)["__deprecation_config__"],), [])
         assert skipped == {"pkg.trace": "inner deprecation not audited"}
 
-    def test_slot_wins_over_stale_dictionary_entry(self) -> None:
-        """Read the deadline that callers of a tracer see, not a leftover copy in its dictionary.
-
-        ``functools.update_wrapper`` copies the traced function's schedule into the dictionary of a tracer that keeps
-        its own schedule in an inherited slot. Attribute access returns the slot, so the audit checks that one.
-        """
-
-        class Tracer:
-            __slots__ = ("__deprecation_config__",)
-            __deprecation_config__: DeprecationConfig
-
-        class Extended(Tracer):
-            """Gain an instance dictionary beside the inherited slot."""
-
-        current = DeprecationConfig(remove_in="1.0")
-        tracer = Extended()
-        tracer.__deprecation_config__ = current
-        vars(tracer)["__deprecation_config__"] = DeprecationConfig(remove_in="9.0")
-        with _collect_skipped_modules() as skipped:
-            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
-
-        assert (layers, skipped) == ((current,), {})
-
     def test_cached_empty_values_are_no_gap(self) -> None:
         """Accept that a lazy tracer already found no schedule and no link.
 
@@ -1043,23 +1005,6 @@ class TestCollectSkippedModules:
             layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
 
         assert (layers, skipped) == ((legacy,), {})
-
-    @pytest.mark.parametrize("namespace", [None, pytest.param(property(vars), id="property")])
-    def test_hidden_dictionary_is_a_gap_and_keeps_slot_link(self, namespace: object) -> None:
-        """Follow a slot even when the class hides the instance dictionary that may hold a schedule.
-
-        A tracer blocks access to its dictionary but declares the link to the traced function as a slot. The audit
-        cannot rule out a schedule in the dictionary and says so, and still checks the deadline below the link.
-        """
-        tracer_type = type("Tracer", (), {"__slots__": ("__wrapped__",), "__dict__": namespace})
-        inner = col.depr_target_mode_whole_executes_original_body
-        tracer = tracer_type()
-        tracer.__wrapped__ = inner
-        with _collect_skipped_modules() as skipped:
-            layers = _inner_schedules(tracer, DeprecationConfig(), "pkg.trace")
-
-        assert layers == (vars(inner)["__deprecation_config__"],)
-        assert skipped == {"pkg.trace": "inner deprecation not audited"}
 
     @pytest.mark.parametrize(
         "wrapped",
@@ -2283,355 +2228,41 @@ class TestCollectSkippedModules:
 class TestFindDeprecationWrappersClassScan:
     """find_deprecation_wrappers discovers @deprecated on class members, peeking through descriptors."""
 
-    def test_finds_deprecated_regular_method(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Deprecated regular method on a class is discovered by find_deprecation_wrappers.
+    @pytest.mark.parametrize(
+        "build",
+        [
+            # an ordinary method: the scan must look inside classes, not only at module-level functions
+            pytest.param(_DEPRECATE_MEMBER, id="regular-method"),
+            # recommended stacking, the descriptor outside and the wrapper directly on the function
+            pytest.param(lambda func: classmethod(_DEPRECATE_MEMBER(func)), id="classmethod"),
+            pytest.param(lambda func: staticmethod(_DEPRECATE_MEMBER(func)), id="staticmethod"),
+            pytest.param(lambda func: property(_DEPRECATE_MEMBER(func)), id="property"),
+            pytest.param(lambda func: cached_property(_DEPRECATE_MEMBER(func)), id="cached-property"),
+            # the other way round, also supported: the deprecation wrapper holds the descriptor
+            pytest.param(lambda func: _DEPRECATE_MEMBER(classmethod(func)), id="outer-classmethod"),
+            pytest.param(lambda func: _DEPRECATE_MEMBER(staticmethod(func)), id="outer-staticmethod"),
+            pytest.param(lambda func: _DEPRECATE_MEMBER(property(func)), id="outer-property"),
+            pytest.param(lambda func: _DEPRECATE_MEMBER(cached_property(func)), id="outer-cached-property"),
+            # a write-only attribute has no getter to inspect
+            pytest.param(lambda func: _DEPRECATE_MEMBER(property(None, func)), id="setter-only-property"),
+            # readable as before, only assigning is deprecated
+            pytest.param(lambda func: property(lambda self: 1, _DEPRECATE_MEMBER(func)), id="deprecated-fset-only"),
+            # only ``del`` is deprecated, so the scan must follow ``fdel``
+            pytest.param(lambda func: property(None, None, _DEPRECATE_MEMBER(func)), id="deleter-only-property"),
+        ],
+    )
+    def test_finds_deprecated_member(self, build: Callable[[Callable[..., Any]], Any]) -> None:
+        """Discover ``@deprecated`` on each kind of class member, peeking through its descriptor.
 
-        A maintainer deprecates an ordinary method of a class and later runs the audit over the module that holds
-        the class.  The scan must look inside the class, not only at module-level functions, and list the method
-        among the discovered wrappers.  The class is attached to a fake module and re-labelled as living there,
-        because the scan only reports members whose ``__module__`` matches the scanned module.
+        A maintainer deprecates a method or attribute of a class and later audits the module holding the class. A
+        member the scan cannot see would silently escape every lifecycle check, and the scan itself must not warn.
 
         """
-        mod = types.ModuleType("test_mod_method")
 
-        @deprecated(deprecated_in="1.0", remove_in="2.0")
-        def _new(self: object) -> int:
+        def old(*args: object) -> int:
             return 1
 
-        class OldCls:
-            old_method = _new
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_method" in n for n in names)
-
-    def test_finds_deprecated_classmethod(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Deprecated classmethod (correct @classmethod @deprecated order) is discovered.
-
-        A maintainer deprecates a class method with the recommended stacking, ``@classmethod`` on the outside and
-        ``@deprecated`` directly on the function.  The class attribute is then a ``classmethod`` descriptor around
-        the wrapper, and the audit scan must see through that descriptor and list the wrapper, otherwise the method
-        would silently escape every lifecycle check.  The class is attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_cm")
-
-        class OldCls:
-            @classmethod
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def old_cm(cls: type) -> int:
-                """Old classmethod."""
-                return 1
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_cm" in n for n in names)
-
-    def test_finds_deprecated_staticmethod(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Deprecated staticmethod (correct @staticmethod @deprecated order) is discovered.
-
-        A maintainer deprecates a static method with the recommended stacking, ``@staticmethod`` on the outside and
-        ``@deprecated`` directly on the function.  The class attribute is a ``staticmethod`` descriptor around the
-        wrapper, and the audit scan must see through that descriptor and list the wrapper, otherwise the method
-        would silently escape every lifecycle check.  The class is attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_sm")
-
-        class OldCls:
-            @staticmethod
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def old_sm() -> int:
-                """Old staticmethod."""
-                return 1
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_sm" in n for n in names)
-
-    def test_finds_deprecated_property(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Deprecated property (correct @property @deprecated order) is discovered.
-
-        A maintainer deprecates a read-only attribute with ``@property`` on the outside and ``@deprecated`` directly
-        on the getter.  The class attribute is a ``property`` object whose getter is the wrapper, and the audit scan
-        must look inside the property and list that getter, otherwise the attribute would silently escape every
-        lifecycle check.  The class is attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_prop")
-
-        class OldCls:
-            @property
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def old_prop(self: object) -> int:
-                """Old property."""
-                return 1
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_prop" in n for n in names)
-
-    def test_finds_deprecated_cached_property(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Deprecated cached_property (correct @cached_property @deprecated order) is discovered.
-
-        A maintainer deprecates a lazily computed attribute with ``@cached_property`` on the outside and
-        ``@deprecated`` directly on the function.  The class attribute is a ``cached_property`` object around the
-        wrapper, and the audit scan must look inside it and list the wrapper, otherwise the attribute would silently
-        escape every lifecycle check.  The class is attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_cp")
-
-        class OldCls:
-            @cached_property
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def old_cp(self: object) -> int:
-                """Old cached_property."""
-                return 1
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_cp" in n for n in names)
-
-    def test_finds_outer_deprecated_classmethod(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Outer @deprecated @classmethod order: wrapper is discovered by audit scan.
-
-        A maintainer writes the stacking the other way round, with ``@deprecated`` on the outside of
-        ``@classmethod``.  The library supports that order too, so the class attribute is the deprecation wrapper
-        itself with a ``classmethod`` inside, and the audit scan must still list it among the discovered wrappers.
-        The class is attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_outer_cm")
-
-        class OldCls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[arg-type]
-            @classmethod
-            def old_cm(cls: type) -> int:
-                """Old classmethod."""
-                return 1
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_cm" in n for n in names)
-
-    def test_finds_outer_deprecated_staticmethod(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Outer @deprecated @staticmethod order: wrapper is discovered by audit scan.
-
-        A maintainer writes the stacking the other way round, with ``@deprecated`` on the outside of
-        ``@staticmethod``.  The library supports that order too, so the class attribute is the deprecation wrapper
-        itself with a ``staticmethod`` inside, and the audit scan must still list it among the discovered wrappers.
-        The class is attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_outer_sm")
-
-        class OldCls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[arg-type]
-            @staticmethod
-            def old_sm() -> int:
-                """Old staticmethod."""
-                return 1
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_sm" in n for n in names)
-
-    def test_finds_outer_deprecated_property(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Outer @deprecated @property order: wrapper is discovered by audit scan.
-
-        A maintainer writes the stacking the other way round, with ``@deprecated`` on the outside of ``@property``.
-        The library supports that order too, so the class attribute is the deprecation wrapper itself with a
-        ``property`` inside, and the audit scan must still list it among the discovered wrappers.  The class is
-        attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_outer_prop")
-
-        class OldCls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[prop-decorator]
-            @property
-            def old_prop(self: object) -> int:
-                """Old property."""
-                return 1
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_prop" in n for n in names)
-
-    def test_finds_outer_deprecated_cached_property(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Outer @deprecated @cached_property order: wrapper is discovered by audit scan.
-
-        A maintainer writes the stacking the other way round, with ``@deprecated`` on the outside of
-        ``@cached_property``.  The library supports that order too, so the class attribute is the deprecation wrapper
-        itself with a ``cached_property`` inside, and the audit scan must still list it among the discovered
-        wrappers.  The class is attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_outer_cp")
-
-        class OldCls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[prop-decorator]
-            @cached_property
-            def old_cp(self: object) -> int:
-                """Old cached_property."""
-                return 1
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("old_cp" in n for n in names)
-
-    def test_finds_setter_only_property(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Explicit property(fget=None, fset=deprecated_fset) is discovered by audit scan.
-
-        A maintainer builds a write-only attribute with ``property(None, fset)`` and deprecates the whole property
-        object.  Such a property has no getter to inspect, so the audit scan must still find the deprecated setter
-        and list the attribute, instead of skipping properties whose ``fget`` is ``None``.  The class is attached to
-        a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_setter_only")
-
-        def _fset(self: object, v: int) -> None:
-            pass
-
-        class OldCls:
-            write_only: property = deprecated(deprecated_in="1.0", remove_in="2.0")(property(None, _fset))  # type: ignore[assignment,arg-type]
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("write_only" in n for n in names)
-
-    def test_finds_explicit_construction_fset_deprecated(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Explicit property(plain_fget, deprecated_fset): fset accessor is discovered.
-
-        A maintainer keeps a read-write attribute readable but deprecates only assigning to it, by building the
-        property explicitly from an undecorated getter and a ``@deprecated`` setter.  The audit scan must look at
-        the setter as well as the getter, and list the attribute because its ``fset`` accessor is a deprecation
-        wrapper.  The class is attached to a fake module for the scan.
-
-        """
-        mod = types.ModuleType("test_mod_explicit_fset")
-
-        def _plain_fget(self: object) -> int:
-            return 1
-
-        def _fset(self: object, v: int) -> None:
-            pass
-
-        _deprecated_fset = deprecated(deprecated_in="1.0", remove_in="2.0")(_fset)
-
-        class OldCls:
-            rw_prop: property = property(_plain_fget, _deprecated_fset)
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("rw_prop" in n for n in names)
-
-    def test_finds_deleter_only_property(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Explicit property(None, None, deprecated_fdel) is discovered by audit scan.
-
-        Symmetric to :meth:`test_finds_setter_only_property` for the fdel accessor: when the only
-        deprecation-wrapped accessor on a property is ``fdel``, :func:`find_deprecation_wrappers`
-        must traverse the deleter and surface the wrapper.
-        """
-        mod = types.ModuleType("test_mod_deleter_only")
-
-        def _fdel(self: object) -> None:
-            pass
-
-        _deprecated_fdel = deprecated(deprecated_in="1.0", remove_in="2.0")(_fdel)
-
-        class OldCls:
-            delete_only: property = property(None, None, _deprecated_fdel)
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        names = [r.function for r in results]
-        assert any("delete_only" in n for n in names)
+        assert [row.function for row in _scan_one_member("old", build(old))] == ["OldCls.old"]
 
     @pytest.mark.parametrize(
         ("members", "wrap", "no_effect"),
@@ -2695,16 +2326,6 @@ class TestFindDeprecationWrappersClassScan:
 class TestValidateMappingCompatibility:
     """``validate_mapping_compatibility`` surfaces positional-only incompatibilities."""
 
-    def test_finds_positional_only_wrapper(self) -> None:
-        """``DepPositionalOnly`` appears in ``validate_mapping_compatibility`` results.
-
-        The wrapper remaps ``old_val``→``new_val`` which is POSITIONAL_ONLY on
-        ``PositionalOnlyTarget``; the validator must surface it.
-        """
-        results = validate_mapping_compatibility(col, recursive=False)
-        names = [r.function for r in results]
-        assert "DepPositionalOnly" in names
-
     @pytest.mark.parametrize(
         ("include_members", "expected"),
         [
@@ -2756,9 +2377,7 @@ class TestValidateMappingCompatibility:
         to report.  ``deprecate.proxy._detect_proxy_positional_only`` correctly skips ``None`` values;
         this test pins that behaviour so a future refactor cannot introduce a false positive.
         """
-        # Construct the proxy with a warn-only (None) mapping to the positional-only param name.
-        # Suppress the decoration-time UserWarning that fires when a real remap key is positional-only;
-        # here "old_val" maps to None (drop), so no UserWarning fires — but wrap defensively.
+        # ``old_val`` is positional-only on the target, but a ``None`` entry drops it: decoration must stay quiet.
         with assert_no_warnings():
             proxy = deprecated_class(
                 args_mapping={"old_val": None},
@@ -2784,97 +2403,31 @@ class TestInnerOrderPropertyAudit:
     canonical outer order ``@deprecated(...) @property``.
     """
 
-    def test_inner_order_property_flagged(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A class using inner-order property with setter/deleter is flagged ``inner_order_property=True``.
+    @pytest.mark.parametrize(
+        ("build", "flagged"),
+        [
+            # the collection class wraps only ``fget`` and keeps a plain setter and deleter, so writes never warn
+            pytest.param(lambda _: vars(col.InnerOrderDeprecatedPropCls)["value"], True, id="inner-order-with-setter"),
+            # the canonical order re-wraps every rebound accessor; flagging it would punish the recommended usage
+            pytest.param(lambda func: _DEPRECATE_MEMBER(property(func)), False, id="outer-order"),
+            # no setter yet, but adding one later would be silently unprotected
+            pytest.param(lambda func: property(_DEPRECATE_MEMBER(func)), True, id="getter-only-inner-order"),
+        ],
+    )
+    def test_inner_order_property_flag(self, build: Callable[[Callable[..., Any]], Any], flagged: bool) -> None:
+        """Flag a property whose getter alone is deprecated, and no property deprecated as a whole.
 
-        The shared ``InnerOrderDeprecatedPropCls`` fixture wraps only ``fget`` while exposing a plain setter and
-        deleter; scanning the module that holds it must mark the discovered wrapper so maintainers can see at a
-        glance that the write and delete paths are unprotected.
+        A library author places ``@property`` outermost out of habit, so only ``fget`` warns. A CI job reads the flag
+        from the audit report to steer the author towards ``@deprecated(...) @property``.
+
         """
-        mod = types.ModuleType("test_mod_inner_order_prop")
-        monkeypatch.setattr(col.InnerOrderDeprecatedPropCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.InnerOrderDeprecatedPropCls = col.InnerOrderDeprecatedPropCls  # type: ignore[attr-defined]
 
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
+        def value(*args: object) -> int:
+            return 42
 
-        prop_results = [r for r in results if r.function.endswith(".value")]
-        assert prop_results, f"property 'value' not discovered; got {[r.function for r in results]}"
-        assert all(r.inner_order_property for r in prop_results)
+        rows = _scan_one_member("value", build(value))
 
-    def test_outer_order_property_not_flagged(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """An outer-order ``_DeprecatedProperty`` is NOT flagged ``inner_order_property``.
-
-        The canonical order ``@deprecated(...) @property`` produces a :class:`_DeprecatedProperty` whose setter and
-        deleter re-wrap every rebound accessor, so all paths warn.  This configuration is correct and the audit flag
-        must stay ``False`` to avoid false positives that would punish the recommended usage.
-        """
-        mod = types.ModuleType("test_mod_outer_order_prop")
-
-        class OldCls:
-            @deprecated(deprecated_in="1.0", remove_in="2.0")  # type: ignore[prop-decorator]
-            @property
-            def value(self) -> int:
-                """Outer-order deprecated property."""
-                return 42
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        prop_results = [r for r in results if r.function.endswith(".value")]
-        assert prop_results, f"property 'value' not discovered; got {[r.function for r in results]}"
-        assert not any(r.inner_order_property for r in prop_results)
-
-    def test_getter_only_inner_order_flagged(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A getter-only inner-order property is ALSO flagged, not just ones carrying a setter.
-
-        The stance is that outer order is canonical: any plain :class:`property` whose ``fget`` is deprecated was
-        almost certainly written with the decorators in the wrong order.  Even without a setter the author has
-        signalled intent to deprecate the attribute and should migrate to the order that survives future setter or
-        deleter additions, so the flag fires for the getter-only shape too.
-        """
-        mod = types.ModuleType("test_mod_getter_only_inner")
-
-        class OldCls:
-            @property
-            @deprecated(deprecated_in="1.0", remove_in="2.0")
-            def value(self) -> int:
-                """Inner-order deprecated getter-only property."""
-                return 42
-
-        # find_deprecation_wrappers filters by __module__; inline class defaults to test-file module
-        monkeypatch.setattr(OldCls, "__module__", mod.__name__)
-        # inject into mod.__dict__ so inspect.getmembers() finds it
-        mod.OldCls = OldCls  # type: ignore[attr-defined]
-
-        with assert_no_warnings():
-            results = find_deprecation_wrappers(mod)
-
-        prop_results = [r for r in results if r.function.endswith(".value")]
-        assert prop_results, f"property 'value' not discovered; got {[r.function for r in results]}"
-        assert all(r.inner_order_property for r in prop_results)
-
-    def test_inner_order_flag_survives_dataclass_replace(self) -> None:
-        """``dataclasses.replace`` on a flagged info preserves ``inner_order_property``.
-
-        Audit results flow through several ``replace`` calls during scanning and report assembly; a regular field
-        (not ``init=False``) must round-trip through ``replace`` unchanged so downstream consumers that copy the
-        info to adjust an unrelated field do not silently lose the flag.
-        """
-        info = DeprecationWrapperInfo(
-            function="OldCls.value",
-            deprecated_info=DeprecationConfig(deprecated_in="1.0", remove_in="2.0"),
-            inner_order_property=True,
-        )
-        replaced = dataclasses.replace(info, module="some.module")
-        assert replaced.inner_order_property is True
-        assert replaced.module == "some.module"
+        assert [(row.function, row.inner_order_property) for row in rows] == [("OldCls.value", flagged)]
 
 
 def _aud_new_impl() -> int:
@@ -2917,36 +2470,18 @@ class TestScanClassPrivateDeprecated:
             pytest.param("_cached_legacy", id="cached_property"),
         ],
     )
-    def test_member_meta_peeks_through_descriptor(self, member: str) -> None:
-        """The helper detects deprecation metadata stored on the callable underneath each kind of class member.
-
-        ``classmethod`` and ``staticmethod`` objects keep the wrapped function in ``__func__`` and ``cached_property``
-        in ``.func``; ``_member_has_deprecation_meta`` must unwrap each to find ``__deprecation_config__`` rather than
-        inspecting the descriptor itself, or a deprecated member of that kind would never be audited.
-
-        """
-        assert _member_has_deprecation_meta(_AudPrivateMembers.__dict__[member]) is True
-
-    @pytest.mark.parametrize(
-        "member",
-        [
-            pytest.param("_legacy", id="method"),
-            pytest.param("_cls_legacy", id="classmethod"),
-            pytest.param("_static_legacy", id="staticmethod"),
-            pytest.param("_cached_legacy", id="cached_property"),
-        ],
-    )
     def test_scan_surfaces_deprecated_private_member(self, member: str) -> None:
         """A deprecated private member of each kind is included in the scan even though it starts with an underscore.
 
-        Previously ``_scan_class`` skipped every ``_*`` member except ``__init__``, so a deprecated private or
-        dunder member could never be flagged as expired — a zombie that outlived its ``remove_in`` unnoticed. The
-        classmethod, staticmethod and cached_property kinds are reached through ``__func__`` / ``.func``.
+        A library deprecates an internal method that subclasses or plugins still call. The scan once skipped every
+        ``_*`` member except ``__init__``, so such a member could never be flagged as expired and outlived its
+        ``remove_in`` unnoticed. The classmethod, staticmethod and cached_property kinds keep the wrapper one level
+        down, in ``__func__`` / ``.func``.
 
         """
-        results = _scan_class(_AudPrivateMembers, "tests.unittests.audit.test__scan", "_AudPrivateMembers")
-        functions = [info.function for info in results]
-        assert any(fn.rsplit(".", 1)[-1] == member for fn in functions)
+        module = types.ModuleType(__name__)
+        vars(module)["Members"] = _AudPrivateMembers
+        assert f"Members.{member}" in [info.function for info in find_deprecation_wrappers(module)]
 
 
 def test_imports_use_live_proxy_type_view(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

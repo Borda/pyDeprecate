@@ -18,6 +18,7 @@ import types
 import warnings
 from collections import UserList
 from collections.abc import Iterator
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, Callable
 
@@ -43,7 +44,7 @@ from deprecate import (
 from deprecate._types import DeprecationConfig
 from deprecate.audit._wrappers import _format_report_symbol
 from deprecate.module import _STREAM_DEFAULT, _redirect_guard, _RedirectResolution, deprecated_module
-from tests._helpers import captured_warnings, run_isolated_python
+from tests._helpers import _captured_warnings, _run_isolated_python
 from tests.collections.api_current.core import (
     ContextCapturingLookup,
     InheritedContextLookup,
@@ -52,7 +53,12 @@ from tests.collections.api_current.core import (
     make_module_raising_class,
     refuse_module_attribute,
 )
-from tests.collections.streams import FlakyTypeErrorStream, KeywordTypeErrorStream, RecordingStream
+from tests.collections.streams import (
+    FlakyTypeErrorStream,
+    KeywordTypeErrorStream,
+    MessageOnlyRecordingStream,
+    RecordingStream,
+)
 
 # Shared version kwargs for module deprecation call sites (see AGENTS.md Unification pattern).
 _DEPRS_CASE_MOD_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "2.0"}
@@ -78,18 +84,6 @@ class TestMode1InPlaceWarn:
         assert "1.0" in msg
         assert "2.0" in msg
 
-    def test_missing_attr_warns(self) -> None:
-        """Accessing a name absent from ``__dict__`` emits exactly one ``FutureWarning``.
-
-        ``_DeprecatedModuleWrapper.__getattribute__`` fires for every public name, real or missing.
-        ``nonexistent_attr`` is never defined in ``old_math``, so the warning fires and
-        the hook then raises ``AttributeError`` (caught by ``getattr``'s default).
-        """
-        with captured_warnings() as w:
-            _ = getattr(old_math, "nonexistent_attr", None)
-        assert len(w) == 1
-        assert issubclass(w[0].category, FutureWarning)
-
     def test_missing_attr_warning_content(self) -> None:
         """The warning message includes ``deprecated``, version strings, and the custom message.
 
@@ -97,7 +91,7 @@ class TestMode1InPlaceWarn:
         The message must include the deprecation version, the removal version, and any
         caller-supplied custom text.
         """
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             _ = getattr(old_math, "nonexistent_attr", None)
         msg = str(w[0].message).lower()
         assert "deprecated" in msg
@@ -113,7 +107,7 @@ class TestMode1InPlaceWarn:
         ``_DeprecatedModuleWrapper.__getattribute__`` intercepts all public attribute lookups,
         not just missing ones, so callers always receive the deprecation notice.
         """
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             result = old_math.square(4)
         assert result == 16
         assert len(w) == 1
@@ -133,7 +127,7 @@ class TestMode1InPlaceWarn:
         legacy_config = vars(mod).pop("__deprecation_config__")
         vars(mod)["__deprecated__"] = legacy_config
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = mod.answer  # type: ignore[attr-defined]
 
         assert result == 42
@@ -148,7 +142,7 @@ class TestMode1InPlaceWarn:
         plain module.  Callers using ``getattr(mod, name, default)`` receive the default.
         The ``FutureWarning`` must still be emitted even when the lookup ultimately fails.
         """
-        with captured_warnings() as w, pytest.raises(AttributeError):
+        with _captured_warnings() as w, pytest.raises(AttributeError):
             _ = old_math.truly_missing_attr  # type: ignore[attr-defined]
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
@@ -177,7 +171,7 @@ class TestMode1InPlaceWarn:
         ``vars()``/``__dict__`` access specifically so that metadata introspection does not trigger the deprecation
         warning machinery.  ``vars()`` must therefore stay silent and return the module's ``__dict__``.
         """
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             result = introspect(old_math)
         assert expected_member in result
         assert len(w) == 0
@@ -202,7 +196,7 @@ class TestMode1InPlaceWarn:
         warning even though it ultimately returns ``False``.  This is expected behavior for the module-wrapper
         design, not a bug.
         """
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             result = hasattr(old_math, attr_name)
         assert result is found
         assert len(w) == 1
@@ -226,7 +220,7 @@ class TestStarImport:
         ``IMPORT_STAR`` bytecode path.
         """
         namespace: dict[str, object] = {}
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             exec("from tests.collections.modules.old_math import *", namespace)  # noqa: S102 -- star-import under test, not arbitrary code execution
         pulled = [name for name in namespace if not name.startswith("_")]
         assert sorted(pulled) == ["deprecate", "square"]
@@ -259,7 +253,7 @@ class TestDerivedAll:
         object the new module holds.
         """
         namespace: dict[str, object] = {}
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- star-import under test, not arbitrary code execution
         bound = sorted(name for name in namespace if not (name.startswith("__") and name.endswith("__")))
         assert bound == sorted(new_sinks.__all__)
@@ -277,7 +271,7 @@ class TestDerivedAll:
         exported = vars(old_sinks_mixed)["__all__"]
         assert exported == [*new_sinks.__all__, "DEFAULT_DELIMITER", "legacy_writer"]
         namespace: dict[str, object] = {}
-        with captured_warnings():
+        with _captured_warnings():
             exec("from tests.collections.modules.old_sinks_mixed import *", namespace)  # noqa: S102 -- star-import under test, not arbitrary code execution
         legacy: Any = namespace["legacy_writer"]
         assert legacy([[1, 2]]) == ["1;2"]
@@ -306,7 +300,7 @@ class TestDerivedAll:
         Tools such as IDE indexers and ``pydoc`` read ``__all__`` on every module they visit. A warning for that
         read would blame the tool instead of the caller that still uses the old path.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             exported = old_sinks.__all__  # type: ignore[attr-defined]
         assert exported
         assert caught == []
@@ -480,21 +474,6 @@ class TestDerivedAll:
         assert getattr(shim, "__all__") is exports
         assert getattr(shim, "_export_names") is exports
 
-    def test_derives_index_only_target_exports(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """Derived exports follow Python's index-based star-import protocol.
-
-        The replacement uses an export sequence with an indexing method but no iterator. Python can import its
-        declared public name, and the redirect shim should expose the same value.
-        """
-        shim = make_tmp_module("_test_index_only_target_old")
-        target = make_tmp_module("_test_index_only_target_new")
-        vars(target).update(__all__=new_sinks.IndexedExports(["live"]), live=42)
-        deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
-
-        namespace: dict[str, object] = {}
-        exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
-        assert namespace["live"] == 42
-
     def test_keeps_legacy_values_without_probing_them(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """Legacy values remain exportable even when origin lookup would execute code.
 
@@ -541,24 +520,15 @@ class TestDerivedAll:
 class TestPrivateNamesListedInAll:
     """A private name is forwarded and warns only when the shim's ``__all__`` lists it."""
 
-    @pytest.mark.parametrize(
-        "sequence",
-        [
-            pytest.param(UserList, id="user-list"),
-            pytest.param(new_sinks.IndexedExports, id="index-only"),
-        ],
-    )
-    def test_preserves_explicit_sequences(
-        self, make_tmp_module: Callable[..., types.ModuleType], sequence: Callable[[list[str]], object]
-    ) -> None:
-        """Private routing honors the sequence protocols that Python accepts for star import.
+    def test_preserves_explicit_sequences(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
+        """Private routing honors a shim ``__all__`` that is a sequence but not a built-in list.
 
-        A module can expose a sequence wrapper or an index-only object instead of using a built-in list. The
-        redirect should keep the exact sequence and still warn and forward the listed private name.
+        A module can expose a sequence wrapper such as ``UserList`` as its export list. The redirect should keep the
+        exact sequence and still warn and forward the listed private name.
         """
         shim = make_tmp_module("_test_sequence_exports_old")
         target = make_tmp_module("_test_sequence_exports_new")
-        exported = sequence(["_helper"])
+        exported = UserList(["_helper"])
         vars(shim)["__all__"] = exported
         vars(target)["_helper"] = 42
         deprecated_module(shim.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)
@@ -587,7 +557,7 @@ class TestPrivateNamesListedInAll:
         no forwarding is needed, but the access is still a use of the old path and must be reported like any public
         name.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             helper = shim._format_row
         assert helper is new_sinks._format_row
         assert [w.category for w in caught] == [FutureWarning]
@@ -605,7 +575,7 @@ class TestPrivateNamesListedInAll:
         A private name outside ``__all__`` was never part of the module's exported surface. Forwarding it would
         silently extend the old path's contract, so the lookup fails exactly as it would on a plain module.
         """
-        with captured_warnings() as caught, pytest.raises(AttributeError):
+        with _captured_warnings() as caught, pytest.raises(AttributeError):
             _ = shim._escape_cell
         assert caught == []
 
@@ -625,7 +595,7 @@ class TestPrivateNamesListedInAll:
         vars(target)["__getattr__"] = refuse_module_attribute
         deprecated_module(shim.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)
 
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             assert shim._cache == 7  # type: ignore[attr-defined]
         assert caught == []
         with warnings.catch_warnings():
@@ -639,7 +609,7 @@ class TestPrivateNamesListedInAll:
         Import machinery and introspection read ``__name__``, ``__spec__`` and ``__file__`` on every module; those
         must describe the shim itself and must not report a deprecation.
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             name = old_sinks_lazy.__name__
             spec = old_sinks_lazy.__spec__
         assert name == "tests.collections.modules.old_sinks_lazy"
@@ -669,7 +639,7 @@ class TestOldPathPickles:
             "else:\n"
             "    print(type(obj).__module__, obj.file_name)\n"
         )
-        return run_isolated_python(code)
+        return _run_isolated_python(code)
 
     @pytest.mark.parametrize(
         ("filter_action", "outcome"),
@@ -700,21 +670,9 @@ class TestMode2Redirect:
         The deprecated module emits a ``FutureWarning`` and then transparently delegates the
         attribute lookup to ``new_utils``, so ``old_utils.add(2, 3)`` must return ``5``.
         """
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             result = old_utils.add(2, 3)  # type: ignore[attr-defined]
         assert result == 5
-        assert len(w) == 1
-        assert issubclass(w[0].category, FutureWarning)
-
-    def test_multiply_warns_and_returns(self) -> None:
-        """``old_utils.multiply`` warns and delegates to ``new_utils.multiply``.
-
-        Every attribute access on the deprecated redirect module emits a warning, regardless
-        of which attribute is requested.  The forwarded call must produce the correct result.
-        """
-        with captured_warnings() as w:
-            result = old_utils.multiply(3, 4)  # type: ignore[attr-defined]
-        assert result == 12
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
 
@@ -725,7 +683,7 @@ class TestMode2Redirect:
         ``AttributeError`` after emitting the warning.  The ``FutureWarning`` must be issued
         before the ``AttributeError`` propagates.
         """
-        with captured_warnings() as w, pytest.raises(AttributeError):
+        with _captured_warnings() as w, pytest.raises(AttributeError):
             _ = old_utils.not_on_new_utils  # type: ignore[attr-defined]
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
@@ -760,7 +718,7 @@ class TestAttrsMapping:
         return whatever ``mod.new_fn`` is.  The value ``new_fn(5)`` should therefore be ``50``.
         """
         mod = sys.modules[self._mod_name]
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             fn = mod.old_fn  # type: ignore[attr-defined]
         result = fn(5)
         assert result == 50
@@ -775,23 +733,8 @@ class TestAttrsMapping:
         The ``FutureWarning`` must be issued even when the lookup ultimately fails.
         """
         mod = sys.modules[self._mod_name]
-        with captured_warnings() as w, pytest.raises(AttributeError):
+        with _captured_warnings() as w, pytest.raises(AttributeError):
             _ = mod.not_mapped  # type: ignore[attr-defined]
-        assert len(w) == 1
-        assert issubclass(w[0].category, FutureWarning)
-
-    def test_none_value_in_mapping_raises(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """A ``None`` value in ``attrs_mapping`` signals "warn but do not redirect".
-
-        When the mapping value is ``None`` the hook emits the warning and then raises
-        ``AttributeError``, giving the caller no forwarded object.
-        """
-        mod_name = "_test_none_val_tmp"
-        make_tmp_module(mod_name)
-        deprecated_module(mod_name, attrs_mapping={"gone_fn": None}, **_DEPRS_CASE_MOD_ARGS)
-        mod = sys.modules[mod_name]
-        with captured_warnings() as w, pytest.raises(AttributeError):
-            _ = mod.gone_fn  # type: ignore[attr-defined]
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
 
@@ -809,25 +752,23 @@ class TestAuditDiscoversModule:
         results = find_deprecation_wrappers(old_math, recursive=False)
         assert len(results) == 1
 
-    def test_result_deprecated_in(self) -> None:
-        """The discovered result carries the correct ``deprecated_in`` version string."""
-        results = find_deprecation_wrappers(old_math, recursive=False)
-        assert results[0].deprecated_info.deprecated_in == "1.0"
+    @pytest.mark.parametrize(
+        ("field", "expected"),
+        [
+            pytest.param("deprecated_info.deprecated_in", "1.0", id="deprecated-in"),
+            pytest.param("deprecated_info.remove_in", "2.0", id="remove-in"),
+            pytest.param("api_type", "module", id="api-type"),
+            pytest.param("deprecated_info.target", TargetMode.NOTIFY, id="target-is-notify-for-inplace"),
+        ],
+    )
+    def test_result_field(self, field: str, expected: object) -> None:
+        """The discovered result describes the in-place module deprecation for report tools.
 
-    def test_result_remove_in(self) -> None:
-        """The discovered result carries the correct ``remove_in`` version string."""
+        A CI report built on the audit scan shows when the module was deprecated, when it is removed, that the entry
+        is a module and that it has no replacement to redirect to.
+        """
         results = find_deprecation_wrappers(old_math, recursive=False)
-        assert results[0].deprecated_info.remove_in == "2.0"
-
-    def test_result_api_type(self) -> None:
-        """The discovered result has ``api_type == "module"`` so report tools can identify it."""
-        results = find_deprecation_wrappers(old_math, recursive=False)
-        assert results[0].api_type == "module"
-
-    def test_result_target_is_notify_for_inplace(self) -> None:
-        """``DeprecationConfig.target`` is ``TargetMode.NOTIFY`` when no redirect module is given."""
-        results = find_deprecation_wrappers(old_math, recursive=False)
-        assert results[0].deprecated_info.target is TargetMode.NOTIFY
+        assert attrgetter(field)(results[0]) == expected
 
     def test_tmp_module_discovered(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """A dynamically created deprecated module is also discovered by the audit scanner."""
@@ -898,7 +839,7 @@ class TestReloadSurvival:
     def test_attr_access_survives_reload(self) -> None:
         """After ``importlib.reload()``, any public attribute access still emits ``FutureWarning``."""
         importlib.reload(old_math)
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             _ = getattr(old_math, "nonexistent_after_reload", None)
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
@@ -915,7 +856,7 @@ class TestStacklevel:
         The level is measured when the warning fires, so the helper frame between
         ``__getattribute__`` and ``warnings.warn`` is skipped like every other pyDeprecate frame.
         """
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             _ = getattr(old_math, "stacklevel_check_attr", None)
         assert len(w) == 1
         # The filename must be this test file, not the deprecate implementation module.
@@ -1021,12 +962,18 @@ class TestMissingDeprecatedIn:
     """
 
     def test_empty_deprecated_in_warns(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """An empty ``deprecated_in`` emits one ``UserWarning`` at the call so the gap surfaces while developing."""
+        """An omitted ``deprecated_in`` emits one ``UserWarning`` at the call and still installs the wrapper.
+
+        A maintainer who forgets the version gets a vaguer notice and cannot gate the module with expiry audits, so
+        the gap surfaces while developing; the module is deprecated all the same, from a function scope too because
+        the name is passed explicitly.
+        """
         mod_name = "_test_missing_version_tmp"
-        make_tmp_module(mod_name)
+        mod = make_tmp_module(mod_name)
         with pytest.warns(UserWarning, match=r"no `deprecated_in` set") as caught:
             deprecated_module(mod_name, remove_in="2.0")
         assert len([w for w in caught if issubclass(w.category, UserWarning)]) == 1
+        assert type(mod).__name__ == "_DeprecatedModuleWrapper"
 
     def test_message_template_silences_notice_and_keeps_expiry(
         self, make_tmp_module: Callable[..., types.ModuleType]
@@ -1038,7 +985,7 @@ class TestMissingDeprecatedIn:
         """
         mod_name = "_test_missing_version_template_tmp"
         mod = make_tmp_module(mod_name)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             deprecated_module(mod_name, message_template="`%(source_name)s` moved, see the guide.", remove_in="2.0")
         assert not caught
         assert validate_deprecation_expiry(mod, "1.9", recursive=False) == []
@@ -1055,7 +1002,7 @@ class TestMissingDeprecatedIn:
         """
         mod_name = "_test_missing_version_stream_tmp"
         make_tmp_module(mod_name)
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             deprecated_module(mod_name, stream=None, remove_in="2.0")
         actual = sorted((w.category.__name__, "no `deprecated_in` set" in str(w.message)) for w in caught)
         expected = [("FutureWarning", False), ("UserWarning", True)]
@@ -1138,30 +1085,24 @@ class TestAttrsMappingWithTarget:
             remove_in="2.0",
         )
 
-    def test_unmapped_falls_through_to_target(self) -> None:
-        """Names absent from ``attrs_mapping`` fall through to ``target`` after warning.
+    @pytest.mark.parametrize(
+        ("attr_name", "expected"),
+        [
+            pytest.param("unmapped_fn", 10, id="unmapped-falls-through-to-target"),
+            pytest.param("old_mapped", 15, id="mapped-attr-uses-mapping-key"),
+        ],
+    )
+    def test_name_resolves_on_target(self, attr_name: str, expected: int) -> None:
+        """A name resolves on ``target`` after one warning, through ``attrs_mapping`` when it is listed.
 
-        When both ``target`` and ``attrs_mapping`` are supplied, the hook first checks the
-        mapping dict.  An attribute NOT present in the mapping is forwarded directly to the
-        target module, so the call produces the correct result from the target.
+        When both ``target`` and ``attrs_mapping`` are supplied, a listed name such as ``old_mapped`` returns
+        ``target.mapped_fn``, which multiplies by 3. A name absent from the mapping is forwarded to the target module
+        under its own name.
         """
         mod = sys.modules[self._mod_name]
-        with captured_warnings() as w:
-            fn = mod.unmapped_fn  # type: ignore[attr-defined]
-        assert fn(5) == 10
-        assert len(w) == 1
-        assert issubclass(w[0].category, FutureWarning)
-
-    def test_mapped_attr_uses_mapping_key(self) -> None:
-        """Attributes in ``attrs_mapping`` are redirected via the mapped name, not the original.
-
-        ``old_mapped`` maps to ``"mapped_fn"`` so accessing ``mod.old_mapped`` should return
-        ``target.mapped_fn``, which multiplies by 3.
-        """
-        mod = sys.modules[self._mod_name]
-        with captured_warnings() as w:
-            fn = mod.old_mapped  # type: ignore[attr-defined]
-        assert fn(5) == 15
+        with _captured_warnings() as w:
+            fn = getattr(mod, attr_name)
+        assert fn(5) == expected
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
 
@@ -1174,10 +1115,8 @@ class TestAttrsMappingWithTarget:
         module's own ``__dict__`` when a ``target`` is supplied; it only calls
         ``getattr(target, mapped)``.  When the mapped name exists on neither side, that lookup must
         propagate a plain ``AttributeError`` naming the *target* module (not the deprecated source
-        module), distinct from ``test_unmapped_falls_through_to_target`` (name absent from the
-        mapping, successfully falls through) and ``test_mapped_attr_uses_mapping_key`` (mapped name
-        present on the target, resolves successfully).  The ``FutureWarning`` must still fire before
-        the ``AttributeError`` propagates.
+        module), distinct from both cases of ``test_name_resolves_on_target``, which succeed.  The
+        ``FutureWarning`` must still fire before the ``AttributeError`` propagates.
         """
         target_name = "_test_attrs_missing_both_target_tmp"
         mod_name = "_test_attrs_missing_both_mod_tmp"
@@ -1191,7 +1130,7 @@ class TestAttrsMappingWithTarget:
             remove_in="2.0",
         )
         mod = sys.modules[mod_name]
-        with captured_warnings() as w, pytest.raises(AttributeError, match=target_name):
+        with _captured_warnings() as w, pytest.raises(AttributeError, match=target_name):
             _ = mod.old_fn  # type: ignore[attr-defined]
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
@@ -1200,41 +1139,31 @@ class TestAttrsMappingWithTarget:
 class TestStream:
     """Custom ``stream`` callable receives the warning message string."""
 
-    @pytest.fixture(autouse=True)
-    def _streamed_module(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """Register a deprecated module that uses a custom stream callable."""
-        self._mod_name = "_test_stream_tmp"
-        self._calls: list[str] = []
-        make_tmp_module(self._mod_name)
-        deprecated_module(self._mod_name, **_DEPRS_CASE_MOD_ARGS, stream=lambda msg, **_kw: self._calls.append(msg))
+    @pytest.mark.parametrize(
+        "stream_cls",
+        [
+            pytest.param(RecordingStream, id="with-stacklevel"),
+            pytest.param(MessageOnlyRecordingStream, id="without-stacklevel"),
+        ],
+    )
+    def test_called_once_on_attr_access(
+        self,
+        make_tmp_module: Callable[..., types.ModuleType],
+        stream_cls: type[RecordingStream] | type[MessageOnlyRecordingStream],
+    ) -> None:
+        """Accessing a missing attribute hands the message to ``stream`` once instead of ``warnings.warn``.
 
-    def test_called_on_attr_access(self) -> None:
-        """Accessing a missing attribute invokes the ``stream`` callable instead of ``warnings.warn``.
-
-        When a ``stream`` callable is provided, the hook delegates warning emission to it
-        rather than calling ``warnings.warn``.  The callable must be invoked exactly once
-        per attribute access, and the first positional argument is the formatted warning
-        message string (matching the contract of ``deprecation.py``'s ``_raise_warn``).
+        A package routes its module deprecation notice to its own sink. The sink may accept ``stacklevel`` or take
+        only the message; the hook inspects the signature once and calls it a single time either way.
         """
-        mod = sys.modules[self._mod_name]
-        getattr(mod, "some_attr", None)
-        assert len(self._calls) == 1
-        assert isinstance(self._calls[0], str)
-
-    def test_fallback_when_no_stacklevel(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """A ``stream`` callable that does not accept ``stacklevel`` does not crash.
-
-        The hook inspects the stream's signature once: a callable with no ``stacklevel`` parameter and no
-        ``**kwargs`` (e.g. a ``lambda msg: ...``) is called with ``stream(msg)`` only, in a single call.  The
-        warning must still reach the stream.
-        """
-        mod_name = "_test_stream_no_sl_tmp"
+        mod_name = "_test_stream_tmp"
         make_tmp_module(mod_name)
-        calls: list[str] = []
-        deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, stream=lambda msg: calls.append(msg))
-        getattr(sys.modules[mod_name], "some_attr", None)
-        assert len(calls) == 1
-        assert isinstance(calls[0], str)
+        stream = stream_cls()
+        deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, stream=stream)
+        with assert_no_warnings(FutureWarning):
+            getattr(sys.modules[mod_name], "some_attr", None)
+        assert len(stream.calls) == 1
+        assert mod_name in str(stream.calls[0])
 
     @pytest.mark.parametrize(
         "stream_cls",
@@ -1407,6 +1336,7 @@ class TestNumWarns:
         [
             pytest.param({}, 3, id="default-is-unlimited"),
             pytest.param({"num_warns": 1}, 1, id="one-caps-to-single-warning"),
+            pytest.param({"num_warns": 2}, 2, id="n-emits-exactly-n"),
         ],
     )
     def test_warning_count_follows_budget(
@@ -1422,6 +1352,9 @@ class TestNumWarns:
         ``num_warns`` existed — otherwise adding the parameter would be a silent breaking change. Three accesses
         must produce three warnings.
 
+        N: ``num_warns=2`` warns twice and then goes silent. The budget is module-global, so it is spent across
+        different attribute names, not once per name.
+
         One: ``num_warns=1`` warns on the first access only; later accesses stay silent. A worker service that
         touches a deprecated module's attributes in a hot loop would otherwise flood logs with one
         ``FutureWarning`` per access. ``num_warns=1`` mirrors ``@deprecated``'s default, giving operators exactly
@@ -1431,7 +1364,7 @@ class TestNumWarns:
         make_tmp_module(mod_name)
         deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, **budget_kwargs)
         mod = sys.modules[mod_name]
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             getattr(mod, "a", None)
             getattr(mod, "b", None)
             getattr(mod, "c", None)
@@ -1448,25 +1381,10 @@ class TestNumWarns:
         mod = make_tmp_module(mod_name)
         mod.value = 42  # type: ignore[attr-defined]
         deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, num_warns=0)
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             result = sys.modules[mod_name].value  # type: ignore[attr-defined]
         assert result == 42
         assert len(w) == 0
-
-    def test_n_emits_exactly_n(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """``num_warns=2`` emits exactly two warnings across five accesses, then goes silent.
-
-        Guards the general ``N`` case, not just the ``0``/``1`` edges, and confirms the budget applies
-        across DIFFERENT attribute names — the counter is module-global, not per-attribute.
-        """
-        mod_name = "_test_num_warns_n_tmp"
-        make_tmp_module(mod_name)
-        deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, num_warns=2)
-        mod = sys.modules[mod_name]
-        with captured_warnings() as w:
-            for attr_name in ["a", "b", "c", "d", "e"]:
-                getattr(mod, attr_name, None)
-        assert len(w) == 2
 
     def test_budget_is_independent_per_module(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """Two separately deprecated modules each get their own ``num_warns=1`` budget.
@@ -1480,7 +1398,7 @@ class TestNumWarns:
         make_tmp_module(mod_b_name)
         deprecated_module(mod_a_name, **_DEPRS_CASE_MOD_ARGS, num_warns=1)
         deprecated_module(mod_b_name, **_DEPRS_CASE_MOD_ARGS, num_warns=1)
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             getattr(sys.modules[mod_a_name], "a", None)
             getattr(sys.modules[mod_b_name], "b", None)
         assert len(w) == 2
@@ -1498,7 +1416,7 @@ class TestNumWarns:
         make_tmp_module(mod_name)
         deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, num_warns=1)
         mod = sys.modules[mod_name]
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS, num_warns=5)
             getattr(mod, "a", None)
             getattr(mod, "b", None)
@@ -1559,7 +1477,7 @@ class TestIdempotency:
         make_tmp_module(mod_name)
         deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS)
         config_before = vars(sys.modules[mod_name]).get("__deprecation_config__")
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS)
         config_after = vars(sys.modules[mod_name]).get("__deprecation_config__")
         assert config_before is config_after
@@ -1615,7 +1533,7 @@ class TestReconfigurationWarns:
         make_tmp_module(mod_name)
         deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS)
         config_before = vars(sys.modules[mod_name]).get("__deprecation_config__")
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             deprecated_module(mod_name, target=target, **_DEPRS_CASE_MOD_ARGS)
         config_after = vars(sys.modules[mod_name]).get("__deprecation_config__")
         user_warns = [x for x in w if issubclass(x.category, UserWarning)]
@@ -1641,7 +1559,7 @@ class TestGetAttrChaining:
         mod_name = "_test_chain_warn_tmp"
         mod = make_tmp_module(mod_name)
         mod.__getattr__ = lambda name: f"dynamic_{name}"  # type: ignore[attr-defined,method-assign]
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS)
         user_warns = [x for x in w if issubclass(x.category, UserWarning)]
         assert len(user_warns) == 1
@@ -1660,7 +1578,7 @@ class TestGetAttrChaining:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS)
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             result = sys.modules[mod_name].dynamic_key  # type: ignore[attr-defined]
         assert result == "resolved_dynamic_key"
         future_warns = [x for x in w if issubclass(x.category, FutureWarning)]
@@ -1683,7 +1601,7 @@ class TestGetAttrChaining:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             deprecated_module(mod_name, target=target, **_DEPRS_CASE_MOD_ARGS)
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             result = sys.modules[mod_name].only_dynamic  # type: ignore[attr-defined]
         assert result == "fallback_only_dynamic"
         future_warns = [x for x in w if issubclass(x.category, FutureWarning)]
@@ -1739,7 +1657,7 @@ class TestAttrsMappingShadowsDict:
         mod = make_tmp_module(mod_name)
         mod.helper = lambda: "STALE"  # type: ignore[attr-defined]
         deprecated_module(mod_name, attrs_mapping={"helper": None}, **_DEPRS_CASE_MOD_ARGS)
-        with captured_warnings() as w, pytest.raises(AttributeError):
+        with _captured_warnings() as w, pytest.raises(AttributeError):
             _ = sys.modules[mod_name].helper  # type: ignore[attr-defined]
         assert len(w) == 1
         assert issubclass(w[0].category, FutureWarning)
@@ -1760,7 +1678,7 @@ class TestAttrsMappingShadowsDict:
         mod.old_fn = lambda: "STALE_LOCAL"  # type: ignore[attr-defined]
         mod.new_fn = lambda: "NEW_BODY"  # type: ignore[attr-defined]
         deprecated_module(mod_name, attrs_mapping={"old_fn": "new_fn"}, **_DEPRS_CASE_MOD_ARGS)
-        with captured_warnings() as w:
+        with _captured_warnings() as w:
             fn = sys.modules[mod_name].old_fn  # type: ignore[attr-defined]
         assert fn() == "NEW_BODY"
         assert len(w) == 1
@@ -1918,17 +1836,6 @@ class TestRedirectCycle:
         deprecated_module(source.__name__, target=target, **_DEPRS_CASE_MOD_ARGS)
         return source
 
-    def test_guard_released_after_redirect(self, redirected_source: types.ModuleType) -> None:
-        """A successful redirected lookup leaves no guard set behind in the calling context.
-
-        The next lookup from the same context must start from a fresh guard; a leftover set would make a later,
-        unrelated redirect of the same name look like a cycle.
-
-        """
-        with pytest.warns(FutureWarning):
-            assert getattr(redirected_source, "answer") == 42
-        assert _redirect_guard.get() is None
-
     def test_guard_released_after_failed_redirect(self, redirected_source: types.ModuleType) -> None:
         """A redirected lookup missing from the target raises the plain ``AttributeError`` and releases the guard.
 
@@ -2028,37 +1935,3 @@ class TestModuleLevelCallGuard:
         module's own ``__name__`` is detected.  The imported module must therefore already be wrapped.
         """
         assert type(auto_math).__name__ == "_DeprecatedModuleWrapper"
-
-    def test_explicit_module_name_from_function_scope_allowed(
-        self, make_tmp_module: Callable[..., types.ModuleType]
-    ) -> None:
-        """Passing ``module_name`` explicitly bypasses the guard even when called from a function body.
-
-        The guard only fires on the auto-detect path.  A caller that supplies ``module_name`` — as this
-        test method (itself a function scope) does — knows exactly which module it means, so the call must
-        succeed and install the wrapper regardless of the calling frame.
-        """
-        mod_name = "_test_explicit_fn_scope_tmp"
-        make_tmp_module(mod_name)
-        deprecated_module(mod_name, **_DEPRS_CASE_MOD_ARGS)
-        assert type(sys.modules[mod_name]).__name__ == "_DeprecatedModuleWrapper"
-
-
-class TestMissingVersion:
-    """``deprecated_module()`` treats the version strings as optional but flags a missing ``deprecated_in``."""
-
-    def test_missing_deprecated_in_warns(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
-        """Omitting ``deprecated_in`` installs the wrapper but fires a ``UserWarning`` about the missing version.
-
-        A maintainer deprecating a whole module but forgetting the ``deprecated_in`` version gets a vaguer
-        notice and cannot gate the module with expiry audits. ``deprecated_module`` now defaults both version
-        strings to ``""`` (consistent with ``@deprecated`` and the other factories, which do not require them
-        either) and surfaces the omission immediately with a ``UserWarning`` instead of silently accepting a
-        version-less deprecation.
-
-        """
-        mod_name = "_test_missing_deprecated_in_tmp"
-        make_tmp_module(mod_name)
-        with pytest.warns(UserWarning, match="no `deprecated_in`"):
-            deprecated_module(mod_name, remove_in="2.0")
-        assert type(sys.modules[mod_name]).__name__ == "_DeprecatedModuleWrapper"

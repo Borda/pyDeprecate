@@ -605,6 +605,7 @@ def _field_rows(
     only: Optional[set[str]],
     *,
     claim_fields: bool,
+    settled_members: frozenset[str],
 ) -> list[DeprecationWrapperInfo]:
     """Claim local declarations once, leaving ordinary replacements and unrelated methods for the member scan."""
     rows: list[DeprecationWrapperInfo] = []
@@ -613,7 +614,14 @@ def _field_rows(
         return rows
     issue = _field_conflict(reader=reader, lineage=lineage)
     if issue:
-        reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {issue}", subject=(module, name)))
+        reader.gaps.append(
+            _FoundGap(
+                _GapKind.STATIC_UNRESOLVED,
+                f"{module}.{name}: {issue}",
+                subject=(module, name),
+                settled_members=settled_members,
+            )
+        )
         reader.settled_fields.update(id(owner.cls) for owner in owners)
     for owner in owners:
         cls = owner.cls
@@ -678,12 +686,17 @@ def _member_rows(
                 )
             )
         members = {key: member for key, member in members.items() if key in only and key not in forwarded}
+    # Already-read methods remain visible when an inherited member or field schedule is unresolved.
+    settled_members = (
+        frozenset() if None in value.changed_attrs else frozenset(value.plain_methods.difference(value.changed_attrs))
+    )
     for base in dict.fromkeys(unaudited):
         reader.settled_fields.add(id(value))
         reader.gaps.append(
             _FoundGap(
                 kind=_GapKind.STATIC_UNRESOLVED,
                 detail=f"{module}.{name}: members inherited from {base} are not audited",
+                settled_members=settled_members,
             )
         )
     # A nested class also exposed at module level already has a direct scan there.
@@ -699,6 +712,7 @@ def _member_rows(
         seen=seen,
         only=only,
         claim_fields=claim_fields,
+        settled_members=settled_members,
     )
     for attr in sorted(members):
         member = members[attr]

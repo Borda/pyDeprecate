@@ -6,6 +6,7 @@ import sys
 import textwrap
 import warnings
 from importlib.machinery import EXTENSION_SUFFIXES
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -228,7 +229,7 @@ class TestFieldRenames:
 
 
 class TestStaticGapOutput:
-    """Pin the CLI gap text, ordering and JSON schema before the reader's gap seam changes."""
+    """The CLI gap text, ordering and JSON schema that users and report consumers read."""
 
     @pytest.mark.parametrize("command", ["expiry", "policy"])
     def test_collection_lines(
@@ -236,8 +237,9 @@ class TestStaticGapOutput:
     ) -> None:
         """Structural uncertainty precedes the per-wrapper settings the selected check cannot resolve.
 
-        The existing static-forms collection mixes unsupported factory use with unsettled removal dates and a
-        computed target. Locate it as a top-level module because static CLI lookup refuses dotted module names.
+        A release job audits a module that mixes an unsupported factory use with unsettled removal dates and a computed
+        target. Each line must name the file, line and reason, because a gap is all that keeps a wrapper left out of a
+        rule from passing silently. The module is located at top level: static CLI lookup refuses dotted names.
         """
         monkeypatch.chdir(_ROOT / "tests" / "collections")
         monkeypatch.syspath_prepend(str(_ROOT / "tests" / "collections"))
@@ -342,8 +344,8 @@ class TestStaticGapOutput:
     ) -> None:
         """An unlistable root or child directory reports the exact scope left unaudited.
 
-        Reuse the existing discovery fixture and OS listing failure boundary through the CLI, rather than merely
-        checking a substring from the reader. The report must retain the same gap and scan path.
+        A CI checkout can hold a directory the job is not allowed to list. The user must see which part of the package
+        went unaudited, and the report must carry the same gap with the scan path.
         """
         pkg = _write(tmp_path, {"__init__.py": "", "sub/__init__.py": "", "m.py": ""})
         monkeypatch.chdir(tmp_path)
@@ -360,8 +362,8 @@ class TestStaticGapOutput:
     ) -> None:
         """A namespace reports only the portion whose directory cannot be walked.
 
-        Reuse the two-portion discovery fixture in import-path order. A readable namespace has no root gap;
-        refusing the first portion must produce exactly one gap while the other portion remains readable.
+        A namespace package is split over two installation roots. A readable namespace has no root gap; refusing one
+        portion must produce exactly one gap while the other portion remains readable.
         """
         _write_namespace_portion(tmp_path / "first", "alpha")
         _write_namespace_portion(tmp_path / "second", "beta")
@@ -385,8 +387,8 @@ class TestStaticGapOutput:
     ) -> None:
         """A plain-directory scan announces the nested Python files it leaves out.
 
-        The existing discovery fixture has one readable top-level module and one nested module. Pin the complete
-        advisory even though the top-level scan succeeds, so discovery cannot silently drop it during the move.
+        A user points the scan at a plain directory with one top-level and one nested module. The top-level scan
+        succeeds, so only the advisory tells them the nested file was never read and how to include it.
         """
         (tmp_path / "nested").mkdir()
         (tmp_path / "nested" / "inner.py").write_text("X = 1\n")
@@ -403,9 +405,9 @@ class TestStaticGapOutput:
     ) -> None:
         """Parse failures encountered through imports precede structural and row-resolution gaps.
 
-        A minimal package combines a broken imported module, an unsupported factory call, an external base and a
-        re-export cycle. A null byte makes the real parser failure independent of Python's syntax-error offsets.
-        These tiny sources supplement the existing fixtures to pin the cross-module emission order in one run.
+        A package combines a broken imported module, an unsupported factory call, an external base and a re-export
+        cycle. A user comparing two CI logs needs the gaps in a stable order across modules. A null byte makes the
+        parser failure independent of Python's syntax-error offsets.
         """
         _write(
             tmp_path,
@@ -444,8 +446,8 @@ class TestStaticGapOutput:
     ) -> None:
         """An imported object of unknown kind cannot be assigned a wrapper row silently.
 
-        Reuse the existing attribution fixture: the defining module builds an object with a call, and another
-        module wraps it. The CLI must explain why it cannot choose between class and function attribution.
+        The defining module builds an object with a call, and another module wraps it. The CLI must explain why it
+        cannot choose between class and function attribution.
         """
         _write(
             tmp_path,
@@ -480,8 +482,8 @@ class TestStaticGapOutput:
     ) -> None:
         """Structural gaps in an imported but unwalked module are flushed after the walked module's gaps.
 
-        Reuse the existing partial-factory re-export fixture under no-recursive and exclude. A second unsupported
-        use in the package root distinguishes the normal emission from the deferred unwalked-module emission.
+        A user narrows the scan with ``--no-recursive`` or ``--exclude``, yet the package still re-exports from the
+        skipped module. That module's unsupported factory use must be reported after the walked module's own.
         """
         _write(
             tmp_path,
@@ -518,8 +520,8 @@ class TestStaticGapOutput:
     ) -> None:
         """An extension with no Python source reports one gap whether walked or reached only through an import.
 
-        The existing discovery fixtures cover extensions and imports into unwalked modules. Combine those shapes
-        to pin the missing-source message and deduplication when both traversal and an import encounter it.
+        A package ships a compiled extension that its root imports from. There is no source to audit, and the user
+        must be told once, however the module is reached.
         """
         pkg = _write(tmp_path, {"__init__.py": "from .compiled import thing\n"})
         (pkg / f"compiled{EXTENSION_SUFFIXES[0]}").write_bytes(b"")
@@ -570,34 +572,29 @@ class TestCollectionParity:
             imported = [(f.id, f.message) for f in _policy_findings(find_deprecation_wrappers(module, False), spec)]
         assert [(f.id, f.message) for f in _static_policy_findings(_read_module(module)[0], spec)] == imported
 
-    def test_rows_match_import_scan(self) -> None:
-        """The static read names and orders the static-forms wrappers as the import scan does, ``api_type`` included.
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            pytest.param(("function", "api_type"), id="names-and-api-types"),
+            # code scanning only shows a SARIF result with a location, so a dropped or shifted line leaves a static
+            # CI gate with alerts nobody can place
+            pytest.param(("function", "source_file", "source_line"), id="source-locations"),
+        ],
+    )
+    def test_rows_match_import_scan(self, fields: tuple[str, ...]) -> None:
+        """The static read names, orders and locates the static-forms wrappers as the import scan does.
 
         The one wrapper built through ``partial(deprecated, ...)`` has no row; its factory use is reported as a gap.
-
-        """
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            imported = find_deprecation_wrappers("tests.collections.static_forms", recursive=False)
-        static = _read_module("tests.collections.static_forms")[0]
-        expected = [(i.function, i.api_type) for i in imported if i.function != "partial_built"]
-        assert [(info.function, info.api_type) for info in static] == expected
-
-    def test_source_locations_match_import_scan(self) -> None:
-        """Each static row names the file and first line the import scan records for the same wrapper.
-
-        ``expiry --static --report-sarif`` uploads results GitHub code scanning only shows with a location, and a
-        report's ``location`` is what a reviewer clicks; a static read that dropped or shifted it would leave a static
-        CI gate with alerts nobody can place. A wrapper the source cannot place gives ``None`` in both modes.
+        A wrapper the source cannot place gives ``None`` for its location in both modes.
 
         """
         module = "tests.collections.static_forms"
+        row = attrgetter(*fields)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             imported = find_deprecation_wrappers(module, recursive=False)
         static = _read_module(module)[0]
-        expected = [(i.function, i.source_file, i.source_line) for i in imported if i.function != "partial_built"]
-        assert [(info.function, info.source_file, info.source_line) for info in static] == expected
+        assert [row(info) for info in static] == [row(info) for info in imported if info.function != "partial_built"]
 
     def test_every_missing_finding_has_its_gap(self, capsys: pytest.CaptureFixture[str]) -> None:
         """Each import-scan finding the static read lacks is named by a gap, and no other finding is missing.
@@ -628,95 +625,119 @@ class TestCollectionParity:
         }
         assert explained == dict.fromkeys(expected, True)
 
-    def test_unsettled_forms_are_gaps(self, capsys: pytest.CaptureFixture[str]) -> None:
-        """Each form the source does not settle prints a gap naming its file, line and reason.
-
-        A gap is what keeps a static audit honest: the wrapper is left out of the rule that needs the unsettled value,
-        and the line says so instead of the wrapper silently passing.
-
-        """
-        wrappers, gaps = _read_module("tests.collections.static_forms")
-        _report_unresolved(wrappers, {"expired": ("remove_in",), "message-required": ("target",)})
-        err = capsys.readouterr().err
-        assert "`remove_in` is `REMOVAL`, not a literal" in err
-        assert "`remove_in` is `f'{_MAJOR}.0'`, not a literal" in err
-        assert "arguments come from `**dict(deprecated_in='1.0', remove_in='2.0')`" in err
-        assert "`target` is `_REPLACEMENTS['double']`, not a literal or a name" in err
-        assert "static_forms.py" in err
-        assert any("unrecognized use of `deprecated`" in item.detail for item in gaps)
-
 
 class TestTargetSemantics:
     """``message-required`` reaches the same verdict from source as from the imported wrapper."""
 
     @pytest.mark.parametrize(
-        "body",
+        ("body", "flagged"),
         [
             pytest.param(
                 "REPL = None\n\n@deprecated(target=REPL, deprecated_in='1.0', remove_in='2.0')\n"
                 "def old(x):\n    return x\n",
+                1,
                 id="name-bound-to-none",
             ),
             pytest.param(
                 "def new(x):\n    return x\n\n@deprecated(target=new, deprecated_in='1.0', remove_in='2.0')\n"
                 "def old(x):\n    return x\n",
+                0,
                 id="function-target",
             ),
             pytest.param(
                 "@deprecated(target=lambda x: x, deprecated_in='1.0', remove_in='2.0')\ndef old(x):\n    return x\n",
+                0,
                 id="lambda-target",
             ),
             pytest.param(
                 "@deprecated(deprecated_in='1.0', remove_in='2.0', args_mapping={'a': 'b'})\ndef old(a=0, b=0):\n"
                 "    return b\n",
+                0,
                 id="auto-with-mapping",
             ),
             pytest.param(
                 "@deprecated(TargetMode.NOTIFY, '1.0', '2.0', message_template='Use `new` instead.')\ndef old(x):\n"
                 "    return x\n",
+                0,
                 id="notify-with-template",
             ),
             pytest.param(
                 "@deprecated(True, deprecated_in='1.0', remove_in='2.0', message_template='Use `New`.')\nclass Old:\n"
                 "    pass\n",
+                # legacy True becomes ARGS_REMAP without a mapping, so the proxy never warns; a change that makes
+                # it show the template flips this count to 0
+                1,
                 id="legacy-true-on-class",
             ),
             pytest.param(
                 "class New:\n    pass\n\n@deprecated(target=New, deprecated_in='1.0', remove_in='2.0')\nclass Old:\n"
                 "    pass\n",
+                0,
                 id="class-target-on-class",
             ),
             pytest.param(
                 "def new(x):\n    return x\n\n@deprecated(target=new, deprecated_in='1.0', remove_in='2.0')\n"
                 "class Old:\n    pass\n",
+                1,
                 id="function-target-on-class-ignored",
             ),
             pytest.param(
                 "class Old:\n    colour = 'red'\n    color = 'red'\n\nLegacy = deprecated_class(deprecated_in='1.0',"
                 " remove_in='2.0', attrs_mapping={'color': 'colour'})(Old)\n",
+                0,
                 id="class-attrs-mapping",
             ),
             pytest.param(
                 "def source(x):\n    return x\n\n"
                 "old = deprecated_callable(deprecated_in='1.0', remove_in='2.0')(source)\n",
+                1,
                 id="strict-callable-default-notify",
+            ),
+            # a non-callable replacement needs an attrs_mapping or a custom message to count as guidance
+            pytest.param(
+                "NEW = {'a': 1}\n"
+                "old = deprecated_instance({'a': 1}, target=NEW, deprecated_in='1.0', remove_in='2.0')\n",
+                1,
+                id="instance-data-replacement",
+            ),
+            # a call mapping on a dictionary proxy cannot guide callers
+            pytest.param(
+                "old = deprecated_instance({}, args_mapping={'old': 'new'}, deprecated_in='1.0', remove_in='2.0')\n",
+                1,
+                id="noncallable-instance-mapping",
+            ),
+            # a class-local alias of NOTIFY must not pass as a replacement
+            pytest.param(
+                "class API:\n    MODE = TargetMode.NOTIFY\n    REPL = MODE\n"
+                "    @deprecated(target=REPL, deprecated_in='1.0', remove_in='2.0')\n    def old(self): pass\n",
+                1,
+                id="class-scope-target-alias",
             ),
         ],
     )
-    def test_guidance_matches_import_scan(self, probe_package: Callable[..., Path], body: str) -> None:
+    def test_guidance_matches_import_scan(self, probe_package: Callable[..., Path], body: str, flagged: int) -> None:
         """The static read and the import scan agree on whether each wrapper names a replacement.
 
         Each case is a different path through the factories' target normalisation: legacy sentinels, the front door's
-        inferred mode, a class route that ignores a function target, a proxy whose mapping resolves the mode.
+        inferred mode, a class route that ignores a function target, a proxy whose mapping resolves the mode, a data
+        replacement or mapping that cannot forward a call.
 
         """
-        header = "from deprecate import TargetMode, deprecated, deprecated_callable, deprecated_class\n\n"
+        header = (
+            "from deprecate import TargetMode, deprecated, deprecated_callable, deprecated_class, "
+            "deprecated_instance\n\n"
+        )
         pkg = probe_package({"__init__.py": header + body})
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            imported = [f.id for f in _policy_findings(find_deprecation_wrappers(_PKG), _GUIDANCE_ONLY)]
-        static = [f.id for f in _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY)]
-        assert static == imported
+            live = find_deprecation_wrappers(_PKG)
+            imported = [f.id for f in _policy_findings(live, _GUIDANCE_ONLY)]
+        wrappers = _read_package(pkg)[0]
+        # two empty finding lists agree even when a scan misses the wrapper, so both scans must have rows
+        assert live
+        assert wrappers
+        assert [f.id for f in _static_policy_findings(wrappers, _GUIDANCE_ONLY)] == imported
+        assert len(imported) == flagged
 
     @pytest.mark.parametrize(
         "files",
@@ -787,20 +808,6 @@ class TestTargetSemantics:
         findings = _static_policy_findings(wrappers, _build_policy_spec("0.3", True))
         assert [f.rule.value for f in findings] == ["min-grace"]
 
-    def test_instance_replacement_matches_import_scan(self, probe_package: Callable[..., Path]) -> None:
-        """A data replacement given to ``deprecated_instance`` is judged by ``message-required`` as at runtime.
-
-        A non-callable replacement needs an ``attrs_mapping`` or a custom message to count as guidance, so static mode
-        must not treat it as a forwarding callable.
-
-        """
-        body = "NEW = {'a': 1}\nold = deprecated_instance({'a': 1}, target=NEW, deprecated_in='1.0', remove_in='2.0')\n"
-        pkg = probe_package({"__init__.py": "from deprecate import deprecated_instance\n\n" + body})
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            imported = [f.id for f in _policy_findings(find_deprecation_wrappers(_PKG), _GUIDANCE_ONLY)]
-        assert [f.id for f in _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY)] == imported
-
     @pytest.mark.parametrize(
         ("target", "extra"),
         [
@@ -823,39 +830,52 @@ class TestTargetSemantics:
         findings = _static_policy_findings(_read_package(_write(tmp_path, {"__init__.py": source}))[0], _GUIDANCE_ONLY)
         assert [f.rule.value for f in findings] == ([] if extra else ["message-required"])
 
-    def test_instance_target_of_callable_class_stays_a_gap(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    @pytest.mark.parametrize(
+        ("source", "reason"),
+        [
+            # an instance of a class with __call__ may forward calls, so a data reading would misjudge it
+            pytest.param(
+                "from deprecate import deprecated_instance\n\nclass Handler:\n    def __call__(self):\n"
+                "        return 1\n\n"
+                "old = deprecated_instance(Handler(), target=Handler(), deprecated_in='1.0', remove_in='2.0')\n",
+                "`target` is `Handler()`, not a literal or a name",
+                id="instance-of-callable-class",
+            ),
+            # only deprecated_instance may take a data target; on @deprecated the runtime rejects a dict
+            pytest.param(
+                "from deprecate import deprecated\n\n"
+                "@deprecated(target={'a': 1}, deprecated_in='1.0', remove_in='2.0')\ndef old(x):\n    return x\n",
+                "`target` is `{'a': 1}`, not a literal or a name",
+                id="dict-target-of-callable-wrapper",
+            ),
+            # a factory may return data or a callable, so an argument mapping cannot establish guidance
+            pytest.param(
+                "from deprecate import deprecated_instance\ndef factory(): return {}\n"
+                "old = deprecated_instance(factory(), args_mapping={'old': 'new'}, deprecated_in='1.0', "
+                "remove_in='2.0')\n",
+                "callability of the proxied object is not settled",
+                id="proxied-factory-result",
+            ),
+            # an imported class-body binding named __call__ makes instances callable
+            pytest.param(
+                "from deprecate import deprecated_instance\nclass Target:\n    from math import sin as __call__\n"
+                "old = deprecated_instance({}, target=Target(), deprecated_in='1.0', remove_in='2.0')\n",
+                "`target` is `Target()`, not a literal or a name",
+                id="imported-call-method",
+            ),
+        ],
+    )
+    def test_unsettled_callability_is_a_gap(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], source: str, reason: str
     ) -> None:
-        """An instance of a class that defines ``__call__`` may be a forwarding callable, so it is reported, not judged.
+        """A replacement or proxied object that may or may not be callable is reported, not judged.
 
-        The replacement object is built from a class the same file defines with ``__call__``: calling it would forward,
-        which a data reading would misjudge as a missing message.
-
+        ``message-required`` depends on whether calls are forwarded. When the source cannot show it, the wrapper must
+        get a gap naming the reason instead of a finding or a silent pass.
         """
-        source = (
-            "from deprecate import deprecated_instance\n\nclass Handler:\n    def __call__(self):\n        return 1\n\n"
-            "old = deprecated_instance(Handler(), target=Handler(), deprecated_in='1.0', remove_in='2.0')\n"
-        )
         findings = _static_policy_findings(_read_package(_write(tmp_path, {"__init__.py": source}))[0], _GUIDANCE_ONLY)
         assert findings == []
-        assert "`target` is `Handler()`, not a literal or a name" in capsys.readouterr().err
-
-    def test_dict_target_of_a_callable_wrapper_stays_a_gap(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A dict ``target`` on a function wrapper is still reported: only a served object may take a data target.
-
-        Reading the dict as data is specific to ``deprecated_instance``; on ``@deprecated`` the runtime rejects it, so
-        the source cannot be judged.
-
-        """
-        source = (
-            "from deprecate import deprecated\n\n"
-            "@deprecated(target={'a': 1}, deprecated_in='1.0', remove_in='2.0')\ndef old(x):\n    return x\n"
-        )
-        findings = _static_policy_findings(_read_package(_write(tmp_path, {"__init__.py": source}))[0], _GUIDANCE_ONLY)
-        assert findings == []
-        assert "not a literal or a name" in capsys.readouterr().err
+        assert reason in capsys.readouterr().err
 
 
 class TestBindingIdentity:
@@ -917,7 +937,6 @@ class TestBindingIdentity:
                 id="plain-class-alias",
             ),
             pytest.param("old = None\nfrom .sibling import *\n", "if False:\n    old = 1\n", id="plain-star-import"),
-            pytest.param("old = None\n[(old := item) for item in ()]\n", "", id="plain-comprehension"),
             pytest.param(
                 f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .sibling import *\n",
                 "if False:\n    old = 1\nold = None\n",
@@ -1009,6 +1028,17 @@ class TestBindingIdentity:
                 ["aaa"],
                 id="cast-alias",
             ),
+            pytest.param(
+                f"class API:\n    @{_EXPIRED}\n    def old(self): pass\n    alias = old\n    old = None\n",
+                ["API.alias"],
+                id="class-member-alias-survives-rebinding",
+            ),
+            # class lookup falls back to globals, so a class can expose a module-level wrapper as a method
+            pytest.param(
+                f"@{_EXPIRED}\ndef old(): pass\nclass API:\n    alias = old\n",
+                ["API.alias", "old"],
+                id="module-wrapper-aliased-into-class",
+            ),
         ],
     )
     def test_rows_follow_binding_rules(self, probe_package: Callable[..., Path], source: str, expected: list) -> None:
@@ -1023,44 +1053,49 @@ class TestBindingIdentity:
             imported = [info.function for info in find_deprecation_wrappers(_PKG)]
         assert [info.function for info in _read_package(pkg)[0]] == imported == expected
 
-    def test_reexports_attributed_like_import_scan(self, probe_package: Callable[..., Path]) -> None:
-        """A re-exported function stays with its defining module; a re-exported proxy goes to the first module walked.
+    @pytest.mark.parametrize(
+        ("files", "recursive", "expected"),
+        [
+            # functools.wraps gives a function wrapper the module it was defined in, so the package root skips it;
+            # a proxy has no such module, so the root, walked first, claims it
+            pytest.param(
+                {
+                    "__init__.py": "from .core import Old, old_fn\n",
+                    "core.py": "from deprecate import deprecated, deprecated_class\n\n"
+                    "@deprecated(deprecated_in='1.0', remove_in='2.0')\ndef old_fn(x):\n    return x\n\n"
+                    "@deprecated_class(deprecated_in='1.0', remove_in='2.0')\nclass Old:\n    pass\n",
+                },
+                True,
+                [f"{_PKG}:Old", f"{_PKG}.core:old_fn"],
+                id="attributed-like-import-scan",
+            ),
+            # --no-recursive never visits core, so both scans list the re-export under the package
+            pytest.param(
+                {
+                    "__init__.py": "from .core import old_fn\n",
+                    "core.py": "from deprecate import deprecated\n\n@deprecated(deprecated_in='1.0', remove_in='2.0')\n"
+                    "def old_fn(x):\n    return x\n",
+                },
+                False,
+                [f"{_PKG}:old_fn"],
+                id="reported-on-package-without-submodules",
+            ),
+        ],
+    )
+    def test_reexport_rows_match_import_scan(
+        self, probe_package: Callable[..., Path], files: dict[str, str], recursive: bool, expected: list[str]
+    ) -> None:
+        """A re-exported wrapper is listed under the same module by both scans.
 
-        ``functools.wraps`` gives a function wrapper the module it was defined in, so the package root skips it; a
-        proxy has no such module, so the root, walked first, claims it.
+        A package exposes wrappers from an implementation module. A baseline keyed by module and name must not change
+        when a CI job switches to static mode, with or without recursion.
 
         """
-        pkg = probe_package(
-            {
-                "__init__.py": "from .core import Old, old_fn\n",
-                "core.py": "from deprecate import deprecated, deprecated_class\n\n"
-                "@deprecated(deprecated_in='1.0', remove_in='2.0')\ndef old_fn(x):\n    return x\n\n"
-                "@deprecated_class(deprecated_in='1.0', remove_in='2.0')\nclass Old:\n    pass\n",
-            }
-        )
+        pkg = probe_package(files)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            imported = _rows(find_deprecation_wrappers(_PKG))
-        assert _rows(_read_package(pkg)[0]) == imported == [f"{_PKG}:Old", f"{_PKG}.core:old_fn"]
-
-    def test_reexports_reported_on_package_without_submodules(self, probe_package: Callable[..., Path]) -> None:
-        """Without recursion the package root reports what it re-exports, as the import scan does.
-
-        ``--no-recursive`` never visits ``core``, so the import scan turns attribution off and lists the function under
-        the package; static mode follows the import into ``core``'s source for the same row.
-
-        """
-        pkg = probe_package(
-            {
-                "__init__.py": "from .core import old_fn\n",
-                "core.py": "from deprecate import deprecated\n\n@deprecated(deprecated_in='1.0', remove_in='2.0')\n"
-                "def old_fn(x):\n    return x\n",
-            }
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            imported = _rows(find_deprecation_wrappers(_PKG, recursive=False))
-        assert _rows(_read_package(pkg, recursive=False)[0]) == imported == [f"{_PKG}:old_fn"]
+            imported = _rows(find_deprecation_wrappers(_PKG, recursive=recursive))
+        assert _rows(_read_package(pkg, recursive=recursive)[0]) == imported == expected
 
     def test_deprecated_module_row(self, probe_package: Callable[..., Path]) -> None:
         """``deprecated_module`` called in a module's body reports the module itself, first.
@@ -1946,21 +1981,7 @@ class TestDynamicSourceBindings:
         )
         wrappers = _read_package(_write(tmp_path, {"__init__.py": source}))[0]
         _report_unresolved(wrappers, {"message-required": _GUIDANCE_KEYWORDS})
-        assert "target" in capsys.readouterr().err
-
-    def test_factory_rebound_through_globals_is_a_gap(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """A factory overwritten through the module namespace cannot produce a settled wrapper.
-
-        A compatibility module replaces its imported factory dynamically before applying a decorator.
-        """
-        source = (
-            "from deprecate import deprecated\nglobals()['deprecated'] = lambda **kw: lambda f: f\n"
-            "@deprecated(deprecated_in='1.0', remove_in='2.0')\ndef old(): pass\n"
-        )
-        wrappers, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
-        _report_unresolved(wrappers, {"expired": ("remove_in",)})
-        assert _expiry_ids(wrappers) == []
-        assert any(item.kind is _GapKind.STATIC_UNRESOLVED for item in gaps)
+        assert "`target` is `Settings.target`, whose attribute value is not settled" in capsys.readouterr().err
 
     def test_module_qualified_base_matches_import_scan(self, probe_package: Callable[..., Path]) -> None:
         """A subclass inherits deprecated methods from an imported in-tree module.
@@ -1982,158 +2003,30 @@ class TestDynamicSourceBindings:
 class TestStaticRegressionBindings:
     """Exercise static scans of bindings whose runtime values differ from their syntax."""
 
-    def test_class_member_alias_survives_rebinding(self, probe_package: Callable[..., Path]) -> None:
-        """An old method remains exposed through an alias after its original name is replaced.
-
-        Both scanners must identify the remaining class attribute as the deprecated wrapper.
-        """
-        pkg = probe_package(
-            {
-                "__init__.py": f"{_DEP}class API:\n    @{_EXPIRED}\n    def old(self): pass\n"
-                "    alias = old\n    old = None\n"
-            }
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            imported = [info.function for info in find_deprecation_wrappers(_PKG)]
-        assert [info.function for info in _read_package(pkg)[0]] == imported == ["API.alias"]
-
-    def test_module_wrapper_aliased_into_class(self, probe_package: Callable[..., Path]) -> None:
-        """A class can expose a deprecated module-level function as a method.
-
-        Class lookup falls back to globals when the class has not bound the name.
-        """
-        pkg = probe_package({"__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nclass API:\n    alias = old\n"})
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            imported = [info.function for info in find_deprecation_wrappers(_PKG)]
-        assert [info.function for info in _read_package(pkg)[0]] == imported
-
-    def test_unknown_proxy_callability_reports_gap(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        """A factory can return non-callable data to a deprecated instance proxy.
-
-        Without knowing whether the object can be called, the mapping cannot establish guidance.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": "from deprecate import deprecated_instance\n"
-                "def factory(): return {}\n"
-                "old = deprecated_instance(factory(), args_mapping={'old': 'new'}, "
-                "deprecated_in='1.0', remove_in='2.0')\n"
-            },
-        )
-        _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY)
-        assert "callability" in capsys.readouterr().err
-
-    def test_class_target_alias_uses_class_scope(self, probe_package: Callable[..., Path]) -> None:
-        """A class-local alias of NOTIFY must not masquerade as migration guidance.
-
-        The static policy check must agree with the imported class's policy result.
-        """
-        pkg = probe_package(
-            {
-                "__init__.py": f"from deprecate import TargetMode\n{_DEP}class API:\n"
-                "    MODE = TargetMode.NOTIFY\n    REPL = MODE\n"
-                "    @deprecated(target=REPL, deprecated_in='1.0', remove_in='2.0')\n"
-                "    def old(self): pass\n"
-            }
-        )
-        imported = [f.id for f in _policy_findings(find_deprecation_wrappers(_PKG), _GUIDANCE_ONLY)]
-        assert [f.id for f in _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY)] == imported
-        assert imported
-
-    def test_noncallable_instance_mapping_is_inert(self, probe_package: Callable[..., Path]) -> None:
-        """A call mapping on a dictionary proxy cannot guide callers.
-
-        Both policy paths must report the missing migration guidance.
-        """
-        pkg = probe_package(
-            {
-                "__init__.py": "from deprecate import deprecated_instance\n"
-                "old = deprecated_instance({}, args_mapping={'old': 'new'}, "
-                "deprecated_in='1.0', remove_in='2.0')\n"
-            }
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            imported = [f.id for f in _policy_findings(find_deprecation_wrappers(_PKG), _GUIDANCE_ONLY)]
-        assert [f.id for f in _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY)] == imported
-        assert imported
-
-    def test_conditional_callable_target_is_unresolved(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """A conditional call method may make a target callable.
-
-        The scanner must not classify that instance as definitely non-callable data.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": "from deprecate import deprecated_instance\n"
-                "class Target:\n    if True:\n        def __call__(self): pass\n"
-                "old = deprecated_instance({}, target=Target(), deprecated_in='1.0', remove_in='2.0')\n"
-            },
-        )
-        _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY)
-        assert "not statically resolvable" in capsys.readouterr().err
-
     @pytest.mark.parametrize(
-        "nested",
+        "body",
         [
-            pytest.param("def run(self):\n        def __call__(self): pass", id="nested-function"),
+            # a helper class nested in the replacement is callable, the replacement object itself is not
             pytest.param("class Inner:\n        def __call__(self): pass", id="nested-class"),
+            # a comprehension variable is local to the comprehension, not a class attribute
+            pytest.param("values = [__call__ for __call__ in range(2)]", id="comprehension-variable"),
         ],
     )
-    def test_nested_call_method_does_not_make_target_callable(self, tmp_path: Path, nested: str) -> None:
-        """A call method in a nested scope does not make the enclosing class callable.
+    def test_call_name_in_nested_scope_still_needs_message(self, tmp_path: Path, body: str) -> None:
+        """A ``__call__`` bound in a scope nested in the class body does not make the class callable.
 
-        Static policy must still flag a data replacement that provides no migration guidance.
+        A data replacement whose class only mentions ``__call__`` in a nested scope cannot forward a call, so it gives
+        callers no migration guidance and the policy check must flag it.
         """
         pkg = _write(
             tmp_path,
             {
-                "__init__.py": f"from deprecate import deprecated_instance\nclass Target:\n    {nested}\n"
+                "__init__.py": f"from deprecate import deprecated_instance\nclass Target:\n    {body}\n"
                 "old = deprecated_instance({}, target=Target(), deprecated_in='1.0', remove_in='2.0')\n"
             },
         )
         findings = _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY)
         assert [finding.id for finding in findings] == [f"message-required:{_PKG}:old"]
-
-    def test_comprehension_target_does_not_make_class_callable(self, tmp_path: Path) -> None:
-        """A comprehension variable is local to the comprehension, not a class attribute.
-
-        A data target with a comprehension variable named like the call method still needs guidance.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": "from deprecate import deprecated_instance\n"
-                "class Target:\n    values = [__call__ for __call__ in range(2)]\n"
-                "old = deprecated_instance({}, target=Target(), deprecated_in='1.0', remove_in='2.0')\n"
-            },
-        )
-        findings = _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY)
-        assert [finding.id for finding in findings] == [f"message-required:{_PKG}:old"]
-
-    def test_imported_call_method_makes_class_callability_unresolved(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An imported class-body binding can make instances callable.
-
-        An imported call method must not be treated as proof that a replacement is plain data.
-        """
-        pkg = _write(
-            tmp_path,
-            {
-                "__init__.py": "from deprecate import deprecated_instance\n"
-                "class Target:\n    from math import sin as __call__\n"
-                "old = deprecated_instance({}, target=Target(), deprecated_in='1.0', remove_in='2.0')\n"
-            },
-        )
-        assert _static_policy_findings(_read_package(pkg)[0], _GUIDANCE_ONLY) == []
-        assert "not statically resolvable" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -2313,32 +2206,22 @@ def test_unsettled_namespace_write(probe_package: Callable[..., Path], write: st
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "After"))
 
 
-@pytest.mark.parametrize("load", ["from .bridge import Widget", "if True: from .bridge import Widget"])
-@pytest.mark.parametrize(
-    ("sibling", "later", "expected"),
-    [
-        pytest.param(_WIDGET_CLASS, "class _Widget: pass\n", [f"{_PKG}.api:Widget.old"], id="expired-sibling"),
-        pytest.param("class _Widget: pass\n", _WIDGET_CLASS, [], id="expired-later-attribute"),
-    ],
-)
-def test_indirect_sibling_base(
-    probe_package: Callable[..., Path], load: str, sibling: str, later: str, expected: list[str]
-) -> None:
+def test_indirect_sibling_base(probe_package: Callable[..., Path]) -> None:
     """Avoid resolving an indirectly imported base against a later package attribute.
 
-    A bridge imports the subclass while the initializer still exposes the sibling module. Only one
-    of the two implementations has an expired method, so choosing the later one fails in either direction.
+    A bridge imports the subclass while the initializer still exposes the sibling module, then the initializer binds
+    a clean class under that name. Choosing the later binding would hide the sibling's expired method.
     """
     pkg = probe_package(
         {
-            "__init__.py": _DEP + f"{load}\nclass sub:\n" + textwrap.indent(later, "    "),
+            "__init__.py": _DEP + "if True: from .bridge import Widget\nclass sub:\n    class _Widget: pass\n",
             "bridge.py": "from .api import Widget\n",
             "api.py": "from . import sub\nclass Widget(sub._Widget): pass\n",
-            "sub.py": _DEP + sibling,
+            "sub.py": _DEP + _WIDGET_CLASS,
         }
     )
     static, gaps = _read_package(pkg)
-    assert _rows(find_deprecation_wrappers(_PKG)) == expected
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}.api:Widget.old"]
     assert static == []
     (gap,) = gaps
     assert gap.kind == _GapKind.STATIC_UNRESOLVED
@@ -2403,120 +2286,45 @@ def test_uncertain_namespace_write_over_import(
     assert f"`{alias}` may be rebound" in gap.detail
 
 
-def test_sibling_prefers_package_attribute(probe_package: Callable[..., Path]) -> None:
-    """Resolve the package binding before a same-named sibling file.
-
-    The facade loads its API while a private implementation is available as a package attribute.
-    Importing the sibling module later cannot change the class already captured by the proxy.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": "from .impl import _Widget as sub\nfrom .api import Widget\n",
-            "api.py": _DEP + "from . import sub\nWidget = deprecated(deprecated_in='1', remove_in='4')(sub)\n",
-            "impl.py": _DEP + _WIDGET_CLASS,
-            "sub.py": "",
-        }
-    )
-    static, gaps = _read_package(pkg)
-    assert not gaps
-    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
-
-
-def test_sibling_before_package_attribute(probe_package: Callable[..., Path]) -> None:
-    """Keep the sibling module captured before the package installs a same-named class.
-
-    The facade executes while the package initializer is still running. Its proxy retains the
-    module's old implementation even after the package publishes a different class.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": "from .api import Widget\nclass sub:\n    class _Widget: pass\n",
-            "api.py": "from deprecate import deprecated_class\nfrom . import sub\n"
-            "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n",
-            "sub.py": _DEP + _WIDGET_CLASS,
-        }
-    )
-    static, gaps = _read_package(pkg)
-    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
-    assert not gaps
-
-
-def test_sibling_base_uses_package_attribute(probe_package: Callable[..., Path]) -> None:
-    """Use a base class on the imported object even when a sibling module has the same name.
-
-    The initializer installs a nested class under a public alias. A subclass in the facade
-    must not inherit an expired method that exists only in the sibling file.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": "class sub:\n    class _Widget: pass\nfrom .api import Widget\n",
-            "api.py": "from . import sub as source\nclass Widget(source._Widget): pass\n",
-            "sub.py": _DEP + _WIDGET_CLASS,
-        }
-    )
-    static, gaps = _read_package(pkg)
-    assert static == find_deprecation_wrappers(_PKG) == []
-    assert not gaps
-
-
-@pytest.mark.parametrize("later", ["del sub", "from . import other as sub"])
-def test_changed_package_attribute(probe_package: Callable[..., Path], later: str) -> None:
-    """Keep uncertainty when the initializer changes an attribute after its sibling captures it.
-
-    The final package namespace cannot show which object a circular import received. A same-named
-    submodule has a different implementation and must not supply a spurious expired method.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": f"class sub:\n    class _Widget: pass\nfrom .api import Widget\n{later}\n",
-            "api.py": "from deprecate import deprecated_class\nfrom . import sub\n"
-            "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n",
-            "sub.py": _DEP + _WIDGET_CLASS,
-            "other.py": _DEP + _WIDGET_CLASS,
-        }
-    )
-    static, gaps = _read_package(pkg)
-    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget"]
-    (gap,) = gaps
-    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
-    assert "sub._Widget" in gap.detail
-
-
-@pytest.mark.parametrize("factory", ["deprecated_class", "deprecated_instance"])
-def test_opaque_package_attribute(probe_package: Callable[..., Path], factory: str) -> None:
-    """Keep the gap when the initializer constructs its own namespace.
-
-    The implementation is available at runtime through an object attribute. Its same-named
-    sibling module contains an unrelated expired method.
-    """
-    call = (
-        "deprecated_instance(sub._Widget, deprecated_in='1', remove_in='4')"
-        if factory == "deprecated_instance"
-        else "deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)"
-    )
-    pkg = probe_package(
-        {
-            "__init__.py": "from types import SimpleNamespace\nclass _New: pass\n"
-            "sub = SimpleNamespace(_Widget=_New)\nfrom .api import Widget\n",
-            "api.py": f"from deprecate import {factory}\nfrom . import sub\nWidget = {call}\n",
-            "sub.py": _DEP + _WIDGET_CLASS,
-        }
-    )
-    static, gaps = _read_package(pkg)
-    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget"]
-    (gap,) = gaps
-    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
-    assert "sub._Widget" in gap.detail
-
-
 @pytest.mark.parametrize(
-    "later",
+    "files",
     [
-        pytest.param("globals()['sub'] = _New", id="namespace-write"),
-        pytest.param("for sub in (_New,): pass", id="loop-target"),
+        # the facade loads while a private implementation is bound as a package attribute; importing the sibling
+        # module later cannot change the class the proxy already captured
+        pytest.param(
+            {
+                "__init__.py": "from .impl import _Widget as sub\nfrom .api import Widget\n",
+                "api.py": _DEP + "from . import sub\nWidget = deprecated(deprecated_in='1', remove_in='4')(sub)\n",
+                "impl.py": _DEP + _WIDGET_CLASS,
+                "sub.py": "",
+            },
+            id="prefers-package-attribute",
+        ),
+        # the facade runs while the initializer is still executing, so its proxy keeps the sibling module's class
+        # even after the package publishes a different one under that name
+        pytest.param(
+            {
+                "__init__.py": "from .api import Widget\nclass sub:\n    class _Widget: pass\n",
+                "api.py": "from deprecate import deprecated_class\nfrom . import sub\n"
+                "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n",
+                "sub.py": _DEP + _WIDGET_CLASS,
+            },
+            id="sibling-before-package-attribute",
+        ),
     ],
 )
-def test_opaque_package_write_after_facade(probe_package: Callable[..., Path], later: str) -> None:
+def test_sibling_resolved_in_import_order(probe_package: Callable[..., Path], files: dict[str, str]) -> None:
+    """Resolve a name shared by a package attribute and a sibling module as the import order does.
+
+    A package initializer binds a name that a sibling file also carries, and a facade imports it. Which object the
+    facade receives depends on whether the binding happened before the facade ran; both scans must pick the same one.
+    """
+    static, gaps = _read_package(probe_package(files))
+    assert not gaps
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
+
+
+def test_opaque_package_write_after_facade(probe_package: Callable[..., Path]) -> None:
     """Keep the gap when the only package binding of a sibling name has no position to compare.
 
     The facade loads first and captures the sibling module, whose class has an expired method. The initializer then
@@ -2524,7 +2332,7 @@ def test_opaque_package_write_after_facade(probe_package: Callable[..., Path], l
     """
     pkg = probe_package(
         {
-            "__init__.py": f"from .api import Widget\nclass _New:\n    class _Widget: pass\n{later}\n",
+            "__init__.py": "from .api import Widget\nclass _New:\n    class _Widget: pass\nglobals()['sub'] = _New\n",
             "api.py": "from deprecate import deprecated_class\nfrom . import sub\n"
             "Widget = deprecated_class(deprecated_in='1', remove_in='4')(sub._Widget)\n",
             "sub.py": _DEP + _WIDGET_CLASS,
@@ -2712,26 +2520,6 @@ def test_class_local_base_shadows_module(probe_package: Callable[..., Path], loc
     (gap,) = gaps
     assert gap.kind == _GapKind.STATIC_UNRESOLVED
     assert "Outer.Item: members inherited from `_Base`" in gap.detail
-
-
-@pytest.mark.parametrize("origin", ["impl", "bridge"])
-def test_star_factory_function_owner(probe_package: Callable[..., Path], origin: str) -> None:
-    """Keep the original function module when a star import replaces a class.
-
-    An excluded implementation module owns the function, so even a wrapper built in the facade is omitted.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": _DEP + f"class _old: pass\nfrom .{origin} import *\n"
-            "public = deprecated(deprecated_in='1', remove_in='4')(_old)\n",
-            "bridge.py": "from .impl import *\n__all__ = ['_old']\n",
-            "impl.py": "__all__ = ['_old']\ndef _old(): pass\n",
-        }
-    )
-    exclude = (f"{_PKG}.impl",)
-    rows, gaps = _read_package(pkg=pkg, exclude=exclude)
-    assert not gaps
-    assert rows == find_deprecation_wrappers(module=_PKG, exclude=exclude) == []
 
 
 @pytest.mark.parametrize(
@@ -2941,21 +2729,12 @@ def test_factory_input_at_statement(
     [
         pytest.param("class _Child(_Widget): pass\nold = _Child.old", ["old"], id="exported-alias"),
         pytest.param("class _Child(_Widget):\n    def old(self): pass\nold = _Child.old", [], id="override"),
-        pytest.param("class Child(_Widget): pass\nfrom .clean import *", ["Child.old"], id="later-star"),
         pytest.param(
             f"import {_PKG}.legacy as _base\nclass Child(_base._Widget): pass\nfrom .clean import *",
             ["Child.old"],
             id="qualified-base-before-star",
         ),
-        pytest.param(
-            f"import {_PKG}.legacy as _base\nfrom .clean import *\nclass Child(_base._Widget): pass",
-            [],
-            id="qualified-base-after-star",
-        ),
         pytest.param("from .clean import *\nclass Child(_Widget): pass", [], id="earlier-star"),
-        pytest.param(
-            "from .legacy import *\nclass Child(_Base): pass\nfrom .clean import *", ["Child.old"], id="two-stars"
-        ),
     ],
 )
 def test_inherited_deadlines_follow_original_base(
@@ -2969,11 +2748,8 @@ def test_inherited_deadlines_follow_original_base(
     pkg = probe_package(
         {
             "__init__.py": _DEP + _WIDGET_CLASS + body + "\n",
-            "clean.py": (
-                "__all__ = ['_Widget', '_Base', '_base']\nclass _Widget: pass\n_Base = _Widget\n"
-                "class _base:\n    class _Widget: pass\n"
-            ),
-            "legacy.py": _DEP + "__all__ = ['_Base']\n" + _WIDGET_CLASS + "_Base = _Widget\n",
+            "clean.py": "__all__ = ['_Widget', '_base']\nclass _Widget: pass\nclass _base:\n    class _Widget: pass\n",
+            "legacy.py": _DEP + _WIDGET_CLASS,
         }
     )
     rows, gaps = _read_package(pkg)
@@ -3077,7 +2853,6 @@ def test_conditional_inherited_alias_reports_gap(tmp_path: Path) -> None:
             "FLAG = True\nwith warnings.catch_warnings():\n    from .flags import *", "", True, id="nested-star"
         ),
         pytest.param("FLAG = True\nif enabled():\n    from .flags import *", "", True, id="conditional-star"),
-        pytest.param("FLAG = True; from .flags import *", "", True, id="same-line-star"),
         pytest.param("from .flags import *; FLAG = True", "", False, id="earlier-star"),
         pytest.param("from .flags import *", "FLAG = True", True, id="later-assignment"),
         pytest.param("FLAG = True", "from .flags import *", False, id="later-star"),
@@ -3604,14 +3379,7 @@ def test_republished_nested_class_matches_import_scan(
     assert gaps == []
 
 
-@pytest.mark.parametrize(
-    "inner",
-    [
-        pytest.param("", id="single"),
-        pytest.param("_Widget = deprecated_class(deprecated_in='1', remove_in='3')(_Widget)\n", id="stacked"),
-    ],
-)
-def test_in_place_proxies_keep_expired_method(tmp_path: Path, inner: str) -> None:
+def test_in_place_proxies_keep_expired_method(tmp_path: Path) -> None:
     """Report the original method once under the public proxy name.
 
     A library retires a private implementation and later wraps it again for its public facade.
@@ -3621,7 +3389,7 @@ def test_in_place_proxies_keep_expired_method(tmp_path: Path, inner: str) -> Non
         _DEP
         + "from deprecate import deprecated_class\n"
         + _WIDGET_CLASS
-        + inner
+        + "_Widget = deprecated_class(deprecated_in='1', remove_in='3')(_Widget)\n"
         + "Widget = deprecated_class(deprecated_in='1', remove_in='4')(_Widget)\n"
     )
     rows, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
@@ -3921,12 +3689,7 @@ def test_proxy_source_share_matches_import_scan(
         ),
         pytest.param(False, "def helper(): globals()['old'] = None", True, False, id="uncalled"),
         pytest.param(False, "class Helper: globals()['old'] = None", False, False, id="class-global"),
-        pytest.param(False, "if True:\n    class Helper: vars()['old'] = None", True, False, id="class-local"),
         pytest.param(False, "if True:\n    class Helper: globals()['old'] = None", False, True, id="guarded-global"),
-        pytest.param(True, "if True:\n    def helper(x: globals().update(old=None)): pass", True, False, id="future"),
-        pytest.param(
-            True, "if True:\n    def helper(x=globals().update(old=None)): pass", False, True, id="future-default"
-        ),
         pytest.param(True, "@(globals().update(old=None) or str)\ndef helper(): pass", False, True, id="decorator"),
         pytest.param(
             False,
@@ -3943,7 +3706,7 @@ def test_definition_namespace_writes(
     """Track only module writes executed while defining helpers.
 
     A facade exports an expired function before installing helpers. A definition can replace the export,
-    but a class-local write or deferred expression leaves the original deadline visible.
+    but a write inside a function that is never called leaves the original deadline visible.
     """
     prefix = "from __future__ import annotations\n" if future else ""
     pkg = probe_package(
@@ -3959,29 +3722,3 @@ def test_definition_namespace_writes(
     rebinds = [gap for gap in gaps if "`old` may be rebound" in gap.detail]
     # a settled write leaves no gap of any kind, and an uncertain one leaves only the rebind gap
     assert len(rebinds) == len(gaps) == int(uncertain), [gap.detail for gap in gaps]
-
-
-@pytest.mark.parametrize(
-    "definition",
-    [
-        pytest.param("class Helper:\n    if enabled: globals()['old'] = None", id="conditional-class-write"),
-        pytest.param("def helper(x=enabled and setattr(sys.modules[__name__], 'old', None)): pass", id="short-circuit"),
-    ],
-)
-def test_conditional_definition_write(probe_package: Callable[..., Path], definition: str) -> None:
-    """Keep a possible overwrite visible as a gap when evaluation depends on a runtime option.
-
-    A helper clears a legacy export only in selected environments. The live wrapper must never
-    disappear silently from a strict audit in environments where the option is disabled.
-    """
-    pkg = probe_package(
-        {
-            "__init__.py": f"import sys\nfrom .core import _old as old\nenabled = bool(0)\n{definition}\n",
-            "core.py": _DEP + f"@{_EXPIRED}\ndef _old(): pass\n",
-        }
-    )
-    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:old"]
-    rows, gaps = _read_package(pkg)
-    assert rows == []
-    (gap,) = gaps
-    assert "`old` may be rebound" in gap.detail

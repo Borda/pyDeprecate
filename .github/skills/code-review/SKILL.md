@@ -27,7 +27,14 @@ Review each applicable axis separately before consolidation. Delegate independen
 - **Audit/lifecycle:** complete discovery, aliases/chains, invalid metadata, PEP 440/prerelease boundaries, grace windows, policy/report/CLI agreement, and lazy optional dependencies. Compare findings, IDs, source locations, and exit codes when both modes can resolve the same inputs. Check documented static gaps and blind spots against their own contract, including strict-mode exit codes.
 - **Security:** reachable trust boundaries in imports, paths, CLI/environment inputs, subprocesses, serialization, dependencies, and workflow permissions; distinguish intentional module execution from newly introduced exposure.
 - **Architecture/performance:** zero base runtime dependencies, fast imports, circular imports, reflection overhead, shared state, retained objects, unbounded traversal, and cleanup; require a concrete regression mechanism.
-- **Tests:** happy/failure/edge paths, old-behavior regression detection, warning assertions, side effects, order independence, and collection-fixture conventions from AGENTS.md (three layers, private helpers, scenario docstrings, no local imports); mark tests that start a child interpreter or CLI with `subprocess`. Also use `without_coverage` for child-interpreter `sys.modules` probes that require the separate uninstrumented run. Verify what the test actually asserts.
+- **Tests:** happy/failure/edge paths, old-behavior regression detection, warning assertions, side effects, order independence, and collection-fixture conventions from AGENTS.md (three layers, underscore-named helpers, public collection objects, scenario docstrings, no local imports); mark tests that start a child interpreter or CLI with `subprocess`. Also use `without_coverage` for child-interpreter `sys.modules` probes that require the separate uninstrumented run. Verify what the test actually asserts.
+  - A new test whose call shape matches an existing test in its class is a Low finding unless a documented exception applies: ask for a `pytest.param` case.
+  - A test that would also pass when the code did nothing (only "no crash", an empty list or a table header) is a Medium finding: ask for the result the user relies on.
+  - A pull request that restructures source and rewrites the tests covering it is a Medium finding: ask for two.
+  - A test whose scenario no user's code could contain, or that only pins a helper's current output, is a Low finding on the test and a Medium finding on the branch it exists for.
+- **Structure and reachability:** for every definition the diff adds or touches in `src/deprecate/`, find a production caller chain to a public name, a dispatch string such as `cmd_*`, or an entry point. Search `src/` and exclude `tests/`.
+  - A symbol that only tests reference, or that only other unreachable symbols call, is a Medium finding: delete it, or move it into `tests/`.
+  - Low findings: a one-line helper with one or two callers that shields no rule and is no callback, protocol hook or compatibility name; a new function that duplicates an existing one or that a small parameter would merge with it; a source module over 1800 lines or a test file over 2600 after the change with no split considered; a new module under about 150 lines or with a single definition that is no entry point.
 - **Documentation:** source ↔ README/guides/`docs/llms.txt` ↔ plugin skill agreement, runnable examples and fixture counts, migration guidance, compatibility notes, and troubleshooting/FAQ parity.
   - A public API change also needs the plugin `SKILL.md` files and both plugin manifests' `version` and `compatible_package_version` checked.
   - A sweeping claim in docs ("never", "always", "all") needs a check against the code path.
@@ -47,6 +54,7 @@ Try to disprove it: inspect guards, intentional behavior, documented exceptions,
 Before asserting a defect from a diff hunk, read what the hunk does not show:
 
 - "unused" or "undefined" name: read the whole function or module, and use the lint result when available;
+- "dead" code: search `src/` without `tests/`, then the dispatch strings (`getattr`, entry points, `__all__`);
 - "typo" or "wrong name": grep the repository for the identifier; legacy aliases and deprecated spellings are intentional here;
 - "bad default" or "dead branch": check that the path is reachable from its callers;
 - version-specific behavior: use the floor from config, not memory.

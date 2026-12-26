@@ -23,13 +23,6 @@ _EXPIRED_MSG = (
 )
 # The ``expired`` finding the expiry check derives, carrying :data:`_EXPIRED_MSG`.
 _EXPIRED_FINDING = _make_finding(DeprecationWrapperInfo(function="fn"), _Rule.EXPIRED, _Check.EXPIRY, _EXPIRED_MSG)
-# The ``message-required`` finding of :data:`_POLICY_VIOLATION`.
-_MESSAGE_REQUIRED_FINDING = _make_finding(
-    _POLICY_VIOLATION,
-    _Rule.MESSAGE_REQUIRED,
-    _Check.POLICY,
-    "[message-required] Callable `mod.warn_only_fn` warns without naming a replacement",
-)
 
 
 def _scanned(
