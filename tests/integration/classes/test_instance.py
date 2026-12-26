@@ -8,12 +8,10 @@ from typing import Any
 import pytest
 
 from deprecate import deprecated_instance
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import retry_settings
 from tests.collections.api_current.forwarding import ManagedResource
 from tests.collections.api_deprecated.core import (
-    depr_config_dict,
-    depr_config_dict_read_only,
     depr_resize,
     depr_retry_settings,
     depr_scaler,
@@ -24,35 +22,47 @@ from tests.collections.api_deprecated.core import (
 class TestInstanceProxy:
     """Behaviour of deprecated_instance() proxy objects."""
 
-    def test_name_auto_inferred_from_type(self) -> None:
-        """When name is omitted, the type name is used in the warning."""
-        proxy = deprecated_instance({"k": "v"}, deprecated_in="1.0", remove_in="2.0")
-        with pytest.warns(FutureWarning, match=r"The `dict` was deprecated since v1\.0"):
-            _ = proxy["k"]
+    @pytest.mark.parametrize(
+        ("obj", "key", "expected", "type_name"),
+        [
+            pytest.param({"k": "v"}, "k", "v", "dict", id="dict"),
+            pytest.param(["v"], 0, "v", "list", id="list"),
+        ],
+    )
+    def test_name_auto_inferred_from_type(self, obj: Any, key: Any, expected: str, type_name: str) -> None:  # noqa: ANN401
+        """When ``name`` is omitted, the warning names the type of the wrapped object and the read still works.
 
-    def test_num_warns_one_warns_once(self) -> None:
-        """num_warns=1 emits warning only once."""
-        proxy = deprecated_instance([1, 2, 3], name="lst", deprecated_in="1.0", remove_in="2.0", num_warns=1)
-        with captured_warnings() as caught:
-            _ = proxy[0]
-            _ = proxy[0]
-        assert len(caught) == 1
+        A maintainer deprecates a module-level mapping or sequence without spelling out its name.
+        """
+        proxy = deprecated_instance(obj, deprecated_in="1.0", remove_in="2.0")
+        with pytest.warns(FutureWarning, match=rf"The `{type_name}` was deprecated since v1\.0"):
+            value = proxy[key]
+        assert value == expected
 
-    def test_num_warns_infinite(self) -> None:
-        """num_warns=-1 emits warning on every access."""
-        proxy = deprecated_instance([1, 2], name="lst", deprecated_in="1.0", remove_in="2.0", num_warns=-1)
-        with captured_warnings() as caught:
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            # ``deprecated_instance`` warns once unless told otherwise
+            pytest.param({}, 1, id="default"),
+            pytest.param({"num_warns": 1}, 1, id="one"),
+            pytest.param({"num_warns": -1}, 2, id="infinite"),
+        ],
+    )
+    def test_num_warns_sets_warning_count(self, options: dict[str, Any], expected: int) -> None:
+        """``num_warns`` decides how many of two reads of a deprecated sequence warn."""
+        proxy = deprecated_instance([1, 2], name="lst", deprecated_in="1.0", remove_in="2.0", **options)
+        with _captured_warnings() as caught:
             _ = proxy[0]
             _ = proxy[0]
-        assert len(caught) == 2
+        assert len(caught) == expected
 
     def test_warning_message_contains_name_and_versions(self) -> None:
-        """Warning message contains name and version info."""
+        """The warning names the object, the release that deprecated it and the release that removes it."""
         proxy = deprecated_instance([], name="my_list", deprecated_in="1.5", remove_in="3.0")
-        with pytest.warns(FutureWarning, match=r"The `my_list` was deprecated since v1\.5") as rec:
+        with pytest.warns(
+            FutureWarning, match=r"^The `my_list` was deprecated since v1\.5\. It will be removed in v3\.0\.$"
+        ):
             iter(proxy)
-        assert "1.5" in str(rec.list[0].message)
-        assert "3.0" in str(rec.list[0].message)
 
     def test_iter_warns(self) -> None:
         """__iter__ emits a warning and forwards iteration (dict type)."""
@@ -60,12 +70,6 @@ class TestInstanceProxy:
         with pytest.warns(FutureWarning, match=r"The `d` was deprecated since v1\.0"):
             keys = list(proxy)
         assert set(keys) == {"a", "b"}
-
-    def test_collection_config_dict_warns_on_read(self) -> None:
-        """depr_config_dict from api_deprecated emits FutureWarning on read."""
-        with pytest.warns(FutureWarning, match=r"The `dict` was deprecated since v1\.0"):
-            val = depr_config_dict["threshold"]
-        assert val == 0.5
 
 
 class TestReadOnlyMode:
@@ -84,11 +88,6 @@ class TestReadOnlyMode:
         proxy = deprecated_instance({"x": 1}, name="d", deprecated_in="1.0", remove_in="2.0", read_only=True)
         with pytest.raises(AttributeError, match="read-only"):
             mutation(proxy)
-
-    def test_collection_read_only_blocks_write(self) -> None:
-        """Shared read-only fixture from test collection should enforce write protection consistently across tests."""
-        with pytest.raises(AttributeError, match="read-only"):
-            depr_config_dict_read_only["threshold"] = 99.0
 
 
 class TestInstanceProtocolForwarding:
@@ -175,30 +174,9 @@ class TestInstanceTarget:
         """
         with pytest.warns(FutureWarning, match=r"in favor of `depr_theme_settings\.colour`"):
             old = depr_theme_settings.color
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             current = (depr_theme_settings.colour, depr_theme_settings.brightness)
         assert (old, current, caught) == ("teal", ("teal", 7), [])
-
-    @pytest.mark.parametrize(
-        ("alias", "call_kwargs", "expected", "message"),
-        [
-            pytest.param(depr_resize, {"size_px": 4, "margin": 1}, 5, "in favor of", id="function-target"),
-            pytest.param(depr_scaler, {"quantity": 3}, 6, "uses deprecated arguments", id="callable-instance"),
-        ],
-    )
-    def test_renamed_keyword_reaches_positional_only_parameter(
-        self, alias: Callable[..., int], call_kwargs: dict[str, int], expected: int, message: str
-    ) -> None:
-        """A call by the old keyword is forwarded positionally when the new parameter is positional-only.
-
-        The replacement declares its first parameter positional-only (``def f(x, /)``), so forwarding the renamed
-        keyword as ``x=...`` would raise ``TypeError`` for a caller that worked before the deprecation. The proxy must
-        place the value positionally, as the ``@deprecated`` decorator does.
-
-        """
-        with pytest.warns(FutureWarning, match=message):
-            result = alias(**call_kwargs)
-        assert result == expected
 
     def test_pickle_round_trip_keeps_replacement(self) -> None:
         """A pickled alias still serves the replacement's values after loading.
@@ -227,6 +205,7 @@ class TestInstanceTarget:
     @pytest.mark.parametrize(
         "duplicate",
         [
+            pytest.param(lambda obj: obj, id="original"),
             pytest.param(copy.copy, id="copy"),
             pytest.param(copy.deepcopy, id="deepcopy"),
             pytest.param(lambda obj: pickle.loads(pickle.dumps(obj)), id="pickle"),  # noqa: S301 - payload from test
@@ -239,7 +218,7 @@ class TestInstanceTarget:
             pytest.param(depr_scaler, {"quantity": 3}, 6, "uses deprecated arguments", id="callable-instance"),
         ],
     )
-    def test_duplicate_of_callable_alias_keeps_renamed_keyword(
+    def test_renamed_keyword_reaches_positional_only_parameter(
         self,
         duplicate: Callable[[Any], Any],
         alias: Callable[..., int],
@@ -247,10 +226,12 @@ class TestInstanceTarget:
         expected: int,
         message: str,
     ) -> None:
-        """A copied or pickled callable alias still forwards a call by the old keyword to its positional-only target.
+        """A call by the old keyword is forwarded positionally, by the alias and by any duplicate of it.
 
-        Callable aliases are snapshotted or sent to worker processes like any settings alias. The duplicate must
-        still translate the renamed keyword and place the value positionally, with the deprecation warning attached.
+        The replacement declares its first parameter positional-only (``def f(x, /)``), so forwarding the renamed
+        keyword as ``x=...`` would raise ``TypeError`` for a caller that worked before the deprecation. The proxy must
+        place the value positionally, as the ``@deprecated`` decorator does. Callable aliases are also snapshotted or
+        sent to worker processes like any settings alias, and the duplicate must behave the same.
 
         """
         duplicated = duplicate(alias)

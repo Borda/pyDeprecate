@@ -11,7 +11,7 @@ import pytest
 
 import tests.collections.pep702 as pep702_fixtures
 from deprecate import deprecated, deprecated_callable
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 
 
 class TestStackedPep702Runtime:
@@ -35,7 +35,7 @@ class TestStackedPep702Runtime:
         deprecation twice, once per decorator.
 
         """
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             result = call()
         assert (result, [w.category for w in caught]) == (expected, [FutureWarning])
 

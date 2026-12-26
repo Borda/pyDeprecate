@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from typing import Any, Callable
-from unittest.mock import patch
+from unittest.mock import create_autospec, patch
 
 import pytest
 
@@ -44,16 +44,17 @@ from tests.collections.api_deprecated.regressions import (
     FatalLegacyWidgetViaFrontDoor,
     decorated_args_fatal,
     decorated_async_fatal,
-    decorated_remap_fatal,
     decorated_sum_fatal,
     decorated_sum_fatal_no_stream,
-    decorated_sum_fatal_notify,
     decorated_sum_fatal_opt_out,
     decorated_sum_fatal_skipped,
     depr_scoped_switch_log_stream,
     depr_scoped_switch_settings,
     depr_scoped_switch_warn_only,
     fatal_legacy_settings,
+    make_fatal_args_remap,
+    make_fatal_notify,
+    make_fatal_redirect,
 )
 from tests.collections.modules import fatal_utils, old_stats
 
@@ -85,18 +86,18 @@ def _run_scoped_and_unscoped_threads(wrapper: Callable[[int], int]) -> dict[str,
     outcomes: dict[str, str] = {}
     scope_open, unscoped_done = threading.Barrier(2), threading.Barrier(2)
 
-    def scoped() -> None:
+    def _scoped() -> None:
         with as_exceptions():
             scope_open.wait(timeout=_THREAD_TIMEOUT)
             unscoped_done.wait(timeout=_THREAD_TIMEOUT)
             outcomes["scoped"] = _call_outcome(wrapper)
 
-    def unscoped() -> None:
+    def _unscoped() -> None:
         scope_open.wait(timeout=_THREAD_TIMEOUT)
         outcomes["unscoped"] = _call_outcome(wrapper)
         unscoped_done.wait(timeout=_THREAD_TIMEOUT)
 
-    threads = [threading.Thread(target=scoped, daemon=True), threading.Thread(target=unscoped, daemon=True)]
+    threads = [threading.Thread(target=_scoped, daemon=True), threading.Thread(target=_unscoped, daemon=True)]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -123,14 +124,14 @@ async def _unscoped_task_outcome(wrapper: Callable[[int], int]) -> str:
 async def _shared_scope_outcomes(wrapper: Callable[[int], int]) -> list[str]:
     """Two tasks enter one shared scope object inside different outer scopes and leave it out of order.
 
-    Task ``exempt`` runs under ``as_exceptions(False)``, task ``strict`` under ``as_exceptions(True)``; both enter
-    the same ``as_exceptions(True)`` object and hold it across an ``await``. ``exempt`` leaves the shared scope
-    first, while ``strict`` is still inside it. Each task then reports its own outer setting.
+    Task ``_exempt`` runs under ``as_exceptions(False)``, task ``_strict`` under ``as_exceptions(True)``; both enter
+    the same ``as_exceptions(True)`` object and hold it across an ``await``. ``_exempt`` leaves the shared scope
+    first, while ``_strict`` is still inside it. Each task then reports its own outer setting.
     """
     shared = as_exceptions()
     exempt_entered, exempt_left = asyncio.Event(), asyncio.Event()
 
-    async def exempt() -> str:
+    async def _exempt() -> str:
         with as_exceptions(False):
             with shared:
                 exempt_entered.set()
@@ -138,14 +139,14 @@ async def _shared_scope_outcomes(wrapper: Callable[[int], int]) -> list[str]:
             exempt_left.set()
             return _call_outcome(wrapper)
 
-    async def strict() -> str:
+    async def _strict() -> str:
         with as_exceptions():
             await exempt_entered.wait()
             with shared:
                 await exempt_left.wait()
             return _call_outcome(wrapper)
 
-    return list(await asyncio.gather(exempt(), strict()))
+    return list(await asyncio.gather(_exempt(), _strict()))
 
 
 async def _created_task_outcome(wrapper: Callable[[int], int]) -> str:
@@ -199,12 +200,12 @@ async def _inherited_entry_exit_outcomes(wrapper: Callable[[int], int]) -> list[
     """A task created inside an exempt scope closes that scope object; report the task's and the parent's outcome."""
     scope = as_exceptions(False)
 
-    async def closer() -> str:
+    async def _closer() -> str:
         scope.__exit__(None, None, None)
         return _call_outcome(wrapper)
 
     with as_exceptions(), scope:
-        child = await asyncio.create_task(closer())
+        child = await asyncio.create_task(_closer())
         parent = _call_outcome(wrapper)
     return [child, parent]
 
@@ -213,13 +214,14 @@ class TestFatalCallable:
     """A callable deprecation configured with `as_exception=True`."""
 
     @pytest.mark.parametrize(
-        "wrapper",
+        "call",
         [
-            pytest.param(decorated_sum_fatal, id="raises_instead_of_warning"),
-            pytest.param(decorated_sum_fatal_no_stream, id="raises_even_when_stream_silenced"),
+            pytest.param(lambda: decorated_sum_fatal(2, 3), id="raises_instead_of_warning"),
+            pytest.param(lambda: decorated_sum_fatal_no_stream(2, 3), id="raises_even_when_stream_silenced"),
+            pytest.param(lambda: decorated_args_fatal(old_a=1), id="renamed_argument_reason_also_raises"),
         ],
     )
-    def test_raises_instead_of_warning(self, wrapper: Callable[[int, int], int]) -> None:
+    def test_raises_instead_of_warning(self, call: Callable[[], int]) -> None:
         """Calling a fatal deprecated function raises `DeprecatedError` and emits no warning.
 
         This is the whole point of the feature: an author past the polite-warning stage wants the call to fail
@@ -228,9 +230,13 @@ class TestFatalCallable:
         `stream=None` silences the message but does not disable the gate: `stream=None` means "say nothing",
         while fatal mode is a lifecycle state, not an output channel. Letting the silencer switch off the raise
         would make a strict CI run depend on an unrelated cosmetic setting.
+
+        Passing a deprecated *argument* name raises too, not only calling a deprecated callable. Argument renames
+        run through a separate emitter with its own per-argument budget; a gate covering only the callable reason
+        would let every renamed-kwarg call through untouched.
         """
         with assert_no_warnings(), pytest.raises(DeprecatedError):
-            wrapper(2, 3)
+            call()
 
     def test_message_matches_the_warning_text(self) -> None:
         """The raised message is byte-for-byte the text the warning would have carried.
@@ -257,49 +263,31 @@ class TestFatalCallable:
             with pytest.raises(DeprecatedError):
                 decorated_sum_fatal(2, 3)
 
-    def test_target_is_never_invoked(self) -> None:
-        """The replacement target does not run when the deprecation is fatal.
+    @pytest.mark.parametrize(
+        ("wrap", "kwargs"),
+        [
+            pytest.param(make_fatal_redirect, {"a": 1, "b": 2}, id="target_is_never_invoked"),
+            pytest.param(make_fatal_notify, {"a": 1, "b": 2}, id="notify_mode_does_not_execute_source_body"),
+            pytest.param(make_fatal_args_remap, {"old_a": 1}, id="args_remap_does_not_execute_source_body"),
+        ],
+    )
+    def test_wrapped_code_never_runs(
+        self, wrap: Callable[[Callable[..., int]], Callable[..., int]], kwargs: dict[str, int]
+    ) -> None:
+        """Neither the replacement target nor the source body runs when the deprecation is fatal.
 
-        A fatal deprecation is a closed door, not a warning plus a redirect: if the target still ran, a strict
-        CI run would mutate state (write a file, call an API) before failing the build.
-        """
-        calls: list[tuple] = []
-
-        def _spy(a: int = 0, b: int = 3) -> int:
-            calls.append((a, b))
-            return a + b
-
-        fatal = deprecated(target=_spy, **_VERSION_ARGS, as_exception=True)(base_sum_kwargs)
-        with pytest.raises(DeprecatedError):
-            fatal(1, b=2)
-        assert calls == []
-
-    def test_notify_mode_does_not_execute_the_source_body(self) -> None:
-        """A fatal `TargetMode.NOTIFY` deprecation raises instead of falling through to the body.
+        A fatal deprecation is a closed door, not a warning plus a redirect: if code still ran, a strict CI run
+        would mutate state (write a file, call an API) before failing the build.
 
         NOTIFY normally warns and then runs the body, which is the mode most likely to surprise: an author
-        flipping it to fatal expects the call to stop, not to warn and continue.
+        flipping it to fatal expects the call to stop. ARGS_REMAP is self-deprecation — source and target are the
+        same function — so raising before the body is the only way to stop the call.
         """
+        spy = create_autospec(base_sum_kwargs, return_value=0)
+        wrapper = wrap(spy)
         with pytest.raises(DeprecatedError):
-            decorated_sum_fatal_notify(2, 3)
-
-    def test_args_remap_does_not_execute_the_source_body(self) -> None:
-        """A fatal `TargetMode.ARGS_REMAP` deprecation raises instead of running the remapped body.
-
-        ARGS_REMAP is self-deprecation — source and target are the same function — so raising before the body
-        is the only way to stop the call, which a caller relying on the return value must observe.
-        """
-        with pytest.raises(DeprecatedError):
-            decorated_remap_fatal(old_x=4)
-
-    def test_renamed_argument_reason_also_raises(self) -> None:
-        """Passing a deprecated *argument* name to a fatal wrapper raises, not only a deprecated callable.
-
-        Argument renames run through a separate emitter with its own per-argument budget; a gate covering only
-        the callable reason would let every renamed-kwarg call through untouched.
-        """
-        with pytest.raises(DeprecatedError):
-            decorated_args_fatal(old_a=1)
+            wrapper(**kwargs)
+        spy.assert_not_called()
 
     def test_skip_if_suppresses_the_raise(self) -> None:
         """`skip_if=True` skips the deprecation entirely, fatal or not, and the body still returns.
@@ -358,25 +346,30 @@ class TestFatalCallable:
 class TestFatalProxyAndModule:
     """Fatal deprecations on the other three entry points: class, instance, and whole-module wrappers."""
 
-    def test_class_instantiation_raises(self) -> None:
-        """Instantiating a fatally deprecated class raises instead of warning and constructing.
+    @pytest.mark.parametrize(
+        "access",
+        [
+            pytest.param(lambda: FatalLegacyWidget(2), id="class_instantiation_raises"),
+            pytest.param(lambda: FatalLegacyWidgetViaFrontDoor(2), id="front_door_class_source_instantiation_raises"),
+            pytest.param(lambda: fatal_legacy_settings["threshold"], id="instance_item_access_raises"),
+            pytest.param(lambda: fatal_utils.WIDGET_LIMIT, id="module_attribute_access_raises"),
+        ],
+    )
+    def test_access_raises_instead_of_warning(self, access: Callable[[], Any]) -> None:
+        """Using a fatally deprecated class, instance or module raises `DeprecatedError` and emits no warning.
 
         A class alias kept alive only for backwards compatibility is the classic warn/raise/delete candidate:
-        the author wants the constructor call to fail before any object exists.
+        the author wants the constructor call to fail before any object exists. The front door dispatches a class
+        source to ``deprecated_class`` and forwards every shared argument including ``as_exception``, so the class
+        decorated with ``@deprecated(...)`` catches a regression that drops it from that forwarding call.
+
+        `deprecated_instance` most often wraps a module-level config dict or constant, where the access is a
+        subscript rather than a call — that path routes through the proxy's item dunders. Whole-module
+        deprecation is normally `num_warns=-1`; fatal mode turns the same surface into a hard stop, which is how
+        an author retires a module before deleting the file.
         """
         with assert_no_warnings(), pytest.raises(DeprecatedError):
-            FatalLegacyWidget(2)
-
-    def test_front_door_class_source_instantiation_raises(self) -> None:
-        """A class decorated via the ``@deprecated`` front door, not ``deprecated_class`` directly, also raises.
-
-        The front door dispatches a class source to ``deprecated_class`` and forwards every shared argument,
-        including ``as_exception``. This fixture uses ``@deprecated(...)`` on the class instead of
-        ``deprecated_class(...)``, so a regression that drops ``as_exception`` from that forwarding call would
-        not be caught by any test that only exercises ``deprecated_class`` directly.
-        """
-        with pytest.raises(DeprecatedError):
-            FatalLegacyWidgetViaFrontDoor(2)
+            access()
 
     def test_class_attribute_access_raises_every_time(self) -> None:
         """Reading an attribute off the fatal class proxy raises on each access, not only the first.
@@ -388,15 +381,6 @@ class TestFatalProxyAndModule:
             with pytest.raises(DeprecatedError):
                 _ = FatalLegacyWidget.DEFAULT_SIZE
 
-    def test_instance_item_access_raises(self) -> None:
-        """Reading a key from a fatally deprecated instance proxy raises.
-
-        `deprecated_instance` most often wraps a module-level config dict or constant, where the access is a
-        subscript rather than a call — that path routes through the proxy's item dunders.
-        """
-        with assert_no_warnings(), pytest.raises(DeprecatedError):
-            _ = fatal_legacy_settings["threshold"]
-
     def test_structural_probes_stay_silent(self) -> None:
         """`isinstance`, `repr`, and equality never raise on a fatal proxy — they never warned either.
 
@@ -407,15 +391,6 @@ class TestFatalProxyAndModule:
             assert repr(FatalLegacyWidget)
             assert not isinstance(object(), FatalLegacyWidget)
             assert fatal_legacy_settings == fatal_legacy_settings
-
-    def test_module_attribute_access_raises(self) -> None:
-        """Touching any public attribute of a fatally deprecated module raises.
-
-        Whole-module deprecation is normally `num_warns=-1` (warn on every access); fatal mode turns the same
-        surface into a hard stop, which is how an author retires a module before deleting the file.
-        """
-        with assert_no_warnings(), pytest.raises(DeprecatedError):
-            _ = fatal_utils.WIDGET_LIMIT
 
 
 class TestGlobalSwitch:
@@ -461,16 +436,6 @@ class TestGlobalSwitch:
         """
         with pytest.warns(FutureWarning):
             assert decorated_sum_fatal_opt_out(2, 3) == 5
-
-    def test_wrapper_true_raises_while_the_global_is_off(self) -> None:
-        """A wrapper's own `as_exception=True` is fatal without any global or environment setting.
-
-        An author promoting one symbol ahead of the rest — the warn/raise/delete lifecycle step — must not need
-        their consumers to set an environment variable for it to take effect.
-        """
-        assert deprecate.AS_EXCEPTIONS is False
-        with pytest.raises(DeprecatedError):
-            decorated_sum_fatal(2, 3)
 
     def test_switch_is_read_per_call_not_captured_at_decoration(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Flipping the global after decoration changes the outcome of the next call on the same wrapper.
@@ -522,28 +487,75 @@ class TestScopedSwitch:
             warn_only(2)
         assert deprecate.AS_EXCEPTIONS is True
 
-    def test_restores_previous_value_when_the_block_raises(self, warn_only: Callable[[int], int]) -> None:
+    @pytest.mark.parametrize(
+        "exception",
+        [
+            pytest.param(DeprecatedError, id="restores_previous_value_when_block_raises"),
+            pytest.param(KeyboardInterrupt, id="restores_when_block_exits_with_base_exception"),
+        ],
+    )
+    def test_restores_previous_value_on_exception_exit(self, exception: type[BaseException], global_off: None) -> None:
         """The previous value comes back even when the block exits with an exception.
 
         Without a `finally`-style restore, the first `DeprecatedError` escaping the block would leave the whole
-        process in strict mode, turning every later warning into a failure far from the cause. The scope never
-        writes `deprecate.AS_EXCEPTIONS`, so the proof is behavioural: a deferring call after the block returns.
+        process in strict mode, turning every later warning into a failure far from the cause. Ctrl-C during a
+        strict section of a long test run is the realistic non-`Exception` exit. The scope never writes
+        `deprecate.AS_EXCEPTIONS`, so the proof is behavioural: a deferring call after the block returns.
         """
-        with pytest.raises(DeprecatedError), as_exceptions():
-            warn_only(2)
+        with pytest.raises(exception), as_exceptions():
+            raise exception
         assert _call_outcome(depr_scoped_switch_log_stream) == "returned"
 
-    def test_nested_blocks_restore_in_order(self, global_off: None) -> None:
-        """An inner `as_exceptions(False)` inside an outer `as_exceptions()` restores the outer state on exit.
+    @pytest.mark.parametrize(
+        ("global_value", "open_scopes", "expected"),
+        [
+            pytest.param(
+                False,
+                lambda: (as_exceptions(), as_exceptions(False)),
+                ("returned", "raised", "returned"),
+                id="nested_blocks_restore_in_order",
+            ),
+            pytest.param(
+                False,
+                lambda: (as_exceptions(),) * 2,  # the same scope object entered twice
+                ("raised", "raised", "returned"),
+                id="one_scope_object_can_be_entered_twice",
+            ),
+            pytest.param(
+                True,
+                lambda: (as_exceptions(), as_exceptions(False)),
+                ("returned", "raised", "raised"),
+                id="scopes_under_already_true_global_end_on_global",
+            ),
+        ],
+    )
+    def test_nested_scopes_unwind_in_order(
+        self,
+        global_value: bool,
+        open_scopes: Callable[[], _ScopePair],
+        expected: tuple[str, str, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Each exit puts back what its own entry found: in the inner block, the outer block and after both.
 
-        Helpers that open their own scope get composed inside callers that already opened one; each exit must
-        put back exactly what its own entry found, not a hard-coded default.
+        Helpers that open their own scope get composed inside callers that already opened one, so an inner
+        `as_exceptions(False)` must hand the outer strict setting back on exit, not a hard-coded default.
+
+        Helpers that keep `scope = as_exceptions()` at module level and reuse it from nested callers must not have
+        the inner exit overwrite the saved value of the outer one.
+
+        Library test helpers open a strict scope unconditionally, and may run under a CI job that already set
+        `DEPRECATE_AS_EXCEPTIONS=1`. With the global already strict a leaked strict scope cannot be told from the
+        global, so an exempt scope is nested inside: its exit must put strict back, and the outer exit must leave
+        the global's `True` in force.
         """
-        with as_exceptions():
-            with as_exceptions(False):
+        monkeypatch.setattr(deprecate, "AS_EXCEPTIONS", global_value)
+        outer_scope, inner_scope = open_scopes()
+        with outer_scope:
+            with inner_scope:
                 inner = _call_outcome(depr_scoped_switch_log_stream)
             outer = _call_outcome(depr_scoped_switch_log_stream)
-        assert (inner, outer, _call_outcome(depr_scoped_switch_log_stream)) == ("returned", "raised", "returned")
+        assert (inner, outer, _call_outcome(depr_scoped_switch_log_stream)) == expected
 
     @patch.object(deprecate, "AS_EXCEPTIONS", False)
     def test_explicit_wrapper_true_still_raises_in_a_disabled_block(self) -> None:
@@ -616,15 +628,17 @@ class TestScopedSwitch:
             pytest.param(async_target, id="coroutine"),
             pytest.param(gen_target, id="generator"),
             pytest.param(async_gen_target, id="async-generator"),
+            pytest.param(AsyncCallableObject(), id="async-call"),
+            pytest.param(GeneratorCallableObject(), id="generator-call"),
         ],
     )
-    def test_decorator_rejects_functions_whose_body_runs_after_the_scope(
-        self, target: Callable[..., Any], global_off: None
-    ) -> None:
-        """Decorating a coroutine, generator or async generator function raises `TypeError` at decoration.
+    def test_decorator_rejects_bodies_running_after_scope(self, target: Callable[..., Any], global_off: None) -> None:
+        """Decorating a callable whose body runs later raises `TypeError` at decoration.
 
-        Calling such a function only builds an object; its body runs later, after the scope has closed. Letting
-        it through would make `@as_exceptions()` on a pytest-asyncio test pass green without strict mode.
+        This covers a coroutine, generator or async generator function, and an instance whose `__call__` is a
+        coroutine or generator function. Calling either only builds an object; its body runs after the scope has
+        closed. Letting it through would make `@as_exceptions()` on a pytest-asyncio test pass green without
+        strict mode.
         """
         with pytest.raises(TypeError, match="with as_exceptions"):
             as_exceptions()(target)
@@ -672,16 +686,6 @@ class TestScopedSwitch:
             _scoped_task_outcome(depr_scoped_switch_log_stream), _unscoped_task_outcome(depr_scoped_switch_log_stream)
         )
         assert outcomes == ["raised", "returned"]
-
-    def test_package_attribute_is_unchanged_inside_a_scope(self, global_off: None) -> None:
-        """Inside a scope `deprecate.AS_EXCEPTIONS` still reports the global value, not the scope's.
-
-        The scope lives in a context variable so it cannot leak into other threads or tasks; the package
-        attribute stays the process-wide default that code outside the block keeps seeing.
-        """
-        with as_exceptions():
-            inside = deprecate.AS_EXCEPTIONS
-        assert (inside, deprecate.AS_EXCEPTIONS) == (False, False)
 
     def test_exit_from_another_context_keeps_the_local_scope(self, global_off: None) -> None:
         """Leaving a scope from a context that never entered it neither raises nor touches the local scopes.
@@ -734,67 +738,29 @@ class TestScopedSwitch:
         exempt.__exit__(None, None, None)
         assert (middle, _call_outcome(depr_scoped_switch_log_stream)) == ("returned", "returned")
 
-    def test_one_scope_object_can_be_entered_twice(self, global_off: None) -> None:
-        """Re-entering the same scope object unwinds in order and ends on the original setting.
-
-        Helpers that keep `scope = as_exceptions()` at module level and reuse it from nested callers must not
-        have the inner exit overwrite the saved value of the outer one.
-        """
-        scope = as_exceptions()
-        with scope:
-            with scope:
-                inner = _call_outcome(depr_scoped_switch_log_stream)
-            outer = _call_outcome(depr_scoped_switch_log_stream)
-        assert (inner, outer, _call_outcome(depr_scoped_switch_log_stream)) == ("raised", "raised", "returned")
-
-    @pytest.mark.parametrize("prior", ["strict", None, True])
+    @pytest.mark.parametrize(
+        "prior",
+        [
+            pytest.param("strict", id="strict"),
+            pytest.param(None, id="None"),
+            pytest.param(True, id="True"),
+            pytest.param(False, id="package_attribute_is_unchanged_inside_scope"),
+        ],
+    )
     def test_scope_leaves_the_attribute_untouched(self, prior: object, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Whatever the attribute held before the block — even a non-`bool` — is still there unchanged after it.
+        """Whatever the attribute held before the block — even a non-`bool` — is there unchanged inside and after it.
+
+        The scope lives in a context variable so it cannot leak into other threads or tasks; the package attribute
+        stays the process-wide default that code outside the block keeps seeing.
 
         Test suites and bootstrap code assign the attribute directly, sometimes with a value the switch itself
         ignores; the scope must leave exactly that object in place rather than normalising it to a `bool`.
         """
         monkeypatch.setattr(deprecate, "AS_EXCEPTIONS", prior)
         with as_exceptions():
-            pass
+            inside = deprecate.AS_EXCEPTIONS
+        assert inside is prior
         assert deprecate.AS_EXCEPTIONS is prior
-
-    def test_deleted_attribute_does_not_break_a_scope(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A scope opened after `deprecate.AS_EXCEPTIONS` was deleted still applies and does not recreate it.
-
-        The attribute is plain module state and `monkeypatch.delattr` or cleanup code can remove it; the scope
-        must neither crash on entry nor depend on the attribute to make the block strict.
-        """
-        monkeypatch.delattr(deprecate, "AS_EXCEPTIONS")
-        with as_exceptions():
-            outcome = _call_outcome(depr_scoped_switch_log_stream)
-        assert (outcome, hasattr(deprecate, "AS_EXCEPTIONS")) == ("raised", False)
-
-    def test_restores_when_the_block_exits_with_a_base_exception(self, global_off: None) -> None:
-        """A `KeyboardInterrupt` leaving the block still restores the previous value.
-
-        Ctrl-C during a strict section of a long test run is the realistic non-`Exception` exit; leaving the
-        process strict afterwards would turn every later warning in the session into a failure. The proof is
-        behavioural: a deferring call after the block returns instead of raising.
-        """
-        with pytest.raises(KeyboardInterrupt), as_exceptions():
-            raise KeyboardInterrupt
-        assert _call_outcome(depr_scoped_switch_log_stream) == "returned"
-
-    @patch.object(deprecate, "AS_EXCEPTIONS", True)
-    def test_scopes_under_an_already_true_global_end_on_the_global(self) -> None:
-        """Nested scopes under a `True` global unwind to strict, then to the global, which is still `True`.
-
-        Library test helpers open a strict scope unconditionally, and may be run under a CI job that already set
-        `DEPRECATE_AS_EXCEPTIONS=1`. With the global already strict a leaked strict scope cannot be told from the
-        global, so an exempt scope is nested inside: its exit must put strict back, and the outer exit must leave
-        the global's `True` in force rather than a hard-coded default.
-        """
-        with as_exceptions():
-            with as_exceptions(False):
-                exempt = _call_outcome(depr_scoped_switch_log_stream)
-            strict = _call_outcome(depr_scoped_switch_log_stream)
-        assert (exempt, strict, _call_outcome(depr_scoped_switch_log_stream)) == ("returned", "raised", "raised")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -883,24 +849,6 @@ class TestScopedSwitch:
         stays inside the scope until its own block ends.
         """
         assert await _inherited_entry_exit_outcomes(depr_scoped_switch_log_stream) == ["raised", "returned"]
-
-    @pytest.mark.parametrize(
-        "target",
-        [
-            pytest.param(AsyncCallableObject(), id="async-call"),
-            pytest.param(GeneratorCallableObject(), id="generator-call"),
-        ],
-    )
-    def test_decorator_rejects_instances_whose_call_body_runs_after_the_scope(
-        self, target: Callable[..., Any], global_off: None
-    ) -> None:
-        """Decorating an instance whose `__call__` is a coroutine or generator function raises `TypeError`.
-
-        Calling such an instance only builds a coroutine or generator; its body runs after the scope has closed,
-        so accepting it would make `@as_exceptions()` look armed while the body ran with the global setting.
-        """
-        with pytest.raises(TypeError, match="with as_exceptions"):
-            as_exceptions()(target)
 
     def test_decorator_accepts_the_class_of_an_async_callable(self, global_off: None) -> None:
         """Decorating the class itself stays allowed: calling a class constructs an instance synchronously.

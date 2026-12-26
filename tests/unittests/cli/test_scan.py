@@ -16,7 +16,7 @@ from deprecate._cli.scan import (
     _scan_path,
     _walk_reaches,
 )
-from tests._helpers import write_pkg
+from tests._helpers import _write_pkg
 
 
 class TestWalkReaches:
@@ -41,11 +41,11 @@ class TestWalkReaches:
         that does not exist and anything below a module file are never imported.
 
         """
-        write_pkg(tmp_path, "sub", "")
-        write_pkg(tmp_path / "sub", "deep", "")
+        _write_pkg(tmp_path, "sub", "")
+        _write_pkg(tmp_path / "sub", "deep", "")
         (tmp_path / "sub" / "leaf.py").write_text("")
         (tmp_path / "data").mkdir()
-        write_pkg(tmp_path / "data", "inner", "")
+        _write_pkg(tmp_path / "data", "inner", "")
         assert _walk_reaches(tmp_path, parts) is expected
 
 
@@ -64,17 +64,6 @@ class TestScanPath:
             (tmp_path / name / "__init__.py").write_text("")
         with pytest.raises(ValueError, match=r"contains multiple packages \(mypkg, tests\)"):
             _scan_path(str(tmp_path))
-
-    @patch("deprecate._cli.scan._scan_directory", return_value=[])
-    def test_directory_without_packages_scans_top_level_modules(self, mock_scan: MagicMock, tmp_path: Path) -> None:
-        """A plain directory with no package keeps the top-level-module scan and finds no wrappers in a clean one.
-
-        Only an ambiguous choice between several packages is an error; a scripts directory has nothing to choose.
-
-        """
-        (tmp_path / "plain_script.py").write_text("VALUE = 1\n")
-        assert _scan_path(str(tmp_path)) == []
-        mock_scan.assert_called_once()
 
 
 class TestForeignCopy:

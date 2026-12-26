@@ -57,7 +57,7 @@ jobs:
       # executes) with the same inputs and requires exit code 1 plus an ::error annotation. The captured output is
       # printed only on a mismatch, so the expected ::error line does not surface as an annotation on a green run.
       # The exit-zero step below reruns the same inputs through `uses: ./`; the cause is pinned by
-      # test_misconfigured_package_fails_with_annotation in tests/integration/test_action.py.
+      # test_misconfigured_package_fails_with_annotation in tests/integration/audit/test_action.py.
       - name: ✅ Misconfigured wrappers fail the gate (exit 1 expected)
         shell: bash
         env:

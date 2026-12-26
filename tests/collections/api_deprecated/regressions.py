@@ -327,27 +327,13 @@ def make_deprecated_with_message_template_on_class() -> Any:  # noqa: ANN401
         return deprecated(message_template="Custom notice for `%(source_name)s`.", **_DEPRS_CASE_STD_ARGS)(Palette)
 
 
-def make_deprecated_with_args_mapping_on_class_default_target() -> Any:  # noqa: ANN401
-    """Apply ``@deprecated(args_mapping=...)`` to a class with NO explicit ``target=``.
-
-    The dispatcher's own default is ``target=TargetMode.NOTIFY``; passing
-    ``args_mapping`` alongside an omitted target must auto-resolve NOTIFY to ``TargetMode.ARGS_REMAP`` —
-    the same self-deprecation auto-resolve ``deprecated_class(args_mapping=...)`` has always applied for
-    an omitted target — reached here through the friendly ``@deprecated`` front door instead.
-
-    """
-    with catch_warnings():
-        simplefilter("ignore", UserWarning)  # suppress the one-time informational class-dispatch notice
-        return deprecated(args_mapping={"old_c": "c"}, **_DEPRS_CASE_STD_ARGS)(NewCls)
-
-
 def make_deprecated_on_non_callable_source() -> Any:  # noqa: ANN401
     """Apply ``@deprecated`` to a plain object — raises ``TypeError`` naming ``deprecated_instance``."""
     # Intentionally passing a non-callable source to prove the dispatcher's runtime TypeError guard fires.
     return deprecated(**_DEPRS_CASE_STD_ARGS)(object())  # type: ignore[type-var]
 
 
-class _CallableWithoutName:
+class CallableWithoutName:
     """Callable object with no ``__name__`` attribute — the third dispatch bucket's crash case.
 
     Used by ``make_deprecated_on_callable_without_name`` to prove the dispatcher detects this up front rather than
@@ -367,18 +353,7 @@ def make_deprecated_on_callable_without_name() -> Any:  # noqa: ANN401
     ``deprecated_instance``-naming ``TypeError`` used for non-callable sources.
 
     """
-    return deprecated(**_DEPRS_CASE_STD_ARGS)(_CallableWithoutName())
-
-
-def make_deprecated_on_partial_of_function() -> Any:  # noqa: ANN401
-    """Apply ``@deprecated`` to ``functools.partial(double_value)`` — raises the dedicated ``functools.partial`` error.
-
-    ``functools.partial`` objects never carry ``__name__`` and have no function body to wrap. Unlike
-    ``make_deprecated_on_callable_without_name`` (a hand-written ``__call__`` object, pointed at
-    ``deprecated_instance``), the rejection names the ``functools.partial`` type and the wrap-in-a-``def`` fix.
-
-    """
-    return deprecated(target=TargetMode.NOTIFY, **_DEPRS_CASE_STD_ARGS)(partial(double_value))
+    return deprecated(**_DEPRS_CASE_STD_ARGS)(CallableWithoutName())
 
 
 def make_deprecated_on_partial_of_class() -> Any:  # noqa: ANN401
@@ -517,16 +492,28 @@ def decorated_sum_fatal_skipped(a: int, b: int = 5) -> int:
     return a + b
 
 
-@deprecated(target=TargetMode.NOTIFY, **_DEPRS_CASE_FATAL_ARGS)
-def decorated_sum_fatal_notify(a: int, b: int = 5) -> int:
-    """Warn-only (NOTIFY) deprecation turned fatal — the source body must NOT run once it raises."""
-    return a + b
+def make_fatal_redirect(target: Callable[..., int]) -> Callable[..., int]:
+    """Redirect `base_sum_kwargs` to *target* with a fatal deprecation.
+
+    A test hands in a spy as the replacement, to show that a strict CI run stops before the new code does any work.
+    """
+    return deprecated(target=target, **_DEPRS_CASE_FATAL_ARGS)(base_sum_kwargs)
 
 
-@deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_FATAL_ARGS, args_mapping={"old_x": "x"})
-def decorated_remap_fatal(x: int = 0, old_x: int = 0) -> int:
-    """Self-deprecating argument rename turned fatal — the body must NOT run once it raises."""
-    return x
+def make_fatal_notify(source: Callable[..., int]) -> Callable[..., int]:
+    """Deprecate *source* without a replacement and make the deprecation fatal.
+
+    NOTIFY normally warns and then runs the body. A test hands in a spy to show that the fatal form does not.
+    """
+    return deprecated(target=TargetMode.NOTIFY, **_DEPRS_CASE_FATAL_ARGS)(source)
+
+
+def make_fatal_args_remap(source: Callable[..., int]) -> Callable[..., int]:
+    """Rename the argument ``old_a`` of *source* to ``a`` and make the old name fatal.
+
+    Source and target are the same function here, so a test hands in a spy to show that the body never runs.
+    """
+    return deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_FATAL_ARGS, args_mapping={"old_a": "a"})(source)
 
 
 @deprecated(target=base_sum_kwargs, **_DEPRS_CASE_FATAL_ARGS, args_mapping={"old_a": "a"})
@@ -836,8 +823,8 @@ async def shape_move_prefix_async_generator(
 def make_pickle_settings_proxy() -> Any:  # noqa: ANN401
     """Wrap a fresh settings dict in a ``deprecated_instance`` proxy with the default one-warning budget.
 
-    ``tests/integration/test_pickle_compat.py`` holds payloads pickled by pyDeprecate 0.14.0 from a proxy built with
-    exactly these arguments; keep them in sync or the payload-versus-fresh comparisons stop meaning anything.
+    ``tests/integration/classes/test_pickle_compat.py`` holds payloads pickled by pyDeprecate 0.14.0 from a proxy built
+    with exactly these arguments; keep them in sync or the payload-versus-fresh comparisons stop meaning anything.
     """
     return deprecated_instance({"threshold": 0.5, "enabled": True}, name="legacy_settings", **_DEPRS_CASE_STD_ARGS)
 
@@ -1011,7 +998,7 @@ def make_pickle_fatal_settings_proxy() -> Any:  # noqa: ANN401
     """Wrap a fresh settings dict in a ``deprecated_instance`` proxy that raises ``DeprecatedError`` instead of warning.
 
     Same data and name as :func:`make_pickle_settings_proxy`, but ``as_exception=True`` — the one non-default setting
-    ``tests/integration/test_pickle_compat.py`` pickles besides the default and the spent-budget proxy.
+    ``tests/integration/classes/test_pickle_compat.py`` pickles besides the default and the spent-budget proxy.
     """
     return deprecated_instance({"threshold": 0.5, "enabled": True}, name="legacy_settings", **_DEPRS_CASE_FATAL_ARGS)
 

@@ -257,14 +257,23 @@ class TestLoadBaseline:
             _load_baseline(path)
         assert str(err.value).endswith(detail)
 
-    def test_rejects_deeply_nested_json(self, tmp_path: Path) -> None:
-        """A JSON document nested too deeply to parse is refused like any other unreadable report.
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # a truncated file left by an interrupted CI step must not read as an empty baseline
+            pytest.param("{not json", id="malformed-json"),
+            # the parser gives up with a RecursionError; it must surface as a usage error, never as a crash
+            pytest.param("[" * 200_000, id="deeply-nested-json"),
+        ],
+    )
+    def test_rejects_unparsable_file(self, tmp_path: Path, text: str) -> None:
+        """A baseline file that cannot be parsed as JSON is refused, naming the regenerate hint.
 
-        The parser gives up with a ``RecursionError``; it must surface as a usage error, never as a crash.
+        A damaged or foreign file at the baseline path stops the run like any other unreadable report.
 
         """
         path = tmp_path / "baseline.json"
-        path.write_text("[" * 200_000, encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         with pytest.raises(ValueError, match="regenerate it with --report-json"):
             _load_baseline(str(path))
 
@@ -294,17 +303,6 @@ class TestLoadBaseline:
             _load_baseline(str(path))
         assert "create it with" not in str(err.value)
         assert "regenerate" not in str(err.value)
-
-    def test_rejects_malformed_json(self, tmp_path: Path) -> None:
-        """A baseline file that is not JSON is refused, naming the regenerate hint.
-
-        A truncated file left by an interrupted CI step must not read as an empty baseline.
-
-        """
-        path = tmp_path / "baseline.json"
-        path.write_text("{not json", encoding="utf-8")
-        with pytest.raises(ValueError, match="regenerate it with --report-json"):
-            _load_baseline(str(path))
 
     def test_later_schema_is_accepted(self, tmp_path: Path) -> None:
         """A report of a later layout version is read, since layout bumps keep the ``findings`` ids.

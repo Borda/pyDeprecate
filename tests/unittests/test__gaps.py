@@ -17,30 +17,25 @@ def test_flat_directory_has_no_gap(tmp_path: Path) -> None:
     assert _nested_files_gap(tmp_path) is None
 
 
-def test_nested_file_has_gap(tmp_path: Path) -> None:
-    """A nested script produces the shared plain-directory omission message.
+@pytest.mark.parametrize(
+    "relative",
+    [
+        pytest.param("helpers/script.py", id="nested_file"),
+        pytest.param("nested/pkg/__init__.py", id="nested_init"),
+        pytest.param("nested/pkg/__main__.py", id="nested_main"),
+    ],
+)
+def test_nested_file_has_gap(tmp_path: Path, relative: str) -> None:
+    """A nested Python file produces the shared plain-directory omission message.
 
-    A project adds a helper below its scripts directory. A plain-directory scan will omit it, so discovery returns
-    a gap that either an API caller or the CLI can consume.
+    A project adds a helper below its scripts directory, or keeps its only deprecated API in a nested initializer or
+    entry point. A plain-directory scan omits it, so discovery returns a gap for an API caller or the CLI to show.
     """
-    (tmp_path / "helpers").mkdir()
-    (tmp_path / "helpers" / "script.py").touch()
+    nested = tmp_path / relative
+    nested.parent.mkdir(parents=True)
+    nested.touch()
     assert _nested_files_gap(tmp_path) == _FoundGap(
         _GapKind.NESTED_FILES,
         "Skipping nested Python files in plain directory scan. Use an importable package layout with '__init__.py'"
         " files, or scan an importable module/package path instead.",
     )
-
-
-@pytest.mark.parametrize("filename", ["__init__.py", "__main__.py"])
-def test_nested_dunder_file_has_gap(tmp_path: Path, filename: str) -> None:
-    """Report a nested Python file omitted from a plain-directory scan.
-
-    A nested package may keep its only deprecated API in an initializer or entry point, with no other Python files.
-    """
-    package = tmp_path / "nested" / "pkg"
-    package.mkdir(parents=True)
-    (package / filename).touch()
-    gap = _nested_files_gap(tmp_path)
-    assert gap is not None
-    assert gap.kind is _GapKind.NESTED_FILES

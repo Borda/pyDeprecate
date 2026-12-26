@@ -14,7 +14,7 @@ from deprecate._cli._pkg import (
     _safe_module_name,
     _select_child_package,
 )
-from tests._helpers import write_pkg
+from tests._helpers import _write_pkg
 
 
 class TestReadPydeprecateConfig:
@@ -87,40 +87,31 @@ class TestReadPydeprecateConfig:
 class TestSrcLayoutDiscovery:
     """A project root is resolved to its package, preferring ``src/<pkg>`` over packages next to ``pyproject.toml``."""
 
-    def test_src_layout_root_resolves_to_src_package(self, tmp_path: Path) -> None:
-        """``pydeprecate check .`` at a ``src/``-layout project root names the package under ``src/``.
+    @pytest.mark.parametrize(
+        ("packages", "expected"),
+        [
+            # the repository root holds pyproject.toml and the package sits one level down in src/
+            pytest.param(["src/demo"], "demo", id="src-layout-root"),
+            # a tests package next to src/ is neither audited instead of the library nor reported as ambiguous
+            pytest.param(["src/demo", "tests"], "demo", id="src-package-wins-over-root-level-package"),
+            # an empty src/ directory does not hide a flat-layout package at the project root
+            pytest.param(["flatpkg"], "flatpkg", id="empty-src-falls-back-to-root-level-package"),
+        ],
+    )
+    def test_project_root_resolves_to_package(self, tmp_path: Path, packages: list[str], expected: str) -> None:
+        """``pydeprecate check .`` at a project root names the library package, searching ``src/`` first.
 
-        A maintainer runs the CLI from the repository root, where ``pyproject.toml`` lives and the importable package
-        sits one level down in ``src/``; the module name must be the package, not ``src`` or the root directory.
+        A maintainer runs the CLI from the repository root; the module name must be the package, not ``src`` or the
+        root directory.
 
         """
         (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n')
-        src = tmp_path / "src"
-        src.mkdir()
-        write_pkg(src, "demo", "")
-
-        assert _resolve_module_name(str(tmp_path)) == "demo"
-
-    def test_src_package_wins_over_root_level_package(self, tmp_path: Path) -> None:
-        """A package under ``src/`` takes precedence over a package directory next to it, such as ``tests``.
-
-        The root of a ``src/`` project often also holds a ``tests`` package; auditing that instead of the library (or
-        reporting the root as ambiguous) would be wrong, so ``src/`` is searched first.
-
-        """
-        src = tmp_path / "src"
-        src.mkdir()
-        write_pkg(src, "demo", "")
-        write_pkg(tmp_path, "tests", "")
-
-        assert _resolve_module_name(str(tmp_path)) == "demo"
-
-    def test_src_without_package_falls_back_to_root_level_package(self, tmp_path: Path) -> None:
-        """An empty ``src/`` directory does not hide a flat-layout package at the project root."""
         (tmp_path / "src").mkdir()
-        write_pkg(tmp_path, "flatpkg", "")
+        for relative in packages:
+            package = tmp_path / relative
+            _write_pkg(package.parent, package.name, "")
 
-        assert _resolve_module_name(str(tmp_path)) == "flatpkg"
+        assert _resolve_module_name(str(tmp_path)) == expected
 
     def test_several_src_packages_are_ambiguous(self, tmp_path: Path) -> None:
         """Two packages under ``src/`` raise instead of auditing one of them, naming both in sorted order.
@@ -130,8 +121,8 @@ class TestSrcLayoutDiscovery:
         """
         src = tmp_path / "src"
         src.mkdir()
-        write_pkg(src, "zeta", "")
-        write_pkg(src, "alpha", "")
+        _write_pkg(src, "zeta", "")
+        _write_pkg(src, "alpha", "")
 
         with pytest.raises(ValueError, match=r"contains multiple packages \(alpha, zeta\)"):
             _select_child_package(str(tmp_path))
@@ -147,22 +138,27 @@ class TestSrcLayoutDiscovery:
 class TestResolveModuleName:
     """``_resolve_module_name`` / ``_safe_module_name`` turn the user's path argument into an importable name."""
 
-    def test_file_path_is_rejected(self, tmp_path: Path) -> None:
-        """A ``.py`` file path has no single importable name and is refused with a pointer to the alternatives."""
-        module_file = tmp_path / "mod.py"
-        module_file.write_text("")
+    @pytest.mark.parametrize(
+        ("relative", "message"),
+        [
+            pytest.param("mod.py", "File paths are not supported", id="file-path"),
+            pytest.param(".", "has no importable module name", id="plain-directory-without-package"),
+        ],
+    )
+    def test_path_without_importable_name_is_rejected(self, tmp_path: Path, relative: str, message: str) -> None:
+        """A ``.py`` file, or a directory with neither ``__init__.py`` nor a child package, has no importable name.
 
-        with pytest.raises(ValueError, match="File paths are not supported"):
-            _resolve_module_name(str(module_file))
+        A user points the CLI at one script or at a scripts folder; resolution refuses it and says why.
 
-    def test_plain_directory_without_package_is_rejected(self, tmp_path: Path) -> None:
-        """A directory without ``__init__.py`` and without a child package has no importable name."""
-        with pytest.raises(ValueError, match="has no importable module name"):
-            _resolve_module_name(str(tmp_path))
+        """
+        (tmp_path / "mod.py").write_text("")
+
+        with pytest.raises(ValueError, match=message):
+            _resolve_module_name(str(tmp_path / relative))
 
     def test_package_directory_resolves_to_its_own_name(self, tmp_path: Path) -> None:
         """A directory that is itself a package resolves to its directory name."""
-        pkg = write_pkg(tmp_path, "selfpkg", "")
+        pkg = _write_pkg(tmp_path, "selfpkg", "")
 
         assert _resolve_module_name(str(pkg)) == "selfpkg"
 
@@ -170,16 +166,24 @@ class TestResolveModuleName:
         """A string naming no filesystem path is taken to be an importable module name and returned unchanged."""
         assert _resolve_module_name("not_a_path.sub_module") == "not_a_path.sub_module"
 
-    def test_safe_module_name_of_file_falls_back_to_the_path(self, tmp_path: Path) -> None:
-        """Where resolution raises for a file, the safe variant returns the path itself."""
-        module_file = tmp_path / "mod.py"
-        module_file.write_text("")
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            pytest.param("mod.py", id="file-path"),
+            # a plain directory is scanned module by module under its own path
+            pytest.param(".", id="plain-directory"),
+        ],
+    )
+    def test_safe_module_name_falls_back_to_path(self, tmp_path: Path, relative: str) -> None:
+        """Where resolution raises, the safe variant returns the path itself.
 
-        assert _safe_module_name(str(module_file)) == str(module_file)
+        A run that only needs a label for the scanned target must not fail on a path with no importable name.
 
-    def test_safe_module_name_of_plain_directory_falls_back_to_the_path(self, tmp_path: Path) -> None:
-        """Where resolution raises for a plain directory, the safe variant returns the path (scanned per module)."""
-        assert _safe_module_name(str(tmp_path)) == str(tmp_path)
+        """
+        (tmp_path / "mod.py").write_text("")
+        target = str(tmp_path / relative)
+
+        assert _safe_module_name(target) == target
 
 
 class TestTomlParserUnavailable:

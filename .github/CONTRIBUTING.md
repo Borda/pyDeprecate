@@ -162,7 +162,7 @@ If no issue exists, open one first to discuss the change before implementing it.
 
 ### Reviewing PRs
 
-Use the [code-review skill](skills/code-review/SKILL.md) for specialist checks, evidence validation, and actionable findings. Reviews are read-only; this guide and `AGENTS.md` retain the implementation standards. Review recommendations are advisory, not GitHub approval actions.
+Use the [code-review skill](skills/code-review/SKILL.md) for specialist checks, evidence validation, and actionable findings. Reviews are read-only; this guide and `AGENTS.md` retain the implementation standards. Review recommendations are advisory, not GitHub approval actions. Every review checks that new code is reachable from the package and not only from tests, and that the change keeps to [Module and Helper Structure](#module-and-helper-structure).
 
 ## ✅ Tests and Quality Assurance
 
@@ -200,7 +200,7 @@ The marker states an execution requirement, not a speed tier; CI always runs the
 
 Under `--cov`, `run.patch = ["subprocess"]` starts coverage in every child interpreter. Stripping the `COVERAGE_*` variables is not enough on coverage 7.10.x, the newest release that installs on Python 3.9. That release imports coverage, and with it `json`, from a site `.pth` file.
 
-A test that reads a child's `sys.modules` therefore starts it with `run_isolated_python` from `tests/_helpers.py`. It carries the `without_coverage` marker (`tests/integration/test_import_cost.py`). CI runs these commands in order:
+A test that reads a child's `sys.modules` therefore starts it with `_run_isolated_python` from `tests/_helpers.py`. It carries the `without_coverage` marker (`tests/integration/package/test_import_cost.py`). CI runs these commands in order:
 
 1. Run `pytest . --cov=deprecate -m "not without_coverage"`.
 2. Then run `pytest . -m without_coverage` without `--cov`.
@@ -329,7 +329,7 @@ When a proposed feature conflicts with simplicity, complexity wins only when rob
   - **If a function has no dedicated test**, it must have at least one runnable `Examples:` doctest — the doctest is the minimum proof that the function works as documented
 - In docstrings, always reference project symbols with their full import path using Sphinx cross-reference syntax. For example, use `` :func:`~deprecate.deprecation.deprecated` `` rather than just `` :func:`deprecated` ``. Standard library symbols (e.g., `FutureWarning`) do not need a module prefix.
 - Use **MkDocs admonition syntax** for docstring notices in `src/deprecate/` by default — `!!! note`, `!!! warning "Deprecated in X.Y"`, etc. Do not use RST directives (`.. note::`, `.. deprecated::`) in package source docstrings unless the module specifically exists to integrate with Sphinx/RST docstrings (for example, `src/deprecate/docstring/sphinx_ext.py` and `src/deprecate/docstring/griffe_ext.py`). For demos, `demo-docs/sphinx/` follows RST conventions and `demo-docs/mkdocs/` follows MkDocs conventions — each demo matches its own renderer.
-- Keep functions focused and modular — a function should do one thing; if it needs a long comment to explain what it does, it probably needs to be split
+- Keep functions focused and modular — a function should do one thing; if it needs a long comment to explain what it does, it probably needs to be split. Do not split a one-line rule into its own function; see [Module and Helper Structure](#module-and-helper-structure)
 - Add type hints to all function signatures, including return types
 - Align type hint syntax with the **minimum supported Python version** (check `requires-python` in `pyproject.toml`)
 - If unsure about syntax compatibility, consult the official Python documentation for that version or search for the relevant PEP
@@ -360,6 +360,25 @@ When a proposed feature conflicts with simplicity, complexity wins only when rob
 - **Fast imports / low overhead** — avoid expensive computations or premature imports in module-level code or wrapper setup.
 - **Circular imports** — when editing `src/deprecate/`, verify new imports don't create cycles. Use `if TYPE_CHECKING:` blocks for type-only imports.
 - **Deprecation chains** — if modifying chain validation logic, handle infinite loops (A deprecates B, B deprecates A) gracefully without crashing.
+
+### Module and Helper Structure
+
+These rules keep the codebase from growing faster than what it does for users.
+
+- **Helpers must earn their name.** Each helper costs a docstring, a doctest or test, and a jump for the reader. Add one only when at least one of these holds; otherwise inline it:
+  - it shields a multi-line or error-prone rule;
+  - it is called from three or more places;
+  - it is a required callback or protocol hook;
+  - its name must survive for compatibility, such as a function that old pickles name.
+- **Generalise before adding.** Look first for an existing function that a small change (a parameter, a predicate argument, a shared table) would let cover both cases. For example, `is_file(path)` and `is_directory(path)` that differ only in the `stat` test they apply are one function that takes the test. Two functions with the same body in different modules become one, imported.
+- **Module size is a soft limit.** Source modules stay under 1800 lines and test files under 2600, counted as physical lines with docstrings.
+  - At the limit, reconsider the layout: move a cohesive section to a new module, or rebalance into smaller existing ones.
+  - Do not go too small either. A module under about 150 lines, or with a single function or class, is suspicious unless that definition is oversized or a host requires the file (`__main__`, a Sphinx or griffe extension, a subprocess worker).
+- **Code must be reachable from the package.** Every definition in `src/deprecate/` has a production caller chain to a public name, a dispatch string such as `cmd_*`, or an entry point. To check, search `src/` without `tests/`. A symbol that only tests use is dead: delete it, or move it into `tests/`.
+- **Declare the scope, report the rest.** Code that reads or emulates something open-ended, such as Python semantics or the shapes of user code, states the shapes it supports. It reports everything else as a gap or refuses it, and does not grow a handler per shape. A fix that adds more code than the rule it protects is a sign to widen the gap rule instead.
+- **A branch needs a case.** A new branch, helper or option names the case it serves in one sentence: a real report, a documented contract or a plausible user scenario. "A reviewer could bypass it" and "a test needs it" are not cases.
+- **One rule, one implementation.** When two modules answer the same question, such as the static scan and the import scan, they share one predicate, or a differential test pins that they agree.
+- **Stop review loops early.** When a second review round on the same area still finds new shapes, land the conservative part and move the rest to a follow-up as a documented limit or gap.
 
 ### Project Structure
 
@@ -466,7 +485,7 @@ pyDeprecate/
 │           ├── breaking/       # Required rewrites in v0.N-to-v0.M.md snippets
 │           └── behavior/       # Observable changes in v0.N-to-v0.M.md snippets
 ├── tests/                               # Test suite
-│   ├── _helpers.py                      # Helpers shared across test packages: captured_warnings, write_pkg, run_isolated_python
+│   ├── _helpers.py                      # Helpers shared across test packages: _captured_warnings, _write_pkg, _run_isolated_python
 │   ├── collections/                     # Shared current and deprecated APIs for tests and examples
 │   │   ├── api_current/                 # Target functions and classes (new implementations)
 │   │   │   ├── core.py                  # Core targets and call-shape characterization fixtures
@@ -487,28 +506,35 @@ pyDeprecate/
 │   │   └── modules/                     # Modules for deprecated_module() integration tests
 │   ├── docs/                            # Gitignored generated Python examples and their freshness guard
 │   ├── integration/                     # End-to-end tests via the public API
-│   │   ├── test_action.py               # GitHub Action: runner subprocess runs and action.yml parity
-│   │   ├── test_agent_plugin.py         # Claude plugin validation; SKILL.md API references and code fences
+│   │   ├── calls/                       # Deprecated functions and callables: call shapes, callable kinds and target modes
+│   │   │   ├── test_call_transparency.py # Positional/keyword forwarding and warning behavior for wrapped callables
+│   │   │   ├── test_callable_kinds.py   # Generator and async callable kinds
+│   │   │   ├── test_deprecated_callable.py # The strict callable-only deprecated_callable()
+│   │   │   ├── test_functions.py        # Deprecated functions
+│   │   │   ├── test_regressions.py      # Regression tests for @deprecated call-path fixes
+│   │   │   └── test_target_mode.py      # TargetMode contract and misconfiguration guards
+│   │   ├── classes/                     # Deprecated classes and instances: proxies, dispatch and pickling
+│   │   │   ├── test_classes.py          # Deprecated classes and methods
+│   │   │   ├── test_dispatch_class_route.py # Callable-kind dispatch and rejection of unsupported source objects
+│   │   │   ├── test_instance.py         # deprecated_instance()
+│   │   │   └── test_pickle_compat.py    # Proxy pickle round-trips and compatibility boundaries
+│   │   ├── audit/                       # Audit tooling end to end: Python API, CLI and GitHub Action; _helpers.py runs the CLI
+│   │   │   ├── test_action.py           # GitHub Action: runner subprocess runs and action.yml parity
+│   │   │   ├── test_audit.py            # Audit functions end to end
+│   │   │   ├── test_cli.py              # CLI via real subprocess invocations: subcommands, options and exit codes
+│   │   │   ├── test_cli_report.py       # CLI subprocess runs: --report-json and the findings it records
+│   │   │   ├── test_cli_scan.py         # CLI subprocess runs: scan targets, several paths and --static
+│   │   │   └── test_static_api.py       # Import-free discovery and validators consuming its result
+│   │   ├── package/                     # The distributed package: public names, import cost, packaging metadata and the agent plugin
+│   │   │   ├── test_agent_plugin.py     # Claude plugin validation; SKILL.md API references and code fences
+│   │   │   ├── test_import_cost.py      # Modules loaded by `import deprecate` and by the audit tooling
+│   │   │   ├── test_public_api.py       # __all__ is well formed in every module
+│   │   │   └── test_setup.py            # pyproject.toml / setup.py shim packaging consistency
 │   │   ├── test_as_exception.py         # Fatal deprecations, the global switch and the scoped as_exceptions()
-│   │   ├── test_audit.py                # Audit functions end to end
-│   │   ├── test_call_transparency.py    # Positional/keyword forwarding and warning behavior for wrapped callables
-│   │   ├── test_callable_kinds.py       # Generator and async callable kinds
-│   │   ├── test_classes.py              # Deprecated classes and methods
-│   │   ├── test_cli.py                  # CLI via real subprocess invocations
-│   │   ├── test_deprecated_callable.py  # The strict callable-only deprecated_callable()
-│   │   ├── test_dispatch_class_route.py # Callable-kind dispatch and rejection of unsupported source objects
 │   │   ├── test_docs.py                 # Deprecation notices injected into docstrings
-│   │   ├── test_functions.py            # Deprecated functions
-│   │   ├── test_import_cost.py          # Modules loaded by `import deprecate` and by the audit tooling
-│   │   ├── test_instance.py             # deprecated_instance()
 │   │   ├── test_module_deprecation.py   # deprecated_module()
-│   │   ├── test_pickle_compat.py        # Proxy pickle round-trips and compatibility boundaries
-│   │   ├── test_public_api.py           # __all__ is well formed in every module
 │   │   ├── test_readme.py               # Generated by `make docs-tests` from README.md (gitignored)
-│   │   ├── test_regressions.py          # Regression tests for @deprecated call-path fixes
-│   │   ├── test_setup.py                # pyproject.toml / setup.py shim packaging consistency
 │   │   ├── test_sphinx_ext.py           # deprecate.docstring.sphinx_ext
-│   │   ├── test_target_mode.py          # TargetMode contract and misconfiguration guards
 │   │   ├── test_utils.py                # Utility helpers
 │   │   └── test_warning_locations.py    # User-facing warning locations and filter behavior
 │   └── unittests/                       # Focused tests for private/internal helpers
@@ -553,30 +579,30 @@ def my_function(arg: SomeType) -> None:
 
 Tests live in `tests/` and follow a **three-layer separation**:
 
-| File/Folder                   | Purpose                                                                                                                                                                                                                                                                                                                                                |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `api_current/`                | Target functions and classes (the "new" implementations that deprecated code forwards to): core targets in `core.py`, generator, async and protocol-forwarding targets in `forwarding.py`                                                                                                                                                              |
-| `api_deprecated/`             | Deprecated wrappers: core/audit/docs in `core.py`, forwarding/async in `forwarding.py`, behavior regressions in `regressions.py`, legacy sentinels in `legacy.py`                                                                                                                                                                                      |
-| `streams.py`                  | Stand-ins for the `stream=` callables, including recording streams that count every invocation                                                                                                                                                                                                                                                         |
-| `conditional.py`              | Proxies whose `skip_if` raises or counts its evaluations, proving audits and warning rendering never run the condition                                                                                                                                                                                                                                 |
-| `misconfigured.py`            | Intentionally invalid/ineffective deprecation configurations for validation testing                                                                                                                                                                                                                                                                    |
-| `chains.py`                   | Multi-hop deprecation chains (deprecated → deprecated → target) for chain-detection tests                                                                                                                                                                                                                                                              |
-| `policy.py`                   | Correctly configured wrappers scheduled against project policy — one broken governance rule each, for `validate_deprecation_policy`                                                                                                                                                                                                                    |
-| `pep702.py`                   | `typing_extensions.deprecated` stacked over pyDeprecate wrappers (static-checker pattern) plus PEP 702-only symbols, for `include_pep702` audit and mypy `deprecated` checks                                                                                                                                                                           |
-| `static_forms.py`             | Wrappers spelled in every source shape the CLI's `--static` reader recognizes, plus each form it reports as a `not statically resolvable` gap, scanned both ways by the static-mode parity tests                                                                                                                                                       |
-| `docstrings.py`               | Fixtures for `update_docstring=True` behaviour — new and deprecated callables whose generated docstrings are compared in tests                                                                                                                                                                                                                         |
-| `modules/`                    | Fixture modules for `deprecated_module()` tests — the deprecated module targets themselves plus their replacement modules                                                                                                                                                                                                                              |
-| `integration/`                | End-to-end tests exercising the **public API** via the collection modules (plus the GitHub Action runner in `test_action.py`)                                                                                                                                                                                                                          |
-| `unittests/`                  | Focused tests for **private/internal helpers**, each file mirroring one source module                                                                                                                                                                                                                                                                  |
-| `unittests/test__gaps.py`     | Shared gap data and plain-directory nested-files detection for `_gaps.py`                                                                                                                                                                                                                                                                              |
-| `test_fields_typing.py`       | Mypy checks in `unittests/` for the public class, field and constructor types preserved by `deprecated_fields`                                                                                                                                                                                                                                         |
-| `unittests/test__validate.py` | Decoration-time target resolution, source guards, mode validation, and stacking compatibility for `_validate.py`                                                                                                                                                                                                                                       |
-| `unittests/proxy/`            | Mirrors `src/deprecate/proxy/`: factories and typing in `test_factories.py` (for `factories.py`), runtime in `test_core.py` plus `test_core_attrs.py`, `test_core_calls.py`, and `test_core_warnings.py`, resolution in `test_resolve.py`, protocols in `test_dunders.py`; shared helpers in `_helpers.py`                                             |
-| `unittests/static/`           | Tests the private `src/deprecate/_static/` source reader in `test_reader.py`, the module analyzer in `test_analyzer.py`, scope helpers in `test_scope.py`, source discovery in `test_discovery.py`, class and proxy member rows in `test_rows.py`, and placeholder targets in `test_model.py`; shared source fixtures and row helpers in `_helpers.py` |
-| `unittests/docstring/`        | Mirrors `src/deprecate/docstring/`: `test_inject.py` and `test_griffe_ext.py`, with the extension imports in `test___init__.py`; the Sphinx tests stay in `integration/test_sphinx_ext.py`                                                                                                                                                             |
-| `_helpers.py`                 | Helpers shared across test packages: `captured_warnings`, `_Collector`, `write_pkg` and `run_isolated_python`                                                                                                                                                                                                                                          |
+| File/Folder                   | Purpose                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `api_current/`                | Target functions and classes (the "new" implementations that deprecated code forwards to): core targets in `core.py`, generator, async and protocol-forwarding targets in `forwarding.py`                                                                                                                                                  |
+| `api_deprecated/`             | Deprecated wrappers: core/audit/docs in `core.py`, forwarding/async in `forwarding.py`, behavior regressions in `regressions.py`, legacy sentinels in `legacy.py`                                                                                                                                                                          |
+| `streams.py`                  | Stand-ins for the `stream=` callables, including recording streams that count every invocation                                                                                                                                                                                                                                             |
+| `conditional.py`              | Proxies whose `skip_if` raises or counts its evaluations, proving audits and warning rendering never run the condition                                                                                                                                                                                                                     |
+| `misconfigured.py`            | Intentionally invalid/ineffective deprecation configurations for validation testing                                                                                                                                                                                                                                                        |
+| `chains.py`                   | Multi-hop deprecation chains (deprecated → deprecated → target) for chain-detection tests                                                                                                                                                                                                                                                  |
+| `policy.py`                   | Correctly configured wrappers scheduled against project policy — one broken governance rule each, for `validate_deprecation_policy`                                                                                                                                                                                                        |
+| `pep702.py`                   | `typing_extensions.deprecated` stacked over pyDeprecate wrappers (static-checker pattern) plus PEP 702-only symbols, for `include_pep702` audit and mypy `deprecated` checks                                                                                                                                                               |
+| `static_forms.py`             | Wrappers spelled in every source shape the CLI's `--static` reader recognizes, plus each form it reports as a `not statically resolvable` gap, scanned both ways by the static-mode parity tests                                                                                                                                           |
+| `docstrings.py`               | Fixtures for `update_docstring=True` behaviour — new and deprecated callables whose generated docstrings are compared in tests                                                                                                                                                                                                             |
+| `modules/`                    | Fixture modules for `deprecated_module()` tests — the deprecated module targets themselves plus their replacement modules                                                                                                                                                                                                                  |
+| `integration/`                | End-to-end tests exercising the **public API** via the collection modules (plus the GitHub Action runner in `audit/test_action.py`)                                                                                                                                                                                                        |
+| `unittests/`                  | Focused tests for **private/internal helpers**, each file mirroring one source module                                                                                                                                                                                                                                                      |
+| `unittests/test__gaps.py`     | Shared gap data and plain-directory nested-files detection for `_gaps.py`                                                                                                                                                                                                                                                                  |
+| `test_fields_typing.py`       | Mypy checks in `unittests/` for the public class, field and constructor types preserved by `deprecated_fields`                                                                                                                                                                                                                             |
+| `unittests/test__validate.py` | Decoration-time target resolution, source guards, mode validation, and stacking compatibility for `_validate.py`                                                                                                                                                                                                                           |
+| `unittests/proxy/`            | Mirrors `src/deprecate/proxy/`: factories and typing in `test_factories.py` (for `factories.py`), runtime in `test_core.py` plus `test_core_attrs.py`, `test_core_calls.py`, and `test_core_warnings.py`, resolution in `test_resolve.py`, protocols in `test_dunders.py`; shared helpers in `_helpers.py`                                 |
+| `unittests/static/`           | Tests the private `src/deprecate/_static/` source reader in `test_reader.py`, the module analyzer and its scope helpers in `test_analyzer.py`, source discovery in `test_discovery.py`, class and proxy member rows in `test_rows.py`, and placeholder targets in `test_model.py`; shared source fixtures and row helpers in `_helpers.py` |
+| `unittests/docstring/`        | Mirrors `src/deprecate/docstring/`: `test_inject.py` and `test_griffe_ext.py`, with the extension imports in `test___init__.py`; the Sphinx tests stay in `integration/test_sphinx_ext.py`                                                                                                                                                 |
+| `_helpers.py`                 | Helpers shared across test packages: `_captured_warnings`, `_Collector`, `_write_pkg` and `_run_isolated_python`                                                                                                                                                                                                                           |
 
-**`integration/`** — Each file covers one area of the public surface. These areas include functions, classes, audit, utils, docstrings, README examples, agent-plugin manifests, or the GitHub Action runner. Tests call `@deprecated`-decorated code as a user would and assert on warnings, return values, and forwarded types.
+**`integration/`** — Each file covers one area of the public surface. Three or more files on one topic share a subfolder (`calls/`, `classes/`, `audit/`, `package/`); a topic with one or two files stays at the top level, without a subfolder of its own. These areas include functions, classes, audit, utils, docstrings, README examples, agent-plugin manifests, or the GitHub Action runner. Tests call `@deprecated`-decorated code as a user would and assert on warnings, return values, and forwarded types.
 
 - `test_readme.py` is generated by `phmdoctest` from README code blocks.
 - `test_agent_plugin.py` verifies that both host catalogs resolve the same local plugin skills and aligned manifests.
@@ -629,9 +655,9 @@ The integration suite also keeps characterization for positional and keyword for
 
 Each file mirrors a source module (`deprecation.py`, `docstring/inject.py` in `unittests/docstring/test_inject.py`, `utils.py`). A source subpackage becomes a test subpackage with one file per submodule — `unittests/audit/test__policy.py` for `deprecate/audit/_policy.py`. Import private symbols of the `audit/` subpackage from their defining submodule (`deprecate.audit._policy`), never from the package root.
 
-- The internal `_cli/` package maps to `unittests/cli/`. `test_commands.py` covers `_cli/commands.py`, and `test_cli.py` covers the `cli()` entry point in `_cli/__init__.py`. Wrapper fixtures shared by several of those files stay in `cli/_helpers.py`.
+- The internal `_cli/` package maps to `unittests/cli/`. `test_commands.py` covers `_cli/commands.py`, with runs over several paths in `test_commands_multipath.py`, and `test_cli.py` covers the `cli()` entry point in `_cli/__init__.py`. Wrapper fixtures shared by several of those files stay in `cli/_helpers.py`.
 - `cli/conftest.py` holds one autouse fixture that lets the path preflight accept the stand-in module name `some_module`. Those tests scan it with `find_deprecation_wrappers` mocked; every other name is still looked up for real.
-- The private `_static/` reader maps to `unittests/static/`. Source-reading tests stay in `test_reader.py`, the module analyzer in `test_analyzer.py`, scope helpers in `test_scope.py`, discovery in `test_discovery.py`, class and proxy member rows in `test_rows.py`, and placeholder targets in `test_model.py`. Shared source fixtures and row helpers stay in `static/_helpers.py`.
+- The private `_static/` reader maps to `unittests/static/`. Source-reading tests stay in `test_reader.py`, the module analyzer and its scope helpers in `test_analyzer.py`, discovery in `test_discovery.py`, class and proxy member rows in `test_rows.py`, and placeholder targets in `test_model.py`. Shared source fixtures and row helpers stay in `static/_helpers.py`.
 - `cli/test_static.py` keeps the CLI gap output, `_cli/static.py` tests and parity with the import scan.
 
 Each file imports private symbols from their defining submodule. It follows the same import rule. A `patch()` targets the submodule that looks the name up at call time (`deprecate._cli.scan.find_deprecation_wrappers`, not `deprecate._cli.find_deprecation_wrappers`).
@@ -682,15 +708,21 @@ A patch on another binding may leave the test green while it runs the real code.
 
 > [!IMPORTANT]
 >
-> **Private test helpers.** Every helper function in a `test_*.py` module carries a leading underscore (`_build_target`, not `build_target`). This applies both at module level and nested inside a test (`_worker`, `_counting_stream`); only `test_*` functions and pytest fixtures stay public.
+> **Underscore for test helpers.** Every pure helper or offloaded step in `tests/` starts with an underscore (`_build_target`, `_worker`). This applies in `test_*.py`, `_helpers.py` and `conftest.py` files, both at module level and nested inside a test. Only `test_*` functions, pytest fixtures and pytest hooks stay public.
 >
-> A nested function that is the subject under test keeps its name. This means a source, target or decorated callable whose name reaches the asserted output. A method on a fake class keeps the name of the interface it stands in for (`read_text`, `reconfigure`).
+> A nested function that is the subject under test keeps its plain name. This means a source, target or decorated callable. A method on a fake class keeps the name of the interface it stands in for (`read_text`, `reconfigure`).
 >
-> **Public collection objects.** In `tests/collections/`, every target, deprecated source and wrapper carries a public name (`batches_source`, not `_batches_source`). This includes a placeholder source that exists only to be wrapped.
+> **Public names for collection objects.** In `tests/collections/`, every target, deprecated source and wrapper carries a public name (`batches_source`, not `_batches_source`). This includes a placeholder source that exists only to be wrapped, and a builder that tests import (`make_*`).
 >
-> The leading underscore is kept for real helpers (builders, shared private state). It is also kept for a source whose public name is already taken by its own wrapper (`SelfMappedEnum = deprecated_class(...)(_SelfMappedEnum)`).
+> The leading underscore is kept in three cases:
+>
+> - a helper used only inside the collections;
+> - a source whose public name is already taken by its own wrapper (`SelfMappedEnum = deprecated_class(...)(_SelfMappedEnum)`);
+> - an object whose underscore matters: it tests private-name handling, or it keeps the object out of the audit scan. Say so in a comment.
+>
+> **"Private" describes scope, not helpers.** Do not call a test helper private in a name, param id or docstring; the underscore already says it. Use the word only for the visibility of the thing under test, such as a private member the audit must find.
 
-**Asserting warnings.** Use `pytest.warns(Category, match=...)` when the test only needs at least one matching warning. Record with `captured_warnings()` from `tests/_helpers.py` when checking any of the following:
+**Asserting warnings.** Use `pytest.warns(Category, match=...)` when the test only needs at least one matching warning. Record with `_captured_warnings()` from `tests/_helpers.py` when checking any of the following:
 
 - Check an exact count, the order, or the absence of warnings.
 - Check a record's `filename`/`lineno`.
@@ -781,13 +813,13 @@ class DecoratedWidget:
     size: int = 42
 
 
-class _OriginalWidget:
+class OriginalWidget:
     """Source class for the wrapper form."""
 
     size: int = 42
 
 
-WrappedWidget = _class_deprecation_widget(_OriginalWidget)
+WrappedWidget = _class_deprecation_widget(OriginalWidget)
 ```
 
 > [!NOTE]
@@ -817,7 +849,7 @@ class RedirectedEnum(Enum): ...
 
 
 @deprecated(**_DEPRS_CASE_TGT_MODE_ARGS, target=TargetMode.NOTIFY, num_warns=-1)
-def depr_class_whole_mode_warns_on_call(x: int) -> int: ...
+def depr_target_mode_whole_warns_on_every_call(x: int) -> int: ...
 ```
 
 **Rules:**
@@ -826,7 +858,7 @@ def depr_class_whole_mode_warns_on_call(x: int) -> int: ...
 - Only group call sites where **all three** of `deprecated_in`, `remove_in`, and `num_warns` are identical (or all three omit `num_warns`). Sites that differ on any key stay inline. One existing exception predates this rule: `**_DEPRS_CASE_STD_ARGS, num_warns=1` in `tests/collections/api_deprecated/core.py`. Do not add more.
 - `_class_deprecation_*` shared instances (see above) and `_DEPRS_CASE_*` constants both go in the **constants block at the top of `tests/collections/api_deprecated/core.py`**. Place them right after `_SHORT_MSG_FUNC` / `_SHORT_MSG_ARGS`. This makes version metadata scannable in one place.
   - Sibling collection modules import shared constants and instances from there; the original module never imports from its siblings.
-  - `misconfigured.py` keeps its own `_DEPRS_CASE_OLD_ARGS`. `tests/integration/test_action.py` copies that file into a standalone package that can import only from `deprecate`. `policy.py` and `pep702.py` also define module-local constants for their own schedules.
+  - `misconfigured.py` keeps its own `_DEPRS_CASE_OLD_ARGS`. `tests/integration/audit/test_action.py` copies that file into a standalone package that can import only from `deprecate`. `policy.py` and `pep702.py` also define module-local constants for their own schedules.
 - When adding a new fixture group that would form a third call site for an existing tuple, extract rather than inline.
 - **Exception — fixtures under `assert_type`:** a fixture whose *static* type is pinned by `assert_type` spells its version kwargs out inline. Currently this covers `DeprecatedColorEnumFunctional` and `DeprecatedPaletteFunctionalFallback`, asserted in `tests/unittests/proxy/test_factories.py`. mypy resolves an overloaded call against a `dict[str, Any]` splat by falling back to `Any`. This erases the overload the assertion exists to verify. Do not "unify" these back into a `_DEPRS_CASE_*` splat — the assertion would keep passing while proving nothing.
 
@@ -869,6 +901,14 @@ def decorated_sum_warn_only(a: int, b: int = 5) -> int:
   - they need different patch setup or behavior. A patch target that varies by parameter can still use a shared setup.
   - most of the body would sit inside `if`/`else` branches. An `if`/`else` on a parameter is fine while most of the code (such as setup, the call under test and assertions) stays shared by all cases; when branches hold the bulk of the body, parametrizing defeats its own point.
   - the parameters would be large multi-line literals that read worse than separate tests.
+- **Parametrize before adding a test** — before writing a new `test_*` function, look in the same class for one with the same call shape and add a case to it.
+  - An object built from a decorator stack or a docstring counts as a parameter when a small builder makes it. Keep the tests separate when the builder is longer than the tests it replaces.
+  - A patched return value that differs per case is a parameter too: patch it in the body.
+  - A test that asserts a line number or a definition site stays separate.
+- **Tests cover real or plausible cases** — each test states a scenario a user's code could contain: a reported bug, a documented behaviour, a shape seen in a real package, or a hypothetical one with a plausible author.
+  - Do not write a test only to reach a branch or to pin a helper's current output. The tests also show that the code is needed, so a branch without a case is deleted, not tested.
+  - Prefer an independent oracle for the expected value: the import scan for `--static`, the documented output for docs.
+- **Test file limit** — split a `test_*.py` file that passes 2600 lines by concern into sibling files, as `tests/unittests/proxy/test_core*.py` does. Fixture modules under `tests/collections/` are not bound by the limit.
 - **One `pytest.param` per line** — put each `pytest.param(...)` of a case list on its own line, never beside another case or the opening bracket. A trailing comma after the last case makes `ruff format` keep that layout.
 - **Static mocks are decorators** — when the target and the replacement are known at import time, use `@patch`, `@patch.object` or `@patch.dict` instead of a `with patch(...)` block or a `monkeypatch.setattr`/`setitem`/`setenv` call in the test body. Patch in the body only when:
   - the value comes from a fixture, a local variable or a test parameter;
@@ -917,7 +957,7 @@ class TestMyFeature:
 
 ### Coding-Agent Plugin (`plugins/pydeprecate/`)
 
-- **Three-way sync**: `src/deprecate/` (code) ↔ `README.md`/`docs/llms.txt`/`docs/{usage,audit,integrations,adoption,migration}/*.md` (docs) ↔ `plugins/pydeprecate/skills/*/SKILL.md` (plugin). A public API change updates all three; a `SKILL.md` referencing an identifier not in the installed API is a bug (guarded by `test_skill_docs_reference_real_api` in `tests/integration/test_agent_plugin.py`).
+- **Three-way sync**: `src/deprecate/` (code) ↔ `README.md`/`docs/llms.txt`/`docs/{usage,audit,integrations,adoption,migration}/*.md` (docs) ↔ `plugins/pydeprecate/skills/*/SKILL.md` (plugin). A public API change updates all three; a `SKILL.md` referencing an identifier not in the installed API is a bug (guarded by `test_skill_docs_reference_real_api` in `tests/integration/package/test_agent_plugin.py`).
 - **Docs and `AGENTS.md` outrank plugin guidance** — `docs/llms.txt` and `AGENTS.md` are the authoritative contract; `plugins/pydeprecate/skills/*/SKILL.md` is a cached, separately-installed copy that can lag the actual installed package version. On any conflict, trust docs/`AGENTS.md` and fix the `SKILL.md`, never the reverse.
 - **No extra blank-line spacing in `plugins/**/*.md`** — single blank line between blocks, no blank line between list items in a tight list (see existing `SKILL.md` files for the pattern).
 - **Calibrate skill changes** — a change to the guidance in a `SKILL.md` is measured with a low-tier model against a hidden answer, old text against new. [`plugins/AGENTS.md`](../plugins/AGENTS.md) describes the cases, the shielding, the grading and the gate, which is advisory for now.
@@ -953,7 +993,7 @@ def old_implementation(x: int) -> int:
     """Deprecated: use new_implementation instead."""
 
 
-# tests/integration/test_functions.py — the test
+# tests/integration/calls/test_functions.py — the test
 import pytest
 from tests.collections.api_deprecated.core import old_implementation
 

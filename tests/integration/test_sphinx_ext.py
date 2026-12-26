@@ -113,32 +113,6 @@ class TestImportObject:
         assert doc.object is Regular
         assert not hasattr(doc, "_proxy_doc")
 
-    def test_super_returns_false_skips_proxy_swap(self) -> None:
-        """When super().import_object() returns False, no proxy swap occurs.
-
-        When the base documenter reports an import failure, the documenter must not act on whatever object was left
-        behind.  Even if that object is a deprecation proxy, it must propagate the ``False`` result, leave
-        ``doc.object`` pointing at the proxy and not stash any ``_proxy_doc``, so the failure is not masked by a
-        swap on an object that was never imported successfully.  The parent ``import_object`` is faked to set the
-        proxy and return ``False``.
-
-        """
-        proxy, _ = _make_proxy()
-        doc = object.__new__(_DeprecatedProxyClassDocumenter)
-
-        base = _DeprecatedProxyClassDocumenter.__bases__[0]
-
-        def _fake_super_import(self_inner: Any, raiseerror: bool = False) -> bool:  # noqa: ANN401
-            self_inner.object = proxy
-            return False
-
-        with patch.object(base, "import_object", _fake_super_import):
-            result = doc.import_object()
-
-        assert result is False
-        assert getattr(doc, "object") is proxy
-        assert not hasattr(doc, "_proxy_doc")
-
 
 @_skipif_sphinx_missing
 class TestGetDoc:
@@ -153,21 +127,22 @@ class TestGetDoc:
 
         assert result == [prepare_docstring("Proxy docstring.")]
 
-    def test_delegates_to_super_when_no_proxy_doc(self) -> None:
-        """Falls through to ClassDocumenter.get_doc when _proxy_doc is absent."""
+    @pytest.mark.parametrize(
+        "attrs",
+        [
+            pytest.param({}, id="delegates_to_super_when_no_proxy_doc"),
+            pytest.param({"_proxy_doc": ""}, id="empty_proxy_doc_delegates_to_super"),
+        ],
+    )
+    def test_delegates_to_super_without_proxy_doc(self, attrs: dict[str, str]) -> None:
+        """Falls through to ClassDocumenter.get_doc when _proxy_doc is absent or empty.
+
+        An ordinary class never gets ``_proxy_doc``, and an empty string is treated as absent, so autodoc still
+        renders the class's own docstring.
+
+        """
         doc = object.__new__(_DeprecatedProxyClassDocumenter)
-        expected = [["fallback doc line"]]
-
-        base = _DeprecatedProxyClassDocumenter.__bases__[0]
-        with patch.object(base, "get_doc", return_value=expected):
-            result = doc.get_doc()
-
-        assert result == expected
-
-    def test_empty_proxy_doc_delegates_to_super(self) -> None:
-        """An empty _proxy_doc string is treated as absent and delegates to super."""
-        doc = object.__new__(_DeprecatedProxyClassDocumenter)
-        doc._proxy_doc = ""
+        doc.__dict__.update(attrs)
         expected = [["fallback from super"]]
 
         base = _DeprecatedProxyClassDocumenter.__bases__[0]

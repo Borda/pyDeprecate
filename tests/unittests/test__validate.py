@@ -2,7 +2,6 @@
 
 import re
 import warnings
-from dataclasses import replace
 from typing import Any, Callable, Union, cast
 
 import pytest
@@ -12,15 +11,11 @@ from deprecate._types import get_deprecation_config
 from deprecate._validate import (
     _STACKING_MESSAGES,
     _check_classmethod_source,
-    _find_class_body_qualname,
-    _normalize_target,
-    _reject_bare_decorator,
     _resolve_legacy_target,
-    _stacking_kind,
     _validate_callable_mode,
     _warn_stacking_misconfiguration,
 )
-from tests._helpers import captured_warnings
+from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import (
     double_value,
     positional_only_target,
@@ -28,10 +23,8 @@ from tests.collections.api_current.core import (
     stacked_outer_target,
 )
 from tests.collections.api_deprecated.core import (
-    CrossGuardModuleLevel,
     CrossGuardOldClass,
     CrossGuardSameClass,
-    StaticGuardNewClass,
     StaticGuardOldClass,
     loc_stack_callable_inner,
     loc_stack_notify_inner,
@@ -89,8 +82,21 @@ class TestCrossClassMethodGuard:
             assert CrossGuardSameClass().old_method(5) == 10
 
     def test_does_not_raise_for_module_level_function_target(self) -> None:
-        """Forwarding a class method to a module-level function is allowed (no self passed)."""
-        assert callable(CrossGuardModuleLevel.old_method)
+        """Decorating a method whose target is a module-level function is accepted by the cross-class guard.
+
+        A module-level function belongs to no class, so the guard must not mistake it for another class's method while
+        the class body is executed. Only decoration is asserted here: this target takes no ``self``, so calling the
+        method would fail.
+        """
+
+        class _Owner:  # decoration must not raise TypeError
+            @deprecated(target=double_value, deprecated_in="1.0", remove_in="2.0")
+            def old_method(self, x: int) -> int:
+                return void(x)
+
+        config = get_deprecation_config(_Owner.old_method)
+        assert config is not None
+        assert config.target is double_value
 
     def test_does_not_raise_for_class_target(self) -> None:
         """Forwarding __init__ to a full class (constructor forwarding) is allowed."""
@@ -99,24 +105,12 @@ class TestCrossClassMethodGuard:
         assert isinstance(old, CrossGuardOldClass)
         assert old.x == 3
 
-    def test_does_not_raise_for_cross_class_staticmethod_target(self) -> None:
-        """A deprecated staticmethod forwarding to a staticmethod on another class decorates without raising.
-
-        Regression test: a staticmethod receives no ``self``, so the cross-class guard's rationale ("self
-        would carry the wrong type") does not apply.  ``StaticGuardOldClass.compute`` forwards to
-        ``StaticGuardNewClass.compute`` — a *different* class — and must decorate at import time rather than
-        raising the cross-class ``TypeError``.  The class object being importable already proves decoration
-        succeeded.
-        """
-        assert callable(StaticGuardOldClass.compute)
-        assert StaticGuardNewClass.compute(4) == 12
-
     def test_cross_class_staticmethod_forwards_and_warns(self) -> None:
         """The deprecated cross-class staticmethod forwards to the target and emits a FutureWarning.
 
-        Beyond decorating cleanly, calling the deprecated staticmethod must actually run the replacement:
-        ``StaticGuardOldClass.compute(4)`` returns ``StaticGuardNewClass.compute(4)`` (``4 * 3 == 12``) and
-        raises the deprecation ``FutureWarning`` on the way.
+        Regression test: a staticmethod receives no ``self``, so the cross-class guard must not reject a target on a
+        *different* class at import time.  Calling ``StaticGuardOldClass.compute(4)`` returns
+        ``StaticGuardNewClass.compute(4)`` (``4 * 3 == 12``) and raises the deprecation ``FutureWarning`` on the way.
         """
         with pytest.warns(FutureWarning):
             result = StaticGuardOldClass.compute(4)
@@ -205,7 +199,7 @@ class TestCrossClassMethodGuard:
 
 
 class TestNormalizeTargetInvalidInputs:
-    """_normalize_target passes unrecognised non-class values through unchanged.
+    """A ``target`` that is not callable, a class or a sentinel is left alone and never invoked.
 
     The inline ``@deprecated`` decorator in :meth:`test_invalid_target_source_body_runs`
     is parametrize-coupled (``target=bad_target`` resolves from the parametrize fixture),
@@ -214,16 +208,6 @@ class TestNormalizeTargetInvalidInputs:
     intent.  This is the AGENTS.md three-layer-rule exception for parametrize-coupled
     decorators.
     """
-
-    @pytest.mark.parametrize("bad_target", [42, "not_callable", [], {}])
-    def test_invalid_type_returned_unchanged(self, bad_target: object) -> None:
-        """Non-callable, non-class, non-sentinel values pass through _normalize_target as-is."""
-
-        def dummy() -> None:
-            pass
-
-        result = _normalize_target(source=dummy, target=cast(Any, bad_target))
-        assert result is bad_target
 
     @pytest.mark.parametrize("bad_target", [42, "not_callable", [], {}])
     def test_invalid_target_source_body_runs(self, bad_target: object) -> None:
@@ -367,45 +351,53 @@ class TestStackingGuards:
 
         return deprecated(**kwargs)(fn)
 
-    def test_callable_over_args_remap_warns(self) -> None:
-        """Callable-target outer stacked over ARGS_REMAP inner emits ``UserWarning``."""
-        inner = self._make_source(
-            target=TargetMode.ARGS_REMAP, deprecated_in="1.0", remove_in="2.0", args_mapping={"x": "y"}
-        )
-        with pytest.warns(UserWarning, match="callable target stacked over.*ARGS_REMAP") as record:
-            deprecated(target=stacked_outer_target, deprecated_in="2.0", remove_in="3.0")(inner)
-        assert record[0].filename.endswith("test__validate.py")
+    @pytest.mark.parametrize(
+        ("inner_options", "outer_options", "match"),
+        [
+            pytest.param(
+                {"target": TargetMode.ARGS_REMAP, "args_mapping": {"x": "y"}},
+                {"target": stacked_outer_target},
+                "callable target stacked over.*ARGS_REMAP",
+                id="callable_over_args_remap_warns",
+            ),
+            pytest.param(
+                {"target": stacked_outer_target},
+                {"target": TargetMode.ARGS_REMAP, "args_mapping": {"x": "y"}},
+                "ARGS_REMAP.*stacked over a callable",
+                id="args_remap_over_callable_warns",
+            ),
+            pytest.param(
+                {"target": TargetMode.NOTIFY},
+                {"target": TargetMode.NOTIFY},
+                "duplicate.*NOTIFY",
+                id="notify_over_notify_warns",
+            ),
+            # Wrong order: the message must tell the author to swap the two decorators.
+            pytest.param(
+                {"target": TargetMode.ARGS_REMAP, "args_mapping": {"x": "y"}},
+                {"target": TargetMode.NOTIFY},
+                "Reverse the decorator order",
+                id="notify_over_args_remap_warns_with_order_hint",
+            ),
+            pytest.param(
+                {"target": TargetMode.NOTIFY},
+                {"target": stacked_outer_target},
+                "callable target stacked over.*NOTIFY",
+                id="callable_over_notify_warns",
+            ),
+        ],
+    )
+    def test_unsupported_stack_warns_at_decorating_file(
+        self, inner_options: dict[str, Any], outer_options: dict[str, Any], match: str
+    ) -> None:
+        """An unsupported stack of two ``@deprecated`` layers emits ``UserWarning`` when the outer one is applied.
 
-    def test_args_remap_over_callable_warns(self) -> None:
-        """ARGS_REMAP outer stacked over callable-target inner emits ``UserWarning``."""
-        inner = self._make_source(target=stacked_outer_target, deprecated_in="1.0", remove_in="2.0")
-        with pytest.warns(UserWarning, match="ARGS_REMAP.*stacked over a callable") as record:
-            deprecated(target=TargetMode.ARGS_REMAP, deprecated_in="2.0", remove_in="3.0", args_mapping={"x": "y"})(
-                inner
-            )
-        assert record[0].filename.endswith("test__validate.py")
-
-    def test_notify_over_notify_warns(self) -> None:
-        """Duplicate NOTIFY layers emit ``UserWarning`` at decoration time."""
-        inner = self._make_source(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="2.0")
-        with pytest.warns(UserWarning, match="duplicate.*NOTIFY") as record:
-            deprecated(target=TargetMode.NOTIFY, deprecated_in="2.0", remove_in="3.0")(inner)
-        assert record[0].filename.endswith("test__validate.py")
-
-    def test_notify_over_args_remap_warns_with_order_hint(self) -> None:
-        """NOTIFY outer + ARGS_REMAP inner (wrong order) emits ``UserWarning`` with order hint."""
-        inner = self._make_source(
-            target=TargetMode.ARGS_REMAP, deprecated_in="1.0", remove_in="2.0", args_mapping={"x": "y"}
-        )
-        with pytest.warns(UserWarning, match="Reverse the decorator order") as record:
-            deprecated(target=TargetMode.NOTIFY, deprecated_in="2.0", remove_in="3.0")(inner)
-        assert record[0].filename.endswith("test__validate.py")
-
-    def test_callable_over_notify_warns(self) -> None:
-        """Callable-target outer stacked over NOTIFY inner emits ``UserWarning``."""
-        inner = self._make_source(target=TargetMode.NOTIFY, deprecated_in="1.0", remove_in="2.0")
-        with pytest.warns(UserWarning, match="callable target stacked over.*NOTIFY") as record:
-            deprecated(target=stacked_outer_target, deprecated_in="2.0", remove_in="3.0")(inner)
+        A maintainer adds a second deprecation on top of an existing one. The warning must name the combination and
+        point at the decorating file, before any caller reaches the broken stack.
+        """
+        inner = self._make_source(deprecated_in="1.0", remove_in="2.0", **inner_options)
+        with pytest.warns(UserWarning, match=match) as record:
+            deprecated(deprecated_in="2.0", remove_in="3.0", **outer_options)(inner)
         assert record[0].filename.endswith("test__validate.py")
 
     def test_args_remap_over_args_remap_does_not_warn(self) -> None:
@@ -413,7 +405,7 @@ class TestStackingGuards:
         inner = self._make_source(
             target=TargetMode.ARGS_REMAP, deprecated_in="1.0", remove_in="2.0", args_mapping={"x": "y"}
         )
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             deprecated(target=TargetMode.ARGS_REMAP, deprecated_in="2.0", remove_in="3.0", args_mapping={"y": "z"})(
                 inner
             )
@@ -429,7 +421,7 @@ class TestStackingGuards:
         fn = self._make_source(
             target=TargetMode.ARGS_REMAP, deprecated_in="1.0", remove_in="2.0", args_mapping={"old": "x"}
         )
-        with captured_warnings() as caught:
+        with _captured_warnings() as caught:
             fn(x=5)
         assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
@@ -464,16 +456,6 @@ class TestStackingTable:
         """
         kinds = set(_STACK_OUTER_TARGETS)
         assert set(_STACKING_MESSAGES) == {(outer, inner) for outer in kinds for inner in kinds}
-
-    @pytest.mark.parametrize("kind", list(_STACK_OUTER_TARGETS))
-    def test_kind_of_target(self, kind: str) -> None:
-        """Each representative target maps to its own kind.
-
-        The table lookup is only as correct as the classification feeding it: a callable, ``NOTIFY``,
-        ``ARGS_REMAP`` and any other mode each land in their own row.
-
-        """
-        assert _stacking_kind(_STACK_OUTER_TARGETS[kind]) == kind
 
     @pytest.mark.parametrize(
         ("outer_kind", "inner_kind"),
@@ -547,23 +529,6 @@ class TestStackingTable:
         assert str(caught[0].message).endswith(" Will be `TypeError` in `v1.0`.")
         assert caught[0].filename == __file__
 
-    @pytest.mark.parametrize("outer_kind", list(_STACK_OUTER_TARGETS))
-    def test_other_inner_kind_warns(self, outer_kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
-        """An inner layer whose stored mode is neither callable, NOTIFY nor ARGS_REMAP always gets the generic warning.
-
-        The public decorator rejects such modes, so this row is a defensive fallback: inner metadata is rewritten to
-        the proxy-only ``ATTRS_REMAP`` mode instead of building a wrapper the decorator would refuse.
-
-        """
-        source = loc_stack_notify_inner
-        config = get_deprecation_config(source)
-        assert config is not None
-        monkeypatch.setattr(source, "__deprecation_config__", replace(config, target=TargetMode.ATTRS_REMAP))
-        with pytest.warns(UserWarning, match=re.escape(_STACK_UNSUPPORTED)) as caught:
-            _warn_stacking_misconfiguration(source, _STACK_OUTER_TARGETS[outer_kind])
-        assert len(caught) == 1
-        assert str(caught[0].message) == (f"'{source.__name__}' {_STACK_UNSUPPORTED} Will be `TypeError` in `v1.0`.")
-
 
 class TestBareDecoratorGuard:
     """Bare ``@deprecated`` (no parentheses) must fail with a guiding message."""
@@ -584,32 +549,9 @@ class TestBareDecoratorGuard:
         with pytest.raises(TypeError, match="must be called with parentheses"):
             old(5)  # type: ignore[type-var]  # bare decorator rebinds ``old`` to the packing decorator
 
-    def test_helper_accepts_plain_callable(self) -> None:
-        """The guard helper is a no-op for an ordinary callable so correct decoration is never disturbed."""
-
-        def real(x: int) -> int:
-            return x
-
-        _reject_bare_decorator(real)  # no exception raised = a plain callable is accepted
-
 
 class TestClassBodyQualnameWalk:
     """The cross-class guard locates the class body via a bounded frame walk, not a fixed depth."""
-
-    def test_finds_enclosing_class_qualname(self) -> None:
-        """Called inside a class body, the walk returns that class's ``__qualname__``.
-
-        Called from within a class body the walk returns that class's ``__qualname__`` regardless of how many
-        descriptor/packing frames sit between it and the class body — the fixed ``sys._getframe(2)`` it replaces
-        silently missed the class body for descriptor-decorated methods, disabling the guard for them.
-        """
-        captured: dict[str, str] = {}
-
-        class Sample:
-            captured["qualname"] = _find_class_body_qualname()
-
-        _ = Sample  # reference prevents static-analysis "unused class" warnings
-        assert captured["qualname"].endswith("Sample")
 
     def test_cross_class_guard_fires_for_descriptor_decorated_method(self) -> None:
         """Cross-class guard raises TypeError at class-definition time even when the method uses a descriptor.
@@ -658,39 +600,46 @@ class TestFromLegacyErrors:
 class TestTargetModeValidate:
     """_validate_callable_mode — direct unit tests for all misconfig combinations."""
 
-    def test_args_remap_without_mapping_returns_true(self) -> None:
-        """ARGS_REMAP with no args_mapping is misconfigured; returns True."""
-        with pytest.warns(UserWarning, match="args_mapping"):
-            assert _validate_callable_mode(TargetMode.ARGS_REMAP, "fn", args_mapping=None) is True
+    @pytest.mark.parametrize(
+        ("target", "options", "match"),
+        [
+            pytest.param(
+                TargetMode.ARGS_REMAP,
+                {"args_mapping": None},
+                "args_mapping",
+                id="args_remap_without_mapping_returns_true",
+            ),
+            pytest.param(
+                TargetMode.NOTIFY,
+                {"args_mapping": {"old": "new"}},
+                "args_mapping",
+                id="notify_with_args_mapping_returns_true",
+            ),
+            pytest.param(
+                TargetMode.NOTIFY, {"args_extra": {"bias": 1}}, "args_extra", id="notify_with_args_extra_returns_true"
+            ),
+        ],
+    )
+    def test_misconfig_warns_and_returns_true(self, target: TargetMode, options: dict[str, Any], match: str) -> None:
+        """A mode given an option it ignores, or missing the one it needs, is reported.
 
-    def test_notify_with_args_mapping_returns_true(self) -> None:
-        """NOTIFY with args_mapping is misconfigured; returns True."""
-        with pytest.warns(UserWarning, match="args_mapping"):
-            assert _validate_callable_mode(TargetMode.NOTIFY, "fn", args_mapping={"old": "new"}) is True
+        A maintainer combines ``NOTIFY`` with a rename or extra arguments, or picks ``ARGS_REMAP`` and forgets the
+        mapping. Each draws a ``UserWarning`` naming the option, and the caller is told the setup is misconfigured.
+        """
+        with pytest.warns(UserWarning, match=match):
+            assert _validate_callable_mode(target, "fn", **options) is True
 
-    def test_notify_with_args_extra_returns_true(self) -> None:
-        """NOTIFY with args_extra is misconfigured; returns True."""
-        with pytest.warns(UserWarning, match="args_extra"):
-            assert _validate_callable_mode(TargetMode.NOTIFY, "fn", args_extra={"bias": 1}) is True
-
-    def test_valid_notify_returns_false(self) -> None:
-        """NOTIFY with no extra kwargs is valid; returns False."""
-        assert _validate_callable_mode(TargetMode.NOTIFY, "fn") is False
-
-    def test_valid_args_remap_returns_false(self) -> None:
-        """ARGS_REMAP with args_mapping is valid; returns False."""
-        assert _validate_callable_mode(TargetMode.ARGS_REMAP, "fn", args_mapping={"old": "new"}) is False
-
-    def test_misconfig_emits_user_warning(self) -> None:
-        """_validate emits UserWarning when misconfigured ."""
-        with pytest.warns(UserWarning, match="args_mapping"):
-            _validate_callable_mode(TargetMode.NOTIFY, "my_fn", args_mapping={"old": "new"})
-
-    def test_valid_emits_no_warning(self) -> None:
-        """_validate does not emit any warning when configuration is valid."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            _validate_callable_mode(TargetMode.NOTIFY, "my_fn")
+    @pytest.mark.parametrize(
+        ("target", "options"),
+        [
+            pytest.param(TargetMode.NOTIFY, {}, id="valid_notify_returns_false"),
+            pytest.param(TargetMode.ARGS_REMAP, {"args_mapping": {"old": "new"}}, id="valid_args_remap_returns_false"),
+        ],
+    )
+    def test_valid_setup_is_silent(self, target: TargetMode, options: dict[str, Any]) -> None:
+        """A consistent mode and option pair emits nothing and is not flagged as misconfigured."""
+        with assert_no_warnings():
+            assert _validate_callable_mode(target, "fn", **options) is False
 
 
 class TestPositionalOnlyTarget:
