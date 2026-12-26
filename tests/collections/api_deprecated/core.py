@@ -454,6 +454,12 @@ def depr_target_mode_args_only_warns_when_old_arg_passed(x: int = 0, old_x: int 
     return increment_value(x)
 
 
+@deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_TGT_MODE_INF_ARGS, args_mapping={"old_x": "x"})
+def depr_target_mode_args_only_warns_on_every_old_arg_call(x: int = 0, old_x: int = 0) -> int:
+    """TargetMode.ARGS_REMAP wrapper that repeats its warning on every call with the old name."""
+    return double_value(x)
+
+
 @deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_TGT_MODE_ARGS, args_mapping={"old_x": "x"})
 def depr_target_mode_args_only_silent_when_new_arg_passed(x: int = 0, old_x: int = 0) -> int:
     """TargetMode.ARGS_REMAP wrapper used when callers already use the new name."""

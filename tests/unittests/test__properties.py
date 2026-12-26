@@ -13,6 +13,7 @@ from deprecate import property as strict_property
 from deprecate._properties import _DeprecatedProperty, _StrictProperty
 from deprecate.audit import validate_deprecation_expiry
 from tests._helpers import _captured_warnings
+from tests.collections.api_current.core import old_attribute, old_classmethod, old_staticmethod
 from tests.collections.api_deprecated.core import InnerOrderDeprecatedPropCls, ServiceCls
 from tests.collections.api_deprecated.forwarding import (
     DelOnlyDeprecatedPropCls,
@@ -29,21 +30,6 @@ def _stack_deprecated(descriptor: Callable[..., Any], outer: bool) -> Callable[.
     return lambda func: descriptor(notice(func))
 
 
-def _old_classmethod(cls: type, x: int) -> int:
-    """Old classmethod."""
-    return x
-
-
-def _old_staticmethod(x: int) -> int:
-    """Old staticmethod."""
-    return x
-
-
-def _old_attribute(self: object) -> int:
-    """Old attribute."""
-    return 42
-
-
 class TestDescriptorOrderAgnostic:
     """@deprecated on classmethod/staticmethod works in both decorator orders.
 
@@ -57,10 +43,10 @@ class TestDescriptorOrderAgnostic:
     @pytest.mark.parametrize(
         ("descriptor", "func", "outer"),
         [
-            pytest.param(classmethod, _old_classmethod, False, id="inner-deprecated-classmethod"),
-            pytest.param(classmethod, _old_classmethod, True, id="outer-deprecated-classmethod"),
-            pytest.param(staticmethod, _old_staticmethod, False, id="inner-deprecated-staticmethod"),
-            pytest.param(staticmethod, _old_staticmethod, True, id="outer-deprecated-staticmethod"),
+            pytest.param(classmethod, old_classmethod, False, id="inner-deprecated-classmethod"),
+            pytest.param(classmethod, old_classmethod, True, id="outer-deprecated-classmethod"),
+            pytest.param(staticmethod, old_staticmethod, False, id="inner-deprecated-staticmethod"),
+            pytest.param(staticmethod, old_staticmethod, True, id="outer-deprecated-staticmethod"),
         ],
     )
     def test_method_fires_on_call(self, descriptor: type, func: Callable[..., int], outer: bool) -> None:
@@ -83,8 +69,8 @@ class TestDescriptorOrderAgnostic:
     @pytest.mark.parametrize(
         ("descriptor", "func"),
         [
-            pytest.param(classmethod, _old_classmethod, id="classmethod"),
-            pytest.param(staticmethod, _old_staticmethod, id="staticmethod"),
+            pytest.param(classmethod, old_classmethod, id="classmethod"),
+            pytest.param(staticmethod, old_staticmethod, id="staticmethod"),
         ],
     )
     def test_outer_deprecated_method_no_decoration_time_warning(
@@ -565,7 +551,7 @@ class TestPropertyOrderAgnostic:
         """
 
         class _Cls:
-            value = _stack_deprecated(descriptor, outer)(_old_attribute)
+            value = _stack_deprecated(descriptor, outer)(old_attribute)
 
         obj = _Cls()
         with pytest.warns(FutureWarning):
@@ -956,7 +942,7 @@ class TestPropertyErrorPaths:
             ),
             # A property's accessors cannot be forwarded wholesale to another callable.
             pytest.param(
-                {"target": _old_staticmethod},
+                {"target": old_staticmethod},
                 r"`target` as a callable is not supported when decorating a `property`",
                 id="callable-target",
             ),
@@ -980,7 +966,7 @@ class TestPropertyErrorPaths:
 
         """
         with pytest.raises(TypeError, match=problem):
-            deprecated(deprecated_in="1.0", remove_in="2.0", **options)(property(_old_attribute))  # type: ignore[arg-type]
+            deprecated(deprecated_in="1.0", remove_in="2.0", **options)(property(old_attribute))  # type: ignore[arg-type]
 
     def test_accessor_with_non_config_deprecated_attr_does_not_raise(self) -> None:
         """Accessor bearing ``__deprecated__`` set to a non-DeprecationConfig value is not rejected.

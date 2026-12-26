@@ -1109,6 +1109,23 @@ async def test_async_generator_ends_when_the_target_stops_synchronously(count: i
 
 
 @pytest.mark.asyncio
+async def test_async_generator_ends_when_the_target_athrow_stops_synchronously() -> None:
+    """A target whose plain ``athrow`` raises ``StopAsyncIteration`` directly ends the wrapper with that exception.
+
+    A consumer throws an exception into a deprecated stream whose replacement handles it by ending the iteration, and
+    that replacement's ``athrow`` raises ``StopAsyncIteration`` before it returns any awaitable. The wrapper must end
+    the same way a native async generator does, so the consumer's ``athrow`` call raises ``StopAsyncIteration``.
+
+    """
+    with _captured_warnings():
+        agen = deprecated_sync_stopping(2)
+        first = await agen.__anext__()
+        with pytest.raises(StopAsyncIteration):
+            await agen.athrow(ValueError())
+    assert first == 1
+
+
+@pytest.mark.asyncio
 async def test_generator_based_coroutine_source_stays_awaitable() -> None:
     """A deprecated ``@types.coroutine`` generator warns at the call and still works with ``await``.
 

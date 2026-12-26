@@ -86,7 +86,11 @@ class TestRuntimeDocstrings:
         ],
     )
     def test_replace_docstring_keeps_static_text(self, runtime_name: str) -> None:
-        """The static docstring stays unless a deprecated runtime object has a docstring to mirror."""
+        """The static docstring stays unless a deprecated runtime object has a docstring to mirror.
+
+        Another decorator can rewrite an ordinary object's runtime docstring, and a deprecated object can lack
+        one entirely. In either case Griffe should keep the text it read from the source.
+        """
         mod = _load_docstrings_module()
         module = importlib.import_module("tests.collections.docstrings")
         runtime_obj = getattr(module, runtime_name) if runtime_name else types.SimpleNamespace(__doc__="Rewritten.")

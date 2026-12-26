@@ -21,6 +21,7 @@ from tests.collections.api_current.core import tracked_identity_calls
 from tests.collections.api_deprecated.core import (
     depr_target_mode_args_only_remaps_kwargs,
     depr_target_mode_args_only_silent_when_new_arg_passed,
+    depr_target_mode_args_only_warns_on_every_old_arg_call,
     depr_target_mode_args_only_warns_when_old_arg_passed,
     depr_target_mode_args_only_with_args_extra_injects_kwargs,
     depr_target_mode_whole_executes_original_body,
@@ -187,6 +188,20 @@ class TestArgsRemapMode:
             result = func(2.0, coef=3.0)
 
         assert result == 8.0
+
+    def test_unlimited_budget_warns_on_every_old_arg_call(self) -> None:
+        """``num_warns=-1`` repeats the rename warning on every call that uses the old name, and only on those.
+
+        A maintainer wants a renamed argument to stay visible in long-running jobs. Each call with ``old_x`` must warn
+        again, while a caller that already moved to ``x`` stays silent in between.
+
+        """
+        warned = []
+        for kwargs in ({"old_x": 5}, {"x": 5}, {"old_x": 5}):
+            with _captured_warnings() as caught:
+                assert depr_target_mode_args_only_warns_on_every_old_arg_call(**kwargs) == 10
+            warned.append([w.category for w in caught])
+        assert warned == [[FutureWarning], [], [FutureWarning]]
 
     def test_construction_warns_without_args_mapping(self) -> None:
         """ARGS_REMAP without args_mapping has zero effect — should warn at decoration time."""

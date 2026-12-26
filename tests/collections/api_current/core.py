@@ -1554,3 +1554,18 @@ class RaisingEqualityData:
         raise ValueError("The truth value of an array with more than one element is ambiguous.")
 
     __hash__ = object.__hash__
+
+
+def old_classmethod(cls: type, x: int) -> int:
+    """Old classmethod."""
+    return x
+
+
+def old_staticmethod(x: int) -> int:
+    """Old staticmethod."""
+    return x
+
+
+def old_attribute(self: object) -> int:
+    """Old attribute."""
+    return 42

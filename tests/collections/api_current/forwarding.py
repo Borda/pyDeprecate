@@ -212,8 +212,8 @@ class SyncStoppingAsyncIterator:
     """Async iterator whose plain ``def`` steps end the iteration synchronously instead of from an awaitable.
 
     ``__anext__`` returns an awaitable for each of the counts ``1`` to ``count``, but raises ``StopAsyncIteration``
-    directly once they run out. Native ``async for`` treats a ``StopAsyncIteration`` raised by the call itself as a
-    normal end, so this is still a valid async iterator.
+    directly once they run out, and ``athrow`` ends the iteration the same way. Native ``async for`` treats a
+    ``StopAsyncIteration`` raised by the call itself as a normal end, so this is still a valid async iterator.
 
     """
 
@@ -230,6 +230,11 @@ class SyncStoppingAsyncIterator:
         if not self._remaining:
             raise StopAsyncIteration
         return _resolved(self._remaining.pop(0))
+
+    def athrow(self, exc: BaseException) -> Coroutine[Any, Any, int]:
+        """Drop the remaining counts on any thrown exception and end the iteration before returning an awaitable."""
+        self._remaining.clear()
+        raise StopAsyncIteration from exc
 
 
 def sync_stopping_stream(count: int) -> SyncStoppingAsyncIterator:

@@ -158,6 +158,19 @@ def make_class_omitted_target_with_args() -> type:
     return OmittedTargetAutoResolvedClass
 
 
+def make_class_omitted_target_with_args_mapping() -> type:
+    """Build a class with @deprecated + args_mapping alone: the shortest way to rename a constructor argument."""
+
+    @deprecated(**_DEPRS_CASE_TGT_MODE_INF_ARGS, args_mapping={"old_key": "new_key"})
+    class OmittedTargetMappingOnlyClass:
+        """Source class whose constructor argument ``old_key`` became ``new_key``."""
+
+        def __init__(self, new_key: int = 0) -> None:
+            self.new_key = new_key
+
+    return OmittedTargetMappingOnlyClass
+
+
 def make_class_target_args_remap() -> type:
     """Build a class with @deprecated(target=TargetMode.ARGS_REMAP, args_mapping=...) (Fix 1 fixture).
 
@@ -874,6 +887,11 @@ DeprecatedAttrsPaletteAllThree = deprecated_class(
     **_DEPRS_CASE_STD_ARGS,
     stream=None,
 )(CombinedAttrsArgsSource)
+
+
+# Nested: a blanket ``deprecated_class`` over the ATTRS_REMAP proxy ``DeprecatedAttrsPaletteWithStream``. The outer
+# layer warns on every attribute access, also for names that the inner layer does not deprecate.
+DeprecatedAttrsPaletteNested = deprecated_class(**_DEPRS_CASE_STD_INF_ARGS)(DeprecatedAttrsPaletteWithStream)
 
 
 # ========== ATTRS_REMAP stacking fixture ==========

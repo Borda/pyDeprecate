@@ -188,9 +188,13 @@ class TestStackedArgsRemapNotify:
 
         """
         fn = make_depr_compute_power_stacked()
-        with pytest.warns(FutureWarning) as record:
+        with _captured_warnings() as record:
             result = fn(*args, **kwargs)
         assert (result, len(record)) == expected
+        assert all(w.category is FutureWarning for w in record)
+        assert "`compute_power` was deprecated" in str(record[-1].message)
+        if expected[1] == 2:
+            assert "`factor` -> `scale`" in str(record[0].message)
 
     def test_counter_exhausted_fires_no_warnings_on_repeat(self) -> None:
         """Second call after counter exhaustion emits no FutureWarning."""

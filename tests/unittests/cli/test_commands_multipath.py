@@ -14,7 +14,7 @@ from deprecate._cli.scan import _ScanError
 from tests._helpers import _requires_packaging, _write_pkg
 
 # Importing the autouse fixture applies it here too: the packages each test scans from its `tmp_path` are dropped again.
-from tests.unittests.cli.test_commands import (
+from tests.unittests.cli._helpers import (
     _ALL_TABLE,
     _REMOVED_IN_TWO,
     _UNSETTLED_PKG,
