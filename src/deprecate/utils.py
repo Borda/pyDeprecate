@@ -20,7 +20,6 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 
 """
 
-import dataclasses
 import inspect
 import warnings
 from collections.abc import Generator, Mapping
@@ -166,22 +165,15 @@ def _signature_facts(obj: Callable[..., Any], *, empty_on_error: bool = False) -
     )
 
 
-def _is_dataclass_target(cls: Any) -> bool:  # noqa: ANN401
-    """Return True if *cls* is a dataclass class (not an instance).
-
-    Used by :class:`~deprecate.proxy._DeprecatedProxy` to detect ``@dataclass`` targets that benefit from automatic
-    ``attrs_mapping`` → ``args_mapping`` expansion.
+def _is_dunder(name: str) -> bool:
+    """Return whether *name* is a dunder attribute name (``__x__``) — introspection machinery, not user API.
 
     Example:
-        >>> from dataclasses import dataclass
-        >>> @dataclass
-        ... class Point:
-        ...     x: int
-        >>> _is_dataclass_target(Point), _is_dataclass_target(Point(1)), _is_dataclass_target(int)
+        >>> _is_dunder("__wrapped__"), _is_dunder("_private"), _is_dunder("__mangled")
         (True, False, False)
 
     """
-    return isinstance(cls, type) and dataclasses.is_dataclass(cls)
+    return name.startswith("__") and name.endswith("__")
 
 
 def _remap_kwargs(

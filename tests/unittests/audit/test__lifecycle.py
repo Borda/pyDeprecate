@@ -73,6 +73,17 @@ class TestParseVersion:
         with pytest.raises(ValueError, match="Failed to parse version"):
             _parse_version("not-a-version")
 
+    def test_error_quotes_only_the_given_text(self) -> None:
+        """The error shows the version as the user wrote it.
+
+        A mistyped version from the command line is completed before parsing (``dev`` becomes ``dev0``). Quoting that
+        internal form would show the user a value that appears nowhere in their project.
+
+        """
+        with pytest.raises(ValueError, match="'not-a-version'") as failure:
+            _parse_version("not-a-version")
+        assert "a0-version" not in str(failure.value)
+
     def test_version_ordering_follows_pep440(self) -> None:
         """Pre-release stages order: alpha < beta < rc < stable < post."""
         stages = ["1.0.0a1", "1.0.0b1", "1.0.0rc1", "1.0.0", "1.0.0.post1"]

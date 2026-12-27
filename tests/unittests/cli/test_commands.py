@@ -477,7 +477,7 @@ class TestCmdExpiry:
     )
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     @patch(
-        "deprecate._cli.commands._expiry_findings",
+        "deprecate.audit._evaluate._parse_version",
         side_effect=ImportError("No module named 'packaging'", name="packaging"),
     )
     def test_packaging_missing_is_advisory(
@@ -506,7 +506,7 @@ class TestCmdExpiry:
         assert "still exists in version 3.0" in capsys.readouterr().out
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     def test_no_recursive_threads_flag(self, mock_check: MagicMock, mock_scan: MagicMock) -> None:
         """``recursive=False`` passes through to the scan."""
         cmd_expiry(path="some_module", version="1.0", recursive=False)
@@ -525,7 +525,7 @@ class TestCmdExpiry:
         assert cmd_expiry(path=str(tmp_path), version="2.0") == 1
 
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[_EXPIRED_FINDING])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[_EXPIRED_FINDING])
     def test_expired_reported_plain(
         self, mock_check: MagicMock, mock_scan: MagicMock, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -761,7 +761,7 @@ class TestCmdAll:
         """
         with (
             patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=wrappers),
-            patch("deprecate._cli.commands._expiry_findings", return_value=expired),
+            patch("deprecate.audit._evaluate._expiry_findings", return_value=expired),
         ):
             assert cmd_all(path="some_module", version="1.0", **kwargs) == expected
 
@@ -803,7 +803,7 @@ class TestCmdAll:
         assert "Could not render the deprecation table" not in captured.err
         assert "No deprecation policy violations found." in captured.out
 
-    @patch("deprecate._cli.commands._expiry_findings")
+    @patch("deprecate.audit._evaluate._parse_version")
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_packaging_missing_skips_expiry_continues(
         self, mock_find: MagicMock, mock_expiry: MagicMock, capsys: pytest.CaptureFixture[str]
@@ -836,7 +836,7 @@ class TestCmdAll:
         assert "version not PEP 440" not in captured.err
         assert "No Removal Target" in captured.out
 
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_no_recursive_threads_flag(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
         """``recursive=False`` passes through to find_deprecation_wrappers."""
@@ -846,7 +846,7 @@ class TestCmdAll:
             "some_module", recursive=False, include_members=True, exclude=[], include_pep702=False
         )
 
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_all_scans_once(self, mock_find: MagicMock, mock_expiry: MagicMock) -> None:
         """cmd_all scans once and hands that one scan to every sub-gate instead of re-importing per gate."""
@@ -855,7 +855,7 @@ class TestCmdAll:
         assert mock_find.call_count == 1
 
     @patch("deprecate._cli.commands._status_table", return_value="")
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[_POLICY_VIOLATION])
     def test_policy_violations_render_as_advisory(
         self, mock_find: MagicMock, mock_expiry: MagicMock, mock_status: MagicMock, capsys: pytest.CaptureFixture[str]
@@ -877,7 +877,7 @@ class TestCmdAll:
 
     @pytest.mark.parametrize("exit_zero", [False, True])
     @patch("deprecate._cli.commands._status_table", return_value="")
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_malformed_policy_value_exits_two(
         self,
@@ -918,7 +918,7 @@ class TestCmdAll:
         mock_find.assert_not_called()
 
     @patch("deprecate._cli.commands._status_table", side_effect=RuntimeError("table rendering failed"))
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_status_exception_does_not_affect_exit_code(
         self,
@@ -951,7 +951,7 @@ class TestCmdAll:
         ],
     )
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_output_writes_table_to_file(
         self,
@@ -984,7 +984,7 @@ class TestCmdAll:
         ],
     )
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers")
     def test_unwritable_output_keeps_gate_exit_code(
         self,
@@ -1021,7 +1021,7 @@ class TestCmdAll:
         assert not out_file.exists()
 
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_policy_usage_error_writes_no_table_file(
         self, mock_find: MagicMock, mock_expiry: MagicMock, mock_gen: MagicMock, tmp_path: Path
@@ -1039,7 +1039,7 @@ class TestCmdAll:
         assert not out_file.exists()
 
     @patch("deprecate._cli.commands._render_deprecation_table", return_value=_ALL_TABLE)
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     @patch("deprecate._cli.scan.find_deprecation_wrappers", return_value=[])
     def test_output_keeps_table_in_the_run_record(
         self, mock_find: MagicMock, mock_expiry: MagicMock, mock_gen: MagicMock, tmp_path: Path
@@ -2155,7 +2155,7 @@ class TestAllGate:
         ],
     )
     @patch("deprecate._cli.commands._status_table", return_value="")
-    @patch("deprecate._cli.commands._expiry_findings", return_value=[])
+    @patch("deprecate.audit._evaluate._expiry_findings", return_value=[])
     def test_policy_gate_turns_violations_into_errors(
         self,
         mock_expiry: MagicMock,

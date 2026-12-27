@@ -64,6 +64,8 @@ class _FoundGap:
     detail: str
     subject: Optional[tuple[str, str]] = None
     rules: Optional[frozenset[str]] = None
+    #: For a partial class gap, own member names already settled by the class body.
+    settled_members: Optional[frozenset[str]] = None
     #: Class whose renamed fields could not be listed, or ``*`` for one its module serves under an unknown name.
     field_class: Optional[str] = None
 

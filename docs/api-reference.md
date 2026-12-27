@@ -36,6 +36,14 @@ See [Rename a dataclass field](usage/attributes.md#rename-a-dataclass-field) for
 
 ## Audit
 
+::: deprecate.audit.audit_deprecations
+
+::: deprecate.audit.AuditResult
+
+::: deprecate.audit.Finding
+
+::: deprecate.audit.FindingRule
+
 ::: deprecate.audit.find_deprecation_wrappers
 
 ::: deprecate.audit.find_deprecation_wrappers_static

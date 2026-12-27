@@ -6,6 +6,7 @@ expansion, and positional-only constructor diagnostics run during proxy construc
 
 """
 
+import dataclasses
 import inspect
 import warnings
 from collections.abc import Collection
@@ -14,7 +15,6 @@ from typing import Any, Callable, Optional
 from deprecate._frames import _caller_stacklevel
 from deprecate._types import TargetMode, get_deprecation_config
 from deprecate.messaging import _callable_display_name
-from deprecate.utils import _is_dataclass_target
 
 __all__: list[str] = []
 
@@ -316,8 +316,8 @@ def _expand_dc_attrs_to_args(
         (None, [])
 
     """
-    # nothing to expand: no attribute aliases, or the active object is not a dataclass with ``__init__`` fields
-    if not (attrs_mapping and _is_dataclass_target(dc_check)):
+    # nothing to expand: no attribute aliases, or the active object is not a dataclass (its instances do not count)
+    if not (attrs_mapping and isinstance(dc_check, type) and dataclasses.is_dataclass(dc_check)):
         return args_mapping, []
     auto_expanded: list[str] = []
     _init_param_names: set[str] = set(inspect.signature(dc_check).parameters)

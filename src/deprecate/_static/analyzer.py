@@ -1257,6 +1257,15 @@ class _ModuleAnalyzer:
                 }
             )
         body_scope = _scope_events(node.body)
+        if node.bases or node.decorator_list:
+            # Ordinary single bindings remain known when a base or field schedule is unread.
+            info.plain_methods.update(
+                stmt.name
+                for stmt in node.body
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and not stmt.decorator_list
+                and len(body_scope[stmt.name]) == 1
+            )
         self._direct_kind_values.update(_direct_bindings(node.body))
         accessors: dict[str, dict[str, Optional[_SourceWrapper]]] = {}
         for stmt in node.body:
@@ -1407,6 +1416,8 @@ class _ModuleAnalyzer:
             if change is None:
                 continue
             key, deleting = change
+            # A class namespace edit invalidates any own method it can replace.
+            info.plain_methods.difference_update(info.members if key is None else (key,))
             # a ``pop`` in an assignment may bind the member it removed under another name
             taken = deleting and isinstance(node, ast.Call) and isinstance(stmt, (ast.Assign, ast.AnnAssign))
             if self._publishes_member(info=info, stmt=stmt, key=key, taken=taken, deleting=deleting):

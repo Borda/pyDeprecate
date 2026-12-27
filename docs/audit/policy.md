@@ -79,7 +79,7 @@ With member checks enabled, each [`@deprecated_fields` declaration](index.md#sca
 
     `pydeprecate policy` also prints gaps for versions its `min-grace` rule cannot parse. These are `remove_in not PEP 440` or `deprecated_in not PEP 440` gaps. A `--strict` run fails on them.
 
-A downstream release may still need a symbol past its deadline. Accept that finding without excluding the whole module using the CLI ignore list or a baseline report. See [Accepting known findings](cli.md#accepting-known-findings). The Python API returns every finding and has no ignore or baseline filter, so your code decides which findings to keep.
+A downstream release may still need a symbol past its deadline. Accept that finding without excluding the whole module using the CLI ignore list or a baseline report. See [Accepting known findings](cli.md#accepting-known-findings). The Python API returns every finding and has no ignore or baseline filter, so your code decides which findings to keep. `audit_deprecations()` (since v0.17) gives each finding the same `id` as the CLI report. Filter on that `id`: matching text on `shop.pay` would also hide `shop.pay_all`. See [the pytest example](ci-integration.md#pytest-integration).
 
 ### pytest integration for expiry enforcement
 
@@ -306,7 +306,9 @@ An unparsable version emits a `UserWarning` naming the wrapper and offending fie
 
 !!! note "Result formats"
 
-    Policy results are message strings, not structured records. Filter, group, or suppress them by the stable `[min-grace]` or `[message-required]` slug. The wording after that prefix **may change**.
+    `audit_deprecations()` returns typed `Finding` records with a stable `id` (since v0.17). See [Auditing everything in one call](index.md#auditing-everything-in-one-call).
+
+    The results of `validate_deprecation_policy()` are message strings, not structured records. Filter, group, or suppress them by the stable `[min-grace]` or `[message-required]` slug. The wording after that prefix **may change**.
 
     `validate_deprecation_expiry()` also returns plain strings, without a slug. Use `find_deprecation_wrappers()` for structured per-wrapper `DeprecationWrapperInfo` rows.
 

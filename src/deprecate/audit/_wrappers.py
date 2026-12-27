@@ -453,7 +453,7 @@ def _scan_module_meta(mod: Any) -> DeprecationWrapperInfo:  # noqa: ANN401
     module_file = mod.__dict__.get("__file__")
     # A module has no callable name — its identity lives entirely in ``module``. Leave ``function``
     # empty (never a ``"(module)"`` sentinel): ``_format_report_symbol`` then renders just the module
-    # name, and ``_subject_noun`` picks the ``Module`` noun from ``api_type``, so no ``(module)`` label
+    # name, and ``_format_subject`` picks the ``Module`` noun from ``api_type``, so no ``(module)`` label
     # can leak into report rows or expiry error messages.
     return DeprecationWrapperInfo(
         function="",
@@ -640,38 +640,24 @@ def _format_report_symbol(info: DeprecationWrapperInfo) -> str:
 _SUBJECT_NOUNS: dict[str, str] = {_ApiType.MODULE: "Module", _ApiType.DATA: "Instance"}
 
 
-def _subject_noun(info: DeprecationWrapperInfo) -> str:
-    """Return the grammatical subject noun for a deprecated wrapper, driven by ``api_type``.
-
-    Centralises noun selection so error and report text says *Module* for a deprecated module, *Instance* for a
-    :func:`~deprecate.proxy.deprecated_instance` proxy (``api_type="data"`` -- the wrapped object is not called), and
-    *Callable* for everything else, instead of inlining ``info.function`` (which is empty for modules).
-
-    Examples:
-        >>> _subject_noun(DeprecationWrapperInfo(module="pkg", function="old"))
-        'Callable'
-        >>> _subject_noun(DeprecationWrapperInfo(module="pkg", function="", api_type=_ApiType.MODULE.value))
-        'Module'
-
-    """
-    return _SUBJECT_NOUNS.get(info.api_type, "Callable")
-
-
 def _format_subject(info: DeprecationWrapperInfo) -> str:
     """Return the backticked subject phrase used in expiry error messages.
 
-    Renders the noun from :func:`_subject_noun` (``Callable``, ``Instance`` or ``Module``) followed by the backtick-
-    quoted fully-qualified label from :func:`_format_report_symbol` — for example a callable subject reads *Callable*
-    then the quoted name, and a module subject reads *Module* then the quoted module path. Centralising this here means
-    no expiry site inlines ``info.function`` directly, so an empty or sentinel module label can never leak into the
-    text.
+    Renders the noun for the wrapper's ``api_type`` followed by the backtick-quoted fully-qualified label from
+    :func:`_format_report_symbol`. The noun is *Module* for a deprecated module, *Instance* for a
+    :func:`~deprecate.proxy.deprecated_instance` proxy (``api_type="data"`` -- the wrapped object is not called), and
+    *Callable* for everything else. Centralising this here means no expiry site inlines ``info.function`` directly
+    (which is empty for modules), so an empty or sentinel module label can never leak into the text.
 
     Examples:
         >>> _format_subject(DeprecationWrapperInfo(module="pkg", function="old"))
         'Callable `pkg.old`'
+        >>> _format_subject(DeprecationWrapperInfo(module="pkg", function="", api_type=_ApiType.MODULE.value))
+        'Module `pkg`'
 
     """
-    return f"{_subject_noun(info)} `{_format_report_symbol(info)}`"
+    noun = _SUBJECT_NOUNS.get(info.api_type, "Callable")
+    return f"{noun} `{_format_report_symbol(info)}`"
 
 
 def _schedule_layers(info: DeprecationWrapperInfo) -> list[tuple[DeprecationWrapperInfo, str]]:

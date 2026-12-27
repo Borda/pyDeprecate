@@ -4,7 +4,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Union
 
 import pytest
 
@@ -260,14 +260,17 @@ def test_option_conflicts(consumer: Callable[..., Any], option: str, static_pack
         consumer(result, **{option: False})
 
 
-def test_exclude_filters_scan_and_consumers(static_package: Path) -> None:
+@pytest.mark.parametrize(
+    "patterns",
+    [pytest.param(["*.extra"], id="pattern-list"), pytest.param("*.extra", id="single-string")],
+)
+def test_exclude_filters_scan_and_consumers(static_package: Path, patterns: Union[str, list[str]]) -> None:
     """Apply module exclusion both during discovery and when consuming saved rows.
 
     A caller can reuse a complete scan for several checks that exclude different internal modules.
     """
     (static_package / "extra.py").write_text(_SOURCE)
     result = find_deprecation_wrappers_static(static_package)
-    patterns = ["*.extra"]
     filtered = find_deprecation_wrappers_static(static_package, exclude=patterns)
     assert [row.module for row in filtered.wrappers] == [static_package.name]
     assert validate_deprecation_expiry(result, exclude=patterns) == validate_deprecation_expiry(filtered)

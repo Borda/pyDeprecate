@@ -5,8 +5,9 @@ transparent deprecation warnings and optional read-only enforcement, and
 :func:`~deprecate.proxy.deprecated_class` as a class-level decorator with optional target
 redirection. Automatic class docstring injection preserves ``None`` when the wrapped class has no docstring.
 
-The public factories and typing contracts live in :mod:`deprecate.proxy.factories`. Runtime and copy/pickle support
-live in :mod:`deprecate.proxy.core`, target and attribute validation in :mod:`deprecate.proxy.resolve`, and protocol
+The public factories and typing contracts live in :mod:`deprecate.proxy.factories`. Runtime and proxy copy/pickle
+support live in :mod:`deprecate.proxy.core`, pickling of instances of a class deprecated in place in
+:mod:`deprecate.proxy.pickling`, target and attribute validation in :mod:`deprecate.proxy.resolve`, and protocol
 forwarding in :mod:`deprecate.proxy.dunders`. The proxy classes and the pickle reconstruction helpers keep
 ``deprecate.proxy`` as their module and stay importable from it.
 
@@ -57,12 +58,12 @@ from deprecate.proxy.core import _DeprecatedProxy as _DeprecatedProxy
 from deprecate.proxy.core import _proxy_call_global as _proxy_call_global
 from deprecate.proxy.core import _proxy_type_for as _proxy_type_for
 from deprecate.proxy.core import _ProxySpec as _ProxySpec
-from deprecate.proxy.core import _rebuild_class_call as _rebuild_class_call
-from deprecate.proxy.core import _rebuild_class_instance as _rebuild_class_instance
-from deprecate.proxy.core import _rebuild_class_instance_ex as _rebuild_class_instance_ex
 from deprecate.proxy.core import _reconstruct_proxy as _reconstruct_proxy
 from deprecate.proxy.core import _restore_pep702_marker as _restore_pep702_marker
 from deprecate.proxy.factories import deprecated_class as deprecated_class
 from deprecate.proxy.factories import deprecated_instance as deprecated_instance
+from deprecate.proxy.pickling import _rebuild_class_call as _rebuild_class_call
+from deprecate.proxy.pickling import _rebuild_class_instance as _rebuild_class_instance
+from deprecate.proxy.pickling import _rebuild_class_instance_ex as _rebuild_class_instance_ex
 
 __all__ = ["deprecated_class", "deprecated_instance"]

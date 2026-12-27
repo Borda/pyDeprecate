@@ -223,8 +223,24 @@ class TestStaleBaselineScope:
                     "expired:gappkg.api:Parcel.removed_method",
                     "expired:gappkg.api:[weight]Removed.__init__",
                 ],
-                2,
+                1,
                 id="field-rename-static-private-base-in-another-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "",
+                    "_base.py": _PRIVATE_FIELD_RENAME,
+                    "api.py": _PRIVATE_FIELD_SUBCLASS.replace("    pass\n", "    def own(self): return self.mass\n"),
+                },
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg.api:[weight]Parcel.__init__",
+                    "expired:gappkg.api:Parcel.weight",
+                    "expired:gappkg.api:Parcel.own",  # the team dropped its decorator and the source shows it
+                ],
+                1,
+                id="plain-method-over-private-base-in-another-module",
             ),
             pytest.param(
                 {
@@ -241,7 +257,7 @@ class TestStaleBaselineScope:
                     "expired:gappkg.api:Parcel.removed_method",
                     "expired:gappkg.api:[weight]Removed.__init__",
                 ],
-                2,
+                1,
                 id="field-rename-static-unreadable-private-base-in-another-module",
             ),
             pytest.param(
@@ -272,7 +288,7 @@ class TestStaleBaselineScope:
                     "expired:gappkg:Parcel.weight",
                     "expired:gappkg:Parcel.removed_method",
                 ],
-                1,
+                0,
                 id="field-rename-static-unknown-class-decorator",
             ),
             pytest.param(
@@ -286,7 +302,7 @@ class TestStaleBaselineScope:
                     "expired:gappkg:Parcel.removed_method",
                     "expired:gappkg:[weight]LegacyParcel.__init__",  # the import scan names the hooks once, on `Parcel`
                 ],
-                2,
+                1,
                 id="field-rename-static-unread-base",
             ),
         ],
@@ -308,8 +324,9 @@ class TestStaleBaselineScope:
         baseline would drop an id the next run fails on again. ``message-required`` still runs on a wrapper whose
         version is mistyped, so its unmatched id stays stale. A field rename adds the old field names to the ids of its
         hooks, and the gap must name the hooks the same way. A static gap for a whole class covers its hooks and the
-        renamed fields, also when a public name in another module or in a block serves the private class, while an
-        ordinary member of it still counts as stale.
+        renamed fields, also when a public name in another module or in a block serves the private class. A name the
+        unread class does not declare, such as ``Parcel.removed_method``, may be an old field name, so it stays too. A
+        gap that knows no public class name covers only field hooks and the names they list.
 
         """
         pkg = _pkg_with_files(tmp_path / "gappkg", files)
@@ -360,18 +377,41 @@ class TestStaleBaselineScope:
         assert run.baseline_unmatched == 1
         assert "resolve the gaps affecting accepted baseline entries before regenerating" in capsys.readouterr().err
 
-    def test_unlisted_field_name_is_not_advised_away(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    @pytest.mark.parametrize(
+        ("source", "stale"),
+        [
+            pytest.param(
+                _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(
+                    '"mass"}', 'str("mass")}'
+                ),
+                0,
+                id="class-named-by-the-gap",
+            ),
+            pytest.param(
+                _PRIVATE_FIELD_RENAME + "\ntry:\n    Parcel = _Parcel\nexcept RuntimeError:\n    Parcel = None\n",
+                1,
+                id="public-name-unknown",
+            ),
+        ],
+    )
+    def test_unlisted_field_name_is_not_advised_away(
+        self, source: str, stale: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         """An old field name accepted without its hooks must not lead to advice that would drop it.
 
         A team ignores ``Parcel.__init__`` and ``Parcel.__setstate__``, so its baseline lists only the old field name.
-        A static scan cannot read the computed mapping and cannot tell that name from a removed method. A baseline
-        regenerated from this scan would lose the accepted entry.
+        A static scan cannot read the computed mapping, and the entry stays because the gap names its class. When a
+        ``try`` block publishes a private class, the gap knows no public name and the entry counts as unmatched. A
+        baseline regenerated from this scan would lose it, so the advice is to resolve the gap first.
         """
-        source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"')
-        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source.replace('"mass"}', 'str("mass")}')})
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
         baseline = _write_baseline(tmp_path / "baseline.json", ["expired:gappkg:Parcel.weight"])
-        assert cmd_expiry(path=str(pkg), version="3.0", static=True, baseline=str(baseline)) == 0
-        assert "resolve the gaps affecting accepted baseline entries before regenerating" in capsys.readouterr().err
+        with _record_run() as run:
+            assert cmd_expiry(path=str(pkg), version="3.0", static=True, baseline=str(baseline)) == 0
+        assert run.baseline_unmatched == stale
+        err = capsys.readouterr().err
+        assert "from a full-scope run" not in err
+        assert ("resolve the gaps affecting accepted baseline entries before regenerating" in err) is bool(stale)
 
     @pytest.mark.parametrize(
         "mapping",
@@ -383,8 +423,9 @@ class TestStaleBaselineScope:
     def test_class_level_static_gap_keeps_only_its_hook_ids(self, mapping: str, tmp_path: Path) -> None:
         """An unreadable field mapping skips hook identities for its class without masking other stale IDs.
 
-        A package computes the destination for a field rename. The static scan cannot read it, but a separate
-        constructor and an ordinary method of the same class must still count as audited for stale baseline entries.
+        A package computes the destination for a field rename. The static scan cannot read it, so a name the class does
+        not declare may be an old field and stays. Another class, a second name and a subclass carry no hooks of this
+        rename, so their hook ids still count as stale.
         A hook id whose alias was damaged in a merge of the baseline file must not stop the audit.
         """
         source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"')
@@ -398,7 +439,7 @@ class TestStaleBaselineScope:
                 "expired:gappkg:[weight]Parcel.__setstate__",
                 "expired:gappkg:Parcel.weight",
                 "expired:gappkg:Parcel.__init__",
-                "expired:gappkg:Parcel.old_method",
+                "expired:gappkg:Parcel.old_method",  # may be an old field name
                 "expired:gappkg:[weight]Other.__init__",
                 "expired:gappkg:[weight]LegacyParcel.__init__",
                 "expired:gappkg:[weight]Child.__init__",
@@ -409,7 +450,7 @@ class TestStaleBaselineScope:
             result = cmd_expiry(path=str(pkg), version="3.0", static=True, baseline=str(baseline))
         assert result == 0
         assert any(gap.subject == ("gappkg", "Parcel") for gap in run.gaps)
-        assert run.baseline_unmatched == 5
+        assert run.baseline_unmatched == 3
 
     def test_all_records_one_gap_per_stacked_hook(self, tmp_path: Path) -> None:
         """A combined audit records each stacked hook once even when both schedule checks skip it.
@@ -435,6 +476,106 @@ class TestStaleBaselineScope:
             "[weight]Parcel.__init__",
             "[weight]Parcel.__setstate__",
         ]
+
+    @pytest.mark.parametrize(
+        ("readable", "unreadable", "own_method_stale"),
+        [
+            pytest.param('{"weight": "mass"}', 'dict(weight="mass")', 1, id="computed-mapping"),
+            pytest.param("@deprecated_fields", "@_register\n@deprecated_fields", 0, id="class-may-be-replaced"),
+            pytest.param("class Parcel:", "class Parcel(_make_base()):", 1, id="gap-without-subject"),
+        ],
+    )
+    def test_ids_of_a_class_static_cannot_read_are_not_stale(
+        self, readable: str, unreadable: str, own_method_stale: int, tmp_path: Path
+    ) -> None:
+        """Accepted ids of every hook and field stay when ``--static`` names only their class as unreadable.
+
+        A team accepts an overdue field rename from an import scan, then gates with ``--static``. The source reader
+        cannot follow the class, so none of its ids can match; calling them stale would make the team drop them.
+        Entries of a removed function and of a class with a similar name still count as stale. A plain method stays
+        readable when only the fields or base are unresolved.
+
+        """
+        init = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(readable, unreadable)
+        init += "    def own(self): return self.mass\n"
+        hooks = [f"expired:gappkg:{symbol}" for symbol in ("[weight]Parcel.__init__", "[weight]Parcel.__setstate__")]
+        gone = ["expired:gappkg:removed_fn", "expired:gappkg:[weight]ParcelBox.__init__"]
+        ids = [*hooks, "expired:gappkg:Parcel.weight", "expired:gappkg:Parcel.own", *gone]
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": init})
+        with _record_run() as run:
+            result = cmd_expiry(
+                str(pkg), version="3.0", static=True, baseline=str(_write_baseline(tmp_path / "b", ids))
+            )
+        assert result == 0
+        assert run.baseline_unmatched == len(gone) + own_method_stale
+
+    @pytest.mark.parametrize(
+        ("symbol", "stale"),
+        [
+            pytest.param("Parcel.old", 1, id="ordinary-method"),
+            pytest.param("Parcel.weight.lb", 0, id="literal-dotted-alias"),
+            pytest.param("Parcel.opaque", 0, id="opaque-decorator"),
+        ],
+    )
+    def test_inheritance_gap_respects_visible_members(self, tmp_path: Path, symbol: str, stale: int) -> None:
+        """A missing base can hide a field alias while a declared ordinary method's retired ID is stale.
+
+        A third case keeps an unread method covered when an opaque decorator might return the original wrapper.
+        """
+        source = """\
+from dataclasses import dataclass
+from deprecate import deprecated, deprecated_fields
+
+@deprecated_fields({"weight.lb": "mass"}, deprecated_in="1.0", remove_in="2.0")
+@dataclass
+class _Base:
+    mass: float = 0.0
+
+def make_base():
+    return _Base
+
+def keep(function):
+    return function
+
+class Parcel(make_base()):
+    def old(self):
+        return 2
+
+    def weight(self):
+        return self.mass
+
+    @keep
+    @deprecated(deprecated_in="1.0", remove_in="2.0")
+    def opaque(self):
+        return 3
+"""
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
+        baseline = _write_baseline(tmp_path / "baseline.json", [f"expired:gappkg:{symbol}"])
+        with _record_run() as run:
+            result = cmd_expiry(str(pkg), version="3.0", static=True, baseline=str(baseline))
+        assert result == 0
+        assert run.baseline_unmatched == stale
+
+    def test_class_gap_covers_bracketed_field_alias(self, tmp_path: Path) -> None:
+        """An alias with brackets remains a property ID when a computed mapping cannot be read.
+
+        A dataclass loaded from table headers can carry a name such as ``weight[lb]``. Its accepted ids hold brackets
+        of their own, which must not be taken for the alias prefix of a hook id.
+        """
+        source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(
+            '{"weight": "mass"}', 'dict([("weight[lb]", "mass")])'
+        )
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
+        ids = [
+            "expired:gappkg:Parcel.weight[lb]",
+            "expired:gappkg:[weight%5Blb%5D]Parcel.__init__",
+            "expired:gappkg:removed_fn",
+        ]
+        baseline = _write_baseline(tmp_path / "baseline.json", ids)
+        with _record_run() as run:
+            result = cmd_expiry(str(pkg), version="3.0", static=True, baseline=str(baseline))
+        assert result == 0
+        assert run.baseline_unmatched == 1
 
     @pytest.mark.parametrize(
         ("static", "remove_in"),

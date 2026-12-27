@@ -43,6 +43,7 @@ class TestStaticGapData:
                 f"{_PKG}.Client: members inherited from `Base` (imported from `external_library`, whose source is not"
                 " read) are not audited",
                 subject=(_PKG, "Client"),
+                settled_members=frozenset(),
                 field_class="Client",
             )
         ]

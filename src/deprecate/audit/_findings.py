@@ -1,9 +1,9 @@
 """Findings: one record per problem an audit check finds in a deprecated wrapper.
 
-The check functions of :mod:`deprecate.audit` return message strings; the CLI gates on these records instead, so the
-exit code of every subcommand is computed in one place from the rule each finding belongs to. One finding covers one
-``(rule, module, symbol)``: a wrapper with three invalid argument names is one ``invalid-args`` finding with three
-``details``.
+The ``validate_*`` functions of :mod:`deprecate.audit` return message strings.
+:func:`~deprecate.audit.audit_deprecations` returns these records instead, and the CLI gates on them, so the exit code
+of every subcommand is computed in one place from the rule each finding belongs to. One finding covers one rule on one
+wrapper: a wrapper with three invalid argument names is one ``invalid-args`` finding with three ``details``.
 
 Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 
@@ -11,7 +11,7 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 
 import enum
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import quote
 
@@ -22,8 +22,17 @@ _MIN_GRACE_SLUG = "min-grace"
 _MESSAGE_REQUIRED_SLUG = "message-required"
 
 
-class _Rule(str, enum.Enum):
-    """What a finding is about; the value is the slug a report shows."""
+class FindingRule(str, enum.Enum):
+    """What a :class:`~deprecate.audit.Finding` is about; the value is the slug finding ids and reports show.
+
+    The values are stable, and a new rule may be added in a minor release. ``MIN_GRACE`` and ``MESSAGE_REQUIRED`` equal
+    the members of :class:`~deprecate.audit.PolicyRule`.
+
+    Examples:
+        >>> FindingRule("expired") is FindingRule.EXPIRED
+        True
+
+    """
 
     INVALID_ARGS = "invalid-args"
     MISCONFIGURED_TARGET = "misconfigured-target"
@@ -37,6 +46,13 @@ class _Rule(str, enum.Enum):
     MIN_GRACE = _MIN_GRACE_SLUG
     MESSAGE_REQUIRED = _MESSAGE_REQUIRED_SLUG
 
+    # the plain value in text on every Python version, which differ for a ``str`` enum
+    __str__ = str.__str__
+
+
+#: The name the CLI and the check modules use.
+_Rule = FindingRule
+
 
 class _Check(str, enum.Enum):
     """The check family that derives a finding."""
@@ -45,6 +61,8 @@ class _Check(str, enum.Enum):
     EXPIRY = "expiry"
     POLICY = "policy"
     CHAINS = "chains"
+
+    __str__ = str.__str__
 
 
 #: The check that owns each rule, shared by audit findings and CLI gates.
@@ -81,27 +99,31 @@ def _id_symbol(symbol: str, field_aliases: Sequence[str]) -> str:
 
 
 @dataclass(frozen=True)
-class _Finding:
-    """One problem found in one deprecated wrapper.
+class Finding:
+    """One problem found in one deprecated wrapper; the library builds it, so the constructor is no stable API.
+
+    :attr:`id`, the values of ``rule`` and the attribute names are stable. The wording of ``message``, ``label`` and
+    ``details`` is not, so match findings on ``id`` or ``rule``, never on text.
 
     Attributes:
         rule: What the finding is about.
-        check: The check family that derived it.
+        check: The ``pydeprecate`` subcommand that derives the rule: ``"check"``, ``"expiry"``, ``"policy"`` or
+            ``"chains"``.
         module: Module the wrapper is reported under.
         symbol: Wrapper name (empty for a deprecated module).
         api_type: The wrapper's :attr:`~deprecate.audit.DeprecationWrapperInfo.api_type`.
         label: Backticked subject phrase, such as a callable's qualified name.
         message: Human-readable text; for ``expired`` and the policy rules, the message the Python API returns.
         details: Rule-specific items, such as the invalid argument names or the chain kind.
-        deprecated_in: The wrapper's ``deprecated_in``, ``None`` when empty.
-        remove_in: The wrapper's ``remove_in``, ``None`` when empty.
+        deprecated_in: The wrapper's ``deprecated_in``, ``None`` when empty or not a string.
+        remove_in: The wrapper's ``remove_in``, ``None`` when empty or not a string.
         source_file: Absolute path of the file defining the wrapper, ``None`` when it cannot be located.
         source_line: First line of the wrapper's definition, ``None`` when unknown.
 
     """
 
-    rule: _Rule
-    check: _Check
+    rule: FindingRule
+    check: str
     module: str
     symbol: str
     api_type: str
@@ -112,12 +134,28 @@ class _Finding:
     remove_in: Optional[str] = None
     source_file: Optional[str] = None
     source_line: Optional[int] = None
-    _field_aliases: tuple[str, ...] = ()
+    _field_aliases: tuple[str, ...] = field(default=(), repr=False)
+
+    def __post_init__(self) -> None:
+        """Drop a version that is not a string: the decorator accepts any value, a report or a caller does not."""
+        for name in ("deprecated_in", "remove_in"):
+            # the type itself, since ``isinstance`` would read a ``__class__`` the audited package defines
+            if not issubclass(type(getattr(self, name)), str):
+                object.__setattr__(self, name, None)
 
     @property
     def id(self) -> str:
-        """Identify a finding by rule, module and symbol, qualifying shared field hooks by their aliases."""
+        """Identify a finding by rule, module and symbol, qualifying shared field hooks by their aliases.
+
+        The CLI writes the same string to its report and matches baselines on it. It is a property, so
+        :func:`dataclasses.asdict` leaves it out.
+
+        """
         return f"{self.rule.value}:{self.module}:{_id_symbol(self.symbol, self._field_aliases)}"
+
+
+#: The name the CLI and the check modules use.
+_Finding = Finding
 
 
 def _make_finding(
