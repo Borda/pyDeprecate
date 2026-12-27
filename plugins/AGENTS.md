@@ -1,6 +1,6 @@
 # Agent instructions for `plugins/`
 
-These rules add to the root `AGENTS.md`, which wins on any conflict. They cover changes to the skills under `plugins/pydeprecate/`. This file is for contributors and is not part of the installed plugin.
+These rules add to the root `AGENTS.md` and the [Contributing Guide](../.github/CONTRIBUTING.md#coding-agent-plugin-pluginspydeprecate), which win on any conflict. They cover changes to the skills under `plugins/pydeprecate/`. This file is for contributors and is not part of the installed plugin.
 
 ## Bump the version once per change
 
@@ -78,7 +78,7 @@ A release can add capabilities, change behaviour or make a workaround needless, 
 
 1. List what is new or different from the package `CHANGELOG.md` since the release of the last calibration.
 2. Update every skill to it, after `docs/llms.txt`: use the new capability where it is the better answer, with its since-note, and drop workarounds and limits that no longer hold.
-3. Bump `compatible_package_version` and the sentence in the skills that mirrors it, as the root `AGENTS.md` says, and the plugin `version` when a skill changed. Nothing in the plugin may change after the calibration.
+3. Bump `compatible_package_version` and the sentence in the skills that mirrors it, as the [version policy](../.github/CONTRIBUTING.md#coding-agent-plugin-pluginspydeprecate) says, and the plugin `version` when a skill changed. Nothing in the plugin may change after the calibration.
 4. Check each changed rule on the oldest release that the new value covers.
 5. Add a known case for each new capability, and write a new held-out batch.
 6. Calibrate every skill on the package that is about to ship. The base is the plugin of the previous release, and the gate below applies. An edit to the plugin after that starts again at step 3, so that the version is decided again, and a change to the package's behaviour starts again at step 1.

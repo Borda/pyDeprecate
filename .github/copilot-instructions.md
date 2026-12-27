@@ -2,7 +2,7 @@
 
 > [!TIP]
 >
-> **For coding standards and contribution workflow**, see [CONTRIBUTING.md](CONTRIBUTING.md). **For agent behavioral rules**, see [AGENTS.md](../AGENTS.md). This file provides Copilot-specific guidance for understanding and working with the codebase.
+> **The [Contributing Guide](CONTRIBUTING.md) is the master document** for coding standards and workflow. [AGENTS.md](../AGENTS.md) states the main rules as one line each and names the sections to read for each kind of task; follow it. This file only adds an overview and the constraints Copilot needs when it has loaded nothing else.
 
 For pull request or changed-code reviews, use the [code-review skill](skills/code-review/SKILL.md). Keep reviews read-only; implementation and commit workflows do not apply.
 
@@ -12,108 +12,29 @@ pyDeprecate is a lightweight Python library (Python 3.9+) for decorator-based de
 
 **Tech stack**: Python, pytest, setuptools, pre-commit, GitHub Actions
 
-## ⚠️ Important: Configuration Files Are Source of Truth
+**Configuration files outrank documentation.** Trust `pyproject.toml`, `.pre-commit-config.yaml`, `setup.py` and `.github/workflows/*.yml`; when a guide contradicts them, suggest updating the guide.
 
-> [!WARNING]
->
-> **If this documentation contradicts actual configuration files**, the config files have **higher authority**. Trust `pyproject.toml`, `.pre-commit-config.yaml`, and other config files over documentation. When you detect a mismatch, suggest updating this documentation to match the actual configuration.
+## Critical Constraints
 
-**Configuration files** (source of truth):
-
-- `pyproject.toml` — package metadata, extras, entry point and tool settings (ruff, mypy, pytest)
-- `.pre-commit-config.yaml` — pre-commit hooks
-- `setup.py` — shim that only builds the PyPI long description from `README.md`
-- `.github/workflows/*.yml` — CI/CD pipeline
-
-## Quick Reference
-
-**For detailed workflows, commands, and guidelines**, see:
-
-- **Setup & commands** → [CONTRIBUTING.md: Quick Start](CONTRIBUTING.md#-quick-start)
-- **Running tests** → [CONTRIBUTING.md: Tests](CONTRIBUTING.md#-tests-and-quality-assurance)
-- **Project structure** → [CONTRIBUTING.md: Project Structure](CONTRIBUTING.md#project-structure)
-
-## Architecture & Constraints
-
-### Critical Constraints
-
-- **Zero runtime dependencies** — `install_requires` is empty and must stay that way
+- **Zero runtime dependencies** — `dependencies` in `pyproject.toml` is empty and must stay that way
 - **Fast imports** — no expensive module-level code or premature imports
 - **Type hints required** — all function signatures must have type hints
 - **No bare `except:`** — always catch specific exceptions
+- **Circular imports** — in `src/deprecate/`, use `if TYPE_CHECKING:` blocks for type-only imports ([example](CONTRIBUTING.md#project-structure))
+- **Deprecation chains** — handle infinite loops (A deprecates B, B deprecates A) gracefully
+- **Three-layer tests** — targets in `api_current/`, `@deprecated` wrappers in `api_deprecated/`, test logic in `test_*.py`; do not define targets or wrappers in test files, except in the [listed cases](CONTRIBUTING.md#three-layer-rule)
+- **Tests are mandatory** — happy path, failure path and edge cases; a bug fix starts with a failing test ([details](CONTRIBUTING.md#test-requirements))
+- **Branch names** — `{type}/{issue-nb}-description` with `fix/`, `feat/`, `docs/`, `refactor/`, `test/` or `chore/` ([details](CONTRIBUTING.md#-branch-naming-convention))
 
-### Test File Organization
+## Where to Look
 
-Tests use a **three-layer separation**:
-
-1. **Targets** (`api_current/`) — new implementations
-2. **Deprecated wrappers** (`api_deprecated/`) — `@deprecated` wrappers
-3. **Test logic** (`test_*.py`) — imports from collections and asserts behavior
-
-**Important**: Do not define target functions or `@deprecated` wrappers directly in `test_*.py` files.
-
-See [CONTRIBUTING.md: Test Organization](CONTRIBUTING.md#test-organization) for details.
-
-### Circular Import Prevention
-
-When editing `src/deprecate/`, use `if TYPE_CHECKING:` blocks for type-only imports. See [CONTRIBUTING.md: Project Structure](CONTRIBUTING.md#project-structure) for the code example.
-
-## Development Guidelines
-
-### Branch Naming
-
-Follow the pattern: `{type}/{issue-nb}-description`
-
-- Types: `fix/`, `feat/`, `docs/`, `refactor/`, `test/`, `chore/`
-- Examples: `fix/123-circular-import`, `feat/45-new-validator`
-
-See [CONTRIBUTING.md: Branch Naming](CONTRIBUTING.md#-branch-naming-convention)
-
-### Test-Driven Development (TDD) for Bug Fixes
-
-1. Write a failing test that reproduces the bug
-2. Implement the fix to make the test pass
-3. Verify all tests pass
-
-See [CONTRIBUTING.md: Fixing Bugs](CONTRIBUTING.md#-fixing-bugs)
-
-### Test Coverage Requirements
-
-All new features and bug fixes **must** include tests for:
-
-- **Happy path** — correct behavior with valid inputs
-- **Failure path** — appropriate errors raised
-- **Edge cases** — None, empty inputs, circular chains, boundary conditions
-
-See [CONTRIBUTING.md: Test Requirements](CONTRIBUTING.md#-tests-and-quality-assurance)
-
-## Common Patterns
-
-For code examples and patterns (deprecation wrappers, argument renaming, testing without warnings), see [CONTRIBUTING.md: Common Patterns](CONTRIBUTING.md#common-patterns).
+- **Setup & commands** → [Quick Start](CONTRIBUTING.md#-quick-start)
+- **Running tests** → [Tests and Quality Assurance](CONTRIBUTING.md#-tests-and-quality-assurance)
+- **Code examples** (deprecation wrappers, argument renaming, testing without warnings) → [Common Patterns](CONTRIBUTING.md#common-patterns)
+- **CI checks and Python versions** → `.github/workflows/`; linting, typing, formatting and tests must pass before merge
+- **Security reporting** → [SECURITY.md](SECURITY.md)
+- **Code of Conduct** → [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
 > [!NOTE]
 >
-> **Anchor Links**: GitHub strips emojis from section headers and then converts the remaining text to lowercase-with-dashes. For headers like `## 🚀 Quick Start`, the emoji is removed and the space after it becomes the leading dash, so the anchor is `#-quick-start`. Subsections without emojis (e.g., `### Reviewing PRs`) become `#reviewing-prs` (no dash prefix). All links in this repository follow this convention and are correct.
-
-## Known Issues & Workarounds
-
-- **Circular imports**: Use `if TYPE_CHECKING:` blocks in `src/deprecate/`
-- **Deprecation chains**: Handle infinite loops (A deprecates B, B deprecates A) gracefully
-
-## CI/CD Pipeline
-
-GitHub Actions workflows (`.github/workflows/`):
-
-- **Linting**: Runs `ruff` and `mypy` on all Python files
-- **Testing**: Runs `pytest` across multiple Python versions (3.9, 3.11, 3.13)
-- **Pre-commit**: Validates formatting and style
-
-All checks must pass before merge.
-
-## Reference Documentation
-
-- **Contribution workflow** → [CONTRIBUTING.md](CONTRIBUTING.md)
-- **Agent behavioral rules** → [AGENTS.md](../AGENTS.md)
-- **PR review process** → [Code-review skill](skills/code-review/SKILL.md)
-- **Security reporting** → [SECURITY.md](SECURITY.md)
-- **Code of Conduct** → [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+> **Anchor Links**: GitHub strips emojis from section headers and then converts the remaining text to lowercase-with-dashes. For headers like `## 🚀 Quick Start`, the emoji is removed and the space after it becomes the leading dash, so the anchor is `#-quick-start`. Subsections without emojis (e.g., `### Reviewing PRs`) become `#reviewing-prs` (no dash prefix).

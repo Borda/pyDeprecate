@@ -60,7 +60,7 @@ from tests.collections.streams import (
     RecordingStream,
 )
 
-# Shared version kwargs for module deprecation call sites (see AGENTS.md Unification pattern).
+# Shared version kwargs for module deprecation call sites (see the Unification pattern in CONTRIBUTING).
 _DEPRS_CASE_MOD_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "2.0"}
 
 

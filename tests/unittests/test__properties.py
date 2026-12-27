@@ -905,7 +905,7 @@ class TestPropertyErrorPaths:
 
     Defined inline (not in api_deprecated.py) because these cases raise at
     decoration time — placing them at module level would abort the entire import.
-    This matches the AGENTS.md three-layer-rule exception for error-path tests that
+    This matches the CONTRIBUTING three-layer-rule exception for error-path tests that
     test the decorator itself raising TypeError.
     """
 

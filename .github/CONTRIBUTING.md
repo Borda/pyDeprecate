@@ -10,6 +10,10 @@ Thank you for your interest in contributing to pyDeprecate! We appreciate all co
 >
 > **Configuration files are the source of truth.** If you notice this documentation contradicts actual configuration files (`pyproject.toml`, `.pre-commit-config.yaml`, etc.), please open an issue! The config files are always correct, and the documentation should be updated to match.
 
+> [!NOTE]
+>
+> **This guide is the master document for project rules.** [`AGENTS.md`](../AGENTS.md) loads into every coding-agent session, so it states the main rules as one line each and links here for the details, exceptions and further rules. Change a rule here first, then update its line there when the meaning changes. If the two disagree, this guide wins.
+
 ## 📖 Code of Conduct
 
 Please read and follow our [Code of Conduct](CODE_OF_CONDUCT.md). We expect all contributors to be respectful, considerate, and help create a welcoming environment for everyone. This ensures our community remains inclusive and supportive for people from all backgrounds.
@@ -139,9 +143,11 @@ Complete this checklist before opening a pull request to ensure quality and smoo
 - [ ] Updated documentation if needed (README, docs topic pages, docstrings, inline comments)
 - [ ] Updated `CHANGELOG.md` under `[UnReleased]`. Write the entry **at PR-creation time**, once the PR number is known and content is stable.
   - Re-assess against the final diff, not individual commits.
+  - Put new features under `Added`, fixes under `Fixed` and behavior changes under `Changed`.
   - Include `(#N)` PR link.
   - Exclude docs-only, test-only, CI, and internal refactoring changes.
 - [ ] Updated `docs/llms.txt` if public API behavior, patterns, or anti-patterns changed
+- [ ] No sensitive information in the diff (`.env` files, API keys)
 - [ ] Self-reviewed my code
 - [ ] Linked to related issue(s)
 
@@ -166,7 +172,17 @@ If no issue exists, open one first to discuss the change before implementing it.
 
 ### Reviewing PRs
 
-Use the [code-review skill](skills/code-review/SKILL.md) for specialist checks, evidence validation, and actionable findings. Reviews are read-only; this guide and `AGENTS.md` retain the implementation standards. Review recommendations are advisory, not GitHub approval actions. Every review checks that new code is reachable from the package and not only from tests, and that the change keeps to [Module and Helper Structure](#module-and-helper-structure).
+Use the [code-review skill](skills/code-review/SKILL.md) for specialist checks, evidence validation, and actionable findings. Reviews are read-only; this guide holds the implementation standards. Review recommendations are advisory, not GitHub approval actions. Every review checks that new code is reachable from the package and not only from tests, and that the change keeps to [Module and Helper Structure](#module-and-helper-structure).
+
+### Preparing a Release
+
+When you prepare a release, recalibrate the coding-agent plugin before the tag, even when no skill text changed. The skills are a separate copy of what the package does, so this is the fixed point where an accidental divergence is found and closed:
+
+1. **Bring the codebase to the shape of the next release first** — every feature and behaviour change that ships is merged, and `__version__`, `CHANGELOG.md` and `docs/llms.txt` describe that release.
+2. **Compare every skill with that codebase** — look for new capabilities it does not use, behaviour it describes wrongly and workarounds that are no longer needed, and update it.
+3. **Calibrate on a package built from that commit**, never on the last published release — the steps and the gate are in [plugins/AGENTS.md](../plugins/AGENTS.md#with-every-pydeprecate-release).
+4. **Repeat after a late change** — a change to the package's behaviour or to a skill after the calibration makes its result stale.
+5. **Put the result in the release pull request** — the table, the skills without calibration cases, and every gap that stays open. A skill without calibration cases is exempt until it has them. If the calibration was not run, say so there.
 
 ## ✅ Tests and Quality Assurance
 
@@ -311,7 +327,7 @@ git push origin fix/123-your-bug-description
 
 ### Design Principles
 
-- **Simplicity**: the API surface must be learnable in minutes. Prefer patterns users already know. Do not introduce a new concept unless it solves a real gap that existing primitives cannot address.
+- **Simplicity**: the API surface must be learnable in minutes. A single decorator covers the common case, with no config files required. Prefer patterns users already know. Do not introduce a new concept unless it solves a real gap that existing primitives cannot address.
 - **Robustness**: deprecated code is on the removal path. Correctness must hold regardless of call order or framework integration. Audit tools must surface all live deprecations so nothing slips through to a breaking release.
 - **Flexibility**: work with any Python callable — functions, class methods, async, properties, dataclasses, enums — without special-casing the caller. The library adapts to the user's code, not the other way around.
 
@@ -616,6 +632,8 @@ Tests live in `tests/` and follow a **three-layer separation**:
 | `unittests/docstring/`        | Mirrors `src/deprecate/docstring/`: `test_inject.py` and `test_griffe_ext.py`, with the extension imports in `test___init__.py`; the Sphinx tests stay in `integration/test_sphinx_ext.py`                                                                                                                                                                               |
 | `_helpers.py`                 | Helpers shared across test packages: `_captured_warnings`, `_Collector`, `_write_pkg` and `_run_isolated_python`                                                                                                                                                                                                                                                         |
 
+#### Integration tests
+
 **`integration/`** — Each file covers one area of the public surface. Three or more files on one topic share a subfolder (`calls/`, `classes/`, `audit/`, `package/`); a topic with one or two files stays at the top level, without a subfolder of its own. These areas include functions, classes, audit, utils, docstrings, README examples, agent-plugin manifests, or the GitHub Action runner. Tests call `@deprecated`-decorated code as a user would and assert on warnings, return values, and forwarded types.
 
 - `test_readme.py` is generated by `phmdoctest` from README code blocks.
@@ -623,6 +641,8 @@ Tests live in `tests/` and follow a **three-layer separation**:
 - `test_action.py` runs the action runner as a subprocess and checks `action.yml` parity with the runner and CLI.
 
 The integration suite also keeps characterization for positional and keyword forwarding, callable-kind dispatch, warning frame/filter behavior, and proxy pickle compatibility. The optional call-overhead benchmark lives in `.github/scripts/bench_call_overhead.py`; it is not a pytest test.
+
+#### Runnable examples in README and docs
 
 > [!IMPORTANT]
 >
@@ -632,7 +652,7 @@ The integration suite also keeps characterization for positional and keyword for
 >
 > - Only import and use `pytest.raises` when an example intentionally raises an exception — this prevents the extracted test from crashing. Do **not** use `pytest.warns`; deprecation warnings are emitted to stderr and do not cause test failures.
 >
-> - **Never use `with warnings.catch_warnings(record=True) as w: warnings.simplefilter("always")`** in any `.md` code block (README, docs, docstrings). Use direct calls annotated with `# warns: FutureWarning` or `# silent` instead. Output blocks show only return values — not warning counts or `w[0].category.__name__`.
+> - **Never use `with warnings.catch_warnings(...)`** in any `.md` code block (README, docs, docstrings) in any form, neither `simplefilter("always")` to capture nor `simplefilter("ignore", ...)` to suppress. Use direct calls annotated with `# warns: FutureWarning`, `# warns: UserWarning` or `# silent` instead. Output blocks show only return values — not warning counts or `w[0].category.__name__`.
 >
 > - Do **not** use bare `assert` statements in top-level example code. They crash the test with an unhelpful `AssertionError` if the value changes.
 >
@@ -652,7 +672,7 @@ The integration suite also keeps characterization for positional and keyword for
 >
 > - Avoid placeholders that do not validate behavior.
 >
-> - **Never import a fictional package name** in runnable examples. Executable examples must import from actual test collection modules. Use `from tests.collections.api_deprecated import core`, `forwarding` or `regressions`, `misconfigured`, `chains`, `policy`, or `pep702`.
+> - **Never import a fictional package name** in runnable examples, in `README.md` and `docs/` alike. Executable examples must import from actual test collection modules. Use `from tests.collections.api_deprecated import core`, `forwarding` or `regressions`, `misconfigured`, `chains`, `policy`, or `pep702`.
 >
 >   For CI-template snippets that intentionally show a placeholder import, add `# phmdoctest:skip — CI template: replace my_package with your actual package` as the first line of the code block. This makes phmdoctest skip execution.
 
@@ -664,6 +684,8 @@ The integration suite also keeps characterization for positional and keyword for
 > - Regenerate the affected test files: `make docs-tests`
 >
 > Failing to do this causes the corresponding generated test file(s) under `tests/docs/` or `tests/integration/test_readme.py` to fail in CI. Enumerating specific files here goes stale as soon as a new doc example is added — grep for the fixture module's import if in doubt.
+
+#### Unit tests
 
 **`unittests/`** — Tests import private symbols directly (e.g. `_raise_warn`, `_parse_version`) and use mocking/monkeypatching to stay isolated from external state.
 
@@ -680,6 +702,8 @@ Each file imports private symbols from their defining submodule. It follows the 
 
 A patch on another binding may leave the test green while it runs the real code.
 
+#### Three-layer rule
+
 > [!IMPORTANT]
 >
 > **Three-layer rule**: do not define target objects or deprecated wrappers directly inside `test_*.py` files. Place targets in `api_current/`, deprecated wrappers in `api_deprecated/`, then import them in tests.
@@ -693,6 +717,12 @@ A patch on another binding may leave the test green while it runs the real code.
 >   - The test asserts a decoration-time warning or error at the definition itself.
 >   - The test creates the class inside `pytest.warns` or `pytest.raises`.
 >   - The test asserts a warning location that is the definition line.
+> - **One-off inline fixtures:** allowed inside a test function when all of the following hold. If in doubt, extract: move the fixture to a collection module when it is shared across tests, models real migration behavior, or represents a reusable deprecated wrapper or target.
+>   - **Single use** — used by exactly one test and not reused elsewhere.
+>   - **Non-representational** — does not model real API migration behavior or a named deprecation pattern.
+>   - **Purely mechanical** — exists only to drive a protocol or edge case (for example a malformed `remove_in` string, or a tiny local class used solely for `isinstance`/`issubclass` behavior).
+
+#### Imports and names in tests
 
 > [!IMPORTANT]
 >
@@ -736,7 +766,9 @@ A patch on another binding may leave the test green while it runs the real code.
 >
 > **"Private" describes scope, not helpers.** Do not call a test helper private in a name, param id or docstring; the underscore already says it. Use the word only for the visibility of the thing under test, such as a private member the audit must find.
 
-**Asserting warnings.** Use `pytest.warns(Category, match=...)` when the test only needs at least one matching warning. Record with `_captured_warnings()` from `tests/_helpers.py` when checking any of the following:
+#### Asserting warnings
+
+Use `pytest.warns(Category, match=...)` when the test only needs at least one matching warning. Record with `_captured_warnings()` from `tests/_helpers.py` when checking any of the following:
 
 - Check an exact count, the order, or the absence of warnings.
 - Check a record's `filename`/`lineno`.
@@ -750,17 +782,7 @@ A warning the test triggers but does not check must not escape into the run's wa
 
 `pytest.warns` re-emits unmatched warnings from the `warnings` module, so the `tests`-scoped ignores in `pyproject.toml` no longer apply to them.
 
-> [!NOTE]
->
-> **Exception — one-off inline fixtures:** inline fixtures are allowed inside a test function when all of the following hold:
->
-> - **Single use** — used by exactly one test and not reused elsewhere
-> - **Non-representational** — does not model real API migration behavior or a named deprecation pattern
-> - **Purely mechanical** — exists only to drive a protocol or edge case (for example a malformed `remove_in` string, or a tiny local class used solely for `isinstance`/`issubclass` behavior)
->
-> If in doubt, extract. Move to a collection module when the fixture is shared across tests, models real migration behavior, or represents a reusable deprecated wrapper or target.
-
-**Fixture naming convention in `api_deprecated/`:**
+#### Fixture naming in `api_deprecated/`
 
 The prefix encodes whether the fixture exists in one form or two:
 
@@ -876,7 +898,7 @@ def depr_target_mode_whole_warns_on_every_call(x: int) -> int: ...
 - When adding a new fixture group that would form a third call site for an existing tuple, extract rather than inline.
 - **Exception — fixtures under `assert_type`:** a fixture whose *static* type is pinned by `assert_type` spells its version kwargs out inline. Currently this covers `DeprecatedColorEnumFunctional` and `DeprecatedPaletteFunctionalFallback`, asserted in `tests/unittests/proxy/test_factories.py`. mypy resolves an overloaded call against a `dict[str, Any]` splat by falling back to `Any`. This erases the overload the assertion exists to verify. Do not "unify" these back into a `_DEPRS_CASE_*` splat — the assertion would keep passing while proving nothing.
 
-**Docstrings in test collections:**
+#### Docstrings in test collections
 
 Functions in `api_deprecated/`, `misconfigured.py`, `chains.py`, `policy.py`, `pep702.py`, and `docstrings.py` must have Google-style docstrings with a **user-first focus**. Describe the real-world scenario a user would encounter, not just the technical configuration. This keeps tests grounded in actual use cases and helps contributors understand *why* each deprecation pattern exists.
 
@@ -896,7 +918,7 @@ def decorated_sum_warn_only(a: int, b: int = 5) -> int:
     """
 ```
 
-**Test requirements:**
+#### Test requirements
 
 > [!IMPORTANT]
 >
@@ -921,8 +943,9 @@ def decorated_sum_warn_only(a: int, b: int = 5) -> int:
   - A test that asserts a line number or a definition site stays separate.
 - **Tests cover real or plausible cases** — each test states a scenario a user's code could contain: a reported bug, a documented behaviour, a shape seen in a real package, or a hypothetical one with a plausible author.
   - Do not write a test only to reach a branch or to pin a helper's current output. The tests also show that the code is needed, so a branch without a case is deleted, not tested.
+  - Assert the result the user relies on. "Did not crash", an empty list or a table header also passes for a scan that read nothing.
   - Prefer an independent oracle for the expected value: the import scan for `--static`, the documented output for docs.
-- **Test file limit** — split a `test_*.py` file that passes 2600 lines by concern into sibling files, as `tests/unittests/proxy/test_core*.py` does. Fixture modules under `tests/collections/` are not bound by the limit.
+- **Test file limit** — split a `test_*.py` file that passes 2600 lines by concern into sibling files, as `tests/unittests/proxy/test_core*.py` does, with shared helpers in the folder's `_helpers.py` or `conftest.py`. Fixture modules under `tests/collections/` are not bound by the limit.
 - **One `pytest.param` per line** — put each `pytest.param(...)` of a case list on its own line, never beside another case or the opening bracket. A trailing comma after the last case makes `ruff format` keep that layout.
 - **Static mocks are decorators** — when the target and the replacement are known at import time, use `@patch`, `@patch.object` or `@patch.dict` instead of a `with patch(...)` block or a `monkeypatch.setattr`/`setitem`/`setenv` call in the test body. Patch in the body only when:
   - the value comes from a fixture, a local variable or a test parameter;
@@ -971,22 +994,31 @@ class TestMyFeature:
 
 ### Coding-Agent Plugin (`plugins/pydeprecate/`)
 
-- **Three-way sync**: `src/deprecate/` (code) ↔ `README.md`/`docs/llms.txt`/`docs/{usage,audit,integrations,adoption,migration}/*.md` (docs) ↔ `plugins/pydeprecate/skills/*/SKILL.md` (plugin). A public API change updates all three; a `SKILL.md` referencing an identifier not in the installed API is a bug (guarded by `test_skill_docs_reference_real_api` in `tests/integration/package/test_agent_plugin.py`).
-- **Docs and `AGENTS.md` outrank plugin guidance** — `docs/llms.txt` and `AGENTS.md` are the authoritative contract; `plugins/pydeprecate/skills/*/SKILL.md` is a cached, separately-installed copy that can lag the actual installed package version. On any conflict, trust docs/`AGENTS.md` and fix the `SKILL.md`, never the reverse.
+- **Three-way sync**: `src/deprecate/` (code) ↔ `README.md`/`docs/llms.txt`/`docs/{usage,audit,integrations,adoption,migration}/*.md` (docs) ↔ `plugins/pydeprecate/skills/*/SKILL.md` (plugin). A public API change updates all three; a `SKILL.md` referencing an identifier not in the installed API is a bug.
+  - `test_skill_docs_reference_real_api` in `tests/integration/package/test_agent_plugin.py` guards backticked identifiers and call forms against the installed API:
+    - bare tokens (module exports, `TargetMode` members, decorator kwargs such as `deprecated_class`, `TargetMode.ARGS_REMAP` or `skip_if`);
+    - the `deprecate.`/`TargetMode.` prefix of dotted tokens;
+    - for each backticked call such as `find_deprecation_wrappers(..., recursive=True)`, the callee, every `kw=` name and every `TargetMode.` member inside it.
+  - Version strings, extras such as `[audit]`, and every behavioural prose claim (warning category, counter semantics, forwarding side effects) are not machine-checked. Review them by hand on any API change.
+- **Docs and this guide outrank plugin guidance** — `docs/llms.txt`, this guide and `AGENTS.md` are the authoritative contract; `plugins/pydeprecate/skills/*/SKILL.md` is a cached, separately-installed copy that can lag the actual installed package version. On any conflict, trust those and fix the `SKILL.md`, never the reverse.
 - **No extra blank-line spacing in `plugins/**/*.md`** — single blank line between blocks, no blank line between list items in a tight list (see existing `SKILL.md` files for the pattern).
 - **Calibrate skill changes** — a change to the guidance in a `SKILL.md` is measured with a low-tier model against a hidden answer, old text against new. [`plugins/AGENTS.md`](../plugins/AGENTS.md) describes the cases, the shielding, the grading and the gate, which is advisory for now.
-- **Recalibrate with every release** — before a pyDeprecate release ships, every plugin and all its skills are updated to the new capabilities and calibrated again on a package built from the codebase that will ship, not on the last published release. A skill without calibration cases is exempt until it has them, and the release pull request names it. See [the release steps](../plugins/AGENTS.md#with-every-pydeprecate-release).
+- **Recalibrate with every release** — part of [Preparing a Release](#preparing-a-release), also when no skill text changed.
 - **Version policy**: plugin `version` (in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`) bumps on its own cadence — skill content changed. It is independent of the package's `__version__`.
   - One pull request or direct commit to `main` bumps the plugin `version` once, counted from `main`: minor when a skill gains something new, otherwise patch, never both. See [Bump the version once per change](../plugins/AGENTS.md#bump-the-version-once-per-change).
-  - Each manifest also declares `compatible_package_version` (PEP 440 specifier, e.g. `">=0.10"`). This floating support window has a floor of the current minor version minus three, bumped at every minor release. The window never reaches back across a major release: while the current minor is below three (`1.0` to `1.2`), the floor is clamped to `>=X.0` of the current major.
-  - Identifiers the `SKILL.md` files reference that are newer than the floor carry an inline since-note with the older spelling or fallback. Check `CHANGELOG.md`, not guesswork.
+  - Each manifest also declares `compatible_package_version` (PEP 440 specifier, e.g. `">=0.10"`). This floating support window has a floor of the current minor version minus three (`0.14` → `>=0.11`), bumped at every minor release and whenever a skill drops support for an older spelling. The window never reaches back across a major release: while the current minor is below three (`1.0` to `1.2`), the floor is clamped to `>=X.0` of the current major.
+  - The field is a repo-side convention, not a host signal: `claude plugin validate` reports it as an unknown field that Claude Code ignores at load time, and Codex has no validator. The same range is therefore repeated in prose ("Verified against pyDeprecate …") as the first body paragraph of the `SKILL.md` files, which is where agents read it. Update both together.
+  - Identifiers the `SKILL.md` files reference that are newer than the floor carry an inline since-note naming the release and the older spelling or fallback, such as `message_template` (since v0.12; `template_mgs` before v0.12) or `get_deprecation_config` (since v0.13). Check `CHANGELOG.md`, not guesswork.
   - Never collapse the two fields into one shared number. The `plugin-compat-floor` pre-commit hook (`.github/scripts/check_plugin_compat_floor.py`) enforces this:
     - The manifests agree.
     - The floor is within three minors of `__version__`.
     - The `SKILL.md` prose mirrors it.
-  - It is a policy check, so it lives in pre-commit rather than the test suite.
+  - It is a policy check, so it lives in pre-commit rather than the test suite: a stale floor is maintainer housekeeping, not a package failure. The script is self-contained, so it also runs on pre-commit.ci.
+  - The skills fetch the root agent guide `https://borda.github.io/pyDeprecate/llms.txt`, which tracks the development line. The since-notes and the `deprecate.__version__` check keep an agent on an older release inside the window from calling an API it does not have.
 
 ### Common Patterns
+
+Every deprecation states its `deprecated_in` and `remove_in` versions, and its warning carries a migration message: it names the replacement, or says that there is none.
 
 <details>
 <summary>Adding a new deprecation wrapper (in test collections)</summary>
@@ -1089,6 +1121,57 @@ Headings are navigation and anchors, so keep them predictable across pages:
 - **Closing links section** — name it `## See also`, never `Related pages`, `Next steps` or `Where to go next`.
 - **Anchors** — dropping a number or changing wording changes the anchor slug; grep inbound `#anchor` links in `docs/`, `README.md`, `docs/llms.txt` and `mkdocs.yml` (`extra.anchor_moves` keys) before renaming.
 
+### Writing style
+
+- **Honest and optimistic docs** — describe what the library really does, and cover every supported user scenario in the topic pages and the [use-cases](../docs/usage/index.md) map.
+  - Present a limitation as a small known edge with its workaround: a short plain paragraph under its own heading, with a block only for the few that can silently give a wrong result. Do not dwell on it.
+  - Where a limitation can block real work, invite the reader to [open an issue](https://github.com/Borda/pyDeprecate/issues) with their practical use case; we are happy to discuss it and integrate it when it fits.
+- **Active emphasis in human-facing docs** — break up monotone prose with markup:
+  - **bold** marks the decision, rule or consequence the reader must not miss, typically the lead-in phrase of a key bullet;
+  - *italic* marks a term at its first use, or a contrast such as *when*, *only*, *before*;
+  - underline, written `<u>…</u>`, marks the single most critical caveat of a section, at most two per page;
+  - keep it to about one emphasised phrase per three sentences, never a whole sentence or list, and never inside code, headings or link text;
+  - use underline only in `docs/` pages, never in `README.md` (PyPI), `docs/llms*.txt` or `plugins/**`.
+- **Tight lists in every `*.md`** — no blank line between list items or before a nested list.
+  - Keep blank lines only when an item holds a block that needs them (code block, table, image, admonition).
+  - Write a follow-on point as a nested bullet, not an indented second paragraph. Never nest a single bullet; fold it into its parent item.
+
+### Admonitions
+
+Admonitions are the exception, typed by meaning. Most text is plain prose; a block that appears on every item stops signalling anything, so never give each list item or limitation its own block, never stack two blocks, and keep to a page budget:
+
+- **Budget** — at most 4 blocks on a page under 250 lines and 8 on a longer one, collapsibles and blocks inside tabs included, with at most 2 `warning` and 1 `abstract` per page.
+- **Troubleshooting page** — `docs/troubleshooting.md` allows at most one block per `###` question, never before the first prose paragraph (the FAQPage JSON-LD is built from it).
+- **Last to drop** — a `note` or `tip` that orients the reader at the start of a section, bridges from the old way of thinking to the new, or makes a step easier is welcome.
+- **Fixed forms** — a block holding a fenced code block that phmdoctest runs, and a block that mirrors library output such as `!!! warning "Deprecated in …"`, keep their form.
+- **Titles** — give a block a short title, and use none for a single sentence that is not a hazard.
+
+Use the full range the site supports (`admonition`, `pymdownx.details`, `pymdownx.tabbed`):
+
+| Block              | Use it for                                              |
+| ------------------ | ------------------------------------------------------- |
+| `note`             | a neutral aside                                         |
+| `info`             | background or a version fact such as "Changed in v0.15" |
+| `tip`              | a shortcut or a workaround                              |
+| `example`          | a worked scenario                                       |
+| `abstract`         | one summary at the top of a long page                   |
+| `success`          | the outcome to expect                                   |
+| `question`         | an FAQ entry                                            |
+| `quote`            | an external source                                      |
+| `warning`          | only behaviour that silently gives a wrong result       |
+| `danger`           | only data loss, security or an irreversible step        |
+| `failure`, `bug`   | an error to expect or a known defect                    |
+| `??? type "Title"` | long optional detail, collapsible                       |
+| `=== "Title"` tabs | parallel variants such as pip and uv, or Python and CLI |
+
+### Video embeds
+
+Never commit a video file. The `check-added-large-files` hook caps a file at 250 KB, and the file would stay in git history.
+
+- Upload it as a GitHub `user-attachments` asset and reuse that URL.
+- In `docs/`, embed it with `<video controls preload="metadata">`, one `<source>` and a direct link below the player.
+- In `README.md`, put the video URL alone on its own line, which GitHub renders as a player and PyPI as a link. Before upload, make the thumbnail asset from the [wiki](https://github.com/Borda/pyDeprecate/wiki) for that video its opening frame.
+
 ### Local Build
 
 Run the commands below inside the virtual environment from [Quick Start](#-quick-start) (`uv venv`, then activate it), so `make` finds the installed docs dependencies.
@@ -1114,9 +1197,9 @@ make docs-tests   # regenerate tests/integration/test_readme.py and tests/docs/t
 
 When making changes, keep all surfaces in sync:
 
-1. **New or renamed public API symbol** — update `README.md` (API reference) **and** the relevant `docs/` topic page.
+1. **New, renamed or changed public API** — update `README.md` (API reference) **and** the relevant `docs/` topic page.
 2. **New use-case pattern** — add an entry to `docs/usage/index.md`.
-3. **New troubleshooting item** — add a Q&A block to `docs/troubleshooting.md`; the `FAQPage` JSON-LD in `docs/overrides/main.html` is generated by `docs/mkdocs_hooks.py` from each `###` question under a topic `##` heading and its first prose paragraph.
+3. **New troubleshooting item** — add a Q&A block to `docs/troubleshooting.md`; the `FAQPage` JSON-LD in `docs/overrides/main.html` is generated by `docs/mkdocs_hooks.py` from each `###` question under a topic `##` heading and its first prose paragraph. Never edit the JSON-LD by hand, and add the item in this file only.
 4. **README stays authoritative for install and full API** — `docs/index.md` is a curated overview that links out, never a verbatim copy.
 5. **Never copy README → docs in CI** — the build workflow (`build-docs.yml`) does not copy `README.md`; tracked `docs/index.md` is used directly.
 6. **AI crawler policy** — when a new mainstream AI crawler is released, add a `User-agent: <bot> / Allow: /` pair to `docs/robots.txt`. The comment line referencing `docs/llms.txt` must stay current if the llms.txt URL changes.
@@ -1125,6 +1208,7 @@ When making changes, keep all surfaces in sync:
    - Patch and post releases are folded into the minor interval whose destination contains them. Do not create patch-specific fragments or `Coming from` sections.
    - Fragments intentionally omit headings and outer admonitions. The `Coming from ...` section and its `Breaking changes` / `Behavior changes` tabs provide that context after injection. Keep each compatibility item in exactly one category.
    - Atomic minor intervals can be composed. A verified cumulative file such as `v0.4-to-v0.12.md` may replace a long include chain when it stays self-contained.
+8. **Structural changes** — after adding, moving, renaming or deleting a file, folder or module, immediately update the [Project Structure](#project-structure) tree and the [Test Organization](#test-organization) table here, and every other `*.md` that references the affected path or name.
 
 ### Moving or Renaming Pages
 
@@ -1154,7 +1238,7 @@ Readers understand *why* the rename happened. Never use generic placeholders lik
 
 Use `# NEW/FUTURE API —` when the replacement is defined in the same block immediately before the deprecated wrapper.
 
-**Release references** — in docs prose and docstrings, write every pyDeprecate release, older or future, with a `v` prefix: "since v0.16", "removed in v1.0", "before v0.12 use `template_mgs`". For availability that continues to the latest release write "since vX", never "from vX", "vX+", "vX or later" or "in vX" (meaning "since vX"); for anything lower write "before vX", never "on vX and older" or "pre-vX". "In vX" stays correct for a one-time event: "renamed in v0.12", "removed in v1.0". Exact literals keep the bare number:
+**Release references** — in docs prose, `SKILL.md` files and docstrings, write every pyDeprecate release, older or future, with a `v` prefix: "since v0.16", "removed in v1.0", "before v0.12 use `template_mgs`". For availability that continues to the latest release write "since vX", never "from vX", "vX+", "vX or later" or "in vX" (meaning "since vX"); for anything lower write "before vX", never "on vX and older" or "pre-vX". "In vX" stays correct for a one-time event: "renamed in v0.12", "removed in v1.0". Exact literals keep the bare number:
 
 - code values such as `deprecated_in="0.16"` and `remove_in="1.0"`;
 - version specifiers such as `>=0.13` and `pydeprecate>=0.16`;
@@ -1171,19 +1255,25 @@ Python and third-party versions never take the prefix ("Python 3.9"), and neithe
 
 **What `docs/llms.txt` contains:** package facts, links to human-facing docs, and Agent notes (critical mental model, anti-patterns with WRONG/CORRECT pairs, decision flowchart for choosing the right API).
 
-**The comprehensive sync rule:** these five surfaces must always agree: public-API module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) ↔ inline comments in changed `src/` files ↔ `README.md` ↔ `docs/usage/index.md` ↔ `docs/llms.txt`. Additionally update `docs/robots.txt` when AI crawler policy changes.
+**The comprehensive sync rule:** these five surfaces must always agree: public-API module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) ↔ inline comments in changed `src/` files ↔ `README.md` ↔ the relevant `docs/usage/*.md` topic page ↔ `docs/llms.txt`. Additionally update `docs/robots.txt` when AI crawler policy changes.
 
-| When you change...                                                          | Also update...                                                                                                                                                                                                              |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public API behavior (parameter meaning, forwarding semantics, default mode) | affected module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) · inline comments in changed `src/` files · `README.md` Quick Start · `docs/usage/index.md` · `docs/llms.txt` § Agent notes |
-| A new supported deprecation pattern                                         | `docs/usage/index.md` (new section) · `docs/llms.txt` Decision Flowchart                                                                                                                                                    |
-| A newly discovered anti-pattern                                             | `docs/llms.txt` § Anti-patterns · `docs/usage/index.md` (admonition type matched to the consequence)                                                                                                                        |
-| A `TargetMode` value (added, renamed, removed)                              | `docs/llms.txt` Critical mental model and Decision Flowchart · `docs/usage/index.md` · `README.md`                                                                                                                          |
-| A new mainstream AI crawler is released                                     | `docs/robots.txt` (new `User-agent: <bot> / Allow: /` block)                                                                                                                                                                |
+| When you change...                                                          | Also update...                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Public API behavior (parameter meaning, forwarding semantics, default mode) | affected module docstrings (`routine.py`, `audit/__init__.py`, `proxy/__init__.py`, `utils.py`) · inline comments in changed `src/` files · `README.md` Quick Start · relevant `docs/usage/*.md` topic page · `docs/llms.txt` § Agent notes · `docs/troubleshooting.md` (add or update a Q&A) · affected `plugins/pydeprecate/skills/*/SKILL.md` |
+| A new supported deprecation pattern                                         | `docs/usage/index.md` (new entry) · relevant `docs/usage/*.md` topic page · `docs/llms.txt` Decision Flowchart                                                                                                                                                                                                                                   |
+| A newly discovered anti-pattern                                             | `docs/llms.txt` § Anti-patterns · relevant `docs/usage/*.md` topic page (admonition type matched to the consequence)                                                                                                                                                                                                                             |
+| A `TargetMode` value (added, renamed, removed)                              | `docs/llms.txt` Critical mental model and Decision Flowchart · relevant `docs/usage/*.md` topic page · `README.md`                                                                                                                                                                                                                               |
+| A new mainstream AI crawler is released                                     | `docs/robots.txt` (new `User-agent: <bot> / Allow: /` block)                                                                                                                                                                                                                                                                                     |
 
 > [!IMPORTANT]
 >
 > `docs/llms.txt` is the highest-leverage surface for AI agents. Update it in the same commit as the code change — never as a follow-up.
+
+**Keep `docs/llms.txt` compact** — agents pay for every token, so the file spends none on layout:
+
+- Break a code fence or flowchart at logical steps, one step per line, and never hard-wrap a long step onto hanging-indent continuation lines. Split a long note at its `;` into separate `Note:` lines instead.
+- Leave tables unpadded (mdformat skips this file on purpose), use one blank line between sections and none inside a block, and indent only what the syntax needs.
+- Never edit or commit `docs/llms-full.txt`: it is gitignored and generated from `docs/llms.txt` plus an API map by `make llms-full` (also run by `make docs-build` and the docs workflow).
 
 ### Template Override
 

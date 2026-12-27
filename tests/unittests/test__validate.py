@@ -205,7 +205,7 @@ class TestNormalizeTargetInvalidInputs:
     is parametrize-coupled (``target=bad_target`` resolves from the parametrize fixture),
     so it cannot be moved to :mod:`tests.collections.api_deprecated.core` — one wrapper-per-bad-value
     would require either four near-identical fixtures or a factory that obscures the test
-    intent.  This is the AGENTS.md three-layer-rule exception for parametrize-coupled
+    intent.  This is the CONTRIBUTING three-layer-rule exception for parametrize-coupled
     decorators.
     """
 
