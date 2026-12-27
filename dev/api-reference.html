@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-05-23",
-  "dateModified": "2026-12-24"
+  "dateModified": "2026-12-27"
 }
 </script>
 
@@ -1605,6 +1605,78 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#deprecate.audit.audit_deprecations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;audit_deprecations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecate.audit.AuditResult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;AuditResult
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecate.audit.Finding" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;Finding
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label=" Finding">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#deprecate.audit.Finding.__post_init__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;__post_init__
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deprecate.audit.Finding.id" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;id
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecate.audit.FindingRule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;FindingRule
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#deprecate.audit.find_deprecation_wrappers" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2719,6 +2791,78 @@
     <span class="md-ellipsis">
       
         Audit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecate.audit.audit_deprecations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-function"></code>&nbsp;audit_deprecations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecate.audit.AuditResult" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;AuditResult
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecate.audit.Finding" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;Finding
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label=" Finding">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#deprecate.audit.Finding.__post_init__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;__post_init__
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#deprecate.audit.Finding.id" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-method"></code>&nbsp;id
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#deprecate.audit.FindingRule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        <code class="doc-symbol doc-symbol-toc doc-symbol-class"></code>&nbsp;FindingRule
       
     </span>
   </a>
@@ -5990,6 +6134,649 @@ mistake it for a :class:<code>Warning</code> subclass.  The message is the same 
 <div class="doc doc-object doc-function">
 
 
+<h2 id="deprecate.audit.audit_deprecations" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <code class="highlight language-python"><span class="n">deprecate</span><span class="o">.</span><span class="n">audit</span><span class="o">.</span><span class="n">audit_deprecations</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">current_version</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">recursive</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">include_members</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">rules</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_grace</span><span class="o">=</span><span class="n">_DEFAULT_MIN_GRACE</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+
+<a href="#deprecate.audit.audit_deprecations" class="headerlink" title="Permanent link">🔗</a></h2>
+
+
+    <div class="doc doc-contents first">
+
+        <p>Evaluate every audit rule on a module or package in one scan, as <code>pydeprecate all</code> does.</p>
+<p>Unlike the <code>validate_*</code> functions, which return message strings, this returns typed findings whose <code>id</code> you can
+accept one by one, and it <em>reports</em> what it could not check. :func:<code>~deprecate.audit.validate_deprecation_expiry</code>
+raises <code>ImportError</code> when no version is found or <code>packaging</code> is missing; here one missing input must not hide
+the other findings, so it becomes an entry of <code>gaps</code> and every other rule still runs.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>module</code>
+            </td>
+            <td>
+                  <code><span title="typing.Union">Union</span>[<span title="typing.Any">Any</span>, <span title="str">str</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Imported module object or dotted module path to import and scan.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>current_version</code>
+            </td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="str">str</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Version the removal deadlines are compared against. <code>None</code> detects it from the metadata of
+the distribution named like <em>module</em>, else from its top-level package, as <code>pydeprecate all</code> does.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>recursive</code>
+            </td>
+            <td>
+                  <code><span title="bool">bool</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If True (default), also scan submodules.</p>
+              </div>
+            </td>
+            <td>
+                  <code>True</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>include_members</code>
+            </td>
+            <td>
+                  <code><span title="bool">bool</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If True (default), also scan deprecated class members.</p>
+              </div>
+            </td>
+            <td>
+                  <code>True</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>rules</code>
+            </td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="collections.abc.Collection">Collection</span>[<a class="autorefs autorefs-internal" title="            deprecate.audit.FindingRule (deprecate.audit._findings.FindingRule)" href="#deprecate.audit.FindingRule">FindingRule</a>]]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The rules to evaluate, <code>None</code> for all of them. Without <code>FindingRule.EXPIRED</code> no version is looked up.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>min_grace</code>
+            </td>
+            <td>
+                  <code><span title="deprecate.audit._policy._MinGraceArg">_MinGraceArg</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Grace window of the <code>min-grace</code> rule, as in
+:func:<code>~deprecate.audit.validate_deprecation_policy</code>; <code>None</code> switches the rule off.</p>
+              </div>
+            </td>
+            <td>
+                  <code><span title="deprecate.audit._policy._DEFAULT_MIN_GRACE">_DEFAULT_MIN_GRACE</span></code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>exclude</code>
+            </td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="collections.abc.Sequence">Sequence</span>[<span title="str">str</span>]]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Glob patterns over full dotted module names to leave out of the scan, as in
+:func:<code>~deprecate.audit.find_deprecation_wrappers</code>.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="            deprecate.audit.AuditResult
+
+
+  
+      dataclass
+   (deprecate.audit._evaluate.AuditResult)" href="#deprecate.audit.AuditResult">AuditResult</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The findings, the gaps and the version the deadlines were compared against.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>current_version</code> is not a valid PEP 440 version, <code>min_grace</code> is not a valid window, or
+<code>rules</code> is empty, names an unknown rule, or holds only the <code>min-grace</code> rule that <code>min_grace</code>
+switches off. An empty selection would evaluate nothing and look clean.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>module</code> is neither a module nor a dotted module path. A
+:class:<code>~deprecate.audit.StaticScanResult</code> carries no configuration checks.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="Exception">Exception</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Any error the import of <code>module</code> itself raises. A submodule that fails to import is a gap, next to
+the <code>UserWarning</code> of the scan; where warnings are errors, that warning is raised instead.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="gp">&gt;&gt;&gt; </span><span class="n">result</span> <span class="o">=</span> <span class="n">audit_deprecations</span><span class="p">(</span><span class="s2">"tests.collections.policy"</span><span class="p">,</span> <span class="n">rules</span><span class="o">=</span><span class="p">[</span><span class="n">FindingRule</span><span class="o">.</span><span class="n">MIN_GRACE</span><span class="p">])</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="gp">&gt;&gt;&gt; </span><span class="n">accepted</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"min-grace:tests.collections.policy:no_grace_window"</span><span class="p">}</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="gp">&gt;&gt;&gt; </span><span class="p">[</span><span class="n">finding</span><span class="o">.</span><span class="n">symbol</span> <span class="k">for</span> <span class="n">finding</span> <span class="ow">in</span> <span class="n">result</span><span class="o">.</span><span class="n">findings</span> <span class="k">if</span> <span class="n">finding</span><span class="o">.</span><span class="n">id</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">accepted</span><span class="p">]</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="go">['removed_at_patch', 'short_minor_runway']</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="gp">&gt;&gt;&gt; </span><span class="n">result</span><span class="o">.</span><span class="n">gaps</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="go">()</span>
+</code></pre></div>
+        <div class="admonition note">
+<p class="admonition-title">Note</p>
+<ul>
+<li>A finding has no severity. <code>pydeprecate all</code> counts <code>invalid-args</code>, <code>misconfigured-target</code>,
+  <code>inner-order-property</code>, <code>chain</code> and <code>expired</code> as errors and the other five rules as warnings.</li>
+<li>Settings come only from the arguments: no <code>pyproject.toml</code>, ignore list or baseline is read.</li>
+</ul>
+</div>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h2 id="deprecate.audit.AuditResult" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>            <code>deprecate.audit.AuditResult</code>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-dataclass"><code>dataclass</code></small>
+  </span>
+
+<a href="#deprecate.audit.AuditResult" class="headerlink" title="Permanent link">🔗</a></h2>
+
+
+    <div class="doc doc-contents first">
+
+
+
+        <p>What one :func:<code>~deprecate.audit.audit_deprecations</code> call found, and what it could not check.</p>
+<p>An empty <code>findings</code> alone does not mean a clean package: check <code>gaps</code> as well. The library builds this record,
+so its constructor is no stable API; its attribute names are.</p>
+
+
+<p><span class="doc-section-title">Attributes:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.AuditResult.findings">findings</span></code></td>
+            <td>
+                  <code><span title="tuple">tuple</span>[<a class="autorefs autorefs-internal" title="            deprecate.audit.Finding
+
+
+  
+      dataclass
+   (deprecate.audit._findings.Finding)" href="#deprecate.audit.Finding">Finding</a>, ...]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>One :class:<code>~deprecate.audit.Finding</code> per rule and wrapper, sorted by <code>id</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.AuditResult.gaps">gaps</span></code></td>
+            <td>
+                  <code><span title="tuple">tuple</span>[<span title="str">str</span>, ...]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>One <code>"&lt;kind&gt;: &lt;detail&gt;"</code> string per part of the audit that did not run, as in
+:class:<code>~deprecate.audit.StaticScanResult</code>. New kinds may be added, and the detail may be reworded.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.AuditResult.version">version</span></code></td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="str">str</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The version the <code>expired</code> rule compared against, <code>None</code> when that rule did not run.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h2 id="deprecate.audit.Finding" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>            <code>deprecate.audit.Finding</code>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-dataclass"><code>dataclass</code></small>
+  </span>
+
+<a href="#deprecate.audit.Finding" class="headerlink" title="Permanent link">🔗</a></h2>
+
+
+    <div class="doc doc-contents first">
+
+
+
+        <p>One problem found in one deprecated wrapper; the library builds it, so the constructor is no stable API.</p>
+<p>:attr:<code>id</code>, the values of <code>rule</code> and the attribute names are stable. The wording of <code>message</code>, <code>label</code> and
+<code>details</code> is not, so match findings on <code>id</code> or <code>rule</code>, never on text.</p>
+
+
+<p><span class="doc-section-title">Attributes:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.rule">rule</span></code></td>
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="            deprecate.audit.FindingRule (deprecate.audit._findings.FindingRule)" href="#deprecate.audit.FindingRule">FindingRule</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>What the finding is about.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.check">check</span></code></td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The <code>pydeprecate</code> subcommand that derives the rule: <code>"check"</code>, <code>"expiry"</code>, <code>"policy"</code> or
+<code>"chains"</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.module">module</span></code></td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Module the wrapper is reported under.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.symbol">symbol</span></code></td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Wrapper name (empty for a deprecated module).</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.api_type">api_type</span></code></td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The wrapper's :attr:<code>~deprecate.audit.DeprecationWrapperInfo.api_type</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.label">label</span></code></td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Backticked subject phrase, such as a callable's qualified name.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.message">message</span></code></td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Human-readable text; for <code>expired</code> and the policy rules, the message the Python API returns.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.details">details</span></code></td>
+            <td>
+                  <code><span title="tuple">tuple</span>[<span title="str">str</span>, ...]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Rule-specific items, such as the invalid argument names or the chain kind.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.deprecated_in">deprecated_in</span></code></td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="str">str</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The wrapper's <code>deprecated_in</code>, <code>None</code> when empty or not a string.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.remove_in">remove_in</span></code></td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="str">str</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The wrapper's <code>remove_in</code>, <code>None</code> when empty or not a string.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.source_file">source_file</span></code></td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="str">str</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Absolute path of the file defining the wrapper, <code>None</code> when it cannot be located.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="deprecate.audit.Finding.source_line">source_line</span></code></td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="int">int</span>]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>First line of the wrapper's definition, <code>None</code> when unknown.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="deprecate.audit.Finding.__post_init__" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <code class="highlight language-python"><span class="n">__post_init__</span><span class="p">()</span></code>
+
+<a href="#deprecate.audit.Finding.__post_init__" class="headerlink" title="Permanent link">🔗</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Drop a version that is not a string: the decorator accepts any value, a report or a caller does not.</p>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="deprecate.audit.Finding.id" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-method"></code>            <code class="highlight language-python"><span class="nb">id</span><span class="p">()</span></code>
+
+<a href="#deprecate.audit.Finding.id" class="headerlink" title="Permanent link">🔗</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Identify a finding by rule, module and symbol, qualifying shared field hooks by their aliases.</p>
+<p>The CLI writes the same string to its report and matches baselines on it. It is a property, so
+:func:<code>dataclasses.asdict</code> leaves it out.</p>
+
+
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h2 id="deprecate.audit.FindingRule" class="doc doc-heading">
+<code class="doc-symbol doc-symbol-heading doc-symbol-class"></code>            <code>deprecate.audit.FindingRule</code>
+
+
+<a href="#deprecate.audit.FindingRule" class="headerlink" title="Permanent link">🔗</a></h2>
+
+
+    <div class="doc doc-contents first">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="str">str</span></code>, <code><span title="enum.Enum">Enum</span></code></p>
+
+
+
+        <p>What a :class:<code>~deprecate.audit.Finding</code> is about; the value is the slug finding ids and reports show.</p>
+<p>The values are stable, and a new rule may be added in a minor release. <code>MIN_GRACE</code> and <code>MESSAGE_REQUIRED</code> equal
+the members of :class:<code>~deprecate.audit.PolicyRule</code>.</p>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="gp">&gt;&gt;&gt; </span><span class="n">FindingRule</span><span class="p">(</span><span class="s2">"expired"</span><span class="p">)</span> <span class="ow">is</span> <span class="n">FindingRule</span><span class="o">.</span><span class="n">EXPIRED</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="go">True</span>
+</code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h2 id="deprecate.audit.find_deprecation_wrappers" class="doc doc-heading">
 <code class="doc-symbol doc-symbol-heading doc-symbol-function"></code>            <code class="highlight language-python"><span class="n">deprecate</span><span class="o">.</span><span class="n">audit</span><span class="o">.</span><span class="n">find_deprecation_wrappers</span><span class="p">(</span><span class="n">module</span><span class="p">,</span> <span class="n">recursive</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">include_members</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">include_pep702</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></code>
 
@@ -6085,7 +6872,7 @@ misconfigured wrappers.</p>
 descends into a matching package (another module importing it still loads it), and no wrapper whose
 reported <code>module</code> matches is included (on a
 <code>recursive=False</code> package scan a re-export is attributed to the package itself, so it stays).
-<code>None</code> (default) excludes nothing.</p>
+<code>None</code> (default) excludes nothing; a single string is one pattern.</p>
               </div>
             </td>
             <td>
@@ -6178,6 +6965,29 @@ this scan unchanged.</p>
             <td>
               <div class="doc-md-description">
                 <p>field its attributes document.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>module</code> is a function or method, which has nothing to scan.</p>
               </div>
             </td>
           </tr>
@@ -8301,7 +9111,8 @@ Also used when <code>attrs_mapping</code> values point at another deprecated att
         <p>Governance rule checked by :func:<code>~deprecate.audit.validate_deprecation_policy</code>.</p>
 <p>Each member's value is the slug that prefixes the rule's violation messages, so a CI log can be grouped or
 filtered by rule. Every rule is switched by its own keyword argument, mirrored by a <code>pydeprecate policy</code>
-flag of the same name.</p>
+flag of the same name. :class:<code>~deprecate.audit.FindingRule</code> lists the same two rules next to those of the other
+checks.</p>
 
 
 <p><span class="doc-section-title">Attributes:</span></p>
@@ -9662,7 +10473,7 @@ without triggering deprecation warnings.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 13:55:43 UTC">2026-12-24</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 27, 2026 23:03:23 UTC">2026-12-27</span>
   </span>
 
     

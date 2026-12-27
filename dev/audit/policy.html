@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-24"
+  "dateModified": "2026-12-27"
 }
 </script>
 
@@ -1948,7 +1948,7 @@
 <p>An invalid <code>remove_in</code> is skipped with a <code>UserWarning</code> naming the callable and unparsable version. Its expiry is <u>not checked</u>. The CLI prints a <code>remove_in not PEP 440</code> gap instead.</p>
 <p><code>pydeprecate policy</code> also prints gaps for versions its <code>min-grace</code> rule cannot parse. These are <code>remove_in not PEP 440</code> or <code>deprecated_in not PEP 440</code> gaps. A <code>--strict</code> run fails on them.</p>
 </div>
-<p>A downstream release may still need a symbol past its deadline. Accept that finding without excluding the whole module using the CLI ignore list or a baseline report. See <a href="cli.html#accepting-known-findings">Accepting known findings</a>. The Python API returns every finding and has no ignore or baseline filter, so your code decides which findings to keep.</p>
+<p>A downstream release may still need a symbol past its deadline. Accept that finding without excluding the whole module using the CLI ignore list or a baseline report. See <a href="cli.html#accepting-known-findings">Accepting known findings</a>. The Python API returns every finding and has no ignore or baseline filter, so your code decides which findings to keep. <code>audit_deprecations()</code> (since v0.17) gives each finding the same <code>id</code> as the CLI report. Filter on that <code>id</code>: matching text on <code>shop.pay</code> would also hide <code>shop.pay_all</code>. See <a href="ci-integration.html#pytest-integration">the pytest example</a>.</p>
 <h3 id="pytest-integration-for-expiry-enforcement">pytest integration for expiry enforcement<a class="headerlink" href="#pytest-integration-for-expiry-enforcement" title="Permanent link">🔗</a></h3>
 <p>Wire expiry checks into your test suite so zombie code is caught <em>before</em> any tests run. The session-scoped autouse fixture pattern below prevents the suite from starting at all if expired deprecations are present.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">pytest</span>
@@ -2223,7 +2223,8 @@
 <p><code>recursive</code>, <code>include_members</code>, and <code>exclude</code> behave exactly as in <code>find_deprecation_wrappers()</code>.</p>
 <div class="admonition note">
 <p class="admonition-title">Result formats</p>
-<p>Policy results are message strings, not structured records. Filter, group, or suppress them by the stable <code>[min-grace]</code> or <code>[message-required]</code> slug. The wording after that prefix <strong>may change</strong>.</p>
+<p><code>audit_deprecations()</code> returns typed <code>Finding</code> records with a stable <code>id</code> (since v0.17). See <a href="index.html#auditing-everything-in-one-call">Auditing everything in one call</a>.</p>
+<p>The results of <code>validate_deprecation_policy()</code> are message strings, not structured records. Filter, group, or suppress them by the stable <code>[min-grace]</code> or <code>[message-required]</code> slug. The wording after that prefix <strong>may change</strong>.</p>
 <p><code>validate_deprecation_expiry()</code> also returns plain strings, without a slug. Use <code>find_deprecation_wrappers()</code> for structured per-wrapper <code>DeprecationWrapperInfo</code> rows.</p>
 <p>The CLI's <code>--report-json</code> contains the rendered deprecation table, run gaps, and structured finding records with violation messages (since v0.16). See the <a href="cli.html">CLI Reference</a>.</p>
 </div>
@@ -2263,7 +2264,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 24, 2026 13:55:43 UTC">2026-12-24</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 27, 2026 23:03:23 UTC">2026-12-27</span>
   </span>
 
     
