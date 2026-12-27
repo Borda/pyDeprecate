@@ -140,7 +140,7 @@ When you prepare a release, recalibrate the coding-agent plugin before the tag, 
 - **Recalibrate with every release** — part of [Preparing a Release](#preparing-a-release). A skill without calibration cases is exempt until it has them, and the release pull request names it.
 - **Version policy**:
   - Plugin `version` (in both `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`) bumps on its own cadence — skill content changed — independent of the package's `__version__`.
-  - One pull request bumps the plugin `version` once, counted from `main`: the minor number when a skill gains something new, otherwise the patch number, never both. Later commits of the same pull request keep that version and edit its `plugins/pydeprecate/CHANGELOG.md` entry.
+  - One pull request or direct commit to `main` bumps the plugin `version` once, counted from `main`: minor when a skill gains something new, otherwise patch, never both. See [Bump the version once per change](plugins/AGENTS.md#bump-the-version-once-per-change).
   - Each manifest also declares `compatible_package_version` (PEP 440 specifier, e.g. `">=0.10"`): a floating support window whose floor is the current minor version minus three (`0.14` → `>=0.11`), bumped at every minor release.
   - The window never reaches back across a major release: while the current minor is below three the floor is clamped to `>=X.0` (`1.0`, `1.1` and `1.2` → `>=1.0`).
   - Identifiers the SKILL.md files reference that are newer than the floor must carry an inline since-note naming the release and the older spelling or fallback (e.g. `message_template` (since v0.12; `template_mgs` before v0.12), `get_deprecation_config` (since v0.13)) — check `CHANGELOG.md`, not guesswork.

@@ -2,6 +2,19 @@
 
 These rules add to the root `AGENTS.md`, which wins on any conflict. They cover changes to the skills under `plugins/pydeprecate/`. This file is for contributors and is not part of the installed plugin.
 
+## Bump the version once per change
+
+One change that lands on `main`, a pull request or a direct commit, bumps the plugin `version` **once**. Count from the version on `main`, never from an earlier commit of the same branch.
+
+- **Minor** (`0.10.0` → `0.11.0`) when a skill gains something new, such as a capability, a check or a new skill.
+- **Patch** (`0.10.0` → `0.10.1`) when the change only corrects or clarifies what a skill already says.
+- **Never both:** a pull request that adds guidance and also corrects some takes the minor bump alone. `0.10.0` → `0.11.1` is always wrong.
+- **No bump** when no skill content changed.
+
+Later commits of the same pull request, review fixes included, keep the version and edit its one entry in `pydeprecate/CHANGELOG.md`. Do not add an entry for text that `main` never had. Only a patch bump can still become a minor one, when a later commit adds something new.
+
+When `main` moves to a new version while the pull request is open, merge `main` and count again from there. Write the same version in `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`. Check before you push: `git diff origin/main -- plugins/` shows one version step and one new changelog entry.
+
 ## Calibrate a skill change
 
 A skill is code that a model runs. Reading it shows what it says, not what an agent does with it, so a change to its guidance is measured: a low-tier model gets the plugin and a task, and its result is compared with a known answer.
