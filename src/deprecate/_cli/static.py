@@ -13,7 +13,7 @@ from deprecate._static.checks import _static_policy_findings as _compute_policy_
 from deprecate._static.checks import _unresolved, _unresolved_grace_kind
 from deprecate._static.consts import _GRACE_KEYWORDS, _GUIDANCE_KEYWORDS
 from deprecate.audit import DeprecationWrapperInfo
-from deprecate.audit._findings import _Finding, _Rule
+from deprecate.audit._findings import _Finding, _id_symbol, _Rule
 from deprecate.audit._policy import _OnUnparsableVersion, _PolicySpec
 from deprecate.audit._wrappers import _format_subject
 
@@ -33,7 +33,7 @@ def _report_unresolved(
                 _print_gap(
                     _GapKind.STATIC_UNRESOLVED,
                     f"wrapper kind is not statically resolvable ({_format_subject(info)} not checked)",
-                    subject=(info.module, info.function),
+                    subject=(info.module, _id_symbol(info.function, info._field_aliases)),
                     rules=frozenset({_Rule.MIN_GRACE.value}),
                 )
         unresolved = _unresolved(info)
@@ -56,7 +56,7 @@ def _report_unresolved(
             _print_gap(
                 _GapKind.STATIC_UNRESOLVED,
                 f"{detail} ({subject} not checked)",
-                subject=(info.module, info.function),
+                subject=(info.module, _id_symbol(info.function, info._field_aliases)),
                 rules=rules,
             )
 

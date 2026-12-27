@@ -273,6 +273,10 @@ def _warn_version_skip(message: str, callback: Optional[Callable[[], None]]) -> 
             raise
 
 
+class _InvalidCurrentVersionError(ValueError):
+    """Distinguish a bad package version from an error while comparing or reporting wrappers."""
+
+
 def _expiry_findings(
     results: list[DeprecationWrapperInfo],
     current_version: str,
@@ -296,7 +300,10 @@ def _expiry_findings(
         ValueError: If *current_version* is not a valid PEP 440 version.
 
     """
-    current_ver = _parse_version(current_version)
+    try:
+        current_ver = _parse_version(current_version)
+    except ValueError as err:
+        raise _InvalidCurrentVersionError(str(err)) from err
     expired: list[_Finding] = []
     for info in results:
         # Later layers can still expose gaps in strict mode after the first finding.
