@@ -12,11 +12,13 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Union
+from urllib.parse import unquote
 
 from deprecate._cli._pkg import _safe_module_name
 from deprecate._cli.config import (
@@ -113,7 +115,8 @@ def _save_table(markdown: str, output: str) -> None:
     """
     out_path = Path(output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(markdown, encoding="utf-8")
+    # a name UTF-8 cannot encode is written escaped, as on the console
+    out_path.write_text(markdown, encoding="utf-8", errors="backslashreplace")
     _print(f"→ Saved to: {out_path}", stderr=True)
 
 
@@ -511,6 +514,35 @@ _SKIPPED_WRAPPER_RULES: dict[_GapKind, frozenset[str]] = {
 }
 
 
+def _published_field_ids(modules: Collection[str], candidates: Collection[str]) -> set[tuple[str, str, str]]:
+    """Return the field-rename IDs of *candidates* in *modules* that serve a class under a name the gap does not know.
+
+    Only a hook ID tells a renamed field from an ordinary member there, so the old names are read from its aliases.
+
+    Examples:
+        >>> ids = ["expired:pkg:[weight]Parcel.__init__", "expired:pkg:Parcel.__init__"]
+        >>> sorted(_published_field_ids({"pkg"}, ids))
+        [('expired', 'pkg', 'Parcel.weight'), ('expired', 'pkg', '[weight]Parcel.__init__')]
+
+    """
+    found: set[tuple[str, str, str]] = set()
+    for candidate in candidates:
+        rule, _, target = candidate.partition(":")
+        module, _, symbol = target.partition(":")
+        aliases, separator, hook_symbol = symbol.partition("]")
+        cls, _, hook = hook_symbol.rpartition(".")
+        # only a qualified field hook, never an ordinary constructor
+        is_field_hook = separator and aliases.startswith("[") and hook in {"__init__", "__setstate__"}
+        if module not in modules or not is_field_hook:
+            continue
+        found.add((rule, module, symbol))
+        # A hand-edited baseline can hold an alias that decodes to no name, so it covers no field.
+        with suppress(UnicodeDecodeError):
+            names = [unquote(alias, errors="surrogatepass") for alias in aliases[1:].split(",")]
+            found.update((rule, module, f"{cls}.{name}") for name in names)
+    return found
+
+
 @dataclass(frozen=True)
 class _UncheckedBaseline:
     """Index the exact skipped wrappers and unresolved source subtrees of one scan path."""
@@ -518,13 +550,17 @@ class _UncheckedBaseline:
     wrappers: set[tuple[str, str, str]]
     subtrees: set[str]
     partial_subtrees: dict[str, frozenset[str]]
+    #: Partial subtrees whose own name carries the hooks of the unread field renames; a second name of a class does not.
+    field_owners: set[str]
 
     @classmethod
-    def from_gaps(cls, gaps: list[_Gap]) -> "_UncheckedBaseline":
-        """Read each gap once before comparing baseline IDs against it."""
-        wrappers: set[tuple[str, str, str]] = set()
+    def from_gaps(cls, gaps: list[_Gap], candidates: Collection[str]) -> "_UncheckedBaseline":
+        """Read each gap once before comparing the baseline IDs *candidates* against it."""
+        publishing = {gap.subject[0] for gap in gaps if gap.subject is not None and gap.field_class == "*"}
+        wrappers = _published_field_ids(publishing, candidates) if publishing else set()
         subtrees: set[str] = set()
         partial_subtrees: dict[str, frozenset[str]] = {}
+        field_owners: set[str] = set()
         for gap in gaps:
             if gap.subject is not None:
                 rules = gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ())
@@ -538,7 +574,9 @@ class _UncheckedBaseline:
             else:
                 earlier = partial_subtrees.get(unread, gap.settled_members)
                 partial_subtrees[unread] = earlier & gap.settled_members
-        return cls(wrappers, subtrees, partial_subtrees)
+                if gap.field_class is not None:
+                    field_owners.add(unread)
+        return cls(wrappers, subtrees, partial_subtrees, field_owners)
 
     def contains(self, finding_id: str) -> bool:
         """Return whether a gap could prevent deriving this ID on this scan path."""
@@ -559,7 +597,7 @@ class _UncheckedBaseline:
             if settled is not None and prefix != qualified:
                 # A literal alias can contain dots; compare its whole name with the settled methods.
                 member = qualified[len(prefix) + 1 :]
-                if hook or member not in settled:
+                if prefix in self.field_owners if hook else member not in settled:
                     return True
             prefix = prefix.rpartition(".")[0]
         return False
@@ -585,6 +623,8 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
     used_entries: set[str] = set()
     expected_ids: set[str] = set()
     used_ids: set[str] = set()
+    skipped_ids: set[str] = set()
+    unlisted_modules: set[str] = set()
     for plan in plans:
         if plan.suppressor is None:
             continue
@@ -596,19 +636,36 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
         entries |= {entry.text for entry in plan.suppressor.ignore}
         used_entries |= plan.suppressor.used_entries
         # the accepted ids this path could have matched: their rule ran and their module was audited
-        expected = plan.suppressor.evaluated_baseline(
+        candidates = plan.suppressor.evaluated_baseline(
             evaluated - skipped, partial(plan.audits, not_audited=not_audited)
         )
-        unchecked = _UncheckedBaseline.from_gaps(own_gaps)
-        expected_ids |= {item for item in expected - plan.suppressor.used_ids if not unchecked.contains(item)}
+        # Keep skipped entries apart from genuinely stale IDs and from IDs checked on another path.
+        unchecked = _UncheckedBaseline.from_gaps(own_gaps, candidates)
+        skipped_here = {item for item in candidates - plan.suppressor.used_ids if unchecked.contains(item)}
+        skipped_ids.update(skipped_here)
+        # Whole-check or module gaps also omit accepted entries that a regenerated report cannot carry forward.
+        if skipped or not_audited:
+            in_scope = plan.suppressor.evaluated_baseline(evaluated, plan.audits)
+            skipped_ids.update(in_scope - candidates)
+        expected_ids.update(candidates - skipped_here)
+        unlisted_modules.update(gap.subject[0] for gap in own_gaps if gap.subject and gap.field_class == "*")
         used_ids |= plan.suppressor.used_ids
     record.ignore_unmatched = len(entries - used_entries)
-    record.baseline_unmatched = len(expected_ids - used_ids)
+    stale_ids = expected_ids - used_ids
+    record.baseline_unmatched = len(stale_ids)
     if record.baseline_unmatched:
         verb = "entry matches" if record.baseline_unmatched == 1 else "entries match"
+        # A fresh report omits skipped IDs until every check affecting those acceptances actually runs. An ID counted as
+        # stale can also be an old field name, in a module that may serve the class under a name the gap does not know.
+        unlisted = any(item.partition(":")[2].partition(":")[0] in unlisted_modules for item in stale_ids)
+        advice = (
+            "resolve the gaps affecting accepted baseline entries before regenerating"
+            if unlisted or skipped_ids - used_ids
+            else "regenerate the baseline from a full-scope run"
+        )
         _print(
             f"pydeprecate: {record.baseline_unmatched} baseline {verb} no finding of this run"
-            " (stale, or outside a narrowed scan); regenerate the baseline from a full-scope run.",
+            f" (stale, or outside a narrowed scan); {advice}.",
             stderr=True,
         )
 

@@ -85,6 +85,8 @@ class _TreeReader:
         self._imports: dict[str, list[tuple[Union[ast.Import, ast.ImportFrom], bool]]] = {}
         #: Per module: what its ``__all__`` lists, shared by every caller, so never changed in place.
         self._exports: dict[str, Union[set[str], None, str]] = {}
+        #: Per module: definite, possible and unplaced deletions. The members are read-only after analysis.
+        self._star_deleted: dict[str, tuple[set[str], set[str], set[str]]] = {}
         self._in_progress: set[str] = set()
 
     def in_tree(self, module: str) -> bool:
@@ -377,7 +379,7 @@ class _TreeReader:
         # Import can load a listed child module even when the initializer never binds its name.
         if exports is not None:
             return sorted(exports)
-        deleted, uncertain, unplaced = _star_deletions(tree=parsed.tree, module=origin)
+        deleted, uncertain, unplaced = self._deletions(parsed)
         # A conditional deletion can leave the importer's own wrapper live even when the exporter held none. A name it
         # leaves unbound (a later star import restores the others) is possibly absent, so only an importer holding a
         # wrapper under it reports a gap, at its star import.
@@ -437,14 +439,14 @@ class _TreeReader:
         if exports is not None:
             return isinstance(exports, set) and name in exports
         # Isolated factory lookups must skip the same deletions as a full star import.
-        return _is_public(name) and (parsed is None or name not in _star_deletions(tree=parsed.tree, module=origin)[0])
+        return _is_public(name) and (parsed is None or name not in self._deletions(parsed)[0])
 
     def _star_may_delete(self, origin: str, name: str) -> bool:
         """Check whether *origin* has no export list and a block of it may delete *name* before a star import."""
         parsed = self.parse(origin)
         if parsed is None or self._export_list(parsed) is not None:
             return False
-        return name in _star_deletions(tree=parsed.tree, module=origin)[1]
+        return name in self._deletions(parsed)[1]
 
     def imported_target(
         self, module: str, name: str, seen: frozenset[tuple[str, str]] = frozenset()
@@ -641,6 +643,12 @@ class _TreeReader:
         if parsed.name not in self._exports:
             self._exports[parsed.name] = _literal_all(parsed.tree)
         return self._exports[parsed.name]
+
+    def _deletions(self, parsed: _ParsedModule) -> tuple[set[str], set[str], set[str]]:
+        """Read all star-import deletion facts once for the module's source tree."""
+        if parsed.name not in self._star_deleted:
+            self._star_deleted[parsed.name] = _star_deletions(tree=parsed.tree, module=parsed.name)
+        return self._star_deleted[parsed.name]
 
     def _module_star_imports(self, package: _ParsedModule) -> list[tuple[str, ast.ImportFrom]]:
         """Return the module-level star imports of *package* with their origins, pyDeprecate's own aside, read once."""

@@ -1,7 +1,6 @@
 """Unit tests for :mod:`deprecate._cli.commands`: the subcommands (all external calls fully mocked)."""
 
 import inspect
-import json
 import sys
 import warnings
 from collections.abc import Callable
@@ -20,7 +19,7 @@ from deprecate._cli.commands import (
     cmd_status,
 )
 from deprecate._cli.config import _FROM_PYPROJECT, _ConfigFlag
-from deprecate._cli.report import _REPORT_SCHEMA, _build_report, _record_run
+from deprecate._cli.report import _build_report, _record_run
 from deprecate._cli.scan import _ScanError
 from deprecate._gaps import _GapKind
 from deprecate._types import DeprecationConfig, TargetMode
@@ -30,12 +29,15 @@ from tests.unittests.cli._helpers import (
     _ALL_TABLE,
     _BROKEN_SUBMODULE,
     _EXPIRED_FINDING,
+    _FIELD_RENAME_INIT,
     _POLICY_VIOLATION,
     _REMOVED_IN_TWO,
-    _UNSETTLED_PKG,
+    _VERSIONED_WRAPPER_INIT,
     _forget_scanned_tmp_packages,  # noqa: F401
+    _pkg_with_files,
     _project,
     _scanned,
+    _write_baseline,
 )
 
 # ---------------------------------------------------------------------------
@@ -1124,6 +1126,20 @@ class TestCmdStatus:
         assert out_file.exists()
         assert "| Col |" in out_file.read_text()
 
+    @pytest.mark.parametrize("command", [pytest.param(cmd_status, id="status"), pytest.param(cmd_all, id="all")])
+    def test_output_escapes_a_lone_surrogate(self, command: Callable[..., int], tmp_path: Path) -> None:
+        r"""A field alias UTF-8 cannot encode is written to the table file as ``\udcff``, as on the console.
+
+        A package can take an alias from a file name that is not valid UTF-8. The inventory job must still get its
+        table; an encoding error would stop the run and leave an empty file.
+
+        """
+        source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"')
+        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source.replace('"weight"', r'"weight\udcff"')})
+        out_file = tmp_path / "DEPRECATIONS.md"
+        assert command(path=str(pkg), version="1.5", output=str(out_file)) == 0
+        assert r"weight\udcff" in out_file.read_text(encoding="utf-8")
+
 
 class TestCmdPolicy:
     """Tests for cmd_policy() subcommand."""
@@ -1523,45 +1539,6 @@ class TestPolicyWithoutPackaging:
         assert "No deprecation policy violations found." not in captured.out
 
 
-# One wrapper that names its replacement, so `message-required` passes it; its versions are filled in per test.
-_VERSIONED_WRAPPER_INIT = """\
-from deprecate import deprecated
-
-
-def new_fn(x: int) -> int:
-    return x
-
-
-@deprecated(target=new_fn, {versions})
-def old_fn(x: int) -> int:
-    pass
-"""
-#: A renamed dataclass field with the given version keywords; its hooks share one schedule.
-_FIELD_RENAME_INIT = """\
-from dataclasses import dataclass
-
-from deprecate import deprecated_fields
-
-
-@deprecated_fields({{"weight": "mass"}}, {versions})
-@dataclass
-class Parcel:
-    mass: float = 0.0
-"""
-#: Separate field renames with the same invalid version and different hook finding IDs.
-_STACKED_FIELD_RENAME_INIT = """\
-from dataclasses import dataclass
-
-from deprecate import deprecated_fields
-
-
-@deprecated_fields({"weight": "mass"}, deprecated_in="first", remove_in="2.0")
-@deprecated_fields({"length": "span"}, deprecated_in="first", remove_in="2.0")
-@dataclass
-class Parcel:
-    mass: float = 0.0
-    span: float = 0.0
-"""
 # Per mistyped version field: the wrapper's version keywords and the gap kind its skip is recorded as.
 _MISTYPED_VERSIONS = [
     pytest.param('deprecated_in="1.0", remove_in="next-release"', "remove_in not PEP 440", id="remove_in"),
@@ -1737,14 +1714,6 @@ def _pkg_with_two_expired(tmp_path: Path, pyproject: str = "") -> Path:
     if pyproject:
         (tmp_path / "pyproject.toml").write_text(pyproject)
     return pkg
-
-
-def _write_baseline(path: Path, ids: list[str]) -> Path:
-    """Write a baseline report at *path* accepting *ids*, in the report layout this pyDeprecate writes."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    report = {"schema": _REPORT_SCHEMA, "findings": [{"id": item} for item in ids]}
-    path.write_text(json.dumps(report), encoding="utf-8")
-    return path
 
 
 #: The ids of both findings of ``_TWO_EXPIRED_INIT`` at version 2.0.
@@ -2265,338 +2234,3 @@ class TestAllGate:
         assert result == 1
         assert counter_a.read_text() == "x"
         assert counter_b.read_text() == "x"
-
-
-def _pkg_with_files(pkg: Path, files: dict[str, str]) -> Path:
-    """Create the package directory *pkg* holding *files* (file name -> source) and return it."""
-    pkg.mkdir(parents=True)
-    for name, source in files.items():
-        (pkg / name).write_text(source)
-    return pkg
-
-
-@_requires_packaging
-class TestStaleBaselineScope:
-    """A baseline id reads as stale only for a rule the run evaluated in a module the run audited."""
-
-    @pytest.mark.parametrize(
-        ("extra_id", "stale"),
-        [
-            pytest.param("expired:pkg_a:removed_fn", 1, id="gone-from-audited-module"),
-            pytest.param("expired:pkg_a.broken:gone_fn", 0, id="module-failed-to-import"),
-            pytest.param("expired:other_pkg:old_fn", 0, id="package-not-scanned"),
-        ],
-    )
-    def test_only_audited_modules_count(
-        self, extra_id: str, stale: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """An id of a module that failed to import, or of a package the run did not scan, is not stale.
-
-        A monorepo shares one baseline across per-package runs, and a module missing a runtime dependency is not
-        audited; telling the user to regenerate would drop accepted ids that the next full run fails on again.
-
-        """
-        pkg = _project(tmp_path / "a", "pkg_a", body=_REMOVED_IN_TWO, broken=True)
-        baseline = _write_baseline(tmp_path / "baseline.json", ["expired:pkg_a:old_fn", extra_id])
-        with _record_run() as run:
-            result = cmd_expiry(path=str(pkg), version="3.0", baseline=str(baseline))
-        assert result == 0
-        assert run.baseline_unmatched == stale
-        assert ("no finding of this run" in capsys.readouterr().err) is bool(stale)
-
-    @patch("deprecate.audit._scan._walk_submodules", side_effect=OSError("unreadable package directory"))
-    def test_ids_below_a_stopped_walk_are_not_stale(self, mock_walk: MagicMock, tmp_path: Path) -> None:
-        """Ids of the submodules a stopped walk left unaudited are not stale, while an id of the package itself is.
-
-        A recursive walk that stops early (an unreadable package directory) records ``pkg_a.*``: the package was
-        audited, its submodules were not. An accepted ``pkg_a.sub`` finding had no chance to match and must not be
-        called stale, but an id of ``pkg_a`` that matched nothing is still a stale entry worth reporting.
-
-        """
-        pkg = _project(tmp_path / "a", "pkg_a", body=_REMOVED_IN_TWO)
-        ids = ["expired:pkg_a:old_fn", "expired:pkg_a.sub:gone_fn", "expired:pkg_a:removed_fn"]
-        baseline = _write_baseline(tmp_path / "baseline.json", ids)
-        with pytest.warns(UserWarning, match="stopped early"), _record_run() as run:
-            result = cmd_expiry(path=str(pkg), version="3.0", baseline=str(baseline))
-        assert result == 0
-        assert [gap.detail.split(":", 1)[0] for gap in run.gaps] == ["pkg_a.*"]
-        assert run.baseline_unmatched == 1
-
-    @pytest.mark.filterwarnings("ignore:.*unparsable:UserWarning")
-    @pytest.mark.filterwarnings("ignore:.*epoch change:UserWarning")
-    @pytest.mark.parametrize(
-        ("files", "command", "kwargs", "ids", "stale"),
-        [
-            pytest.param(
-                {"__init__.py": _VERSIONED_WRAPPER_INIT.format(versions='deprecated_in="1.0", remove_in="next"')},
-                cmd_expiry,
-                {"version": "2.0"},
-                ["expired:gappkg:old_fn"],
-                0,
-                id="remove_in-not-pep440",
-            ),
-            pytest.param(
-                {"__init__.py": _VERSIONED_WRAPPER_INIT.format(versions='deprecated_in="first", remove_in="2.0"')},
-                cmd_policy,
-                {},
-                ["min-grace:gappkg:old_fn", "message-required:gappkg:old_fn"],
-                1,
-                id="deprecated_in-not-pep440",
-            ),
-            pytest.param(
-                {"__init__.py": _VERSIONED_WRAPPER_INIT.format(versions='deprecated_in="1.0", remove_in="1!2.0"')},
-                cmd_policy,
-                {},
-                ["min-grace:gappkg:old_fn", "message-required:gappkg:old_fn"],
-                1,
-                id="epoch-change",
-            ),
-            pytest.param(
-                {"__init__.py": _UNSETTLED_PKG},
-                cmd_expiry,
-                {"version": "3.0", "static": True},
-                ["expired:gappkg:formatted_removal", "expired:gappkg:looked_up_target"],
-                0,
-                id="static-unsettled-setting",
-            ),
-            pytest.param(
-                {"__init__.py": "", "a.py": "from .b import old\n", "b.py": "from .a import old\n"},
-                cmd_expiry,
-                {"version": "3.0", "static": True},
-                ["expired:gappkg.a:old"],
-                0,
-                id="static-binding-in-an-import-cycle",
-            ),
-            pytest.param(
-                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="next"')},
-                cmd_expiry,
-                {"version": "2.0"},
-                [
-                    "expired:gappkg:[weight]Parcel.__init__",
-                    "expired:gappkg:[weight]Parcel.__setstate__",
-                    "expired:gappkg:Parcel.weight",
-                ],
-                0,
-                id="field-rename-remove_in-not-pep440",
-            ),
-            pytest.param(
-                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="first", remove_in="2.0"')},
-                cmd_policy,
-                {},
-                [
-                    "min-grace:gappkg:[weight]Parcel.__init__",
-                    "min-grace:gappkg:[weight]Parcel.__setstate__",
-                    "min-grace:gappkg:Parcel.weight",
-                    "message-required:gappkg:[weight]Parcel.__init__",
-                ],
-                1,
-                id="field-rename-deprecated_in-not-pep440",
-            ),
-            pytest.param(
-                {"__init__.py": _STACKED_FIELD_RENAME_INIT},
-                cmd_policy,
-                {},
-                [
-                    "min-grace:gappkg:[weight]Parcel.__init__",
-                    "min-grace:gappkg:[weight]Parcel.__setstate__",
-                    "min-grace:gappkg:Parcel.weight",
-                    "min-grace:gappkg:[length]Parcel.__init__",
-                    "min-grace:gappkg:[length]Parcel.__setstate__",
-                    "min-grace:gappkg:Parcel.length",
-                    "min-grace:gappkg:removed_wrapper",
-                ],
-                1,
-                id="stacked-field-renames-same-invalid-version",
-            ),
-            pytest.param(
-                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="1!2.0"')},
-                cmd_policy,
-                {},
-                [
-                    "min-grace:gappkg:[weight]Parcel.__init__",
-                    "min-grace:gappkg:[weight]Parcel.__setstate__",
-                    "min-grace:gappkg:Parcel.weight",
-                ],
-                0,
-                id="field-rename-epoch-change",
-            ),
-            pytest.param(
-                {"__init__.py": _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in=str(2.0)')},
-                cmd_expiry,
-                {"version": "3.0", "static": True},
-                [
-                    "expired:gappkg:[weight]Parcel.__init__",
-                    "expired:gappkg:[weight]Parcel.__setstate__",
-                    "expired:gappkg:Parcel.weight",
-                ],
-                0,
-                id="field-rename-static-unsettled-setting",
-            ),
-        ],
-    )
-    def test_ids_of_a_wrapper_a_gap_skipped_are_not_stale(
-        self,
-        files: dict[str, str],
-        command: Callable[..., int],
-        kwargs: dict,
-        ids: list[str],
-        stale: int,
-        tmp_path: Path,
-    ) -> None:
-        """An id of a rule a gap skipped for its wrapper is not stale, while an id of a rule that ran on it still is.
-
-        A wrapper whose ``remove_in`` or ``deprecated_in`` is not PEP 440, whose grace window spans an epoch change, or
-        whose setting or binding ``--static`` cannot read from the source is left out of the rule that needs it; the
-        run names it in a gap. Its accepted finding had no chance to match, so telling the team to regenerate the
-        baseline would drop an id the next run fails on again. ``message-required`` still runs on a wrapper whose
-        version is mistyped, so its unmatched id stays stale. A field rename adds the old field names to the ids of its
-        hooks, and the gap must name the hooks the same way.
-
-        """
-        pkg = _pkg_with_files(tmp_path / "gappkg", files)
-        baseline = _write_baseline(tmp_path / "baseline.json", ids)
-        with _record_run() as run:
-            result = command(path=str(pkg), baseline=str(baseline), **kwargs)
-        assert result == 0
-        assert run.baseline_unmatched == stale
-
-    @pytest.mark.parametrize(
-        ("readable", "unreadable", "own_method_stale"),
-        [
-            pytest.param('{"weight": "mass"}', 'dict(weight="mass")', 1, id="computed-mapping"),
-            pytest.param("@deprecated_fields", "@_register\n@deprecated_fields", 0, id="class-may-be-replaced"),
-            pytest.param("class Parcel:", "class Parcel(_make_base()):", 1, id="gap-without-subject"),
-        ],
-    )
-    def test_ids_of_a_class_static_cannot_read_are_not_stale(
-        self, readable: str, unreadable: str, own_method_stale: int, tmp_path: Path
-    ) -> None:
-        """Accepted ids of every hook and field stay when ``--static`` names only their class as unreadable.
-
-        A team accepts an overdue field rename from an import scan, then gates with ``--static``. The source reader
-        cannot follow the class, so none of its ids can match; calling them stale would make the team drop them.
-        Entries of a removed function and of a class with a similar name still count as stale. A plain method stays
-        readable when only the fields or base are unresolved.
-
-        """
-        init = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(readable, unreadable)
-        init += "    def own(self): return self.mass\n"
-        hooks = [f"expired:gappkg:{symbol}" for symbol in ("[weight]Parcel.__init__", "[weight]Parcel.__setstate__")]
-        gone = ["expired:gappkg:removed_fn", "expired:gappkg:[weight]ParcelBox.__init__"]
-        ids = [*hooks, "expired:gappkg:Parcel.weight", "expired:gappkg:Parcel.own", *gone]
-        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": init})
-        with _record_run() as run:
-            result = cmd_expiry(
-                str(pkg), version="3.0", static=True, baseline=str(_write_baseline(tmp_path / "b", ids))
-            )
-        assert result == 0
-        assert run.baseline_unmatched == len(gone) + own_method_stale
-
-    @pytest.mark.parametrize(
-        ("symbol", "stale"),
-        [
-            pytest.param("Parcel.old", 1, id="ordinary-method"),
-            pytest.param("Parcel.weight.lb", 0, id="literal-dotted-alias"),
-            pytest.param("Parcel.opaque", 0, id="opaque-decorator"),
-        ],
-    )
-    def test_inheritance_gap_respects_visible_members(self, tmp_path: Path, symbol: str, stale: int) -> None:
-        """A missing base can hide a field alias while a declared ordinary method's retired ID is stale.
-
-        A third case keeps an unread method covered when an opaque decorator might return the original wrapper.
-        """
-        source = """\
-from dataclasses import dataclass
-from deprecate import deprecated, deprecated_fields
-
-@deprecated_fields({"weight.lb": "mass"}, deprecated_in="1.0", remove_in="2.0")
-@dataclass
-class _Base:
-    mass: float = 0.0
-
-def make_base():
-    return _Base
-
-def keep(function):
-    return function
-
-class Parcel(make_base()):
-    def old(self):
-        return 2
-
-    def weight(self):
-        return self.mass
-
-    @keep
-    @deprecated(deprecated_in="1.0", remove_in="2.0")
-    def opaque(self):
-        return 3
-"""
-        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
-        baseline = _write_baseline(tmp_path / "baseline.json", [f"expired:gappkg:{symbol}"])
-        with _record_run() as run:
-            result = cmd_expiry(str(pkg), version="3.0", static=True, baseline=str(baseline))
-        assert result == 0
-        assert run.baseline_unmatched == stale
-
-    def test_class_gap_covers_bracketed_field_alias(self, tmp_path: Path) -> None:
-        """An alias with brackets remains a property ID when a computed mapping cannot be read.
-
-        A dataclass loaded from table headers can carry a name such as ``weight[lb]``. Its accepted ids hold brackets
-        of their own, which must not be taken for the alias prefix of a hook id.
-        """
-        source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(
-            '{"weight": "mass"}', 'dict([("weight[lb]", "mass")])'
-        )
-        pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
-        ids = [
-            "expired:gappkg:Parcel.weight[lb]",
-            "expired:gappkg:[weight%5Blb%5D]Parcel.__init__",
-            "expired:gappkg:removed_fn",
-        ]
-        baseline = _write_baseline(tmp_path / "baseline.json", ids)
-        with _record_run() as run:
-            result = cmd_expiry(str(pkg), version="3.0", static=True, baseline=str(baseline))
-        assert result == 0
-        assert run.baseline_unmatched == 1
-
-    @pytest.mark.parametrize(
-        ("static", "remove_in"),
-        [
-            pytest.param(False, '"next"', id="import-invalid-removal"),
-            pytest.param(True, "str(2.0)", id="static-unresolved-removal"),
-        ],
-    )
-    def test_expiry_keeps_overdue_sibling_with_surrogate_alias(
-        self, static: bool, remove_in: str, tmp_path: Path
-    ) -> None:
-        """A skipped field alias with a lone surrogate leaves unrelated expiry findings intact.
-
-        A package using an escaped alias has a field removal deadline the audit cannot check. A separate function
-        is already overdue, so the audit must still report it and return a failing exit code.
-
-        """
-        field_rename = _FIELD_RENAME_INIT.format(versions=f'deprecated_in="1.0", remove_in={remove_in}')
-        pkg = _pkg_with_files(
-            tmp_path / "gappkg", {"__init__.py": field_rename.replace('"weight"', r'"weight\udcff"') + _REMOVED_IN_TWO}
-        )
-        with _record_run() as run:
-            result = cmd_expiry(path=str(pkg), version="3.0", static=static)
-        assert result == 1
-        assert [finding.id for finding in run.findings] == ["expired:gappkg:old_fn"]
-        assert ("gappkg", "[weight%ED%B3%BF]Parcel.__init__") in {gap.subject for gap in run.gaps}
-
-    def test_skipped_check_of_one_path_keeps_its_ids(self, tmp_path: Path) -> None:
-        """Ids of a path whose expiry check was skipped stay expected-free, although another path ran the check.
-
-        ``pkg_a`` has no resolvable version, so its expiry check is skipped; ``pkg_b`` at 3.0 runs it. The shared
-        baseline's ``pkg_a`` id must not be counted as stale through ``pkg_b``'s copy of the same baseline.
-
-        """
-        pkg_a = _project(tmp_path / "a", "pkg_a", body=_REMOVED_IN_TWO)
-        pkg_b = _project(tmp_path / "b", "pkg_b", pyproject='[project]\nversion = "3.0"\n', body=_REMOVED_IN_TWO)
-        baseline = _write_baseline(tmp_path / "baseline.json", ["expired:pkg_a:old_fn", "expired:pkg_b:old_fn"])
-        with _record_run() as run:
-            result = cmd_expiry(path=[str(pkg_a), str(pkg_b)], baseline=str(baseline))
-        assert result == 0
-        assert run.baseline_unmatched == 0

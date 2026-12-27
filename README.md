@@ -612,6 +612,8 @@ pydeprecate all path/to/your/package --version 2.0.0      # every check in one s
 
 `check` exits `1` on configuration errors and *only reports* advisory findings such as identity mappings. `expiry` exits `1` on any expired wrapper, and `status` *only reports*, with `--include-pep702` available for an inventory of unscheduled PEP 702 symbols. See [CLI exit codes](https://borda.github.io/pyDeprecate/stable/audit/cli.html#exit-codes) before making one a required CI gate.
 
+If you use an audit baseline, resolve gaps affecting accepted entries before replacing the baseline with a new report.
+
 ### 🪝 Run on every commit
 
 Add the hook to `.pre-commit-config.yaml`:

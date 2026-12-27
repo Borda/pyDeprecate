@@ -1,5 +1,6 @@
 """Shared wrapper fixtures and expected messages for the :mod:`deprecate._cli` unit tests."""
 
+import json
 import sys
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
@@ -9,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from deprecate._cli.report import _ScanRecord
+from deprecate._cli.report import _REPORT_SCHEMA, _ScanRecord
 from deprecate._types import DeprecationConfig, TargetMode
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._findings import _Check, _make_finding, _Rule
@@ -106,4 +107,47 @@ def _project(root: Path, name: str, *, pyproject: str = "", body: str = "", brok
         (pkg / "broken.py").write_text(_BROKEN_SUBMODULE)
     if pyproject:
         (root / "pyproject.toml").write_text(pyproject)
+    return pkg
+
+
+# One wrapper that names its replacement, so `message-required` passes it; its versions are filled in per test.
+_VERSIONED_WRAPPER_INIT = """\
+from deprecate import deprecated
+
+
+def new_fn(x: int) -> int:
+    return x
+
+
+@deprecated(target=new_fn, {versions})
+def old_fn(x: int) -> int:
+    pass
+"""
+#: A renamed dataclass field with the given version keywords; its hooks share one schedule.
+_FIELD_RENAME_INIT = """\
+from dataclasses import dataclass
+
+from deprecate import deprecated_fields
+
+
+@deprecated_fields({{"weight": "mass"}}, {versions})
+@dataclass
+class Parcel:
+    mass: float = 0.0
+"""
+
+
+def _write_baseline(path: Path, ids: list[str]) -> Path:
+    """Write a baseline report at *path* accepting *ids*, in the report layout this pyDeprecate writes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    report = {"schema": _REPORT_SCHEMA, "findings": [{"id": item} for item in ids]}
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
+
+
+def _pkg_with_files(pkg: Path, files: dict[str, str]) -> Path:
+    """Create the package directory *pkg* holding *files* (file name -> source) and return it."""
+    pkg.mkdir(parents=True)
+    for name, source in files.items():
+        (pkg / name).write_text(source)
     return pkg

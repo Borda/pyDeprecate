@@ -8,6 +8,7 @@ example) says so on stderr.
 
 """
 
+import os
 import sys
 from pathlib import Path, PurePath
 from typing import Any, Optional
@@ -107,7 +108,8 @@ def _artifact_location(source: PurePath, root: PurePath) -> dict[str, str]:
     """
     try:
         # a URI reference: a space, `#`, `?` or `%` in a directory name is percent-encoded, as `as_uri()` does below
-        return {"uri": quote(source.relative_to(root).as_posix(), safe="/"), "uriBaseId": _SRCROOT}
+        # the file system's own bytes, since a name that is not valid UTF-8 has no other encoding
+        return {"uri": quote(os.fsencode(source.relative_to(root).as_posix()), safe="/"), "uriBaseId": _SRCROOT}
     except ValueError:
         return {"uri": source.as_uri()}
 
@@ -269,4 +271,5 @@ def _write_sarif(path: str, record: _RunRecord, exit_code: int) -> None:
         exit_code: The process exit code (0 or 1; the file is never written for 2 or 3).
 
     """
-    _write_json_file(path, lambda: _build_sarif(record, exit_code), "SARIF report")
+    # code scanning parses the upload with readers of its own, so no string in it may hold a lone surrogate
+    _write_json_file(path, lambda: _build_sarif(record, exit_code), "SARIF report", spell_surrogates=True)

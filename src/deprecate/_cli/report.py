@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
@@ -27,6 +28,9 @@ from deprecate._gaps import (
 from deprecate.audit import DeprecationWrapperInfo, TableStyle
 from deprecate.audit._findings import _Finding, _Rule
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
+
+#: A character UTF-8 has no bytes for, such as one read from a file name that is not valid UTF-8.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def _is_package_available(name: str) -> bool:
@@ -67,6 +71,8 @@ class _Gap(NamedTuple):
     rules: Optional[frozenset[str]] = None
     #: Own members already settled by the class body when this gap only skips part of it.
     settled_members: Optional[frozenset[str]] = None
+    #: Class whose renamed fields could not be listed, or ``*`` for one its module serves under an unknown name.
+    field_class: Optional[str] = None
 
     @property
     def hint(self) -> str:
@@ -319,6 +325,7 @@ def _print_gap(
     subject: Optional[tuple[str, str]] = None,
     rules: Optional[frozenset[str]] = None,
     settled_members: Optional[frozenset[str]] = None,
+    field_class: Optional[str] = None,
 ) -> None:
     """Print one gap line ``pydeprecate gap: <kind>: <detail>`` to stderr, unwrapped, and record it for the run.
 
@@ -329,18 +336,26 @@ def _print_gap(
             taken for a stale one; ``None`` when the gap names no single wrapper.
         rules: Rules this particular gap skipped, or ``None`` to use the rules associated with its kind.
         settled_members: Own members the reader could still audit when a base or field schedule was unresolved.
+        field_class: Class whose renamed fields were skipped, or ``*`` for one its module serves under an unknown name.
 
     """
     print(f"pydeprecate gap: {kind.value}: {detail}", file=sys.stderr, flush=True)
     record = _RUN_RECORD.get()
     if record is not None:
-        record.gaps.append(_Gap(kind, detail, record.current_path, subject, rules, settled_members))
+        record.gaps.append(_Gap(kind, detail, record.current_path, subject, rules, settled_members, field_class))
 
 
 def _print_found_gaps(gaps: Iterable[_FoundGap]) -> None:
     """Print and record discovered gaps in encounter order for the current scan path."""
     for gap in gaps:
-        _print_gap(gap.kind, gap.detail, subject=gap.subject, rules=gap.rules, settled_members=gap.settled_members)
+        _print_gap(
+            gap.kind,
+            gap.detail,
+            subject=gap.subject,
+            rules=gap.rules,
+            settled_members=gap.settled_members,
+            field_class=gap.field_class,
+        )
 
 
 def _recorded_gaps() -> list[_FoundGap]:
@@ -349,7 +364,9 @@ def _recorded_gaps() -> list[_FoundGap]:
     if record is None:
         return []
     gaps = (gap for gap in record.gaps if gap.path == record.current_path)
-    return [_FoundGap(gap.kind, gap.detail, gap.subject, gap.rules, gap.settled_members) for gap in gaps]
+    return [
+        _FoundGap(gap.kind, gap.detail, gap.subject, gap.rules, gap.settled_members, gap.field_class) for gap in gaps
+    ]
 
 
 def _report_nested_files(directory: Path) -> None:
@@ -714,24 +731,32 @@ def _write_report(path: str, record: _RunRecord, exit_code: int = 0) -> None:
     _write_json_file(path, lambda: _build_report(record, exit_code), "JSON report")
 
 
-def _write_json_file(path: str, build: Callable[[], dict[str, Any]], label: str) -> None:
+def _write_json_file(
+    path: str, build: Callable[[], dict[str, Any]], label: str, *, spell_surrogates: bool = False
+) -> None:
     """Write the JSON document *build* returns to *path*; any failure only prints an advisory and never raises.
 
-    The document is built and encoded to UTF-8 before the file is touched, so a failing build or a string UTF-8 cannot
-    encode (a lone surrogate) leaves no empty or partial file behind for a CI step to publish. The bytes go to a
-    temporary sibling that then replaces *path* in one step, so a write failing midway (a full disk) leaves *path*
-    as it was, never truncated; the temporary file is removed on failure.
+    The document is built and encoded to UTF-8 before the file is touched, so a failing build leaves no empty or partial
+    file behind for a CI step to publish. The bytes go to a temporary sibling that then replaces *path* in one step, so
+    a write failing midway (a full disk) leaves *path* as it was, never truncated; the temporary file is removed on
+    failure. A lone surrogate, which UTF-8 cannot encode, is written as a JSON escape and reads back unchanged.
 
     Args:
         path: File to write; missing parent directories are created.
         build: Returns the document; called inside the guard, so its ``OSError`` or ``ValueError`` is reported too.
         label: What the file is, for the advisory: ``JSON report`` or ``SARIF report``.
+        spell_surrogates: Write a lone surrogate as the plain text of its escape, for a reader that may refuse a JSON
+            string holding one.
 
     """
     out_path = Path(path)
     temp_path: Optional[Path] = None
     try:
-        data = (json.dumps(build(), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        text = json.dumps(build(), indent=2, ensure_ascii=False) + "\n"
+        if spell_surrogates:
+            # with a backslash in front, the escape written below reads back as text, not as a surrogate
+            text = _LONE_SURROGATE.sub(r"\\\g<0>", text)
+        data = text.encode("utf-8", errors="backslashreplace")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         # a sibling, so the replace is a rename within one directory; the random part keeps concurrent writers apart
         temp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")

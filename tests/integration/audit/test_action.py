@@ -771,6 +771,16 @@ class TestActionSummary:
         assert result.returncode == exit_code, result.stdout + result.stderr
         assert "::warning title=pyDeprecate::could not write the job summary: " in result.stdout
 
+    def test_job_summary_escapes_a_lone_surrogate(self, tmp_path: Path) -> None:
+        r"""A table naming a field alias UTF-8 cannot encode reaches the job summary with ``\udcff`` spelled out.
+
+        The JSON report gives the alias back unchanged. An encoding error here would stop the Action before it writes
+        its step outputs, so later steps would miss the counts of a gate that ran.
+
+        """
+        action_runner.append_summary("| `weight\udcff` |", {"GITHUB_STEP_SUMMARY": str(_summary_path(tmp_path))})
+        assert r"| `weight\udcff` |" in _summary_path(tmp_path).read_text(encoding="utf-8")
+
     @pytest.mark.subprocess
     @pytest.mark.parametrize("subcommand", ["check", "status"])
     def test_unwritable_report_keeps_gate_result(
