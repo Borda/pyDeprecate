@@ -30,6 +30,7 @@ ACCEPTED = {
 
 def test_deprecations_are_healthy():
     """Fail on every open finding and on every part of the package that was not audited."""
+    # "0.1" is the version of the test module above; leave `current_version` out to audit your installed version
     result = audit_deprecations(my_package, current_version="0.1", rules=RULES)
     open_findings = [finding.message for finding in result.findings if finding.id not in ACCEPTED]
     assert not open_findings, "\n".join(open_findings)

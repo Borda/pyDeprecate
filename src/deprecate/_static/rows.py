@@ -578,6 +578,7 @@ def _claims_base(
     module_classes: Optional[dict[_PlainClass, str]],
     *,
     report: bool,
+    settled_members: frozenset[str],
 ) -> bool:
     """Tell whether a subclass lists the renames of an unclaimed base, reporting a private base it cannot list."""
     base = owner.cls
@@ -594,7 +595,15 @@ def _claims_base(
     # A shadowed private base remains available to siblings.
     reason = "shadowed field aliases" if owner.hidden else "private field declarations in another module"
     detail = f"{module}.{name}: {reason} on {base.own_name}"
-    reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail, subject=(module, name), field_class=name))
+    reader.gaps.append(
+        _FoundGap(
+            _GapKind.STATIC_UNRESOLVED,
+            detail,
+            subject=(module, name),
+            settled_members=settled_members,
+            field_class=name,
+        )
+    )
     reader.settled_fields.add(id(base))
     return False
 
@@ -625,7 +634,9 @@ def _field_rows(
         claim = claim_fields and (seen is None or id(cls) not in seen)
         # A base without a public binding can be claimed by its first public subclass, but not through a proxy.
         if claim and cls is not lineage[0]:
-            claim = seen is not None and _claims_base(reader, module, name, owner, module_classes, report=not issue)
+            claim = seen is not None and _claims_base(
+                reader, module, name, owner, module_classes, report=not issue, settled_members=settled_members
+            )
         field_class = name if claim else field_class
         claim = claim and not issue
         # An added property replaces a later member. An accepted one keeps its row where its layers are claimed.

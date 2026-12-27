@@ -229,6 +229,22 @@ class TestStaleBaselineScope:
             pytest.param(
                 {
                     "__init__.py": "",
+                    "_base.py": _PRIVATE_FIELD_RENAME,
+                    "api.py": _PRIVATE_FIELD_SUBCLASS.replace("    pass\n", "    def own(self): return self.mass\n"),
+                },
+                cmd_expiry,
+                {"version": "3.0", "static": True},
+                [
+                    "expired:gappkg.api:[weight]Parcel.__init__",
+                    "expired:gappkg.api:Parcel.weight",
+                    "expired:gappkg.api:Parcel.own",  # the team dropped its decorator and the source shows it
+                ],
+                1,
+                id="plain-method-over-private-base-in-another-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "",
                     "_base.py": _PRIVATE_FIELD_RENAME.replace('"mass"}', 'str("mass")}'),
                     "api.py": _PRIVATE_FIELD_SUBCLASS,
                 },
