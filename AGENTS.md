@@ -55,7 +55,10 @@ Write a clear explanation linking to both sources, then let maintainers decide o
 
 - Use [branch naming convention](.github/CONTRIBUTING.md#-branch-naming-convention): `{type}/{issue-nb}-description`
 - Types: `fix/`, `feat/`, `docs/`, `refactor/`, `test/`, `chore/`
-- **One leg on the ground** — a refactor changes source or tests, never both in one pull request, so the unchanged side proves the other. A fix or feature adds its own tests and leaves the existing ones alone, unless the behaviour they assert is what changes
+- **One leg on the ground** — a refactor changes source or tests, never both in one pull request, so the unchanged side proves the other
+  - when a refactor uncovers a bug, fix the code in the same pull request, with a test that fails without the fix; this is the one case where a refactor changes both sides, and the pull request describes the bug
+  - a fix or feature first extends the existing tests, usually with a new parametrized case, and adds a new test only for what they cannot cover
+  - what an existing test asserts changes only when that behaviour is what the pull request changes
 
 ### Bug Fixes
 

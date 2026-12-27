@@ -159,7 +159,10 @@ If no issue exists, open one first to discuss the change before implementing it.
 - **One PR = one logical change** — This makes your PR easier to review and understand
 - **Smaller PRs are easier to review** — Large PRs can be overwhelming and take longer to merge
 - **Split large changes into multiple PRs** — Break complex features into smaller, manageable pieces
-- **Keep one leg on the ground** — A refactor changes source or tests, never both in one PR, so the unchanged side proves the other. A fix or feature adds its own tests and leaves the existing ones alone, unless the behaviour they assert is what changes
+- **Keep one leg on the ground** — A refactor changes source or tests, never both in one PR, so the unchanged side proves the other
+  - When a refactor uncovers a bug, fix the code in the same PR, with a test that fails without the fix. This is the one case where a refactor changes both sides; describe the bug in the PR
+  - A fix or feature first extends the existing tests, usually with a new parametrized case, and adds a new test only for what they cannot cover
+  - What an existing test asserts changes only when that behaviour is what the PR changes
 
 ### Reviewing PRs
 
