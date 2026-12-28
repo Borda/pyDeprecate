@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, Optional, Union
 
 from deprecate._gaps import _INNER_DEPRECATION
-from deprecate._static.consts import _DEPRECATE_MODULES, _Factory
+from deprecate._static.consts import _DEPRECATE_MODULES, _TYPE_CHECKING_FLAGS, _Factory
 from deprecate._static.scope import _direct_bindings, _dotted, _globals_rebinds, _NameBinding, _scope_events, _single
 from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
@@ -144,36 +144,53 @@ class _SourceWrapper:
     fallback_attrs: Optional[set[str]] = field(default_factory=set)
 
 
-def _inner_layers(
-    wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["_Value", bool]]
-) -> tuple[tuple[DeprecationConfig, ...], Optional[str]]:
-    """Return the readable inner deadlines and the reason any schedule remains incomplete.
+class _InnerLayers(NamedTuple):
+    """The schedules below a wrapper's own, and what the source leaves open about them."""
+
+    schedules: tuple[DeprecationConfig, ...]
+    #: Why a layer may be missing, which every rule has to know.
+    reason: Optional[str]
+    #: Why the start of a listed schedule is unknown, which matters to the grace window alone.
+    start_reason: Optional[str]
+
+
+def _inner_layers(wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["_Value", bool]]) -> _InnerLayers:
+    """Return the readable inner deadlines and the reasons any schedule remains incomplete.
 
     A computed start leaves grace unknown, but expiry still needs the literal deadline.
-    A decorator may drop a link entirely. *resolve* follows in-tree import references.
+    A decorator may drop a link entirely, and the innermost layer may wrap an object the source does not settle.
+    *resolve* follows in-tree import references.
 
     Examples:
         >>> outer = _SourceWrapper("pkg", False, "callable", DeprecationConfig(remove_in="4"))
         >>> outer.wrapped = _SourceWrapper("pkg", False, "callable", DeprecationConfig(remove_in="2"))
-        >>> layers, reason = _inner_layers(outer, resolve=lambda value: (value, False))
-        >>> [config.remove_in for config in layers], reason
-        (['2'], None)
+        >>> layers = _inner_layers(outer, resolve=lambda value: (value, False))
+        >>> [config.remove_in for config in layers.schedules], layers.reason, layers.start_reason
+        (['2'], None, None)
+        >>> outer.wrapped.unresolved_input = "_old if flag else new"
+        >>> _inner_layers(outer, resolve=lambda value: (value, False)).reason
+        'factory input `_old if flag else new` is not resolved'
 
     """
     layers: list[DeprecationConfig] = []
     reason = _INNER_DEPRECATION if wrapper.stacked else None
+    start_reason: Optional[str] = None
     seen = {id(wrapper)}
+    innermost = wrapper
     value, _ = resolve(wrapper.wrapped)
     while isinstance(value, _SourceWrapper) and id(value) not in seen:
         seen.add(id(value))
+        innermost = value
         if value.stacked or "remove_in" in value.unresolved:
             reason = _INNER_DEPRECATION
-        elif "deprecated_in" in value.unresolved and reason is None:
-            reason = f"inner deprecation: {value.unresolved['deprecated_in']}"
+        elif "deprecated_in" in value.unresolved and start_reason is None:
+            start_reason = f"inner deprecation: {value.unresolved['deprecated_in']}"
         if "remove_in" not in value.unresolved:
             layers.append(value.config)
         value, _ = resolve(value.wrapped)
-    return tuple(layers), reason
+    if reason is None and value is None and innermost.unresolved_input:
+        reason = f"factory input `{innermost.unresolved_input}` is not resolved"
+    return _InnerLayers(schedules=tuple(layers), reason=reason, start_reason=start_reason)
 
 
 #: A definition the source shows and the import scan places a wrapper at.
@@ -386,6 +403,8 @@ class _ModuleScope(NamedTuple):
     #: Whether a star import may bind names the reader cannot list (pyDeprecate's own star imports aside).
     foreign_star: bool
     direct: set[ast.AST]
+    #: Ids of the ``if TYPE_CHECKING:`` statements, whose bodies type checkers read but the import never runs.
+    dead: frozenset[int]
 
 
 def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
@@ -402,7 +421,13 @@ def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
     for node in ast.walk(parsed.tree):  # a function's ``global name`` may rebind it at runtime
         for name in node.names if isinstance(node, ast.Global) else ():
             events.setdefault(name, []).append(_NameBinding("other"))
-    rebinds = _globals_rebinds(parsed.tree)
+    # every rule that asks what the import runs skips these bodies, so they are found once, here
+    dead = frozenset(
+        id(node)
+        for node in ast.walk(parsed.tree)
+        if isinstance(node, ast.If) and _qualified_name(parsed, events, node.test) in _TYPE_CHECKING_FLAGS
+    )
+    rebinds = _globals_rebinds(parsed.tree, dead=dead)
     for name in rebinds or ():  # as may ``globals()["NAME"] = ...``
         events.setdefault(name, []).append(_NameBinding("other"))
     foreign_star = any(
@@ -411,4 +436,4 @@ def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
         and _absolute_import(parsed.name, parsed.is_package, node) not in _DEPRECATE_MODULES
         for node in parsed.tree.body
     )
-    return _ModuleScope(events, rebinds is None, foreign_star, _direct_bindings(parsed.tree.body))
+    return _ModuleScope(events, rebinds is None, foreign_star, _direct_bindings(parsed.tree.body), dead)

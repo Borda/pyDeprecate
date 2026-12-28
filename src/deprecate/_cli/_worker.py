@@ -143,6 +143,8 @@ def _run(request: dict[str, Any]) -> dict[str, Any]:
                 }
                 for gap in record.gaps
             ],
+            # one path is scanned here, so its ids need no path of their own
+            "exempt_ids": sorted(set().union(*record.exempt_ids.values())),
             "table": table,
             "table_error": table_error,
         }

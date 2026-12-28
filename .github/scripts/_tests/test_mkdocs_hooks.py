@@ -165,7 +165,7 @@ Use its canonical import.
 
         """
         markdown = "## Topic\n\n### Question?\n\nFirst line\ncontinues here.\n"
-        assert _first_question_answers(markdown) == ["First line continues here."]
+        assert _pydeprecate_faq_entries(markdown) == [{"name": "Question?", "text": "First line continues here."}]
 
     def test_every_page_question_has_an_entry(self) -> None:
         """Every question on the actual troubleshooting page appears exactly once.

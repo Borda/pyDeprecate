@@ -263,7 +263,8 @@ def _wrapper_findings(info: DeprecationWrapperInfo) -> list[_Finding]:
     label = _format_subject(info)
     findings: list[_Finding] = []
     if info.invalid_args:
-        names = tuple(info.invalid_args)
+        # a mapping key may be any object, which only the text form can join
+        names = tuple(map(str, info.invalid_args))
         message = f"{label} maps argument(s) its signature does not have: {', '.join(names)}"
         findings.append(_make_finding(info, _Rule.INVALID_ARGS, _Check.CHECK, message, names))
     if info.misconfigured_target:
@@ -274,7 +275,7 @@ def _wrapper_findings(info: DeprecationWrapperInfo) -> list[_Finding]:
         message = f"{label} is an inner-order `@property @deprecated`; its setter and deleter are unprotected"
         findings.append(_make_finding(info, _Rule.INNER_ORDER_PROPERTY, _Check.CHECK, message))
     if info.identity_args_mapping:
-        names = tuple(info.identity_args_mapping)
+        names = tuple(map(str, info.identity_args_mapping))
         message = f"{label} maps argument(s) to themselves: {', '.join(names)}"
         findings.append(_make_finding(info, _Rule.IDENTITY_MAPPING, _Check.CHECK, message, names))
     if info.no_effect:
@@ -282,7 +283,7 @@ def _wrapper_findings(info: DeprecationWrapperInfo) -> list[_Finding]:
         message = f"{label} has no effect on its callers" + (f": {', '.join(reasons)}" if reasons else "")
         findings.append(_make_finding(info, _Rule.NO_EFFECT, _Check.CHECK, message, reasons))
     if info.args_mapping_positional_only:
-        names = tuple(info.args_mapping_positional_only)
+        names = tuple(map(str, info.args_mapping_positional_only))
         message = f"{label} maps argument(s) to positional-only constructor parameters: {', '.join(names)}"
         findings.append(_make_finding(info, _Rule.POSITIONAL_ONLY_MAPPING, _Check.CHECK, message, names))
     if info.chain_type is not None:

@@ -51,6 +51,7 @@ from deprecate._cli.report import (
     _join_tables,
     _print,
     _print_found_gaps,
+    _record_exempt,
     _record_findings,
     _record_options,
     _record_scan,
@@ -80,7 +81,7 @@ from deprecate.audit import (
     TableStyle,
 )
 from deprecate.audit._evaluate import _evaluate_expiry, _evaluate_policy, _GapLog, _PolicyFindings
-from deprecate.audit._findings import _Check, _Finding, _Rule, _wrapper_findings
+from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule, _wrapper_findings
 from deprecate.audit._policy import _policy_findings
 from deprecate.audit._report import _render_deprecation_table, _resolve_table_version
 from deprecate.audit._scan import _is_excluded
@@ -562,6 +563,9 @@ class _UncheckedBaseline:
         partial_subtrees: dict[str, frozenset[str]] = {}
         field_owners: set[str] = set()
         for gap in gaps:
+            if gap.kind is _GapKind.MODULE_NOT_AUDITED:
+                # it can also name a class the scan failed to inspect, or a wrapper it read only in part
+                subtrees.add(gap.detail.partition(":")[0])
             if gap.subject is not None:
                 rules = gap.rules if gap.rules is not None else _SKIPPED_WRAPPER_RULES.get(gap.kind, ())
                 wrappers.update((rule, *gap.subject) for rule in rules)
@@ -603,21 +607,33 @@ class _UncheckedBaseline:
         return False
 
 
+def _evaluated_rules(plan: _PathPlan, subcommand: str) -> set[str]:
+    """Return the rules *subcommand* evaluates on the path of *plan*, without a policy rule its settings switch off."""
+    rules = {rule.value for rule in _Rule if _level(rule, subcommand) is not None}
+    if plan.policy is not None:
+        spec = plan.policy[0]
+        if not spec.checks_grace:
+            rules.discard(_Rule.MIN_GRACE.value)
+        if not spec.message_required:
+            rules.discard(_Rule.MESSAGE_REQUIRED.value)
+    return rules
+
+
 def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: str) -> None:
     """Say how many findings the ignore lists and baselines suppressed, and count the entries that matched none.
 
     A baseline id counts as stale only for a rule this subcommand evaluates and whose check actually ran on the path
-    whose baseline holds it and on its wrapper (no gap such as ``remove_in not PEP 440`` names the wrapper), in a module
-    that path's scan audited (inside the scanned package, not excluded, imported), and only when no path matched it; it
-    is reported once on stderr and never fails the run. Unused ignore entries — matched on no path — are only counted
-    for the report: an entry for a check that did not run is legitimately unused.
+    whose baseline holds it and on its wrapper (no gap such as ``remove_in not PEP 440`` names the wrapper, and no
+    setting such as ``min-grace = {instance = false}`` exempts its kind), in a module that path's scan audited (inside
+    the scanned package, not excluded, imported), and only when no path matched it; it is reported once on stderr and
+    never fails the run. Unused ignore entries — matched on no path — are only counted for the report: an entry for a
+    check that did not run is legitimately unused.
 
     """
     kinds = Counter({item.finding.id: item.kind for item in record.suppressed}.values())
     if kinds:
         total = sum(kinds.values())
         _print(f"\n{total} finding(s) suppressed (ignore: {kinds['ignore']}, baseline: {kinds['baseline']}).")
-    evaluated = {rule.value for rule in _Rule if _level(rule, subcommand) is not None}
     planned = {plan.path for plan in plans}
     entries: set[str] = set()
     used_entries: set[str] = set()
@@ -628,6 +644,7 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
     for plan in plans:
         if plan.suppressor is None:
             continue
+        evaluated = _evaluated_rules(plan, subcommand)
         own_gaps = [gap for gap in record.gaps if gap.path == plan.path or gap.path not in planned]
         skipped = {rule for gap in own_gaps for rule in _SKIPPED_RULES.get(gap.kind, ())}
         not_audited = frozenset(
@@ -647,7 +664,7 @@ def _report_suppression(record: _RunRecord, plans: list[_PathPlan], subcommand: 
         if skipped or not_audited:
             in_scope = plan.suppressor.evaluated_baseline(evaluated, plan.audits)
             skipped_ids.update(in_scope - candidates)
-        expected_ids.update(candidates - skipped_here)
+        expected_ids.update(candidates - skipped_here - record.exempt_ids.get(plan.path, set()))
         unlisted_modules.update(gap.subject[0] for gap in own_gaps if gap.subject and gap.field_class == "*")
         used_ids |= plan.suppressor.used_ids
     record.ignore_unmatched = len(entries - used_entries)
@@ -725,6 +742,8 @@ def _worker_findings(scan: _ScanRecord, check: str) -> Optional[list[_Finding]]:
     phase = scan.worker["phases"][check]
     sys.stdout.write(phase["stdout"])
     sys.stderr.write(phase["stderr"])
+    if check == "policy":
+        _record_exempt(scan.worker["exempt_ids"])
     raw = scan.worker["checks"][check]
     if raw is None:
         return None
@@ -820,6 +839,9 @@ def _policy_derive(
     """
     derive = findings if findings is not None else _policy_findings
     violations = _evaluate_policy(wrappers, spec, _CLI_GAPS, derive=derive)
+    if spec.checks_grace:
+        exempt = [info for info in wrappers if spec.grace_for(info) is None]
+        _record_exempt([_make_finding(info, _Rule.MIN_GRACE, _Check.POLICY, "").id for info in exempt])
     return None if violations is None else _record_findings(violations)
 
 

@@ -553,6 +553,9 @@ def _returns_coroutine(target: Union[Callable[..., Any], TargetMode]) -> bool:
     """Recognize coroutine functions and async callable instances, including partials over either."""
     layers = _partial_chain(target)
     if layers:
+        # a partial subclass can define an async ``__call__`` of its own, whatever it wraps
+        if any(inspect.iscoroutinefunction(type(layer).__call__) for layer in layers):
+            return True
         target = layers[-1].func
     return inspect.iscoroutinefunction(target) or (
         not inspect.isclass(target) and inspect.iscoroutinefunction(getattr(type(target), "__call__", None))
@@ -1297,7 +1300,8 @@ def _build_call_plan(ctx: _WrapperContext, args: tuple[Any, ...], kwargs: dict[s
     _emit_call_warning(ctx, reason_callable, reason_argument)
     target_func: Optional[Callable[..., Any]] = None
     if not verbatim:
-        if ctx.target is TargetMode.ARGS_REMAP and facts.source_has_var_positional:
+        # Python leaves a keyword named like a positional-only parameter to ``**kwargs``, with or without ``*args``.
+        if ctx.target is TargetMode.ARGS_REMAP and (facts.source_has_var_positional or facts.source_keyword_overflow):
             kwargs, keyword_overflow = _split_kept_keywords(
                 ctx=ctx, kwargs=kwargs, original_kwargs=original_kwargs, overflow=keyword_overflow
             )
@@ -1409,6 +1413,9 @@ def _restore_plan_keywords(ctx: _WrapperContext, plan: _CallPlan, kw_args: dict[
         # An empty redirect keeps the name. Split-off keywords bypass renaming even if the corresponding positional
         # value was renamed.
         name = key if redirect == "" or key in plan.keyword_overflow else redirect
+        # The caller also passed the new name, which wins and keeps its own place, so the ignored old one holds none.
+        if name != key and name in plan.original_kwargs and mapping.get(name, name) in ("", name):
+            continue
         # A dropped keyword maps to None and holds no place for another keyword renamed to its old name. Neither does a
         # renamed one whose value went to a positional slot: the split-off keyword of that name has its own place.
         if name is not None and name in merged and (key == name or name not in plan.keyword_overflow):

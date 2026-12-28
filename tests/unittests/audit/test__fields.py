@@ -116,13 +116,16 @@ def test_replacement_property_keeps_every_public_binding() -> None:
     [
         pytest.param("public", "Order", id="siblings"),
         pytest.param("nested", "Shop.Order", id="nested"),
+        pytest.param("retired-alone", "Order", id="deprecated-class"),
+        pytest.param("retired", "Shipment", id="sibling-of-deprecated-class"),
     ],
 )
 def test_private_base_schedule_reaches_public_subclass_once(layout: str, owner: str) -> None:
     """Audit a shared schedule even when its declaring class is private.
 
     The public order models inherit a field from an internal record. A release check must surface the deadline
-    exactly once, even with multiple subclasses and a second binding of the first one.
+    exactly once, even with multiple subclasses and a second binding of the first one. It must not disappear when the
+    public class is deprecated in place either.
     """
     module = field_audit.private_base_models(layout)
     rows = find_deprecation_wrappers(module)
@@ -187,13 +190,21 @@ def test_rename_checks_pass_until_first_deadline() -> None:
     """Treat field mappings as active migration guidance, independent of accessor signatures.
 
     A release job runs configuration, chain and policy checks before the first removal date. No mapping refers
-    to an accessor argument, and the two independent declarations never forward to each other.
+    to an accessor argument, and the two independent declarations never forward to each other. The expiry and policy
+    checks do read the field schedules: the currency migration expires at 2.0 and is the only one shorter than two
+    major releases.
     """
     rows = find_deprecation_wrappers(field_audit)
     assert [finding for row in rows for finding in _wrapper_findings(row)] == []
     assert validate_deprecation_chains(field_audit) == []
     assert validate_deprecation_policy(field_audit) == []
     assert validate_deprecation_expiry(field_audit, current_version="1.9") == []
+    currency = ["Invoice.__init__", "Invoice.__setstate__", "Invoice.code"]
+    expired = validate_deprecation_expiry(field_audit, current_version="2.0")
+    short_grace = validate_deprecation_policy(field_audit, min_grace="2.0")
+    for messages in (expired, short_grace):
+        assert len(messages) == len(currency)
+        assert all(any(f"{field_audit.__name__}.{name}`" in message for message in messages) for name in currency)
 
 
 def test_baseline_accepts_only_expired_layer(tmp_path: Path) -> None:

@@ -25,6 +25,7 @@ import sys
 import warnings
 import weakref
 from typing import Any, Callable
+from unittest.mock import patch
 
 import pytest
 
@@ -39,6 +40,7 @@ from deprecate.proxy import (
 )
 from tests._helpers import _captured_warnings
 from tests.collections.api_current.core import InPlaceAliasSource
+from tests.collections.api_deprecated import core as api_deprecated_core
 from tests.collections.api_deprecated import regressions as api_deprecated_regressions
 from tests.collections.api_deprecated.core import DepPositionalOnlyRequired, DeprecatedEnum, RedirectedDataClass
 from tests.collections.api_deprecated.regressions import (
@@ -786,12 +788,13 @@ class TestInPlaceClassInstances:
     def test_enum_member_round_trips_to_the_same_member(self, protocol: int) -> None:
         """A member of an ``Enum`` deprecated in place pickles and loads back as the very same member, silently.
 
-        A service caches ``Status.ACTIVE`` with pickle (a task queue payload, a ``multiprocessing`` argument) and later
-        deprecates ``Status`` in place. The member reduces to ``(Status, (value,))`` through the enum's own
-        ``__reduce_ex__``; the module-level name now holds the proxy, so the class reference is swapped for a rebuild
+        A service sends ``Status.ACTIVE`` through pickle (a task queue payload, a ``multiprocessing`` argument) while
+        ``Status`` is deprecated in place. The member reduces to ``(Status, (value,))`` through the enum's own
+        ``__reduce_ex__``; the module-level name holds the proxy, so the class reference is swapped for a rebuild
         helper that looks the value up on the real class. Loading must return the identical member and warn nothing,
         because the caller never touched the deprecated name. The member is read from the wrapped class because
-        reading it through the proxy would emit the deprecation warning.
+        reading it through the proxy would emit the deprecation warning. A payload written before the deprecation
+        names the class itself and is covered separately.
 
         """
         alias: Any = DeprecatedEnum
@@ -799,6 +802,26 @@ class TestInPlaceClassInstances:
 
         with assert_no_warnings(FutureWarning):
             restored = pickle.loads(pickle.dumps(member, protocol=protocol))  # noqa: S301 - payload produced in this test
+
+        assert restored is member
+
+    def test_enum_payload_written_before_deprecation_warns_on_load(self) -> None:
+        """A member cached before the ``Enum`` was deprecated in place loads as the same member, with a warning.
+
+        A service stores ``Status.ACTIVE`` in a cache, then upgrades to a release that deprecates ``Status``. The old
+        payload calls ``Status(value)`` by its published name, which now holds the proxy, so loading is a use of the
+        deprecated name: it returns the identical member and emits the deprecation warning, which a warnings-as-errors
+        setup turns into a failed load. The old payload is written while the module name still holds the real class.
+
+        """
+        alias: Any = DeprecatedEnum
+        member = alias.__wrapped__.ALPHA
+        # bind the real class under its published name, as before the deprecation
+        with patch.object(api_deprecated_core, "DeprecatedEnum", alias.__wrapped__):
+            payload = pickle.dumps(member)
+
+        with pytest.warns(FutureWarning, match="`DeprecatedEnum` was deprecated"):
+            restored = pickle.loads(payload)  # noqa: S301 - payload produced in this test
 
         assert restored is member
 
@@ -821,11 +844,17 @@ class TestInPlaceClassInstances:
 
         A saved member uses its own reconstruction callable and can only be serialized with a newer protocol.
         Registering the standard Enum adapter for that class would substitute protocol 2 and break its round trip.
+        The reducer writes the protocol it received into the payload, so the rebuild shows which one that was.
         """
         alias: Any = ProtocolEnum
         member = alias.__wrapped__.READY
         with assert_no_warnings(FutureWarning):
-            restored = pickle.loads(pickle.dumps(member, protocol=protocol))  # noqa: S301 - trusted round trip
+            payload = pickle.dumps(member, protocol=protocol)
+            rebuild = api_deprecated_regressions._restore_protocol_enum
+            # patched for the load only: pickle saves the rebuild function by name, which a mock cannot satisfy
+            with patch.object(api_deprecated_regressions, "_restore_protocol_enum", wraps=rebuild) as spy:
+                restored = pickle.loads(payload)  # noqa: S301 - trusted round trip
+        spy.assert_called_once_with("READY", protocol)
         assert restored is member
         assert type(member) not in copyreg.dispatch_table
 

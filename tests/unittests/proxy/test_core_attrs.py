@@ -958,6 +958,42 @@ class TestDeprecatedAttrs:
         assert "`builtins.float`" in messages[1]
         skip.assert_called_once_with()
 
+    @pytest.mark.parametrize(
+        ("skipped", "owner"), [pytest.param(True, "Current", id="skipped"), pytest.param(False, "Rewrite", id="active")]
+    )
+    @pytest.mark.parametrize(
+        "action",
+        [
+            pytest.param(lambda proxy: proxy.old, id="read"),
+            pytest.param(lambda proxy: setattr(proxy, "old", 3), id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), id="delete"),
+        ],
+    )
+    def test_rename_warning_names_class_behind_inner_flag(
+        self, action: Callable[[Any], object], skipped: bool, owner: str
+    ) -> None:
+        """Point a renamed attribute at the class that serves it, not at one the inner layer has switched off.
+
+        A settings class renames ``old`` to ``new`` and is itself being replaced by a rewrite behind a flag. While the
+        flag is off, the current class serves the name, so telling callers to use the rewrite would send them to a
+        class the application does not use yet.
+        """
+
+        class Current:
+            new = 1
+
+        class Rewrite:
+            new = 2
+
+        messages: list[str] = []
+        inner = make_warn_after_success_proxy(Current, target=Rewrite, skip_if=skipped, stream=None)
+        proxy = make_warn_after_success_proxy(
+            object, target=inner, attrs_mapping={"old": "new"}, stream=messages.append
+        )
+        action(proxy)
+        assert len(messages) == 1
+        assert f"in favor of `{owner}.new`" in messages[0]
+
     @pytest.mark.parametrize("wrapping", ["direct", "nested", "weak"])
     def test_callable_warning_names_partial_without_asking_its_flag(self, wrapping: str) -> None:
         """Name a partial over a deprecated class without running that class's condition.
@@ -1709,18 +1745,47 @@ class TestStackedFieldOwnership:
         assert proxy.old == (7 if read_only else 3)
         assert len(messages) == 1
 
+    def test_write_follows_one_lookup_of_a_computed_field(self) -> None:
+        """Store an override where the first lookup found the name, even when a second lookup would fail.
+
+        The replacement loads its default from a service that answers once and then drops the connection. Two retired
+        layers in front of it must act on the same answer, or the override lands on a copy nobody reads any more.
+        """
+
+        class _OneShot:
+            def __init__(self) -> None:
+                self.lookups = 0
+
+            def __getattr__(self, name: str) -> int:
+                if name != "old" or self.lookups:
+                    raise AttributeError(name)
+                self.lookups += 1
+                return 7
+
+        replacement, retired, oldest = _OneShot(), SimpleNamespace(old=0), SimpleNamespace(old=1)
+        inner = make_warn_after_success_proxy(retired, target=replacement, attrs_mapping={"old": None}, stream=None)
+        proxy = make_warn_after_success_proxy(oldest, target=inner, attrs_mapping={"old": None}, stream=None)
+        proxy.old = 3
+        assert vars(replacement) == {"lookups": 1, "old": 3}
+        assert (retired.old, oldest.old) == (0, 1)
+
     def test_write_to_computed_field_skips_inner_source_flag(self) -> None:
         """Store an override on the replacement without asking a flag that guards only the retired copy.
 
         The inner replacement computes ``old``. Its retired copy sits behind a flag that can no longer be read, which
-        does not matter while the replacement answers for the name.
+        does not matter while the replacement answers for the name. Its computed value is asked for only once, because
+        a real service behind it may answer differently the next time.
         """
 
         class _Defaults:
+            def __init__(self) -> None:
+                self.lookups = 0
+
             def __getattr__(self, name: str) -> int:
-                if name == "old":
-                    return 7
-                raise AttributeError(name)
+                if name != "old":
+                    raise AttributeError(name)
+                self.lookups += 1
+                return 7
 
         replacement, flag = _Defaults(), Mock(return_value=False)
         retired = make_warn_after_success_proxy(SimpleNamespace(old=0), skip_if=flag, stream=None)
@@ -1730,7 +1795,7 @@ class TestStackedFieldOwnership:
         )
         flag.side_effect = RuntimeError("configuration not loaded")
         proxy.old = 3
-        assert vars(replacement) == {"old": 3}
+        assert vars(replacement) == {"lookups": 1, "old": 3}
 
 
 class TestAttributeCycleGuard:

@@ -11,7 +11,7 @@ from deprecate._cli.report import _print_gap
 from deprecate._gaps import _GapKind
 from deprecate._static.checks import _static_policy_findings as _compute_policy_findings
 from deprecate._static.checks import _unresolved, _unresolved_grace_kind
-from deprecate._static.consts import _GRACE_KEYWORDS, _GUIDANCE_KEYWORDS
+from deprecate._static.consts import _GRACE_KEYWORDS, _GUIDANCE_KEYWORDS, _INNER_START
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._findings import _Finding, _id_symbol, _Rule
 from deprecate.audit._policy import _OnUnparsableVersion, _PolicySpec
@@ -44,15 +44,18 @@ def _report_unresolved(
                 rule for rule, keys in active_rules.items() if any(unresolved.get(key) == detail for key in keys)
             )
             subject = _format_subject(info)
-            outer = ""
-            if _Rule.EXPIRED.value in rules and info._inner_schedules:
-                outer = " outer deadline"
+            # on a stack, a schedule rule skips only the layer whose setting is unsettled and still checks the others
+            layer = ""
+            if detail == unresolved.get(_INNER_START):
+                layer = " inner schedule"
+            elif _Rule.EXPIRED.value in rules and info._inner_schedules:
+                layer = " outer deadline"
             elif _Rule.MIN_GRACE.value in rules and info._inner_schedules:
-                outer = " outer schedule"
-            # a schedule rule skips only the outer layer, but message-required skips the guidance, so one gap names both
-            if outer and _Rule.MESSAGE_REQUIRED.value in rules:
-                outer += " and migration guidance"
-            subject += outer
+                layer = " outer schedule"
+            # message-required skips the guidance as well, so one gap names both
+            if layer and _Rule.MESSAGE_REQUIRED.value in rules:
+                layer += " and migration guidance"
+            subject += layer
             _print_gap(
                 _GapKind.STATIC_UNRESOLVED,
                 f"{detail} ({subject} not checked)",

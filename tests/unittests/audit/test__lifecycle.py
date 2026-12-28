@@ -175,7 +175,7 @@ class TestGetDeprecationStatus:
         - a current version before ``remove_in`` maps to ``ACTIVE_WARNING`` (Deprecation Active);
         - a non-parseable ``remove_in`` maps to ``INVALID_REMOVAL_TARGET``;
         - ``current_version < deprecated_in`` maps to ``SCHEDULED_DEPRECATION``: ``deprecated_in`` parses cleanly
-          and the current version is below it, so the symbol is not yet emitting warnings to end users;
+          and the current version is below it; only the audit status differs, the wrapper already warns its callers;
         - a pre-release (``dev``/``a``/``b``) of the same base as ``remove_in`` maps to ``REMOVAL_IMMINENT``: the
           current release is a development pre-release of the eventual ``remove_in`` base, so the audit elevates
           the status above plain ``ACTIVE_WARNING`` to flag impending removal;

@@ -51,6 +51,12 @@ def _notice(message: str = _ARGUMENT_NOTICE) -> Iterator[None]:
     assert str(seen[0].message) == message
 
 
+def _copy_class(cls: type) -> type:
+    """Rebuild a shared fixture class with its own body, so decorating it leaves the original untouched."""
+    body = {name: value for name, value in vars(cls).items() if name not in ("__dict__", "__weakref__")}
+    return type(cls)(cls.__name__, cls.__bases__, body)
+
+
 class TestFieldUse:
     """Check alias semantics and exact user-facing diagnostics."""
 
@@ -322,11 +328,44 @@ class TestDeclarations:
         Tooling may read either variadic positional arguments or a signature explicitly set by the author.
         """
         before = inspect.signature(cls)
-        renamed: type = deprecated_fields({"data": "payload"}, **_DEPRS_CASE_RECORD_ARGS)(cls)
+        renamed: type = deprecated_fields({"data": "payload"}, **_DEPRS_CASE_RECORD_ARGS)(_copy_class(cls))
         assert inspect.signature(renamed) == before
         with pytest.warns(FutureWarning, match="payload"):
             assert renamed(*args, data=2).payload == 2
         assert inspect.signature(renamed) == before
+
+    def test_signature_of_callable_instance(self) -> None:
+        """Report the parameters of ``__call__`` for an instance, not those of the constructor.
+
+        A plugin registry inspects each callable step it receives to pass the right arguments. Renaming a constructor
+        parameter of a step class must not change what the registry sees on a finished step.
+        """
+
+        @deprecated_fields({"data": "payload"}, **_DEPRS_CASE_RECORD_ARGS)
+        class Step:
+            def __init__(self, payload: int = 0) -> None:
+                self.payload = payload
+
+            def __call__(self, first: int, *, last: int = 0) -> int:
+                return first + last
+
+        assert list(inspect.signature(Step).parameters) == ["payload"]
+        assert list(inspect.signature(Step()).parameters) == ["first", "last"]
+        assert not hasattr(Step(), "__signature__")
+
+    def test_empty_mapping_names_only_accepted_options(self) -> None:
+        """Explain an empty mapping in terms of what ``deprecated_fields`` accepts.
+
+        A maintainer fills the mapping from a table that turns out empty. The warning must not send them to the options
+        of ``deprecated``, which this decorator refuses.
+        """
+
+        class Step: ...
+
+        with pytest.warns(UserWarning, match="`@deprecated_fields` on `Step` got an empty mapping") as seen:
+            assert deprecated_fields({}, **_DEPRS_CASE_RECORD_ARGS)(Step) is Step
+        assert "target" not in str(seen[0].message)
+        assert "args_mapping" not in str(seen[0].message)
 
 
 class TestFieldWarnings:
@@ -665,6 +704,37 @@ class TestAllocation:
         assert cls(columns=9).columns == 9
         assert calls == [{keyword: 17}, {"columns": 9}]
 
+    def test_strict_mode_stops_before_custom_allocator(self) -> None:
+        """Refuse an old keyword before a custom allocator reserves anything.
+
+        A test suite turns deprecations into errors. The refused call must not leave a buffer that no object owns.
+        """
+        classes, calls = grids.allocating_grids()
+        with as_exceptions(), pytest.raises(DeprecatedError, match="columns"):
+            classes["Own"](width=17)
+        assert calls == []
+
+    def test_allocator_returning_other_type_still_warns(self) -> None:
+        """Announce the rename when a class hands out an object of another type.
+
+        A class acts as a factory: its allocator returns a plain number, so Python never runs the initializer that
+        normally warns. Callers that use the old keyword still need the notice, and strict mode must still refuse it.
+        """
+
+        @deprecated_fields({"data": "payload"}, **_DEPRS_CASE_RECORD_ARGS)
+        class Record:
+            def __new__(cls, payload: int = 0) -> Any:  # noqa: ANN401
+                return payload
+
+            def __init__(self, payload: int = 0) -> None: ...
+
+        with as_exceptions(), pytest.raises(DeprecatedError, match="payload"):
+            Record(data=1)  # type: ignore[call-arg]
+        with _notice():
+            assert Record(data=2) == 2  # type: ignore[call-arg]
+        with assert_no_warnings():
+            assert Record(payload=3) == 3
+
     def test_forward_to_object(self) -> None:
         """Consume the renamed input before it reaches the default allocator.
 
@@ -790,7 +860,14 @@ class TestFieldPickle:
 
     @_REQUIRES_SLOTS
     @pytest.mark.parametrize(
-        "protocol", [pytest.param(0, marks=_COLD_SLOTS), pytest.param(1, marks=_COLD_SLOTS), pickle.DEFAULT_PROTOCOL]
+        ("protocol", "constructed_first"),
+        [
+            pytest.param(0, False, marks=_COLD_SLOTS, id="cold-protocol-0"),
+            pytest.param(1, False, marks=_COLD_SLOTS, id="cold-protocol-1"),
+            pytest.param(pickle.DEFAULT_PROTOCOL, False, id="cold-default-protocol"),
+            pytest.param(0, True, id="constructed-protocol-0"),
+            pytest.param(1, True, id="constructed-protocol-1"),
+        ],
     )
     @pytest.mark.parametrize(
         "base",
@@ -799,13 +876,17 @@ class TestFieldPickle:
             pytest.param(getattr(legacy, "FrozenPacket", None), id="frozen"),
         ],
     )
-    def test_cold_frozen_child(self, protocol: int, base: type) -> None:
-        """Restore named state before any constructor runs.
+    def test_frozen_child(self, protocol: int, constructed_first: bool, base: type) -> None:
+        """Restore named state into a frozen slotted subclass, before or after its first construction.
 
         Older pickle protocols allocate through object directly, so the first state restoration may precede
-        any preparation of the subclass initializer.
+        any preparation of the subclass initializer. Python 3.10 users follow the documented recovery and construct
+        one instance before loading such a pickle.
         """
-        item = _load_saved(current.SavedPacket(3), legacy.frozen_child(base), {"data": 3}, protocol=protocol)
+        child = legacy.frozen_child(base)
+        if constructed_first:
+            child(payload=1, **({"timestamp": 2} if "timestamp" in inspect.signature(child).parameters else {}))
+        item = _load_saved(current.SavedPacket(3), child, {"data": 3}, protocol=protocol)
         assert item.payload == 3
         assert type(item).__getattribute__ is object.__getattribute__
 
@@ -860,6 +941,27 @@ class TestFieldPickle:
         saved.__dict__ = state
         item = _load_saved(saved, legacy.fresh_packet(), state)
         assert vars(item) == {"payload": expected}
+
+    def test_dictionary_value_beside_slot_of_same_name(self) -> None:
+        """Copy a value stored in the instance dictionary under the name of a slot.
+
+        A record keeps a slot for speed, and a cache writes into the instance dictionary under the same name. A copy
+        holds both values without the rename, so it must hold both with it.
+        """
+
+        class Base:
+            __slots__ = ("payload",)
+
+            def __init__(self, payload: int = 0) -> None:
+                self.payload = payload
+
+        @deprecated_fields({"data": "payload"}, **_DEPRS_CASE_RECORD_ARGS)
+        class Record(Base): ...
+
+        item = Record(1)
+        vars(item)["payload"] = 2
+        copied = copy.copy(item)
+        assert (copied.payload, vars(copied)) == (1, {"payload": 2})
 
     def test_multiple_bases(self) -> None:
         """Apply every inherited migration to the same object.

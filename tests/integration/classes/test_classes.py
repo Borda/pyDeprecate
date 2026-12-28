@@ -134,8 +134,10 @@ class TestDeprecatedEnums:
         self, proxy: _DeprecatedProxy, args: tuple[object, ...], kwargs: dict[str, object], member: str
     ) -> None:
         """Calling a deprecated Enum without a replacement Enum warns and returns its own member."""
+        # read from the real class: a member read through the proxy warns too and would hide a silent call
+        expected = getattr(proxy.__wrapped__, member)
         with pytest.warns(FutureWarning):
-            assert proxy(*args, **kwargs) is getattr(proxy, member)
+            assert proxy(*args, **kwargs) is expected
 
     def test_enum_invalid_value_raises_value_error(self) -> None:
         """Test that invalid Enum values still raise ValueError."""
@@ -453,7 +455,8 @@ class TestDeprecatedClassWithTargetMode:
         """A mapping alone is enough to rename a constructor argument.
 
         A maintainer renames one constructor keyword and writes only ``@deprecated(args_mapping=...)`` on the class,
-        with no ``target`` and nothing to inject. The old keyword must warn and still reach the constructor.
+        with no ``target`` and nothing to inject. The old keyword must warn and still reach the constructor. With the
+        default warning budget only the first such call warns, and later calls keep being renamed silently.
 
         """
         with warnings.catch_warnings():
@@ -461,8 +464,10 @@ class TestDeprecatedClassWithTargetMode:
             cls = make_class_omitted_target_with_args_mapping()
 
         with pytest.warns(FutureWarning, match="`old_key` -> `new_key`"):
-            instance = cls(old_key=3)
-        assert instance.new_key == 3
+            first = cls(old_key=3)
+        with assert_no_warnings(FutureWarning):
+            second = cls(old_key=4)
+        assert (first.new_key, second.new_key) == (3, 4)
 
     @pytest.mark.parametrize(
         "build",

@@ -29,7 +29,7 @@ from deprecate import validate_deprecation_expiry
 # For testing purposes, we use the test module; normally you would import your own package
 from tests.collections.api_deprecated import core as my_package
 
-# Scan your package for expired deprecations - using early-version that won't have expirations
+# Scan your package for expired deprecations - at an early version only the oldest deadlines are due
 expired = validate_deprecation_expiry(my_package, "0.2")
 print(f"Found {len(expired)} expired")  # Returns a list of error messages (empty list = no expired)
 
@@ -221,7 +221,7 @@ Mixed bumps miss the release boundaries on which projects promise removals.
 
 #### Per-kind windows
 
-**Unreleased.** To allow longer migrations for modules or classes, set `min-grace` by *kind*. On releases without this feature, use one window for all kinds. A kind you leave out keeps the built-in `"0.3"` window:
+Since v0.17, you can allow longer migrations for modules or classes by setting `min-grace` by *kind*. Before v0.17, use one window for all kinds. A kind you leave out keeps the built-in `"0.3"` window:
 
 ```toml
 [tool.pydeprecate.policy]

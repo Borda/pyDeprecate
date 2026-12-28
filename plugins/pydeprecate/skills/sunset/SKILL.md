@@ -5,7 +5,7 @@ description: Scan a Python project for existing deprecation patterns and suggest
 
 # Sunset a Python API
 
-Verified against pyDeprecate `>=0.13` (the three most recent minor releases plus the development line); check `deprecate.__version__` first — identifiers newer than the floor carry a since-note, and older releases lack them.
+Verified against pyDeprecate `>=0.14` (the three most recent minor releases plus the development line); check `deprecate.__version__` first — identifiers newer than the floor carry a since-note, and older releases lack them.
 
 Implement the requested migration while keeping existing callers working during the deprecation window. A preview or advice request stays read-only.
 
@@ -91,7 +91,7 @@ Keys are the rule slugs:
 
 No table means the built-in defaults `min-grace = "0.3"` and `message-required = true`. Name the source of each value when reporting.
 
-Per-kind windows are **unreleased**. Verify support in the installed validator before using them. The allowed keys are function (including methods), class, instance and module. Reject unknown kinds. With `min-grace = { module = "1.0", instance = false }` and `deprecated_in="1.2"`, propose `2.0` for a module and `1.5` for a function or class because omitted kinds keep `"0.3"`. Ask for an instance deadline because its window is disabled. Pass `min_grace={"module": "1.0", "instance": None}` in Python.
+Per-kind windows exist since v0.17. Check `deprecate.__version__` before using them. The allowed keys are function (including methods), class, instance and module. Reject unknown kinds. With `min-grace = { module = "1.0", instance = false }` and `deprecated_in="1.2"`, propose `2.0` for a module and `1.5` for a function or class because omitted kinds keep `"0.3"`. Ask for an instance deadline because its window is disabled. Pass `min_grace={"module": "1.0", "instance": None}` in Python.
 
 Older validators and the `--min-grace` flag use one window for all kinds. If the project uses a kind table on an older release, apply each window by hand and report the unsupported check. Never replace the table with a single guessed window.
 
@@ -112,7 +112,7 @@ Apply the policy when filling the contract:
 
 Present the derived versions with the rule and source behind each before the first edit. The user confirms or overrides them.
 
-After editing, run `pydeprecate policy <path>` (requires `pyDeprecate[audit]`; since v0.13) or `validate_deprecation_policy(module, min_grace="0.3", message_required=True)` (since v0.13) with the table's values; map `min-grace = false` to `min_grace=None`, since the Python API rejects the boolean false value. The function never reads `pyproject.toml`. Expect zero violations.
+After editing, run `pydeprecate policy <path>` (requires `pyDeprecate[audit]`, plus `[cli]` before v0.15; since v0.13) or `validate_deprecation_policy(module, min_grace="0.3", message_required=True)` (since v0.13) with the table's values; map `min-grace = false` to `min_grace=None`, since the Python API rejects the boolean false value. The function never reads `pyproject.toml`. Expect zero violations.
 
 If the consumer package cannot be imported in the available environment, check whether `pydeprecate policy --help` lists `--static` (since v0.16). When it does, run `pydeprecate policy --static <path>` as a fallback. The shipped `pydeprecate-policy-static` and `pydeprecate-expiry-static` pre-commit hooks (since v0.16) use the same static scans.
 
@@ -136,7 +136,7 @@ Before v0.13 report that the policy was applied by hand and could not be machine
 | Object alias | `deprecated_instance(...)`; `deprecated_instance(old_obj, target=new_obj, ...)` to serve the replacement under the old name (since v0.16; on older releases wrap the replacement itself: `deprecated_instance(new_obj, name="OLD_NAME", ...)`) | Inspect proxy behavior needed by callers; type checks and writes follow the replacement |
 | Rename an instance field | `@deprecated_fields({"old": "new"}, deprecated_in=..., remove_in=...)` (since v0.17). Before v0.17 use the separate steps below | Keep the class and the new field. Place above `@dataclass` when present |
 | Class attribute or Enum member only | `deprecated_class(target=TargetMode.ATTRS_REMAP, attrs_mapping=..., ...)` | Preserve unaffected class behavior. Keep an old Enum member as an alias with the new member's value, or lookup by name fails |
-| Module moved | `import new_module as _new`, then `from new_module import * # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)` | The star import re-exports typed bindings but copies each value once; when the replacement rebinds module globals at runtime, put it under `if TYPE_CHECKING:` so runtime reads forward to the replacement, at the cost of forwarded names missing from the module's directory listing. On releases without derived module exports, define the old module's `__all__` explicitly; with the type-checking-only star import there, list only public names the replacement already binds at runtime, since those releases skip underscore names and do not load an unimported submodule. Patch the binding the caller reads on the shim, the replacement, or the consumer. |
+| Module moved | `import new_module as _new`, then `from new_module import * # noqa: F403`, then `deprecated_module(__name__, target=_new, ...)` | The star import re-exports typed bindings but copies each value once; when the replacement rebinds module globals at runtime, put it under `if TYPE_CHECKING:` so runtime reads forward to the replacement, at the cost of forwarded names missing from the module's directory listing. Before v0.17, define the old module's `__all__` explicitly; with the type-checking-only star import there, list only public names the replacement already binds at runtime, since those releases skip underscore names and do not load an unimported submodule. Patch the binding the caller reads on the shim, the replacement, or the consumer. |
 | Final release before removal | add `as_exception=True` (since v0.14) where supported | Body unreachable — the call raises |
 
 Use explicit modes, never legacy `target=True` / `target=None` sentinels. Attribute mappings belong on `deprecated_class`, not `deprecated`. Keep old calling conventions, including positional arguments, defaults and keyword conflicts; a rename must not silently change binding.
@@ -248,7 +248,7 @@ pyDeprecate is declarative. The wrapper sits on the API callers use and owns the
 - Start without `message_template`. The built-in text already names the source, both versions and a callable replacement or the renamed arguments. Add a template only for guidance it cannot give, such as a data replacement or a warn-only reason.
 - A template replaces the whole built-in text. Include `%(source_name)s` and `%(remove_in)s` in it: a bare "Use new_func instead." tells the caller neither what is deprecated nor until when, and it still satisfies `message-required`.
 - Point `target` at a name callers may import. The built-in warning names the target, and so does the note `update_docstring=True` writes, even next to a custom template. With a private target, name the public replacement in the template and leave `update_docstring` off.
-- Pass `message_template` as a plain keyword with a literal or a module-level constant. A keyword name held in a variable, or a text built by a function call, cannot be read by the static policy scan: it records a gap for that wrapper and still exits `0`.
+- Pass `message_template` as a plain keyword with a literal or a module-level constant. A keyword name that is imported or computed, or a text built by a function call, cannot be read by the static policy scan: it records a gap for that wrapper and still exits `0`. Before v0.17 the same holds for a keyword name held in a constant of the same module.
 - When converting a hand-written warning, do not copy its text or force its frequency. Keep the guidance, replace names and versions with placeholders, and keep the default `num_warns` unless the project asks for more. Report the changed category, text and frequency as compatibility differences.
 - Read the wrappers the project already has first, and reuse their `stream`, template style and shared arguments.
 
@@ -285,11 +285,11 @@ def old_func() -> None: ...
   - A nonfatal legacy call still works and warns with the intended migration/deadline; for `as_exception=True`, assert that it raises instead.
   - The replacement works without that warning.
   - Invalid/conflicting inputs retain intended behavior. For renames, check positional values before variadic arguments, a genuine duplicate binding and the distinct case where the caller supplies old and new names.
-  - Exercise affected descriptor/async forms. For replacement objects, check that a descriptor refusing deletion leaves the source intact. Keep a callable `skip_if` constant inside context-manager blocks unless the installed version leaves the object it entered (unreleased).
+  - Exercise affected descriptor/async forms. For replacement objects, check that a descriptor refusing deletion leaves the source intact. Before v0.17, keep a callable `skip_if` constant inside context-manager blocks; since v0.17 such a block leaves the object it entered.
 - Warning counters are stateful and have no public reset. Whole-call notices default to one per wrapper, argument-only remaps to one per deprecated name, mapped proxy attributes to one per listed name, renamed fields (since v0.17) to one per old name and operation (keyword, read, write, delete), and modules to every public access. Assert a wrapper's warning in one test only, or run the call in a fresh process; never rely on test order. Check that empty callable collectors receive warnings just as populated ones do.
-- The fixes for proxy deletion, context exit after a `skip_if` change and empty callable collectors are **unreleased**. Check `deprecate.__version__` and test the affected behavior in the installed package. If a fix is missing, report the limitation and the installed version.
-- Run `pydeprecate check <path>` after every conversion and expect no finding; the policy check does not look at mappings or modes.
-- Run relevant tests, lint/types and available wrapper/mapping audits, plus the policy check from the section above. CLI policy and status commands need `pyDeprecate[audit]`; Python expiry and policy helpers need `[audit]`. Verify commands against the loaded version; the `pydeprecate policy` subcommand exists since v0.13 only. Follow the project's dependency workflow if extras are missing.
+- The fixes for proxy deletion, context exit after a `skip_if` change and empty callable collectors are available since v0.17. Check `deprecate.__version__`; on an older release, test the affected behavior in the installed package and report the limitation with the installed version.
+- After every conversion, run `pydeprecate check <path>` and expect no finding; the policy check does not look at mappings or modes. The command imports the package and has no static mode, so run it only where that import is safe. Otherwise report it as not run and audit from source as described below.
+- Run relevant tests, lint/types and available wrapper/mapping audits, plus the policy check from the section above. The CLI policy and expiry commands and the Python expiry and policy helpers need `pyDeprecate[audit]`. The status table renders without it, but then shows the lifecycle status as unknown. Before v0.15 every CLI command also needs `[cli]`. Verify commands against the loaded version; the `pydeprecate policy` subcommand exists since v0.13 only. Follow the project's dependency workflow if extras are missing.
 - When the package's import fails or must not run, audit from source.
   - `deprecate.audit.find_deprecation_wrappers_static` returns a frozen `StaticScanResult` (both since v0.16, like `pydeprecate policy --static`).
   - Older releases have no import-free audit, so run the import-mode checks where dependencies are installed.

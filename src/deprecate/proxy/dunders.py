@@ -198,6 +198,18 @@ def _claim_entered(proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
     return proxy._get_active()
 
 
+def _claim_latest(proxy: _DeprecatedProxy) -> Any:  # noqa: ANN401
+    """Return the manager of the latest open entry, or ``None`` when no entry is recorded.
+
+    The last resort of an exit whose pairing was cut short: a resource that no block leaves would stay held for good.
+
+    """
+    # popped without a check first, because another thread may claim the last entry in between
+    with contextlib.suppress(IndexError):
+        return proxy._cfg.entered.pop().manager
+    return None
+
+
 def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
     """Enter the active context, unwinding it if warning delivery after acquisition fails."""
     active, live = self._gate()
@@ -214,8 +226,20 @@ def __enter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
 
 
 def __exit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
-    """Exit the context this block entered without emitting a warning (cleanup half of the pair)."""
-    return _claim_entered(proxy=self).__exit__(*exc_info)
+    """Exit the context this block entered without emitting a warning (cleanup half of the pair).
+
+    An error raised while the entry is looked up, such as a fatal one from an audit hook of the host, propagates only
+    after the latest entry is left.
+
+    """
+    try:
+        manager = _claim_entered(proxy=self)
+    except BaseException:
+        manager = _claim_latest(proxy=self)
+        if manager is not None:
+            manager.__exit__(*exc_info)
+        raise
+    return manager.__exit__(*exc_info)
 
 
 async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
@@ -235,8 +259,19 @@ async def __aenter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807
 
 
 async def __aexit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N807
-    """Async-exit the context this block entered without emitting a warning (cleanup half of the pair)."""
-    return await _claim_entered(proxy=self).__aexit__(*exc_info)
+    """Async-exit the context this block entered without emitting a warning (cleanup half of the pair).
+
+    An error raised while the entry is looked up propagates only after the latest entry is left, as in ``__exit__``.
+
+    """
+    try:
+        manager = _claim_entered(proxy=self)
+    except BaseException:
+        manager = _claim_latest(proxy=self)
+        if manager is not None:
+            await manager.__aexit__(*exc_info)
+        raise
+    return await manager.__aexit__(*exc_info)
 
 
 def __aiter__(self: _DeprecatedProxy) -> Any:  # noqa: ANN401, N807

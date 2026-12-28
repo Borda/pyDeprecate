@@ -5,7 +5,7 @@ description: Use when changing a function, class, signature, config key, schema 
 
 # Check whether compatibility is owed
 
-Verified against pyDeprecate `>=0.13`. This check reads only the repository and its releases, so it works without pyDeprecate installed.
+Verified against pyDeprecate `>=0.14`. This check reads only the repository and its releases, so it works without pyDeprecate installed.
 
 Code that never shipped has no callers to protect. Changing it is an ordinary edit, not a migration.
 

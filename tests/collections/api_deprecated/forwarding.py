@@ -161,7 +161,7 @@ def make_class_omitted_target_with_args() -> type:
 def make_class_omitted_target_with_args_mapping() -> type:
     """Build a class with @deprecated + args_mapping alone: the shortest way to rename a constructor argument."""
 
-    @deprecated(**_DEPRS_CASE_TGT_MODE_INF_ARGS, args_mapping={"old_key": "new_key"})
+    @deprecated(**_DEPRS_CASE_STD_ARGS, args_mapping={"old_key": "new_key"})
     class OmittedTargetMappingOnlyClass:
         """Source class whose constructor argument ``old_key`` became ``new_key``."""
 
@@ -725,6 +725,21 @@ def make_gen_skip_if_flag() -> tuple[Callable[..., Iterator[int]], dict[str, boo
     flag = {"skip": True}
     wrapper = deprecated(target=gen_target, skip_if=lambda: flag["skip"], **_DEPRS_CASE_STD_INF_ARGS)(
         gen_source_callable
+    )
+    return wrapper, flag
+
+
+def make_async_gen_coroutine_target_skip_flag() -> tuple[Callable[..., AsyncIterator[int]], dict[str, bool]]:
+    """Point an async generator at a coroutine target behind a flag-driven ``skip_if``.
+
+    Examples:
+        A rollout flag keeps the old stream serving while its replacement is still a plain ``async def``, which cannot
+        produce a stream. The module imports fine; the returned flag dict (``{"skip": True}``) lets the caller switch
+        forwarding on later.
+    """
+    flag = {"skip": True}
+    wrapper = deprecated(target=async_target, skip_if=lambda: flag["skip"], **_DEPRS_CASE_STD_INF_ARGS)(
+        async_gen_target
     )
     return wrapper, flag
 

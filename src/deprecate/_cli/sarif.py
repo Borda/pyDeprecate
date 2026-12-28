@@ -121,7 +121,8 @@ def _sarif_result(finding: dict[str, Any], source: Optional[str], rule_index: in
         "ruleIndex": rule_index,
         "level": finding["level"],
         "message": {"text": finding["message"]},
-        "partialFingerprints": {_FINGERPRINT: finding["id"]},
+        # The writer spells a lone surrogate as `\udcff`, so a backslash of the id itself is doubled to stay distinct.
+        "partialFingerprints": {_FINGERPRINT: finding["id"].replace("\\", r"\\")},
         "properties": {
             "check": finding["check"],
             "module": finding["subject"]["module"],

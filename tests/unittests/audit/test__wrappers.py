@@ -376,16 +376,17 @@ class TestDeprecationWrapperInfoEmptyVersions:
         ("versions", "empty"),
         [
             pytest.param({}, True, id="both-missing"),
+            pytest.param({"remove_in": "2.0"}, True, id="only-deprecated-in-missing"),
             # deprecating without a scheduled removal is a valid use case
             pytest.param({"deprecated_in": "1.0"}, False, id="only-remove-in-missing"),
             pytest.param({"deprecated_in": "1.0", "remove_in": "2.0"}, False, id="both-present"),
         ],
     )
     def test_empty_deprecated_in_flags_missing_versions(self, versions: dict[str, Any], empty: bool) -> None:
-        """``empty_deprecated_in`` is true only for a decorator that declares neither version.
+        """``empty_deprecated_in`` is true for every decorator without ``deprecated_in``, whatever ``remove_in`` says.
 
-        A maintainer who writes a bare ``@deprecated()`` gets no usable warning text or removal date, and the audit
-        has to point at it without flagging wrappers that merely leave the removal open.
+        A maintainer who writes a bare ``@deprecated()``, or gives only the removal version, gets a warning text with no
+        starting version, and the audit has to point at it without flagging wrappers that merely leave the removal open.
 
         """
 

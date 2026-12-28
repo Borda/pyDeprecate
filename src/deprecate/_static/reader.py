@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from deprecate._gaps import _FoundGap, _GapKind
-from deprecate._static.analyzer import _base_expression, _ModuleAnalyzer
+from deprecate._static.analyzer import _base_expression, _class_write, _ModuleAnalyzer, _named_classes
 from deprecate._static.consts import _BASE_DEPTH, _CONDITIONAL_STATEMENTS, _CYCLE, _DEPRECATE_MODULES, _DICT_MUTATORS
 from deprecate._static.discovery import _StaticSource
 from deprecate._static.model import (
@@ -21,11 +21,13 @@ from deprecate._static.model import (
     _ModuleScope,
     _ParsedModule,
     _PlainClass,
+    _qualified_name,
     _SettingValue,
     _SourceWrapper,
     _Value,
 )
 from deprecate._static.scope import (
+    _binds_package_only,
     _copied_reads,
     _deferred_annotations,
     _deletes_namespace_key,
@@ -47,6 +49,12 @@ from deprecate._static.scope import (
 from deprecate._static.targets import _TargetClassifier
 from deprecate.audit._version import _absolute_import, _literal_all, _module_source_file, _star_exports
 
+#: List methods that change which names an ``__all__`` holds; a read such as ``[*helper.__all__]`` changes nothing.
+_LIST_MUTATORS = frozenset(
+    {"append", "extend", "insert", "remove", "pop", "clear", "__setitem__", "__delitem__", "__iadd__"}
+)
+#: Why the literal ``__all__`` of a module does not settle its star export: a sibling may change it before the import.
+_PATCHED_ALL = "has an `__all__` that another module may change"
 #: Statements that bind their targets after evaluating a value, which may delete a global first.
 _ASSIGNMENTS: tuple[type, ...] = (ast.Assign, ast.AnnAssign, ast.AugAssign)
 #: Statements whose value always runs, so a deletion in it is certain unless an operator may skip it.
@@ -78,6 +86,13 @@ class _TreeReader:
         self._scopes: dict[str, _ModuleScope] = {}
         self._attribute_writes: set[str] = set()
         self._escaped: set[str] = set()
+        #: Imported objects a module changes in place, by the name it reads them under.
+        self._mutated: set[str] = set()
+        #: Modules whose ``__all__`` another module may change, known once every write is indexed.
+        self._patched_exports: set[str] = set()
+        #: Attributes a module writes while it is imported on an object it imported, by the dotted name of the object;
+        #: ``None`` stands for a computed attribute name.
+        self._sibling_writes: dict[str, set[Optional[str]]] = defaultdict(set)
         #: A helper's local import can share a spelling with a module export. Keep both possible origins.
         self._reexports: dict[str, set[str]] = defaultdict(set)
         #: Per module: its module-level star imports with their origins, and its module-level import statements.
@@ -154,11 +169,21 @@ class _TreeReader:
                 while self.in_tree(dependency) and dependency not in visited:
                     pending.setdefault(dependency, None)
                     dependency = dependency.rpartition(".")[0]
+        self._settle_writes()
+
+    def _settle_writes(self) -> None:
+        """Extend every write recorded so far to all the names its object goes by in the tree."""
         # Rebinding an attribute changes only its owner. Mutating a dictionary reaches the object itself.
         for write in tuple(self._attribute_writes):
             owner, _, attr = write.rpartition(".")
             self._attribute_writes.update(f"{module}.{attr}" for module in self._origins(owner))
         self._escaped = {origin for name in self._escaped for origin in self._origins(name)}
+        for owner, attrs in tuple(self._sibling_writes.items()):
+            for origin in self._origins(owner) - {owner}:
+                self._sibling_writes[origin] |= attrs
+        # Last, since the origins above follow each export list as its module spells it.
+        changed = self._attribute_writes.union(*(self._origins(name) for name in self._mutated))
+        self._patched_exports = {name.rpartition(".")[0] for name in changed if name.endswith(".__all__")}
 
     def _origins(self, qualified: str) -> set[str]:
         """Follow re-exports at each step of a dotted path, including any intermediate module aliases."""
@@ -195,26 +220,57 @@ class _TreeReader:
                         source = alias.name if alias.asname else alias.name.partition(".")[0]
                         self._reexports[f"{parsed.name}.{alias.asname or source}"].add(source)
             elif isinstance(node, ast.ImportFrom):
-                origin = _absolute_import(parsed.name, parsed.is_package, node)
-                if not self.in_tree(origin):
-                    continue
-                dependencies.add(origin)
-                for alias in node.names:
-                    if alias.name != "*":
-                        source = f"{origin}.{alias.name}"
-                        dependencies.add(source)
-                        self._reexports[f"{parsed.name}.{alias.asname or alias.name}"].add(source)
+                dependencies |= self._index_from_import(parsed, node)
             elif isinstance(node, ast.Attribute) and node.attr not in _DICT_MUTATORS and node.attr != "__dict__":
                 # Reading cfg.REM leaves cfg alone. Calling KW.update or exposing cfg.__dict__ may change it.
                 receivers.add(node.value)
         self._index_writes(parsed, receivers)
         return dependencies
 
+    def _index_from_import(self, parsed: _ParsedModule, node: ast.ImportFrom) -> set[str]:
+        """Record the names a ``from`` import re-exports and return the modules of the tree it loads."""
+        origin = _absolute_import(parsed.name, parsed.is_package, node)
+        if not self.in_tree(origin):
+            return set()
+        dependencies = {origin}
+        for alias in node.names:
+            if alias.name != "*":
+                source = f"{origin}.{alias.name}"
+                if not self._holds_attribute(package=origin, name=alias.name):
+                    dependencies.add(source)
+                self._reexports[f"{parsed.name}.{alias.asname or alias.name}"].add(source)
+        return dependencies
+
+    def _holds_attribute(self, package: str, name: str) -> bool:
+        """Tell whether *package* surely binds *name* itself, so importing the name from it loads no submodule.
+
+        ``from package import name`` falls back to the submodule only where the package has no such attribute. The
+        package's own ``from . import name`` loads the submodule, and a binding that may not run settles nothing.
+
+        """
+        parsed = self.parse(package, report=False)
+        if parsed is None:
+            return False
+        try:
+            scope = self._scope(parsed)
+        except (RecursionError, MemoryError):
+            return False  # indexing the package itself reports that it is nested too deeply
+        event = _single(scope.events, name)
+        if event is None or event.value not in scope.direct:
+            return False
+        # the package's own import of the submodule, which is what loads it
+        return not (
+            isinstance(event.value, ast.ImportFrom)
+            and _absolute_import(parsed.name, parsed.is_package, event.value) == package
+            and any(alias.name == name for alias in event.value.names)
+        )
+
     def _index_writes(self, parsed: _ParsedModule, receivers: set[ast.expr]) -> None:
         """Track imported objects that are changed or handed to other code, excluding simple copies."""
         aliases = self.aliases(parsed)
         copied = _copied_reads(parsed.tree, aliases.kind)
         stars = self._module_star_imports(parsed)
+        self._index_object_writes(parsed, any_root=bool(stars))
         for node in ast.walk(parsed.tree):
             if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in copied:
                 continue
@@ -232,6 +288,46 @@ class _TreeReader:
                 self._escaped.add(f"{parsed.name}.{name}")
             elif isinstance(node, ast.Attribute):
                 self._attribute_writes.add(f"{parsed.name}.{name}")
+
+    def _index_object_writes(self, parsed: _ParsedModule, *, any_root: bool) -> None:
+        """Record the imported objects *parsed* changes in place, and the attributes its import writes on others.
+
+        A list may change in a function another module calls at startup, so every body counts. An attribute write counts
+        only where the import runs it, as a write in the module that defines the class does. With *any_root*, a star
+        import may bind any name, so every root counts as imported.
+
+        """
+        qualify = functools.partial(_qualified_name, parsed, self._scope(parsed).events)
+        writes: list[tuple[int, str, Optional[str]]] = []
+        for node in ast.walk(parsed.tree):
+            changed: Optional[ast.expr] = None
+            if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                changed = node.value
+            elif isinstance(node, ast.AugAssign):
+                changed = node.target
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                changed = node.func.value if node.func.attr in _LIST_MUTATORS else None
+            name = self._imported_name(parsed, changed, any_root=any_root) if changed is not None else None
+            if name is not None:
+                self._mutated.add(name)
+            write = _class_write(node, qualify=qualify)
+            if write is not None and (owner := self._imported_name(parsed, write[0], any_root=any_root)) is not None:
+                writes.append((id(node), owner, write[1]))
+        if not writes:
+            return
+        dead = self._scope(parsed).dead
+        executed = _executed_nodes(parsed.tree, deferred=_deferred_annotations(parsed.tree), dead=dead)
+        runs = {id(node) for node, _, _ in executed}
+        for node_id, owner, attr in writes:
+            if node_id in runs:
+                self._sibling_writes[owner].add(attr)
+
+    def _imported_name(self, parsed: _ParsedModule, node: ast.expr, *, any_root: bool) -> Optional[str]:
+        """Return the dotted name *node* spells below *parsed* when its root is or may be imported from the tree."""
+        name = _dotted(node)
+        if name is None or not (any_root or f"{parsed.name}.{name.partition('.')[0]}" in self._reexports):
+            return None
+        return f"{parsed.name}.{name}"
 
     def missing(self, module: str) -> None:
         """Report a module of the scanned tree that has no Python source to read, once."""
@@ -276,7 +372,7 @@ class _TreeReader:
                 aliases.merge(bound, settled=id(node) in top, scope=scope, star=alias.name == "*")
                 aliases.ambiguous.update(unsettled)
         # Namespace writes can replace an imported factory without a syntactic name assignment.
-        rebinds = _globals_rebinds(parsed.tree)
+        rebinds = _globals_rebinds(parsed.tree, dead=self._scope(parsed).dead)
         global_names = {name for node in ast.walk(parsed.tree) if isinstance(node, ast.Global) for name in node.names}
         for name in set(aliases.names) | set(aliases.modules):
             # the name may be rebound at runtime (computed ``globals()`` key, literal key, or a ``global`` statement)
@@ -327,10 +423,16 @@ class _TreeReader:
         if module not in self._facts:
             self._in_progress.add(module)
             facts = self._analyze(parsed, isolated=False) if parsed is not None else None
+            if facts is not None:
+                # a sibling's write on a class of this module counts like one of the module's own
+                for owner, attrs in self._sibling_writes.items():
+                    if owner.startswith(f"{module}."):
+                        for cls in _named_classes(owner[len(module) + 1 :], facts.history):
+                            cls.changed_attrs |= attrs
             # check sibling imports only for an analyzed module of a plain directory
             if facts is not None and self.source.kind == "plain" and parsed is not None:
                 # Sibling imports may expose wrappers even when the sibling is excluded from the walk.
-                module_nodes = _module_level_nodes(tree=parsed.tree)
+                module_nodes = _module_level_nodes(tree=parsed.tree, dead=self._scope(parsed).dead)
                 for node in ast.walk(parsed.tree):
                     if (
                         # a module-level ``from sibling import ...`` whose sibling is a file or package here
@@ -501,7 +603,7 @@ class _TreeReader:
         if use is None and "__getattr__" in scope.events:
             return unknown
         stars = self._module_star_imports(parsed)
-        event = _single(scope.events, name)
+        event = self._settling_event(scope=scope, name=name)
         if event is None:
             return unknown if name in scope.events or stars else None
         value = event.value
@@ -518,6 +620,16 @@ class _TreeReader:
             if not self._star_excludes(origin, name, parsed.name, imported=use is None):
                 return unknown
         return event
+
+    @staticmethod
+    def _settling_event(scope: _ModuleScope, name: str) -> Optional[_NameBinding]:
+        """Return the binding that settles *name*: its only one, or the first sure import of the same package."""
+        bindings = scope.events.get(name, ())
+        if len(bindings) < 2 or not _binds_package_only(bindings, name):
+            return _single(scope.events, name)
+        # each ``import deprecate[.sub]`` binds the same package, so a later one changes nothing
+        sure = [binding for binding in bindings if binding.value in scope.direct]
+        return min(sure, key=lambda binding: getattr(binding.value, "lineno", 0), default=None)
 
     def _star_excludes(self, origin: str, name: str, consumer: str, *, imported: bool) -> bool:
         """Trust exclusion or deletion only when startup cannot change the exports before the star import."""
@@ -639,10 +751,16 @@ class _TreeReader:
         )
 
     def _export_list(self, parsed: _ParsedModule) -> Union[set[str], None, str]:
-        """Return what *parsed*'s ``__all__`` lists (:func:`_literal_all`), read once since it walks the whole tree."""
+        """Return what *parsed*'s ``__all__`` lists (:func:`_literal_all`), read once since it walks the whole tree.
+
+        A list another module may change before the star import runs is as unreadable as a computed one.
+
+        """
         if parsed.name not in self._exports:
             self._exports[parsed.name] = _literal_all(parsed.tree)
-        return self._exports[parsed.name]
+        exports = self._exports[parsed.name]
+        # a list its own module computes keeps that reason
+        return _PATCHED_ALL if parsed.name in self._patched_exports and not isinstance(exports, str) else exports
 
     def _deletions(self, parsed: _ParsedModule) -> tuple[set[str], set[str], set[str]]:
         """Read all star-import deletion facts once for the module's source tree."""
@@ -653,7 +771,7 @@ class _TreeReader:
     def _module_star_imports(self, package: _ParsedModule) -> list[tuple[str, ast.ImportFrom]]:
         """Return the module-level star imports of *package* with their origins, pyDeprecate's own aside, read once."""
         if package.name not in self._star_imports:
-            module_level = _module_level_nodes(tree=package.tree)
+            module_level = _module_level_nodes(tree=package.tree, dead=self._scope(package).dead)
             stars: list[tuple[str, ast.ImportFrom]] = []
             for node in ast.walk(package.tree):
                 # a star import that runs at module level
@@ -668,7 +786,7 @@ class _TreeReader:
         """Return *package*'s module-level import statements, each with whether it is a direct statement of the body."""
         if package.name not in self._imports:
             direct = set(package.tree.body)
-            module_level = _module_level_nodes(tree=package.tree)
+            module_level = _module_level_nodes(tree=package.tree, dead=self._scope(package).dead)
             self._imports[package.name] = [
                 (stmt, stmt in direct)
                 for stmt in ast.walk(package.tree)

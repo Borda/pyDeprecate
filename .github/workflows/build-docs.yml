@@ -98,7 +98,7 @@ jobs:
         run: |
           if ! git ls-remote --exit-code "https://github.com/${{ github.repository }}.git" \
               "refs/tags/${INPUT_TAG}" "refs/heads/${INPUT_TAG}" >/dev/null 2>&1; then
-            echo "::error::Input tag='${INPUT_TAG}' is not a valid git tag or branch. Mike version names (dev, stable) are not git refs — use a real tag like v0.8.0 or branch name like main."
+            echo "::error::Input tag='${INPUT_TAG}' is not a valid git tag or branch. Mike version names (dev, stable) are not git refs — use a branch name like main or a tag newer than v0.16.0."
             exit 1
           fi
 

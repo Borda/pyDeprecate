@@ -509,6 +509,7 @@ class TestResolveWithoutImport:
                 id="star-skipping-private-keeps-earlier-literal",
             ),
             pytest.param("__version__ = '1.0'\nglobals()['__version__'] = '3.0'\n", {}, None, None, id="globals-write"),
+            pytest.param("__version__ = '1.0'\nvars().update(__version__='3.0')\n", {}, None, None, id="vars-update"),
             pytest.param(
                 "__version__ = '1.0'\ndef inspect(obj): return vars(obj)\n", {}, None, "1.0", id="unrelated-vars"
             ),

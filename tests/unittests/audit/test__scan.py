@@ -1710,6 +1710,35 @@ class TestCollectSkippedModules:
 
         assert ([row.function for row in rows], skipped) == (["Catalog.run"], {})
 
+    @pytest.mark.parametrize(
+        ("include_members", "expected"),
+        [
+            pytest.param(False, ["old"], id="module-only"),
+            pytest.param(True, ["Registry.run", "old"], id="with-members"),
+        ],
+    )
+    @pytest.mark.parametrize("attribute", ["__module__", "__name__"])
+    def test_class_identity_read_without_metaclass_hook(
+        self, attribute: str, include_members: bool, expected: list[str]
+    ) -> None:
+        """Scan a module next to a class whose metaclass refuses to say where the class is defined.
+
+        A plugin registry resolves its module or name only once it is configured and raises before that. Python stored
+        both when it created the class, so the audit must read them there and still report the wrappers around it.
+        """
+
+        def _refuse(cls: type) -> str:
+            raise RuntimeError("registry is not configured")
+
+        meta = type("Meta", (type,), {attribute: property(_refuse)})
+        registry = meta("Registry", (), {"__module__": col.__name__, "run": staticmethod(col.decorated_sum)})
+        module = types.ModuleType(col.__name__)
+        vars(module).update(Registry=registry, old=col.decorated_sum)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module, include_members=include_members)
+
+        assert ([row.function for row in rows], skipped) == (expected, {})
+
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.
 
@@ -1771,6 +1800,17 @@ class TestCollectSkippedModules:
         detail = f"{subject}: {reason}"
         assert str(refused.parent if refused.suffix else refused) in detail
         assert "PermissionError" in detail
+
+    def test_one_shot_package_path_reports_unread_submodule(self, probe_package: Callable[..., Path]) -> None:
+        """Report the submodules of a package whose search path can be read only once.
+
+        A package sets ``__path__`` to an iterator by mistake, so Python cannot import its submodules after the first
+        use. The audit must name what it could not read instead of returning an empty, clean result.
+        """
+        probe_package({"__init__.py": "__path__ = iter(__path__)\n", "api.py": ""})
+        with _collect_skipped_modules() as skipped, pytest.warns(UserWarning, match=f"skipped {_PKG}.api"):
+            assert find_deprecation_wrappers(_PKG) == []
+        assert list(skipped) == [f"{_PKG}.api"]
 
     @pytest.mark.parametrize("child", ["", "plugins"])
     def test_each_unreadable_package_path_reports_separate_omission(
@@ -2032,9 +2072,10 @@ class TestCollectSkippedModules:
         """Honour an exclusion although a link leads back to the excluded folder's parent.
 
         A plugin folder links to itself. Its only module is excluded, and reading the folder again through the link
-        would find the same module under a second name that no exclusion mentions.
+        would find the same module under a second name that no exclusion mentions. A second folder that no exclusion
+        covers is still reported, so the exclusion does not switch the check off.
         """
-        package = probe_package({"__init__.py": "", "plugins/api.py": ""})
+        package = probe_package({"__init__.py": "", "plugins/api.py": "", "extras/tool.py": ""})
         try:
             (package / "plugins" / "back").symlink_to(package / "plugins", target_is_directory=True)
         except OSError:
@@ -2042,7 +2083,7 @@ class TestCollectSkippedModules:
         with _collect_skipped_modules() as skipped:
             find_deprecation_wrappers(module=_PKG, recursive=True, exclude=[f"{_PKG}.plugins.api"])
 
-        assert skipped == {}
+        assert skipped == {f"{_PKG}.extras": _NAMESPACE_CHILD}
 
     def test_bytecode_package_is_scanned_without_namespace_gap(
         self, tmp_path: Path, make_package: Callable[[str, dict[str, str]], None]

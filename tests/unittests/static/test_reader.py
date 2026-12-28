@@ -92,11 +92,15 @@ class TestStaticGapData:
         """A valid imported name need not fit in a filename.
 
         A generated package gives a constant a long identifier. Probing for a submodule of the same name
-        must not interrupt the scan or report a missing file for the constant.
+        must not interrupt the scan or report a missing file for the constant, and the wrapper of the module
+        importing it is still listed.
         """
         name = "A" * 300
-        pkg = _write(tmp_path, {"__init__.py": f"{name} = 1\nfrom . import api\n", "api.py": f"from . import {name}\n"})
-        assert _read_package(pkg) == ([], [])
+        api = f"from . import {name}\n{_DEP}@{_EXPIRED}\ndef old(): pass\n"
+        pkg = _write(tmp_path, {"__init__.py": f"{name} = 1\nfrom . import api\n", "api.py": api})
+        rows, gaps = _read_package(pkg)
+        assert _rows(rows) == [f"{_PKG}.api:old"]
+        assert gaps == []
 
 
 class TestFactoryNames:
@@ -249,12 +253,12 @@ class TestBindingIdentity:
     @pytest.mark.parametrize(
         ("change", "hop"),
         [
-            pytest.param("if __debug__:\n    del old\n", "helper", id="conditional-deletion"),
-            pytest.param("if __debug__:\n    del globals()['old']\n", "helper", id="conditional-namespace-deletion"),
+            pytest.param("if bool(1):\n    del old\n", "helper", id="conditional-deletion"),
+            pytest.param("if bool(1):\n    del globals()['old']\n", "helper", id="conditional-namespace-deletion"),
             pytest.param(
                 "del old\n[setattr(sys.modules[__name__], 'old', None) for x in ()]\n", "helper", id="skipped-write"
             ),
-            pytest.param("if __debug__:\n    del old\n", "relay", id="relayed-conditional-deletion"),
+            pytest.param("if bool(1):\n    del old\n", "relay", id="relayed-conditional-deletion"),
             pytest.param("key = __name__\ndelattr(sys.modules[key], 'old')\n", "helper", id="unknown-owner-delattr"),
         ],
     )
@@ -263,12 +267,12 @@ class TestBindingIdentity:
     ) -> None:
         """A guarded change leaves the importing module's wrapper uncertain.
 
-        A helper drops a temporary name in debug builds or restores it only while processing items. The facade's
-        expired wrapper survives whenever the name stays absent, even though the helper never held a wrapper; the
-        facade may star-import the helper directly or through a relay module that star-imports it. A deletion through
-        a ``sys.modules`` entry the source does not name may hit the helper or another module, so it is uncertain as
-        well. Importing the package shows that wrapper, so the source read must report the gap rather than drop the
-        row silently.
+        A helper drops a temporary name under a runtime condition or restores it only while processing items. The
+        facade's expired wrapper survives whenever the name stays absent, even though the helper never held a wrapper;
+        the facade may star-import the helper directly or through a relay module that star-imports it. A deletion
+        through a ``sys.modules`` entry the source does not name may hit the helper or another module, so it is
+        uncertain as well. Importing the package shows that wrapper, so the source read must report the gap rather than
+        drop the row silently.
         """
         pkg = probe_package(
             {
@@ -337,7 +341,7 @@ class TestBindingIdentity:
     @pytest.mark.parametrize(
         "helper",
         [
-            pytest.param("legacy = None\nif __debug__:\n    del legacy\n", id="conditional-deletion"),
+            pytest.param("legacy = None\nif bool(1):\n    del legacy\n", id="conditional-deletion"),
             pytest.param("if False:\n    legacy = None\n", id="conditional-binding"),
             pytest.param(
                 f"{_DEP}if False:\n    legacy = deprecated(deprecated_in='1.0', remove_in='3.0')\n",
@@ -350,10 +354,10 @@ class TestBindingIdentity:
     ) -> None:
         """A configured decorator a helper may not export at its star import leaves the decorated function unresolved.
 
-        A facade configures a shared removal schedule and then star-imports a helper that drops the same name in debug
-        builds, or binds it only under a guard that never holds. Whether the facade still holds the configured
-        decorator depends on that guard, so the package function decorated with it is reported as a gap rather than
-        read with a schedule or dropped silently; importing the package lists it.
+        A facade configures a shared removal schedule and then star-imports a helper that drops the same name under a
+        runtime condition, or binds it only under a guard that never holds. Whether the facade still holds the
+        configured decorator depends on that guard, so the package function decorated with it is reported as a gap
+        rather than read with a schedule or dropped silently; importing the package lists it.
         """
         pkg = probe_package(
             {
@@ -575,6 +579,59 @@ class TestResolvedSettings:
         assert {"attrs_mapping", "message_template"} <= _unresolved(info).keys()
 
     @pytest.mark.parametrize(
+        "block",
+        [
+            pytest.param("from .stubs import *", id="star-import"),
+            pytest.param("locals().pop('REM', None)", id="locals-change"),
+            pytest.param("globals()['REM'] = '9.0'", id="globals-store"),
+        ],
+    )
+    def test_type_checking_block_keeps_local_schedule(self, probe_package: Callable[..., Path], block: str) -> None:
+        """Read a local deadline past an ``if TYPE_CHECKING:`` block, whose body the import never runs.
+
+        A library shares its removal release in one constant and gives type checkers extra names below ``if
+        TYPE_CHECKING:``. That body cannot change the constant at runtime, so the audit must find the passed deadline
+        the import scan finds, with no gap.
+        """
+        source = (
+            f"{_DEP}from typing import TYPE_CHECKING\nREM = '0.5'\nif TYPE_CHECKING:\n    {block}\n"
+            "@deprecated(deprecated_in='0.1', remove_in=REM)\ndef old(): pass\n"
+        )
+        (info,), gaps = _read_package(probe_package({"__init__.py": source, "stubs.py": "REM = '9.0'\n"}))
+        (live,) = find_deprecation_wrappers(_PKG)
+        assert not gaps
+        assert not _unresolved(info)
+        assert info.deprecated_info.remove_in == live.deprecated_info.remove_in == "0.5"
+
+    @pytest.mark.parametrize(
+        ("before", "after"),
+        [
+            pytest.param("import deprecate\nimport deprecate.audit\n", "", id="second-import-before-use"),
+            pytest.param("import deprecate\n", "import deprecate.audit\n", id="second-import-after-use"),
+        ],
+    )
+    def test_repeated_package_import_keeps_mode(
+        self, probe_package: Callable[..., Path], before: str, after: str
+    ) -> None:
+        """Read ``deprecate.TargetMode`` when the module also imports a submodule of the package.
+
+        A module spells its settings through ``import deprecate`` and also imports ``deprecate.audit``. Both statements
+        bind the same package, so the wrapper that names no replacement must fail the guidance policy as it does after
+        an import, instead of leaving a gap.
+        """
+        source = (
+            f"{before}@deprecate.deprecated(target=deprecate.TargetMode.NOTIFY, deprecated_in='1', remove_in='9')\n"
+            f"def old(): pass\n{after}"
+        )
+        wrappers, gaps = _read_package(probe_package({"__init__.py": source}))
+        spec = _build_policy_spec(None, message_required=True)
+        assert not gaps
+        assert [set(_unresolved(info)) for info in wrappers] == [set()]
+        live = [(finding.symbol, finding.rule) for finding in _policy_findings(find_deprecation_wrappers(_PKG), spec)]
+        assert [(finding.symbol, finding.rule) for finding in _static_policy_findings(wrappers, spec)] == live
+        assert [symbol for symbol, _ in live] == ["old"]
+
+    @pytest.mark.parametrize(
         ("before", "after"),
         [
             pytest.param("REM = '9.0'\nfrom .cfg import *\n", "", id="star-overwrites-local"),
@@ -729,13 +786,14 @@ class TestResolvedSettings:
         [
             pytest.param("REPL = (lambda: None)()", "", id="shadowed-source"),
             pytest.param("pass", "ALIAS = None", id="later-class-binding"),
+            pytest.param("if not REPL: ALIAS = None", "", id="skipped-class-binding"),
         ],
     )
     def test_class_target_alias(self, probe_package: Callable[..., Path], before: str, after: str) -> None:
         """A class member can share a name with a module-level replacement or its alias.
 
         A method uses a module alias captured before the class body ran. A class assignment cannot
-        retroactively change the replacement selected by the decorator.
+        retroactively change the replacement selected by the decorator, nor can one under a condition that fails.
         """
         source = (
             f"{_DEP}REPL = print\nALIAS = REPL\nclass API:\n    {before}\n"
@@ -1266,6 +1324,69 @@ class TestNoSilentMiss:
         wrappers, gaps = _read_package(pkg)
         assert _rows(wrappers) == [f"{_PKG}.ok:old"]
         assert any(gap in item.detail for item in gaps)
+
+    @pytest.mark.parametrize(
+        ("binding", "reported"),
+        [
+            pytest.param("legacy = 1\n", False, id="bound-by-package"),
+            pytest.param("", True, id="submodule"),
+            pytest.param("from . import legacy\n", True, id="imported-by-package"),
+            pytest.param("if not __debug__:\n    legacy = 1\n", True, id="skipped-binding"),
+        ],
+    )
+    def test_unreadable_submodule_behind_package_attribute(self, tmp_path: Path, binding: str, reported: bool) -> None:
+        """Report a broken submodule only where ``from .api import legacy`` may load it.
+
+        A project excludes a file that does not parse from its audit. The package beside it exposes a value of the same
+        name, so importing that name never loads the file and the audit has nothing to report. Without a sure value in
+        the package the import falls back to the file, which the audit then could not read.
+        """
+        files = {
+            "__init__.py": "from .api import legacy\n",
+            "api/__init__.py": binding,
+            "api/legacy.py": "def broken(:\n",
+        }
+        wrappers, gaps = _read_package(_write(tmp_path, files), exclude=("*.legacy",))
+        assert wrappers == []
+        assert [gap.kind for gap in gaps] == ([_GapKind.MODULE_NOT_AUDITED] if reported else [])
+
+    @pytest.mark.parametrize(
+        ("change", "live", "gapped"),
+        [
+            pytest.param("helper.__all__[0] = 'other'", ["old"], True, id="item-assignment"),
+            pytest.param("helper.__all__.remove('old')", ["old"], True, id="method-call"),
+            pytest.param("helper.__all__ += ['other']", [], True, id="augmented-assignment"),
+            pytest.param("helper.__all__ = ['other']", ["old"], True, id="replaced-list"),
+            pytest.param("from .helper import __all__ as names\nnames.clear()", ["old"], True, id="imported-list"),
+            pytest.param("names = [*helper.__all__]\nnames.clear()", [], False, id="copied-list"),
+        ],
+    )
+    def test_export_list_changed_by_sibling(
+        self, probe_package: Callable[..., Path], change: str, live: list[str], gapped: bool
+    ) -> None:
+        """A star import from a module whose ``__all__`` a sibling changes is a gap, never a guess.
+
+        A facade keeps an expired ``old`` and star-imports a helper that lists a plain ``old``. A compatibility module
+        that loads first may drop the name from that list, and then the facade still serves the expired function. The
+        audit cannot tell which list the star import sees, so it must say so; a module that only reads the list leaves
+        the audit exact.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": "from . import compat\n",
+                "helper.py": "__all__ = ['old']\nold = other = 1\n",
+                "compat.py": f"from . import helper\n{change}\n",
+                "facade.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\nfrom .helper import *\n",
+            }
+        )
+        assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}.facade:{name}" for name in live]
+        wrappers, gaps = _read_package(pkg)
+        assert _rows(wrappers) == []
+        reason = (
+            f"{_PKG}.facade: `from {_PKG}.helper import *`: `{_PKG}.helper` has an `__all__` that another module may"
+            " change; its names are not audited"
+        )
+        assert [gap.detail for gap in gaps] == ([reason] if gapped else [])
 
 
 class TestDynamicSourceBindings:

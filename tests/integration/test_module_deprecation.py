@@ -421,6 +421,36 @@ class TestDerivedAll:
             getattr(shim, "child")
         assert f"{target.__name__}.child" not in sys.modules
 
+    @pytest.mark.parametrize("name", ["child", "legacy_child"])
+    def test_child_error_crosses_a_second_shim(
+        self, make_tmp_module: Callable[..., types.ModuleType], tmp_path: Path, name: str
+    ) -> None:
+        """An error inside a declared child stays visible through two chained shims.
+
+        A package moved twice, so the oldest module redirects to a shim of its own. When the child fails to import, the
+        oldest path must show that failure too, both for the child's own name and for an earlier name mapped to it.
+        """
+        oldest = make_tmp_module("_test_package_chain_oldest")
+        old = make_tmp_module("_test_package_chain_old")
+        target = make_tmp_module("_test_package_chain_new")
+        vars(target).update(__path__=[str(tmp_path)], __all__=["child"])
+        # the middle shim keeps its own search path, where the child no longer is
+        vars(old)["__path__"] = []
+        vars(oldest)["__getattr__"] = new_sinks.LazyExports(child="stale")
+        (tmp_path / "child.py").write_text('raise AttributeError("child initialization failed")\n', encoding="utf-8")
+        deprecated_module(old.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+        with pytest.warns(UserWarning, match="chaining"):
+            deprecated_module(
+                oldest.__name__,
+                target=old,
+                attrs_mapping={"legacy_child": "child"},
+                num_warns=0,
+                **_DEPRS_CASE_MOD_ARGS,
+            )
+
+        with pytest.raises(AttributeError, match="child initialization failed"):
+            getattr(oldest, name)
+
     def test_defers_the_target_export_hook(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """A replacement's dynamic export list participates when the shim is used.
 
@@ -478,16 +508,17 @@ class TestDerivedAll:
         """Derived exports follow Python's index-based star-import protocol.
 
         The replacement uses an export sequence with an indexing method but no iterator. Python can import its
-        declared public name, and the redirect shim should expose the same value.
+        declared public name, and the redirect shim should expose the same value. A public helper that the replacement
+        leaves out of that sequence stays out of the shim's star import too.
         """
         shim = make_tmp_module("_test_index_only_target_old")
         target = make_tmp_module("_test_index_only_target_new")
-        vars(target).update(__all__=new_sinks.IndexedExports(["live"]), live=42)
+        vars(target).update(__all__=new_sinks.IndexedExports(["live"]), live=42, unlisted=7)
         deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
 
         namespace: dict[str, object] = {}
         exec(f"from {shim.__name__} import *", namespace)  # noqa: S102 -- exercise Python's import protocol
-        assert namespace["live"] == 42
+        assert {k: v for k, v in namespace.items() if k != "__builtins__"} == {"live": 42}
 
     def test_keeps_legacy_values_without_probing_them(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """Legacy values remain exportable even when origin lookup would execute code.
@@ -507,6 +538,30 @@ class TestDerivedAll:
         assert namespace["Legacy"] is legacy_class
         assert namespace["LEGACY"] is legacy_proxy
         assert "deprecated_module" not in namespace
+
+    def test_value_whose_type_refuses_comparison_is_kept(
+        self, make_tmp_module: Callable[..., types.ModuleType]
+    ) -> None:
+        """A shim value whose type cannot be compared does not stop the redirect.
+
+        A plugin system builds its types with a metaclass that compares by configuration and raises before the
+        configuration is loaded. Registering the shim that holds such an object must still work and export it.
+        """
+
+        class LazyMeta(type):
+            def __eq__(cls, other: object) -> bool:
+                raise RuntimeError("configuration is not loaded")
+
+            __hash__ = type.__hash__
+
+        class Plugin(metaclass=LazyMeta): ...
+
+        shim = make_tmp_module("_test_uncomparable_type_old")
+        target = make_tmp_module("_test_uncomparable_type_new")
+        vars(shim)["plugin"] = plugin = Plugin()
+        deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+        assert getattr(shim, "__all__") == ["plugin"]
+        assert shim.plugin is plugin
 
     def test_chaining_warning_error_leaves_shim_unmodified(
         self, make_tmp_module: Callable[..., types.ModuleType]
@@ -988,9 +1043,9 @@ class TestMissingDeprecatedIn:
     def test_empty_deprecated_in_warns(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:
         """An omitted ``deprecated_in`` emits one ``UserWarning`` at the call and still installs the wrapper.
 
-        A maintainer who forgets the version gets a vaguer notice and cannot gate the module with expiry audits, so
-        the gap surfaces while developing; the module is deprecated all the same, from a function scope too because
-        the name is passed explicitly.
+        A maintainer who forgets the version gets a vaguer notice, so the gap surfaces while developing. The explicit
+        ``remove_in`` still counts for expiry audits. The module is deprecated all the same, from a function scope too
+        because the name is passed explicitly.
         """
         mod_name = "_test_missing_version_tmp"
         mod = make_tmp_module(mod_name)
@@ -1187,7 +1242,10 @@ class TestStream:
         with assert_no_warnings(FutureWarning):
             getattr(sys.modules[mod_name], "some_attr", None)
         assert len(stream.calls) == 1
-        assert mod_name in str(stream.calls[0])
+        # the recording stream that accepts ``stacklevel`` keeps it beside the message
+        message = stream.calls[0][0] if stream_cls is RecordingStream else stream.calls[0]
+        assert isinstance(message, str)
+        assert mod_name in message
 
     @pytest.mark.parametrize(
         "stream_cls",
@@ -1899,12 +1957,13 @@ class TestRedirectCycle:
 
         Each module lists the name in ``__all__`` and maps it onto the other module, as two teams might when each
         renames toward the other. A mapped lookup used to bounce between the shims until ``RecursionError``; it
-        must hit the same cycle guard as an unmapped redirect, for a public name and for a listed private one.
+        must hit the same cycle guard as an unmapped redirect, for a public name and for a listed private one. The
+        second shim still holds a leftover value under the name, which a lookup that skips the mappings would return.
         """
         a = make_tmp_module(f"_test_mapped_cycle_a{name}_tmp")
         b = make_tmp_module(f"_test_mapped_cycle_b{name}_tmp")
         vars(a)["__all__"] = [name]
-        vars(b)["__all__"] = [name]
+        vars(b).update({"__all__": [name], name: "leftover"})
         deprecated_module(a.__name__, target=b, attrs_mapping={name: name}, **_DEPRS_CASE_MOD_ARGS)
         deprecated_module(b.__name__, target=a, attrs_mapping={name: name}, **_DEPRS_CASE_MOD_ARGS)
         with warnings.catch_warnings():

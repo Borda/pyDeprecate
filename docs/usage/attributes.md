@@ -242,7 +242,7 @@ blue
 
 ### Warn-only with `None` redirect
 
-Map a deprecated attribute to `None` to emit a warning on access *without renaming* anything. The attribute is fetched by its original name on the active class after the warning fires. Use this when an attribute is **going away with no replacement**:
+Map a deprecated attribute to `None` to emit a warning on access *without renaming* anything. A read looks the attribute up by its original name on the active class and warns only when the lookup succeeds; a write or delete warns before it is applied. Use this when an attribute is **going away with no replacement**:
 
 ```python
 from deprecate import deprecated_class

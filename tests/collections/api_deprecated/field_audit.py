@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
 
-from deprecate import TargetMode, deprecated, deprecated_fields
+from deprecate import TargetMode, deprecated, deprecated_class, deprecated_fields
 
 _DEPRS_CASE_HOOK_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "2.0"}
 _DEPRS_CASE_INVOICE_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "3.0"}
@@ -76,6 +76,13 @@ def private_base_models(layout: str) -> ModuleType:
 
     class Shipment(_Record):
         pass
+
+    if layout in ("retired", "retired-alone"):
+        # the class itself is on its way out as well, and nothing replaces it
+        retired = deprecated_class(deprecated_in="1.1", remove_in="9.0", stream=None)(Order)
+        siblings = {"Shipment": Shipment} if layout == "retired" else {}
+        vars(module).update(Order=retired, **siblings)
+        return module
 
     if layout == "shadowed":
         setattr(Order, "amount", 0)

@@ -30,7 +30,7 @@ ACCEPTED = {
 
 def test_deprecations_are_healthy():
     """Fail on every open finding and on every part of the package that was not audited."""
-    # "0.1" is the version of the test module above; leave `current_version` out to audit your installed version
+    # "0.1" is a version chosen for this test module's schedule; leave `current_version` out to audit your installed version
     result = audit_deprecations(my_package, current_version="0.1", rules=RULES)
     open_findings = [finding.message for finding in result.findings if finding.id not in ACCEPTED]
     assert not open_findings, "\n".join(open_findings)
@@ -319,7 +319,7 @@ jobs:
       - run: pip install -e . # pulls in the runtime dependencies the scanned modules import
 
       - name: Audit deprecations and enforce the policy
-        uses: Borda/pyDeprecate@v0.16.0 # pin a release tag or a commit SHA
+        uses: Borda/pyDeprecate@v0.17.0 # pin a release tag or a commit SHA
         with:
           path: src/mypackage
           args: --gate=policy # policy violations fail the step too, from the same scan
@@ -329,7 +329,7 @@ jobs:
 A monorepo lists one path per line (since v0.16). Each package uses its own settings, and one exit code covers the scan:
 
 ```yaml
-- uses: Borda/pyDeprecate@v0.16.0
+- uses: Borda/pyDeprecate@v0.17.0
   with:
     path: |
       packages/core/src/core
@@ -402,7 +402,7 @@ permissions:
 ```
 
 ```yaml
-- uses: Borda/pyDeprecate@v0.16.0
+- uses: Borda/pyDeprecate@v0.17.0
   id: pydeprecate
   with:
     subcommand: all
@@ -444,7 +444,7 @@ A removal deadline should not surprise the release. A scheduled job can list aud
 ![Weekly deprecations-due issue: a scheduled audit validates its JSON report, then either closes the open release tracker, updates it, or fails on incomplete coverage](../assets/images/pydeprecate-due-issue-flow.svg)
 
 1. Add a repository variable `NEXT_RELEASE` holding the next release version, such as `2.0`.
-2. Install the package, so the scan can import it, together with `pyDeprecate[audit]` since v0.16: the recipe reads the `findings` and `suppressed` records that the JSON report has carried since v0.16.
+2. Install the package, so the scan can import it, together with `pyDeprecate[audit]` since v0.17. The recipe reads the `findings` and `suppressed` records of the JSON report, and since v0.17 the expiry check also reads each inner layer of a stacked deprecation, so an overdue inner decorator keeps the tracker open.
 3. Add the workflow:
 
 ```yaml
@@ -472,7 +472,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
-      - run: pip install -e . "pyDeprecate[audit]>=0.16"
+      - run: pip install -e . "pyDeprecate[audit]>=0.17"
 
       - name: Verify the audit and list wrappers due
         id: due

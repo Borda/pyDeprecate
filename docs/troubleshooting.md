@@ -947,7 +947,7 @@ Both deprecated names forward to the same non-deprecated implementation with no 
 
 Two cases still differ from calling the source directly:
 
-- **Deprecated names with `TargetMode.ARGS_REMAP`, or any `args_extra`.** Rewriting can turn positional values into keywords. For a nonempty `*args` tail, the wrapper rebuilds the leading positional values after remapping and preserves the tail in order. Keep the dispatcher outside the rename: decorate a plain `def` accepting both names, then call the dispatcher positionally.
+- **Deprecated names with `TargetMode.ARGS_REMAP`, or any `args_extra`.** Rewriting can turn positional values into keywords. For a nonempty `*args` tail, the wrapper rebuilds the leading positional values after remapping and preserves the tail in order, except when one remap is stacked over another: then the outer rename moves only keywords, so pass the renamed argument by name. Keep the dispatcher outside the rename: decorate a plain `def` accepting both names, then call the dispatcher positionally.
 - **A patched `__signature__` omits accepted positional parameters.** The wrapper checks positional argument count against `inspect.signature(source)`. Calls filling more slots than that signature lists raise `TypeError: ... takes N positional argument(s) but got M positional argument(s)`. This can reject calls the real source accepts. List every positional slot in `__signature__`, or give it a `*args` parameter.
 
 ### Why does a classmethod receiver keyword raise even when mapped to an empty string?
@@ -1990,7 +1990,7 @@ Call `deprecated_module(__name__, deprecated_in=..., remove_in=...)` at the bott
 Three modes are available.
 
 - **Mode 1, without `target=`:** The module's `__class__` becomes an intercepting wrapper. It delivers a `FutureWarning` on every public attribute access, including functions, classes, and constants already in `__dict__`.
-- **Mode 2** (`target=new_module`) also forwards every missing-attribute lookup to the replacement module, optionally with `attrs_mapping` for per-name redirects. Use it when callers must be redirected to the new name transparently.
+- **Mode 2** (`target=new_module`) also forwards missing-attribute lookups to the replacement module, optionally with `attrs_mapping` for per-name redirects. Dunders and underscore names stay local, except a private name listed in the old module's `__all__` (since v0.17). Use it when callers must be redirected to the new name transparently.
 - **Mode 3** uses `deprecated_instance()` in the parent package `__init__.py` to expose the old module name as a deprecated attribute; no extra API is needed.
 
 `num_warns=-1` is the default and delivers on every access; `0` delivers none and a positive `N` delivers exactly `N`. See the [module deprecation guide](usage/modules.md) for each mode with runnable examples.
@@ -2047,7 +2047,7 @@ from deprecate import deprecated_module
 deprecated_module(__name__, target=_new_calculator, deprecated_in="2.0", remove_in="3.0")
 ```
 
-The star import copies the replacement's objects, so identity checks and pickles can use those bindings. `target=` names the replacement in the warning and forwards eligible missing names. A shim without its own `__all__` derives a list from the target and its own eligible public names (unreleased change). An unlisted private name uses normal local lookup. In tests, patch the binding the caller reads, whether it lives on the shim, the replacement, or the consumer. See [Typed redirect shims](usage/modules.md#typed-redirect-shims) for the `if TYPE_CHECKING:` variant.
+The star import copies the replacement's objects, so identity checks and pickles can use those bindings. `target=` names the replacement in the warning and forwards eligible missing names. A shim without its own `__all__` derives a list from the target and its own eligible public names (since v0.17). An unlisted private name uses normal local lookup. In tests, patch the binding the caller reads, whether it lives on the shim, the replacement, or the consumer. See [Typed redirect shims](usage/modules.md#typed-redirect-shims) for the `if TYPE_CHECKING:` variant.
 
 ### Can a context copied during a module redirect resolve the same name later?
 
@@ -2065,7 +2065,7 @@ Yes, `from module import *` still invokes the warning path. CPython's `IMPORT_ST
 
 Each call passes through `_DeprecatedModuleWrapper.__getattribute__`, like any other attribute access. Standard warning filters can suppress repeated display.
 
-This holds for Mode 1 and Mode 2 of `deprecated_module()`. In Mode 2 a module without its own `__all__` derives a list from the replacement's exports and the shim's eligible public names (unreleased change). The derived list omits explicitly removed names and dunders found only on the replacement.
+This holds for Mode 1 and Mode 2 of `deprecated_module()`. In Mode 2 a module without its own `__all__` derives a list from the replacement's exports and the shim's eligible public names (since v0.17). The derived list omits explicitly removed names and dunders found only on the replacement.
 
 A PEP 562 module-level `__getattr__` hook would fire only for missing names. It would miss `IMPORT_STAR` lookups of existing names and leave them unwarned.
 
@@ -2788,7 +2788,7 @@ The action runner only reads the report layout its own CLI writes: layout 1 sinc
 
 The step still uses the CLI's exit code, so the gate result remains correct. Only annotations and the summary are skipped.
 
-- Pin the action to the installed release, such as `uses: Borda/pyDeprecate@v0.16.0`.
+- Pin the action to the installed release, such as `uses: Borda/pyDeprecate@v0.17.0`.
 - Alternatively, keep `install: true` so the action installs the CLI from its own ref.
 
 ### Why does a pyDeprecate annotation show no file or line?

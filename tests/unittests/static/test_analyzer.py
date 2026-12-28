@@ -91,6 +91,7 @@ class TestNamespaceWriteScope:
             ),
             pytest.param("((old := None) for _ in (0,))", ["old"], True, id="unconsumed-generator"),
             pytest.param("list((lambda: (old := None))() for _ in (0,))", ["old"], False, id="lambda-local-walrus"),
+            pytest.param("assert True, (old := None)", ["old"], True, id="assert-message"),
             pytest.param(
                 "_held = old\nold = None\nitems = setattr(sys.modules[__name__], 'old', _held)",
                 ["old"],
@@ -122,9 +123,10 @@ class TestNamespaceWriteScope:
 
         A package keeps an expired ``old`` and then runs a statement that may rebind it on the way: a walrus inside an
         assigned comprehension, a call argument or a default value, a namespace write on an assignment's right-hand
-        side, a chained comparison, a generator nobody consumes, or a write into another module's ``sys.modules``
-        entry. Where importing settles the outcome the static read must list the same rows; where the source alone
-        cannot settle it, the read must leave a gap rather than drop or keep the wrapper silently.
+        side, a chained comparison, a generator nobody consumes, the message of a passing ``assert``, or a write into
+        another module's ``sys.modules`` entry. Where importing settles the outcome the static read must list the same
+        rows; where the source alone cannot settle it, the read must leave a gap rather than drop or keep the wrapper
+        silently.
         """
         pkg = probe_package({"__init__.py": f"{_OLD_WRAPPER}{statement}\n", "other.py": ""})
         _compare_with_import_scan(pkg, imported, gapped)
@@ -742,6 +744,24 @@ class TestDynamicNamespaceGap:
         assert _rows(find_deprecation_wrappers(_PKG)) == []
         _assert_rows_or_gap(pkg, dynamic=True)
 
+    @pytest.mark.parametrize(
+        "write",
+        [
+            pytest.param("g = globals\ng()['old'] = None\n", id="builtin-alias-own-module"),
+            pytest.param("import sys as s\ns.modules[__name__].old = None\n", id="sys-alias-own-module"),
+        ],
+    )
+    def test_own_namespace_alias_write_is_gap(self, probe_package: Callable[..., Path], write: str) -> None:
+        """A module replacing its own wrapper through another spelling of its namespace says so in a gap.
+
+        A package defines an expired ``old`` and then overwrites it through a second name for ``globals`` or for
+        ``sys``. Importing the package finds no wrapper, so the source read must list none; the documented module gap
+        is what keeps a strict audit from passing on a namespace it did not follow.
+        """
+        pkg = probe_package({"__init__.py": f"{_OLD_WRAPPER}{write}"})
+        assert _rows(find_deprecation_wrappers(_PKG)) == []
+        _assert_rows_or_gap(pkg, dynamic=True)
+
     def test_unwalked_helper_gap_reaches_facade_scan(self, probe_package: Callable[..., Path]) -> None:
         """A non-recursive scan of a facade still reports the module gap of a helper it star-imports.
 
@@ -842,7 +862,13 @@ class TestTrackedNamespaceChange:
                 id="pop-other-name",
             ),
             pytest.param("    vars().update(old=None)\n", [], True, id="update"),
-            pytest.param("    if __debug__:\n        vars().pop('old')\n", [], True, id="guarded-pop"),
+            pytest.param("    if bool(1):\n        vars().pop('old')\n", [], True, id="guarded-pop"),
+            pytest.param(
+                "    names = [vars().pop('old', None) for _ in (0,)]\n",
+                ["Service.old"],
+                False,
+                id="pop-in-comprehension-frame",
+            ),
         ],
     )
     def test_class_namespace_change_matches_import_scan(
@@ -853,8 +879,8 @@ class TestTrackedNamespaceChange:
         A service class defines an expired ``old`` method and then removes it from the class namespace while the body
         runs: through a ``locals().pop`` or ``del vars()[...]`` statement, a bulk ``vars().update`` or a pop under a
         condition. Importing the package finds no ``Service.old``, so the source read
-        must not list it either, and names ``old`` in a gap where it cannot settle the change; a pop of another name
-        leaves ``old`` exact, with no gap.
+        must not list it either, and names ``old`` in a gap where it cannot settle the change; a pop of another name,
+        or one from the names a comprehension holds in its own frame, leaves ``old`` exact, with no gap.
         """
         pkg = probe_package({"__init__.py": f"{_SERVICE}{change}"})
         assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in imported]
@@ -903,15 +929,26 @@ class TestTrackedNamespaceChange:
                 id="own-name-entry-setattr",
             ),
             pytest.param(f"{_OLD_WRAPPER}delattr(sys.modules['{_PKG}'], 'old')\n", False, id="own-name-entry-delattr"),
+            pytest.param(
+                f"import sys\n{_PRIVATE_WRAPPER}sys.modules['{_PKG}'].old = _old\n",
+                True,
+                id="own-name-entry-assignment",
+            ),
+            pytest.param(
+                f"import sys\n{_PRIVATE_WRAPPER}key = __name__\nsys.modules[key].__dict__['old'] = _old\n",
+                True,
+                id="computed-entry-dict-assignment",
+            ),
         ],
     )
     def test_module_entry_write_matches_import_scan_or_gap(
         self, probe_package: Callable[..., Path], source: str, gapped: bool
     ) -> None:
-        """A ``setattr`` or ``delattr`` on a ``sys.modules`` entry other than ``__name__`` is followed or reported.
+        """A write to a ``sys.modules`` entry spelled other than ``__name__`` is followed or reported.
 
         A package reaches its own module through ``sys.modules[key]`` with ``key = __name__``, or through its literal
-        name, and then publishes a private expired function as ``old`` or deletes its expired ``old``. Importing the
+        name, and then publishes a private expired function as ``old``, through ``setattr`` or a plain assignment, or
+        deletes its expired ``old``. Importing the
         package lists the published wrapper and drops the deleted one, so the source read must never keep the deleted
         row, and must list the published one or name ``old`` in a gap; a plain deletion from the literal entry stays
         exact, with no gap.
@@ -1006,6 +1043,19 @@ class TestCallFormWrapping:
                 f"{_PRIVATE_WRAPPER}class Api:\n    old = [wrap(_old)][0]\n", True, id="class-selected-list-element"
             ),
             pytest.param(f"{_PRIVATE_WRAPPER}old = wrap(wrap(_old))\n", True, id="nested-call-argument"),
+            pytest.param(
+                f"{_PRIVATE_WRAPPER}old = wrap(_old if __debug__ else None)\n", True, id="conditional-argument"
+            ),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = wrap(None or _old)\n", True, id="boolean-argument"),
+            pytest.param(f"{_PRIVATE_WRAPPER}old = wrap(_kept := _old)\n", True, id="walrus-argument"),
+            pytest.param(
+                f"{_PRIVATE_WRAPPER}def new(): pass\nold = wrap(new if __debug__ else None)\n",
+                False,
+                id="conditional-plain-argument",
+            ),
+            pytest.param(
+                f"{_SERVICE}    old = wrap(old if __debug__ else None)\n", True, id="class-body-conditional-argument"
+            ),
         ],
     )
     def test_matches_import_scan_or_gap(self, probe_package: Callable[..., Path], source: str, gapped: bool) -> None:
@@ -1013,8 +1063,9 @@ class TestCallFormWrapping:
 
         A package passes a private expired function or a class with an expired method to a home-grown ``wrap`` helper
         that returns its argument, and publishes the result at module level or as a class attribute, including over
-        the expired method it wraps and from a list, tuple or dict display it indexes at once. Importing the package
-        lists the published wrapper, so the source read must list it or name the call in a gap; a literal argument, a
+        the expired method it wraps and from a list, tuple or dict display it indexes at once. The argument may also be
+        picked at runtime, as in ``wrap(_old if flag else new)``. Importing the package lists the published wrapper, so
+        the source read must list it or name the call in a gap; a literal argument, a choice between plain functions, a
         builtin, a recognized factory call, a lambda body or a display nobody indexes stays exact, with no gap.
         """
         pkg = probe_package({"__init__.py": f"def wrap(target): return target\n{source}"})
@@ -1022,6 +1073,57 @@ class TestCallFormWrapping:
         assert any("`wrap`" in detail for detail in details) is gapped
         # a case that needs no gap stays exact, with no gap of any other kind either
         assert gapped or details == []
+
+    @pytest.mark.parametrize(
+        ("publish", "reported"),
+        [
+            pytest.param("old = {later}(_old if flag else new)", "_old if flag else new", id="conditional"),
+            pytest.param("old = {later}(_old or new)", "_old or new", id="boolean"),
+            pytest.param(
+                "_mid = {later}(_old if flag else new)\nold = {later}(_mid)", "_old if flag else new", id="layer"
+            ),
+            pytest.param(
+                "from .sibling import _name\n_mid = {later}(_name)\nold = {later}(_mid)", "_name", id="layer-name"
+            ),
+            pytest.param(
+                "old = deprecated_instance(_shared if flag else new, deprecated_in='1.0', remove_in='9.0')",
+                "_shared if flag else new",
+                id="instance",
+            ),
+            pytest.param("old = {later}(new if flag else other)", None, id="plain-functions"),
+        ],
+    )
+    def test_runtime_choice_of_input_is_gap(
+        self, probe_package: Callable[..., Path], publish: str, reported: Optional[str]
+    ) -> None:
+        """A wrapper over an input picked at runtime names that input when it may hide a passed deadline.
+
+        A package deprecates a function for a far release, but the function it wraps comes from a runtime flag, a
+        fallback or another module, and may already carry an expired deprecation. Importing the package lists that inner
+        deadline. The source read cannot tell which object runs, so a strict audit must say so, also when the choice
+        sits under a second deprecation; a choice between two plain functions hides nothing and needs no gap.
+        """
+        later = "deprecated(deprecated_in='1.0', remove_in='9.0')"
+        source = (
+            f"from deprecate import deprecated_instance\n{_PRIVATE_WRAPPER}flag = bool(1)\n"
+            "def new(): pass\ndef other(): pass\n"
+            "_shared = deprecated_instance({}, deprecated_in='1.0', remove_in='2.0')\n"
+        )
+        sibling = "from importlib import import_module\n_name = import_module('.core', __package__)._old\n"
+        pkg = probe_package(
+            {
+                "__init__.py": f"{source}{publish.format(later=later)}\n",
+                "core.py": _PRIVATE_WRAPPER,
+                "sibling.py": sibling,
+            }
+        )
+        (live,) = find_deprecation_wrappers(_PKG)
+        assert [layer.remove_in for layer in live._inner_schedules][-1:] == (["2.0"] if reported else [])
+        (row,), gaps = _read_package(pkg)
+        assert row.function == "old"
+        assert [gap.detail for gap in gaps] == (
+            [f"{_PKG}.old: factory input `{reported}` is not resolved"] if reported else []
+        )
 
     @pytest.mark.parametrize(
         ("files", "callee"),
@@ -1193,17 +1295,19 @@ class TestUncommonShapes:
         [
             pytest.param("label = (Inner := None)", None, id="assigned-value"),
             pytest.param("def configure(arg=0 and (Inner := None)): pass", "`Inner` may be rebound", id="guarded"),
+            pytest.param("assert True, (Inner := None)", "`Inner` may be rebound", id="assert-message"),
         ],
     )
     def test_definition_time_write_replaces_nested_class(
         self, probe_package: Callable[..., Path], statement: str, gap: Optional[str]
     ) -> None:
-        """A walrus run while a class body defines a member replaces the nested class it names, as importing does.
+        """A walrus in a class-body statement replaces the nested class it names only where importing runs it.
 
         A service class nests an ``Inner`` class with an expired ``old`` method, and a later statement in the same
-        body writes ``Inner`` through an assignment expression in an assigned value or a short-circuited default. That
-        write runs while the class body executes, so importing the package lists no ``Outer.Inner.old``; the source read
-        must not list it either, and must name ``Inner`` in a gap when the write may be skipped.
+        body writes ``Inner`` through an assignment expression: in an assigned value, which always runs, or in a
+        short-circuited default or an assertion message, which the import skips. The source read must never list
+        ``Outer.Inner.old`` where importing the package does not, and must name ``Inner`` in a gap when the write may be
+        skipped.
         """
         body = "".join(f"    {line}\n" for line in statement.splitlines())
         pkg = probe_package({"__init__.py": f"{_NESTED_INNER}{body}"})
@@ -1318,12 +1422,8 @@ class TestUncommonShapes:
                 id="builtin-alias",
             ),
             pytest.param(
-                {"__init__.py": f"{_OLD_WRAPPER}g = globals\ng()['old'] = None\n"},
-                id="builtin-alias-own-module",
-            ),
-            pytest.param(
-                {"__init__.py": f"{_OLD_WRAPPER}import sys as s\ns.modules[__name__].old = None\n"},
-                id="sys-alias-own-module",
+                {"__init__.py": f"{_PRIVATE_WRAPPER}import sys as s\ns.modules['{_PKG}'].old = _old\n"},
+                id="sys-alias-own-literal-name",
             ),
             pytest.param(
                 {

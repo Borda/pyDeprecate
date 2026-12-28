@@ -5,7 +5,7 @@ description: Prune pyDeprecate compatibility due by a user-supplied Python packa
 
 # Prune scheduled deprecations
 
-Verified against pyDeprecate `>=0.13` (the three most recent minor releases plus the development line); check `deprecate.__version__` first — identifiers newer than the floor carry a since-note, and older releases lack them.
+Verified against pyDeprecate `>=0.14` (the three most recent minor releases plus the development line); check `deprecate.__version__` first — identifiers newer than the floor carry a since-note, and older releases lack them.
 
 Retire only compatibility due in the requested release. An expired record identifies a candidate, not which definition to delete.
 
@@ -18,7 +18,7 @@ Retire only compatibility due in the requested release. An expired record identi
    - Report stale editable-install metadata; validate capabilities against loaded source.
    - Before importing the consumer package, assess whether its import side effects can be contained as described in step 4.
 3. Consult the [agent guide](https://borda.github.io/pyDeprecate/llms.txt) and installed public API signatures.
-   - Only when the step 4 import-safety condition is met, start from the lifecycle table: `python -m deprecate status <package> --version "<target_release>"` (requires `[audit]`) lists every wrapper with its `Current Status`.
+   - Only when the step 4 import-safety condition is met, start from the lifecycle table: `python -m deprecate status <package> --version "<target_release>"` (requires `[audit]`, plus `[cli]` before v0.15) lists every wrapper with its `Current Status`.
    - The path argument takes an importable module name or a directory, never a file.
    - Candidates are rows marked `💥 Past Removal Date`.
    - Rows marked `🔔 Remove Before Release` are due only when the target release is the RC of that `remove_in` base and the user is preparing that final release.
@@ -39,7 +39,7 @@ Retire only compatibility due in the requested release. An expired record identi
    - When it cannot be contained, `pydeprecate expiry --static <package_dir> --version "<target_release>"` (since v0.16; earlier releases have no import-free mode) reads the source without importing it.
    - This is a cross-check only: wrappers it cannot settle are `not statically resolvable` gaps, not findings, and are not audited.
    - Cross-check source decorators/factories, private/conditional definitions, re-exports and stacked layers. Inspect each inner deadline even when the outer wrapper is current. Check methods on nested classes and classes deprecated in place, and inspect Python subdirectories without package initializers separately.
-   - Development builds scan one level of public nested classes with member checks enabled. Inspect deeper classes manually. For a wrapper applied after a star import, verify which object the name referred to at the call before deciding what to remove.
+   - Since v0.17, scans cover one level of public nested classes with member checks enabled. Inspect deeper classes manually. For a wrapper applied after a star import, verify which object the name referred to at the call before deciding what to remove.
    - Record failed/skipped imports and unresolved static candidates.
    - Manual warnings and other deprecation libraries require separate analysis, never silent inclusion.
 5. List as due for removal every candidate whose `remove_in <= target_release` under PEP 440 ordering.
@@ -83,7 +83,7 @@ Preserve the source cross-checks and candidate confirmation above.
 
 Before you remove a `deprecated_fields` decorator, or a hand-written pickle migration (`def __setstate__`):
 
-- Ask the user whether pickles with the old names still exist. Finding none in the repository is not proof. Keep the migration until they are re-saved, by loading and dumping each one while it is in place, or until the user accepts the loss. Have the user check that the re-saved state holds the new names: a custom `def __getstate__` can still write the old ones, so update it first. After removal, old data loads without a warning, and the new field is missing or holds its default.
+- Ask the user whether pickles with the old names still exist. Finding none in the repository is not proof. Keep the migration until they are re-saved, by loading and dumping each one while it is in place, or until the user accepts the loss. Load only pickles from a source the user trusts, because loading one can run arbitrary code. Have the user check that the re-saved state holds the new names: a custom `def __getstate__` can still write the old ones, so update it first. After removal, old data loads without a warning, and the new field is missing or holds its default.
 - One decorator produces several expired rows. The rows that name the constructor and `def __setstate__` stand for its hooks: never delete the class's own methods.
 - Every row of a stack gives the line of the first decorator, which can be a live layer. Find the due decorator by `remove_in` and the old names in `args_mapping`.
 
@@ -110,7 +110,7 @@ Update active docs, imports, exports and tests. Preserve historical changelog en
   - For a same-base RC target, check the final base release (`"2.0"` for target `2.0rc1`) using expiry only when its input is safe to scan.
   - Alternatively, compare the static or source-only inventory with PEP 440 ordering.
   - When imports are safe, rerunning `python -m deprecate status` at the RC target can instead confirm no pruned symbol still shows `🔔 Remove Before Release`.
-  - Python and CLI expiry require `[audit]`.
+  - Python and CLI expiry require `[audit]`; before v0.15 the CLI also needs `[cli]`.
 - Zero exit or an empty list is insufficient.
   - Missing audit dependencies can skip checks; malformed deadlines and import failures can omit candidates.
   - Report these as incomplete coverage.

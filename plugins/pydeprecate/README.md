@@ -16,7 +16,7 @@ Invoke them as `$pydeprecate:sunset` and so on in Codex, or `/pydeprecate:sunset
 ## Scope and purpose
 
 - **Purpose:** an agent that has not seen pyDeprecate writes plausible code that is wrong in ways a caller notices: a warning that never fires or fires on every call, a lost default, a version typed into the message, a notice on an empty function, a replacement that is itself deprecated. The skills carry the rules that prevent this, so that the result does what the request says.
-- **Scope:** Python projects, pyDeprecate `>=0.13` (the three most recent minor releases and the development line). The skills check `deprecate.__version__` first and carry since-notes for newer identifiers. `compat-check` reads only the repository and its releases and works without pyDeprecate installed.
+- **Scope:** Python projects, pyDeprecate `>=0.14` (the three most recent minor releases and the development line). The skills check `deprecate.__version__` first and carry since-notes for newer identifiers. `compat-check` reads only the repository and its releases and works without pyDeprecate installed.
 - **Out of scope:** other languages, deprecation policy decisions that belong to the maintainers (which release removes what), and anything the request does not ask for.
 - **Source of truth:** `docs/llms.txt` and the repository's `.github/CONTRIBUTING.md` and `AGENTS.md` outrank the skills; the skills are a separately installed copy that can lag the library. See the project README for install and update commands.
 

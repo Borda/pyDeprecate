@@ -32,7 +32,13 @@ def main() -> None:
     if not docs.is_dir():
         raise FileNotFoundError("Run from the repository root with the docs directory present")
     output = Path("tests/docs")
-    pages = {Path("tests/integration/test_readme.py"): Path("README.md")}
+    readme_test = Path("tests/integration/test_readme.py")
+    root = Path.cwd().resolve()
+    # A linked directory would aim the writes and the stale-file removal below at a place outside this checkout.
+    for directory in (output, readme_test.parent):
+        if directory.resolve() != root / directory:
+            raise ValueError(f"{directory} must be a real directory of this checkout, not a link to another place")
+    pages = {readme_test: Path("README.md")}
     destinations: dict[str, Path] = {}
     for page in sorted(_pages(docs)):
         relative = page.relative_to(docs)

@@ -121,7 +121,7 @@ This covers the class object only. Instances of a class deprecated in place pick
 
     Re-pickling before deprecating does not help. A payload written while the name is still bound to the real class names that class directly. Load such payloads through a `pickle.Unpickler.find_class` override that unwraps the proxy.
 
-    This includes exception and `OrderedDict` subclasses, whose inherited `__reduce__` calls the class. Enum members using the standard by-value reducer load back as the same member. Custom `__reduce_ex__` overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise `PicklingError`.
+    This includes exception and `OrderedDict` subclasses, whose inherited `__reduce__` calls the class. Enum members using the standard by-value reducer load back as the same member. A payload written before the deprecation calls the class by its published name, so loading it emits the deprecation warning and fails under warnings-as-errors. Custom `__reduce_ex__` overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise `PicklingError`.
 
 ### Pickled instances of a class deprecated in place load only while the deprecation is in place
 
@@ -257,11 +257,13 @@ See [Audit Tools](audit/index.md) and [the CLI reference](audit/cli.md).
 
 ### A rename stacked on a replaced class is a gap
 
-The full audit also lists the deprecated methods that callers still reach on the original class behind a `deprecated_class` proxy. When proxies are stacked, and one layer replaces the class while *another* redirects attribute names with `attrs_mapping`, the audit does not work out which name reaches which method. If the original class has deprecated methods, the audit reports this gap instead, and `--strict` fails:
+The full audit also lists the deprecated methods that callers still reach on the original class behind a `deprecated_class` proxy. When proxies are stacked, one layer can replace the class while *another* redirects attribute names with `attrs_mapping`. If the replacing layer still lets a name fall back to the original class (a `None` entry in its own `attrs_mapping` for a name the replacement lacks), the audit does not work out which name reaches which method. It then reports this gap for an original class with deprecated methods, and `--strict` fails:
 
 ```text
 pydeprecate gap: module not audited: mypackage.Catalog: a stacked proxy renames attributes of a replaced source
 ```
+
+A replacing layer with no such entry and no callable `skip_if` hides every original method behind the proxy, so there is nothing to list and no gap. A callable `skip_if` gets a gap of its own, because it can expose more members at run time.
 
 Declare the replacement and the renames in **one** `deprecated_class`, which the audit can read. This works when the replacement has every name the renames lead to; otherwise check the deadlines of the original class's methods yourself. The deadlines of the proxies themselves are always checked.
 
@@ -286,7 +288,7 @@ A gap does not fail the run unless `--strict` is enabled; strict mode exits with
 - It cannot resolve wrappers built in loops, in `if` blocks or through `getattr`, `importlib` or `exec`; a loop or branch use of `deprecated` prints an `unrecognized use` gap. A computed `globals()` or `setattr(sys.modules[...])` write leaves every wrapper of that module unresolved.
 - It cannot see a proxy built from the private `_DeprecatedProxy` directly.
 - It cannot see a deprecated object or configured decorator imported from outside the scanned package.
-- A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named `dataclass` that replaces the class, a class attribute that copies a bound method through an alias of an imported instance, and members a nested class inherits under its own `@deprecated_class`. An empty nested class under a replacement proxy can give a gap the import scan does not need.
+- A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named `dataclass` that replaces the class, and a class attribute that copies a bound method through an alias of an imported instance. An empty nested class under a replacement proxy can give a gap the import scan does not need.
 
 It reads a `target` imported from outside the package as a replacement, even when it holds `None` or a `TargetMode` member. Members inherited from a base class outside the package are a gap. Its `--report-json` table names a replacement by its source text.
 

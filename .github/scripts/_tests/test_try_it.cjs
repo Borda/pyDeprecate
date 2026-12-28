@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
@@ -16,7 +17,9 @@ function element() {
     addEventListener(type, handler) {
       this.listeners[type] = handler;
     },
+    options: [],
     appendChild(child) {
+      this.options.push(child.value);
       this.value ||= child.value;
     },
   };
@@ -212,5 +215,28 @@ test("the page counter skips query URLs and sends only the referring origin", ()
       assert.equal(loaded[0].dataset.goatcounter, "https://pydeprecate.goatcounter.com/count");
       assert.equal(JSON.parse(loaded[0].dataset.goatcounterSettings).referrer, origin);
     }
+  }
+});
+
+// The page runs these texts as they are. The published page installs the released package; this runs them against the
+// sources of the checkout, so an example that no longer matches the library fails here. The Pyodide URL and the
+// in-browser install need a browser and the network, and are not covered.
+test("every example on the page runs against this checkout and warns where it says it does", () => {
+  const widget = startWidget();
+  const keys = widget.select.options;
+  assert.ok(keys.length > 0, "the page offers examples");
+  const source_dir = path.join(__dirname, "../../../src");
+  const python_path = [source_dir, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter);
+  for (const key of keys) {
+    widget.select.value = key;
+    widget.select.listeners.change();
+    const code = widget.editor.value;
+    const run = spawnSync(process.env.PYTHON || "python3", ["-c", code], {
+      encoding: "utf8",
+      env: { ...process.env, PYTHONPATH: python_path },
+      timeout: 30000,
+    });
+    assert.equal(run.status, 0, `${key}: ${run.error || run.stderr}`);
+    assert.equal(run.stderr.includes("FutureWarning"), code.includes("# warns: FutureWarning"), `${key}: ${run.stderr}`);
   }
 });

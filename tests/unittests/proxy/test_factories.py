@@ -620,6 +620,24 @@ class TestDeprecatedProtocol:
         assert "DeprecationProxy" in deprecate.__all__
 
     @pytest.mark.parametrize(
+        "legacy_name",
+        [
+            pytest.param("Deprecated", id="protocol-alias"),
+            pytest.param("DeprecatedClass", id="class-alias"),
+            pytest.param("DeprecatedInstance", id="instance-alias"),
+        ],
+    )
+    def test_legacy_aliases_removed(self, legacy_name: str) -> None:
+        """The pre-rename aliases are gone from the package surface, not merely undocumented.
+
+        ``Deprecated``, ``DeprecatedClass`` and ``DeprecatedInstance`` were all bound to the same object before the
+        rename to ``DeprecationProxy``. A stray re-export, or an ``__all__`` entry left behind by a merge, would restore
+        names the rename exists to retire, and no other test would notice.
+        """
+        assert not hasattr(deprecate, legacy_name)
+        assert legacy_name not in deprecate.__all__
+
+    @pytest.mark.parametrize(
         ("name", "canonical"),
         [
             pytest.param("DeprecationConfig", DeprecationConfig, id="DeprecationConfig"),

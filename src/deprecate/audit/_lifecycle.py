@@ -14,12 +14,13 @@ import re
 import warnings
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Union, cast
 
 if TYPE_CHECKING:
     from packaging.version import Version
 
 from deprecate._frames import _caller_stacklevel
+from deprecate._types import DeprecationConfig
 from deprecate.audit._findings import _Check, _Finding, _make_finding, _Rule
 from deprecate.audit._scan import _reject_function_target, find_deprecation_wrappers
 from deprecate.audit._static import StaticScanResult, _static_result_rows
@@ -189,7 +190,7 @@ def _parse_version(version_string: str) -> "Version":
         ) from err
 
     # A decorator stores any value it is given, so a number can arrive here from the scanned package.
-    if not isinstance(version_string, str):
+    if _version_text(version_string) is None:
         raise ValueError(f"Failed to parse version {version_string!r}. Expected a string in PEP 440 format.")
     try:
         return Version(_normalize_version_string(version_string))
@@ -334,7 +335,7 @@ def _layer_expiry(
     """Return the ``expired`` finding of one schedule *layer* named *subject*, or ``None`` when it is not due."""
     remove_in = layer.deprecated_info.remove_in
     # only None and an empty string mean "no deadline"; a falsy number is a mistake to report
-    if remove_in is None or (isinstance(remove_in, str) and not remove_in):
+    if _is_unset_version(remove_in):
         return None
     try:
         remove_ver = _parse_version(remove_in)
@@ -478,6 +479,20 @@ def validate_deprecation_expiry(
     )
 
 
+def _version_text(version: object) -> Optional[str]:
+    """Return a declared version that is a string, or ``None`` for any other value.
+
+    A decorator stores whatever it is given. The actual type is checked, because ``isinstance`` also reads the
+    ``__class__`` of the value, which a foreign version object may compute and fail on.
+
+    Examples:
+        >>> _version_text("1.0"), _version_text(3), _version_text(None)
+        ('1.0', None, None)
+
+    """
+    return cast(str, version) if issubclass(type(version), str) else None
+
+
 def _is_unset_version(version: object) -> bool:
     """Return whether a declared version is absent: ``None`` or an empty string, never a falsy value such as ``0``.
 
@@ -486,7 +501,7 @@ def _is_unset_version(version: object) -> bool:
         (True, True, False, False)
 
     """
-    return version is None or version == ""
+    return version is None or _version_text(version) == ""
 
 
 def _safe_parse_version(version: object) -> Optional["Version"]:
@@ -501,10 +516,11 @@ def _safe_parse_version(version: object) -> Optional["Version"]:
         True
 
     """
-    if not isinstance(version, str) or not version:
+    text = _version_text(version)
+    if not text:
         return None
     try:
-        return _parse_version(version)
+        return _parse_version(text)
     except (ImportError, ValueError):
         return None
 
@@ -525,26 +541,48 @@ def _format_version(version: object, *, missing: str = "—") -> str:
     """
     if _is_unset_version(version):
         return missing
-    if not isinstance(version, str):
+    text = _version_text(version)
+    if text is None:
         return repr(version)
     # Strip a single left-anchored leading ``v``/``V`` (``lstrip`` would remove *all* leading v's).
-    return f"v{re.sub(r'^[vV]', '', version)}"
+    return f"v{re.sub(r'^[vV]', '', text)}"
 
 
 def _get_deprecation_status(info: DeprecationWrapperInfo, current_version: Optional["Version"]) -> DeprecationStatus:
-    """Classify one deprecated symbol into a report lifecycle status."""
+    """Classify one deprecated symbol into a report lifecycle status: the most urgent one of its stacked schedules.
+
+    The expiry gate judges every layer too, so a symbol it reports as expired is never shown as merely scheduled.
+
+    Examples:
+        >>> info = DeprecationWrapperInfo(
+        ...     module="pkg",
+        ...     function="old",
+        ...     deprecated_info=DeprecationConfig(deprecated_in="3.0", remove_in="4.0"),
+        ...     _inner_schedules=(DeprecationConfig(deprecated_in="1.0", remove_in="1.5"),),
+        ... )
+        >>> _get_deprecation_status(info, _parse_version("2.0")).name
+        'PAST_REMOVAL_DATE'
+
+    """
+    statuses = {_schedule_status(layer.deprecated_info, current_version) for layer, _ in _schedule_layers(info)}
+    # members are declared from the least to the most urgent
+    return next(status for status in reversed(DeprecationStatus) if status in statuses)
+
+
+def _schedule_status(schedule: DeprecationConfig, current_version: Optional["Version"]) -> DeprecationStatus:
+    """Classify one schedule, apart from any other layer stacked on the same symbol."""
     if current_version is None:
         return (
             DeprecationStatus.NO_REMOVAL_TARGET
-            if _is_unset_version(info.deprecated_info.remove_in)
+            if _is_unset_version(schedule.remove_in)
             else DeprecationStatus.STATUS_UNKNOWN
         )
 
-    deprecated_in = _safe_parse_version(info.deprecated_info.deprecated_in)
+    deprecated_in = _safe_parse_version(schedule.deprecated_in)
     if deprecated_in is not None and current_version < deprecated_in:
         return DeprecationStatus.SCHEDULED_DEPRECATION
 
-    remove_in = info.deprecated_info.remove_in
+    remove_in = schedule.remove_in
     if _is_unset_version(remove_in):
         return DeprecationStatus.NO_REMOVAL_TARGET
 
