@@ -214,7 +214,8 @@ def _proxy_members(
 
     *module_classes* holds the classes the module scan already reads under their own binding, so a nested class of the
     source that is also bound at module level is reported once, under that binding, as the import scan reports it.
-    *unclaimed* receives a class that still serves every member (see :func:`_claim_private_fields`).
+    *unclaimed* receives a class that still serves every member and the classes nested in it (see
+    :func:`_claim_private_fields`).
 
     """
     # a function wrapper has no source members; one of unknown kind may still wrap a class
@@ -252,8 +253,7 @@ def _proxy_members(
         )
     if only is not None and not only:
         return []
-    if only is None:
-        unclaimed.append(_FieldClaim(cls=wrapped, name=name, module_classes=module_classes))
+    _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=module_classes), eligible=only is None)
     # scan every source member, or only those a warn-only fallback still exposes
     return _member_rows(
         reader=reader,
@@ -264,6 +264,7 @@ def _proxy_members(
         module_classes=module_classes,
         only=only,
         exported=exported,
+        unclaimed=unclaimed,
     )
 
 
@@ -336,8 +337,8 @@ def _audit_nested_proxy(
                 subject=(module, name),
             )
         )
-    elif only is None and unclaimed is not None:
-        unclaimed.append(_FieldClaim(cls=wrapped, name=name, module_classes=None))
+    else:
+        _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=None), eligible=only is None)
 
 
 def _served_source(wrapper: _SourceWrapper, *, same_class: bool = False) -> tuple[Optional[set[str]], Optional[str]]:
@@ -704,6 +705,12 @@ class _FieldClaim(NamedTuple):
     module_classes: Optional[dict[_PlainClass, str]]
 
 
+def _defer_claim(unclaimed: Optional[list[_FieldClaim]], claim: _FieldClaim, *, eligible: bool) -> None:
+    """Keep *claim* for :func:`_claim_private_fields` when it is *eligible* and the scan collects claims at all."""
+    if eligible and unclaimed is not None:
+        unclaimed.append(claim)
+
+
 def _claim_private_fields(
     reader: _TreeReader, module: str, facts: _ModuleFacts, claims: Sequence[_FieldClaim], seen: set[int]
 ) -> list[DeprecationWrapperInfo]:
@@ -765,7 +772,7 @@ def _member_rows(
 ) -> list[DeprecationWrapperInfo]:
     """Collect inherited and declared members, retaining diagnostics for unread bases.
 
-    *unclaimed* receives the nested class proxies that may still list a private field rename.
+    *unclaimed* receives the nested classes behind a proxy that may still list a private field rename.
 
     """
     if value.may_be_replaced:
@@ -847,6 +854,9 @@ def _member_rows(
             and owners.get(member) == attr
             and not _is_excluded(modname=member.module, exclude=exclude)
         ):
+            # below a class proxy, a nested class lists the renames of its private bases last, as the proxy itself does
+            below_proxy = seen is None and not member.may_be_replaced
+            _defer_claim(unclaimed, _FieldClaim(cls=member, name=qualified, module_classes=None), eligible=below_proxy)
             rows.extend(
                 _member_rows(
                     reader=reader,

@@ -117,6 +117,7 @@ def test_replacement_property_keeps_every_public_binding() -> None:
         pytest.param("public", "Order", id="siblings"),
         pytest.param("nested", "Shop.Order", id="nested"),
         pytest.param("retired-alone", "Order", id="deprecated-class"),
+        pytest.param("retired-nested", "Store.Order", id="deprecated-class-inside-deprecated-class"),
         pytest.param("retired", "Shipment", id="sibling-of-deprecated-class"),
     ],
 )

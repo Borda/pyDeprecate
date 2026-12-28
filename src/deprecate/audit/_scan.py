@@ -781,6 +781,12 @@ class _FieldClaim(NamedTuple):
     module_classes: Optional[frozenset[int]]
 
 
+def _defer_claim(unclaimed: Optional[list[_FieldClaim]], claim: _FieldClaim, *, eligible: bool) -> None:
+    """Keep *claim* for :func:`_claim_private_fields` when it is *eligible* and the scan collects claims at all."""
+    if eligible and unclaimed is not None:
+        unclaimed.append(claim)
+
+
 def _claim_private_fields(claim: _FieldClaim, module_name: str, seen: set[int]) -> list[DeprecationWrapperInfo]:
     """Report the private field declarations that only a class deprecated in place still serves.
 
@@ -828,7 +834,7 @@ def _scan_class(
     With ``include_pep702`` a PEP 702 marker counts only on a member the class defines itself (see
     :func:`_pep702_member_names`). Field migrations belong to their declaring class. Other pyDeprecate members include
     inherited bindings either way. ``only`` limits the scan to the members a replacing proxy still serves, and
-    ``unclaimed`` collects the nested class proxies that may still list a private field declaration (see
+    ``unclaimed`` collects the nested classes behind a proxy that may still list a private field declaration (see
     :func:`_proxy_members`).
 
     """
@@ -885,6 +891,8 @@ def _scan_class(
         # descend once into a nested class that has no module-level binding, under its chosen attribute name
         if not nested or module_classes is None or id(_innermost_source(obj)) in module_classes:
             continue
+        # below a class proxy, a nested class lists the declarations of its private bases last, as the proxy itself does
+        _defer_claim(unclaimed, _FieldClaim(obj, qualified, None), eligible=not nested_proxy and seen is None)
         nested_rows = (
             _proxy_members(obj, result, attr_name in pep702_names, exclude, module_classes=None, unclaimed=unclaimed)
             if nested_proxy and result is not None
@@ -1122,8 +1130,9 @@ def _proxy_members(
 
     ``module_classes`` holds the classes whose members the module-level scan already reads directly, so a nested class
     of the source that is also bound at module level is reported once, under that binding. A nested proxy passes
-    ``None`` to keep the scan one level deep. ``unclaimed`` receives a class that still serves every member, so the
-    module scan can list the field declarations of its private bases there once no ordinary class has done so.
+    ``None`` to keep the scan one level deep. ``unclaimed`` receives a class that still serves every member, and the
+    classes nested in it, so the module scan can list the field declarations of their private bases there once no
+    ordinary class has done so.
 
     """
     if not issubclass(type(obj), _DeprecatedProxy):
@@ -1152,12 +1161,12 @@ def _proxy_members(
         module_classes=module_classes,
         exclude=exclude,
     )
-    rows = [] if only is not None and not only else scan(only=only)
+    # the class itself comes before the classes nested in it, which the scan of its members adds
+    _defer_claim(unclaimed, _FieldClaim(wrapped, info.function, module_classes), eligible=only is None)
+    rows = [] if only is not None and not only else scan(only=only, unclaimed=unclaimed)
     # An unsettled reason matters only when the source has deprecations beyond the reported ones, which are a subset.
     if reason and len(scan()) > len(rows):
         _report_omission(subject=f"{info.module}.{info.function}", reason=reason)
-    if unclaimed is not None and only is None:
-        unclaimed.append(_FieldClaim(wrapped, info.function, module_classes))
     return rows
 
 

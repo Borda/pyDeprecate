@@ -57,6 +57,17 @@ def private_base_models(layout: str) -> ModuleType:
         vars(module)["Shop"] = Shop
         return module
 
+    if layout == "retired-nested":
+
+        @deprecated_class(deprecated_in="1.1", remove_in="9.0", stream=None)
+        class Store:
+            @deprecated_class(deprecated_in="1.1", remove_in="9.0", stream=None)
+            class Order(_Record):
+                """Expose the internal record through a model that goes away with its container."""
+
+        vars(module)["Store"] = Store
+        return module
+
     if layout in ("shared", "replaced"):
 
         @deprecated_fields({"amount": "total"}, deprecated_in="1.2", remove_in="3.1")

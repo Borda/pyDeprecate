@@ -17,7 +17,7 @@ import weakref
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import pytest
@@ -794,28 +794,31 @@ class TestDeniedFrameInspection:
         """Release both entries of a reentrant lock when the host stops inspection with a fatal error.
 
         Two nested blocks hold the same deprecated lock, so leaving the inner one looks at the frame to pair them. The
-        audit hook of a sandbox ends the program at that point, and its error must arrive with nothing left locked.
+        audit hook of a sandbox ends the program at that point, and its error must arrive with nothing left locked. Each
+        exit is told about that error, because a transaction that hears of none would commit.
         """
 
         class _Refused(BaseException):
             """An error that a handler for ``Exception`` does not catch."""
 
         class _Reentrant:
-            """Count open entries, as a reentrant lock does."""
+            """Count open entries, as a reentrant lock does, and keep the error each exit is told about."""
 
             depth = 0
+            errors: ClassVar[list[object]] = []
 
             def __enter__(self) -> None:
                 self.depth += 1
 
             def __exit__(self, *exc_info: object) -> None:
                 self.depth -= 1
+                self.errors.append(exc_info[0])
 
             async def __aenter__(self) -> None:
                 self.__enter__()
 
             async def __aexit__(self, *exc_info: object) -> None:
-                self.__exit__()
+                self.__exit__(*exc_info)
 
         lock = _Reentrant()
         proxy = deprecated_instance(lock, skip_if=lambda: False, stream=None, deprecated_in="1.0", remove_in="2.0")
@@ -837,6 +840,7 @@ class TestDeniedFrameInspection:
         finally:
             denied.stop()
         assert lock.depth == 0
+        assert lock.errors == [_Refused, _Refused]
 
     def test_failed_warning_still_unwinds_inner_proxy(self) -> None:
         """Release the inner lock and keep the delivery error when the outer warning fails in such a host."""

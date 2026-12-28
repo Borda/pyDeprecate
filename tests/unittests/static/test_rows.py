@@ -620,6 +620,18 @@ class TestFieldRows:
                 id="nested-proxied-child-lists-private-base",
             ),
             pytest.param(
+                _PRIVATE_BASE + _PROXY + f"class Shop:\n    {_PROXY}    class Order(_B): pass\n",
+                True,
+                5,
+                id="proxied-child-inside-proxied-class",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + _PROXY + "class Shop:\n    class Order(_B): pass\n",
+                True,
+                4,
+                id="plain-child-inside-proxied-class",
+            ),
+            pytest.param(
                 f"@dataclass\nclass _Base:\n    total: int\n@{_RENAME}\nclass C(_Base): pass\n",
                 True,
                 3,

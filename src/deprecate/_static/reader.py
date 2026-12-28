@@ -4,7 +4,7 @@ import ast
 import builtins
 import functools
 from collections import OrderedDict, defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Optional, Union
 
@@ -270,8 +270,13 @@ class _TreeReader:
         aliases = self.aliases(parsed)
         copied = _copied_reads(parsed.tree, aliases.kind)
         stars = self._module_star_imports(parsed)
-        self._index_object_writes(parsed, any_root=bool(stars))
-        for node in ast.walk(parsed.tree):
+        # A list may change in a function another module calls at startup, so every body counts but that of an
+        # ``if TYPE_CHECKING:``, which never runs.
+        deferred, dead = _deferred_annotations(parsed.tree), self._scope(parsed).dead
+        walked = _executed_nodes(parsed.tree, deferred=deferred, include_bodies=True, dead=dead)
+        nodes = [node for node, _, _ in walked]
+        self._index_object_writes(parsed, nodes, any_root=bool(stars))
+        for node in nodes:
             if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in copied:
                 continue
             # A sibling can extend an export list through a method such as cfg.__all__.append.
@@ -289,17 +294,18 @@ class _TreeReader:
             elif isinstance(node, ast.Attribute):
                 self._attribute_writes.add(f"{parsed.name}.{name}")
 
-    def _index_object_writes(self, parsed: _ParsedModule, *, any_root: bool) -> None:
+    def _index_object_writes(self, parsed: _ParsedModule, nodes: Sequence[ast.AST], *, any_root: bool) -> None:
         """Record the imported objects *parsed* changes in place, and the attributes its import writes on others.
 
-        A list may change in a function another module calls at startup, so every body counts. An attribute write counts
-        only where the import runs it, as a write in the module that defines the class does. With *any_root*, a star
-        import may bind any name, so every root counts as imported.
+        *nodes* holds every node that may run, function bodies included. An attribute write counts only where the import
+        runs it, as a write in the module that defines the class does. With *any_root*, a star import may bind any name,
+        so every root counts as imported.
 
         """
-        qualify = functools.partial(_qualified_name, parsed, self._scope(parsed).events)
+        scope = self._scope(parsed)
+        qualify = functools.partial(_qualified_name, parsed, scope.events)
         writes: list[tuple[int, str, Optional[str]]] = []
-        for node in ast.walk(parsed.tree):
+        for node in nodes:
             changed: Optional[ast.expr] = None
             if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 changed = node.value
@@ -315,8 +321,7 @@ class _TreeReader:
                 writes.append((id(node), owner, write[1]))
         if not writes:
             return
-        dead = self._scope(parsed).dead
-        executed = _executed_nodes(parsed.tree, deferred=_deferred_annotations(parsed.tree), dead=dead)
+        executed = _executed_nodes(parsed.tree, deferred=_deferred_annotations(parsed.tree), dead=scope.dead)
         runs = {id(node) for node, _, _ in executed}
         for node_id, owner, attr in writes:
             if node_id in runs:

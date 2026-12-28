@@ -229,7 +229,7 @@ def __exit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N8
     """Exit the context this block entered without emitting a warning (cleanup half of the pair).
 
     An error raised while the entry is looked up, such as a fatal one from an audit hook of the host, propagates only
-    after the latest entry is left.
+    after the latest entry is left. That entry is told about the error, so that a transaction does not commit.
 
     """
     try:
@@ -237,7 +237,7 @@ def __exit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN401, N8
     except BaseException:
         manager = _claim_latest(proxy=self)
         if manager is not None:
-            manager.__exit__(*exc_info)
+            manager.__exit__(*sys.exc_info())
         raise
     return manager.__exit__(*exc_info)
 
@@ -269,7 +269,7 @@ async def __aexit__(self: _DeprecatedProxy, *exc_info: Any) -> Any:  # noqa: ANN
     except BaseException:
         manager = _claim_latest(proxy=self)
         if manager is not None:
-            await manager.__aexit__(*exc_info)
+            await manager.__aexit__(*sys.exc_info())
         raise
     return await manager.__aexit__(*exc_info)
 

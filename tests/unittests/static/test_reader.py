@@ -1359,6 +1359,12 @@ class TestNoSilentMiss:
             pytest.param("helper.__all__ = ['other']", ["old"], True, id="replaced-list"),
             pytest.param("from .helper import __all__ as names\nnames.clear()", ["old"], True, id="imported-list"),
             pytest.param("names = [*helper.__all__]\nnames.clear()", [], False, id="copied-list"),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    helper.__all__ += ['typed']",
+                [],
+                False,
+                id="type-checking-only",
+            ),
         ],
     )
     def test_export_list_changed_by_sibling(
@@ -1368,8 +1374,8 @@ class TestNoSilentMiss:
 
         A facade keeps an expired ``old`` and star-imports a helper that lists a plain ``old``. A compatibility module
         that loads first may drop the name from that list, and then the facade still serves the expired function. The
-        audit cannot tell which list the star import sees, so it must say so; a module that only reads the list leaves
-        the audit exact.
+        audit cannot tell which list the star import sees, so it must say so; a module that only reads the list, or
+        changes it for type checkers alone, leaves the audit exact.
         """
         pkg = probe_package(
             {
