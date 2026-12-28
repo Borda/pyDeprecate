@@ -1361,6 +1361,14 @@ class _AsyncPartial(partial):
         return super().__call__(*args, **kwargs)
 
 
+class _SyncPartial(partial):
+    """Run the wrapped coroutine to completion for synchronous clients."""
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        """Return the result to the synchronous caller."""
+        return asyncio.run(super().__call__(*args, **kwargs))
+
+
 def test_async_partial_subclass_is_awaited() -> None:
     """Await a replacement whose own ``__call__`` is async although the function it binds is not.
 
@@ -1379,28 +1387,11 @@ def test_async_partial_subclass_is_awaited() -> None:
     with pytest.raises(TypeError, match="cannot be invoked from a sync wrapper"):
         forward(old_sync)
 
-
-class _BlockingPartial(partial):
-    """A partial that runs the awaitable it gets to its end."""
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        return asyncio.run(super().__call__(*args, **kwargs))
-
-
-def test_blocking_partial_over_async_partial_is_sync() -> None:
-    """Forward a sync function to an adapter that waits for an async partial and returns its value.
-
-    A command-line tool keeps its sync API and runs the service's async step to its end. The adapter hands out a plain
-    value, so the deprecated function must load and return it, whatever the partial below the adapter is.
-    """
-    step = _AsyncPartial(double_value)
-    vars(step)["label"] = "service"  # an attribute keeps Python from merging the two partials into one
-
-    def old_sync(x: int) -> int:
-        return x
-
-    forward = deprecated(target=_BlockingPartial(step), stream=None, **_DEPRS_CASE_STD_ARGS)
-    assert forward(old_sync)(4) == 8
+    inner = _AsyncPartial(double_value)
+    # An instance attribute prevents CPython from flattening the nested partial.
+    setattr(inner, "label", "worker")
+    adapter = _SyncPartial(inner)
+    assert deprecated(target=adapter, stream=None, **_DEPRS_CASE_STD_ARGS)(old_sync)(4) == 8
 
 
 def test_passing_partial_subclass_keeps_async_target() -> None:

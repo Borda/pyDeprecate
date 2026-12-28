@@ -2009,6 +2009,9 @@ class _ModuleAnalyzer:
                     and self._callable_origin(candidate, shadow=shadow) is None
                     and self.targets.classify(node=candidate, shadow=shadow, depth=0).value[0] != "data"
                 )
+            elif isinstance(candidate, ast.Subscript):
+                # A registry lookup can select a wrapper whose earlier deadline the outer layer hides.
+                hides = True
             else:
                 hides = False
             if hides:

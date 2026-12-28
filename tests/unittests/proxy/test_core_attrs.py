@@ -958,6 +958,54 @@ class TestDeprecatedAttrs:
         assert "`builtins.float`" in messages[1]
         skip.assert_called_once_with()
 
+    def test_warning_does_not_activate_proxy_metadata(self) -> None:
+        """Read a replacement's wrapped object without running its feature flag.
+
+        A compatibility alias exposes the original object before the application configures its flag.
+        """
+        flag = Mock(return_value=False)
+        messages: list[str] = []
+        source = SimpleNamespace(wrapped=1)
+        inner = make_warn_after_success_proxy(source, skip_if=flag, stream=None)
+        proxy = make_warn_after_success_proxy(
+            object, target=inner, attrs_mapping={"old": "wrapped"}, stream=messages.append
+        )
+        flag.reset_mock()
+        flag.side_effect = RuntimeError("unreachable")
+        assert proxy.old is source
+        flag.assert_not_called()
+        assert len(messages) == 1
+        assert ".wrapped`" in messages[0]
+
+    @pytest.mark.parametrize(
+        "action",
+        [
+            pytest.param(lambda proxy: setattr(proxy, "old", 3), id="write"),
+            pytest.param(lambda proxy: delattr(proxy, "old"), id="delete"),
+        ],
+    )
+    def test_warning_stops_at_fatal_layer(self, action: Callable[[Any], object]) -> None:
+        """Keep a fatal rename ahead of an unreachable flag.
+
+        A retired setting refuses writes before the backing store has been configured.
+        """
+        flag = Mock(return_value=False)
+        source = SimpleNamespace(new=1, alias=1)
+        inner = make_warn_after_success_proxy(source, skip_if=flag, stream=None)
+        middle = make_warn_after_success_proxy(
+            object, target=inner, attrs_mapping={"alias": "new"}, as_exception=True, stream=None
+        )
+        messages: list[str] = []
+        proxy = make_warn_after_success_proxy(
+            object, target=middle, attrs_mapping={"old": "alias"}, stream=messages.append
+        )
+        flag.reset_mock()
+        flag.side_effect = RuntimeError("unreachable")
+        with pytest.raises(DeprecatedError, match="alias"):
+            action(proxy)
+        flag.assert_not_called()
+        assert vars(source) == {"new": 1, "alias": 1}
+
     @pytest.mark.parametrize(
         ("skipped", "owner"), [pytest.param(True, "Current", id="skipped"), pytest.param(False, "Rewrite", id="active")]
     )

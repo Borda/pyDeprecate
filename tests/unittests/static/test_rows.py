@@ -470,6 +470,14 @@ class TestFieldRows:
                 id="standard-library-bases",
             ),
             pytest.param(
+                _MODEL.replace("amount", "__old").replace(
+                    "total: int", "__slots__ = ('__old', 'total')\n    total: int"
+                ),
+                True,
+                3,
+                id="private-slot-distinct-from-alias",
+            ),
+            pytest.param(
                 _MODEL.replace("total: int", "__slots__ = ('total',)\n    total: int"), True, 3, id="declared-slots"
             ),
             pytest.param(
@@ -1168,6 +1176,14 @@ class TestFieldRows:
                 },
                 "C",
                 id="old-name-in-slots",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class _Base:\n    __slots__ = '__old'\n"
+                    + _MODEL.replace("class C:", "class C(_Base):").replace("amount", "_Base__old")
+                },
+                "C",
+                id="mangled-base-slot-conflicts-with-alias",
             ),
             pytest.param(
                 {

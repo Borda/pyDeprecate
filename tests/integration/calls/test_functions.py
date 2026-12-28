@@ -271,7 +271,7 @@ class TestDeprecationWarnings:
 
         with _captured_warnings() as record:
             _call()
-        assert len([w for w in record if issubclass(w.category, FutureWarning)]) == warnings_expected
+        assert [warning.category for warning in record] == [FutureWarning] * warnings_expected
 
     @pytest.mark.parametrize(
         ("func", "name"),

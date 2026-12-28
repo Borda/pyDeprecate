@@ -285,7 +285,7 @@ If you used `stream=False`, `0` or `""` to silence warnings, those did work befo
 
 **What you gain:** a wrapper declared `async def` is recognised as a coroutine function, so frameworks and test tools that check `inspect.iscoroutinefunction` treat it correctly. A mismatch now shows up at import with the fix in the message.
 
-**Who is affected:** a sync or generator function that forwards to a coroutine target. The change below is for a sync function; a generator needs a target that returns an iterable, as its error message says, because `async def` would change how callers iterate it. With an `async def` target every call already failed. One shape did work: a `def` function forwarding to an object with `async def __call__`, awaited by the caller.
+**Who is affected:** a sync or generator function that forwards to a coroutine target. With an `async def` target every call already failed. One shape did work: a `def` function forwarding to an object with `async def __call__`, awaited by the caller.
 
 ```diff
   @deprecated(target=ProfileClient(), deprecated_in="1.4", remove_in="2.0")
@@ -327,7 +327,9 @@ True
 
 </details>
 
-Change `def` to `async def` in the same step as the upgrade. Your callers stay as they are. On v0.16 the `async def` form returns an un-awaited coroutine, so do not ship it before upgrading.
+If callers already **await** the result, change `def` to `async def` in the same step as the upgrade. On v0.16 the `async def` form returns an un-awaited coroutine, so do not ship it before upgrading.
+
+If callers iterate over results, **keep the iteration protocol**. A generator needs a target that returns an iterable. An async generator needs one that returns an async iterable. Adding `async` to a function containing `yield` creates an async generator and still fails with a coroutine target. Generator-based coroutines decorated with `types.coroutine` already support `await`.
 
 ### Star imports give the new API
 
