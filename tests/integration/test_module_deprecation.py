@@ -434,8 +434,11 @@ class TestDerivedAll:
         old = make_tmp_module("_test_package_chain_old")
         target = make_tmp_module("_test_package_chain_new")
         vars(target).update(__path__=[str(tmp_path)], __all__=["child"])
-        # the middle shim keeps its own search path, where the child no longer is
-        vars(old)["__path__"] = []
+        # A stale child left behind by a previous install must not hide a broken replacement.
+        stale = tmp_path / "stale"
+        stale.mkdir()
+        (stale / "child.py").write_text("value = 1", encoding="utf-8")
+        vars(old)["__path__"] = [str(stale)]
         vars(oldest)["__getattr__"] = new_sinks.LazyExports(child="stale")
         (tmp_path / "child.py").write_text('raise AttributeError("child initialization failed")\n', encoding="utf-8")
         deprecated_module(old.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)

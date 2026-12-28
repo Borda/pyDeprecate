@@ -37,6 +37,18 @@ class Parcel:
     mass: float = 0.0
     span: float = 0.0
 """
+_GUARDED_STATE = """
+from deprecate import deprecated_instance
+
+class GuardedState:
+    @property
+    def __dict__(self):
+        raise AttributeError("__dict__")
+
+state = deprecated_instance(
+    GuardedState(), name="state", deprecated_in="1.0", remove_in="3.0", message_template="use current"
+)
+"""
 #: The same field rename on a private class, and a public subclass that serves it from another module.
 _PRIVATE_FIELD_RENAME = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(
     "class Parcel", "class _Parcel"
@@ -107,6 +119,17 @@ class TestStaleBaselineScope:
     @pytest.mark.parametrize(
         ("files", "command", "kwargs", "ids", "stale"),
         [
+            pytest.param(
+                {"__init__.py": _GUARDED_STATE},
+                cmd_policy,
+                {},
+                ["message-required:gappkg:state"],
+                1,
+                id="outer-message-checked",
+            ),
+            pytest.param(
+                {"__init__.py": _GUARDED_STATE}, cmd_policy, {}, ["min-grace:gappkg:state"], 0, id="inner-grace-unknown"
+            ),
             pytest.param(
                 {"__init__.py": _VERSIONED_WRAPPER_INIT.format(versions='deprecated_in="1.0", remove_in="next"')},
                 cmd_expiry,
@@ -614,8 +637,9 @@ class Parcel(make_base()):
             pytest.param("min-grace = false", 0, id="rule-off"),
         ],
     )
+    @pytest.mark.filterwarnings("ignore:.*unparsable:UserWarning")
     def test_ids_of_a_switched_off_window_are_not_stale(
-        self, setting: str, stale: int, paths: int, tmp_path: Path
+        self, setting: str, stale: int, paths: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """An accepted ``min-grace`` id is not stale while the settings exempt its wrapper.
 
@@ -626,18 +650,29 @@ class Parcel(make_base()):
         """
         body = (
             "from deprecate import deprecated_instance\n\n"
-            'LIMITS = deprecated_instance({"rows": 5}, deprecated_in="1.0", remove_in="1.1", message_template="gone")\n'
+            "class Deadline:\n    def __bool__(self):\n        raise ValueError('schedule read')\n\n"
+            'LIMITS = deprecated_instance({"rows": 5}, deprecated_in="1.0", remove_in=Deadline(), '
+            'message_template="gone")\n'
         )
+        # An unreadable schedule and an exempt constant must both survive the same baseline update.
+        if paths == 1:
+            body += _VERSIONED_WRAPPER_INIT.format(versions='deprecated_in="first", remove_in="2.0"')
         pyproject = f"[tool.pydeprecate.policy]\n{setting}\n"
         packages = [
             _project(tmp_path / name, name, pyproject=pyproject, body=body) for name in ("pkg_a", "pkg_b")[:paths]
         ]
         ids = [f"min-grace:{pkg.name}:{symbol}" for pkg in packages for symbol in ("LIMITS", "REMOVED")]
+        if paths == 1:
+            ids.append("min-grace:pkg_a:old_fn")
         baseline = _write_baseline(tmp_path / "baseline.json", ids)
         with _record_run() as run:
             result = cmd_policy(path=[str(pkg) for pkg in packages], baseline=str(baseline))
         assert result == 0
         assert run.baseline_unmatched == stale * paths
+        err = capsys.readouterr().err
+        assert ("retain unchecked entries" in err) is bool(stale)
+        assert ("resolve the gaps affecting accepted baseline entries" in err) is (bool(stale) and paths == 1)
+        assert "regenerate the baseline from a full-scope run" not in err
 
     def test_ids_of_a_switched_off_message_rule_are_not_stale(self, tmp_path: Path) -> None:
         """An accepted ``message-required`` id says nothing about the baseline while that rule is off.

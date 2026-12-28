@@ -10,6 +10,7 @@ Copyright (C) 2020-2026 Jiri Borovec <6035284+Borda@users.noreply.github.com>
 
 import contextlib
 import copy
+import functools
 import inspect
 import warnings
 from collections.abc import Mapping
@@ -553,9 +554,11 @@ def _returns_coroutine(target: Union[Callable[..., Any], TargetMode]) -> bool:
     """Recognize coroutine functions and async callable instances, including partials over either."""
     layers = _partial_chain(target)
     if layers:
-        # a partial subclass can define an async ``__call__`` of its own, whatever it wraps
-        if any(inspect.iscoroutinefunction(type(layer).__call__) for layer in layers):
-            return True
+        # The outermost override owns the result and may consume an inner coroutine itself.
+        for layer in layers:
+            call = type(layer).__call__
+            if call is not functools.partial.__call__:
+                return inspect.iscoroutinefunction(call)
         target = layers[-1].func
     return inspect.iscoroutinefunction(target) or (
         not inspect.isclass(target) and inspect.iscoroutinefunction(getattr(type(target), "__call__", None))

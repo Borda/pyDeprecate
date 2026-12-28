@@ -231,12 +231,15 @@ test("every example on the page runs against this checkout and warns where it sa
     widget.select.value = key;
     widget.select.listeners.change();
     const code = widget.editor.value;
-    const run = spawnSync(process.env.PYTHON || "python3", ["-c", code], {
+    const run = spawnSync(process.env.PYTHON || "python3", ["-W", "always::FutureWarning", "-c", code], {
       encoding: "utf8",
       env: { ...process.env, PYTHONPATH: python_path },
       timeout: 30000,
     });
     assert.equal(run.status, 0, `${key}: ${run.error || run.stderr}`);
-    assert.equal(run.stderr.includes("FutureWarning"), code.includes("# warns: FutureWarning"), `${key}: ${run.stderr}`);
+    // Compare every call site, including duplicate warnings on the same line.
+    const expected = code.split("\n").flatMap((line, index) => line.includes("# warns: FutureWarning") ? [`<string>:${index + 1}`] : []);
+    const actual = Array.from(run.stderr.matchAll(/^(.+:\d+): FutureWarning:/gm), (match) => match[1]);
+    assert.deepEqual(actual, expected, `${key}: ${run.stderr}`);
   }
 });

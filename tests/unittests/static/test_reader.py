@@ -1351,8 +1351,55 @@ class TestNoSilentMiss:
         assert [gap.kind for gap in gaps] == ([_GapKind.MODULE_NOT_AUDITED] if reported else [])
 
     @pytest.mark.parametrize(
+        ("initializer", "reported"),
+        [
+            pytest.param("from . import facade\nlegacy = 1", True, id="early-import"),
+            pytest.param("legacy = 1\nfrom . import facade", False, id="bound-first"),
+        ],
+    )
+    def test_partial_package_import(self, tmp_path: Path, initializer: str, reported: bool) -> None:
+        """Check submodule fallback while a package initializes.
+
+        A facade asks for a package attribute before or after its definition. Only an early request loads the
+        excluded, unreadable submodule.
+        """
+        files = {"__init__.py": initializer, "facade.py": "from . import legacy", "legacy.py": "def broken(:"}
+        _, gaps = _read_package(_write(tmp_path, files), exclude=("*.legacy",))
+        assert [gap.kind for gap in gaps] == ([_GapKind.MODULE_NOT_AUDITED] if reported else [])
+
+    @pytest.mark.parametrize(
         ("change", "live", "gapped"),
         [
+            pytest.param("names: list = helper.__all__\nnames.clear()", ["old"], True, id="annotated-alias"),
+            pytest.param("def setup(): setattr(helper, '__all__', [])\nsetup()", ["old"], True, id="startup-setattr"),
+            pytest.param("names = helper.__all__\nnames = names.copy()\nnames.clear()", [], False, id="rebound-copy"),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nclass Config:\n    TYPE_CHECKING = True\n"
+                "    if TYPE_CHECKING: helper.__all__.clear()",
+                ["old"],
+                True,
+                id="shadowed-flag",
+            ),
+            pytest.param(
+                "from types import SimpleNamespace\ntyping = SimpleNamespace(TYPE_CHECKING=True)\n"
+                "if typing.TYPE_CHECKING: helper.__all__.clear()",
+                ["old"],
+                True,
+                id="shadowed-typing-module",
+            ),
+            pytest.param("setattr(helper, '__all__', [])", ["old"], True, id="dynamic-store"),
+            pytest.param("names = helper.__all__\nnames.clear()", ["old"], True, id="aliased-list"),
+            pytest.param("names = helper.__all__\nsize = len(names)", [], False, id="read-alias"),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nif TYPE_CHECKING: helper.__all__.clear()", [], False, id="type-only"
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nif TYPE_CHECKING: helper.__all__ = []",
+                [],
+                False,
+                id="type-only-store",
+            ),
+            pytest.param("def setup(): helper.__all__.clear()\nsetup()", ["old"], True, id="startup"),
             pytest.param("helper.__all__[0] = 'other'", ["old"], True, id="item-assignment"),
             pytest.param("helper.__all__.remove('old')", ["old"], True, id="method-call"),
             pytest.param("helper.__all__ += ['other']", [], True, id="augmented-assignment"),

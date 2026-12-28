@@ -8,7 +8,15 @@ from typing import Any, NamedTuple, Optional, Union
 
 from deprecate._gaps import _INNER_DEPRECATION
 from deprecate._static.consts import _DEPRECATE_MODULES, _TYPE_CHECKING_FLAGS, _Factory
-from deprecate._static.scope import _direct_bindings, _dotted, _globals_rebinds, _NameBinding, _scope_events, _single
+from deprecate._static.scope import (
+    _direct_bindings,
+    _dotted,
+    _executed_nodes,
+    _globals_rebinds,
+    _NameBinding,
+    _scope_events,
+    _single,
+)
 from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
 from deprecate.audit._version import _absolute_import
@@ -421,11 +429,16 @@ def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
     for node in ast.walk(parsed.tree):  # a function's ``global name`` may rebind it at runtime
         for name in node.names if isinstance(node, ast.Global) else ():
             events.setdefault(name, []).append(_NameBinding("other"))
-    # every rule that asks what the import runs skips these bodies, so they are found once, here
+    # Resolve only imported flags at module scope. A class, function or local object can shadow the spelling.
+    imported = {name for name, bindings in events.items() if len(bindings) == 1 and bindings[0].kind == "import"}
     dead = frozenset(
         id(node)
-        for node in ast.walk(parsed.tree)
-        if isinstance(node, ast.If) and _qualified_name(parsed, events, node.test) in _TYPE_CHECKING_FLAGS
+        for node, module_scope, _ in _executed_nodes(parsed.tree, deferred=False)
+        if module_scope
+        and isinstance(node, ast.If)
+        and (root := _dotted(node.test))
+        and root.partition(".")[0] in imported
+        and _qualified_name(parsed, events, node.test) in _TYPE_CHECKING_FLAGS
     )
     rebinds = _globals_rebinds(parsed.tree, dead=dead)
     for name in rebinds or ():  # as may ``globals()["NAME"] = ...``

@@ -88,6 +88,7 @@ class _AttributeOperation:
 
     def __init__(self) -> None:
         """Start with no decisions, including for a re-entrant operation on the same proxy."""
+        self.mutating = False
         self._decisions: dict[int, Union[tuple[Any, bool], AttributeError]] = {}
         #: The latest lookup or deletion that failed: the error's id, then the object and name it was raised for. The
         #: error itself is not kept, because its traceback refers back to this operation.
@@ -190,9 +191,32 @@ class _AttributeOperation:
             self._fail(error, obj, name)
             raise
 
+    def warning_owner(self, obj: Any, name: str) -> Any:  # noqa: ANN401
+        """Name the reachable destination without activating a layer behind a guard or a proxy property."""
+        seen: set[int] = set()
+        while issubclass(type(obj), _DeprecatedProxy) and id(obj) not in seen:
+            seen.add(id(obj))
+            # Reads have already selected their layers. Writes warn before passing through the next guard.
+            if not self.mutating:
+                decision = self._decisions.get(id(obj))
+                if not isinstance(decision, tuple):
+                    break
+                obj = decision[0]
+                continue
+            if name == "__deprecated__":
+                break
+            active, live = self.activation(obj)
+            if live:
+                mapping = obj._cfg.attrs_mapping or {}
+                if obj._cfg.read_only or (name in mapping and _resolve_as_exception(obj._dep.as_exception)):
+                    break
+                name = mapping.get(name) or name
+            obj = active
+        return type(obj) if issubclass(type(obj), _DeprecatedProxy) else obj
+
     def callable_name(self, proxy: "_DeprecatedProxy") -> tuple[str, str]:
         """Name the object a callable proxy serves in this operation, without asking any ``skip_if`` again."""
-        active = _innermost_active(proxy, route=self)
+        active = self.warning_owner(proxy, "")
         # Looking into a partial could run foreign code, such as the condition of a proxy inside it. Name a partial,
         # like an unresolved chain, by its type.
         by_type = issubclass(type(active), (functools.partial, _DeprecatedProxy))
@@ -1020,6 +1044,7 @@ class _DeprecatedProxy:
             The active object, the name there, and whether the wrapped source is the fallback when *name* is missing.
 
         """
+        route.mutating = True
         active, live = route.activation(self)
         if not live:
             return active, name, False
@@ -1877,7 +1902,7 @@ def _build_proxy_warn_msg(
             target_owner = (
                 _get_static_attr_owner(_DeprecatedProxy, target)
                 if route is None
-                else _innermost_active(target, route=route)
+                else route.warning_owner(target, new_attr)
             )
             # Callable instances and partials may have no __name__; resolve their display name without proxy access.
             owner = (

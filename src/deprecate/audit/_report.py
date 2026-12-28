@@ -205,11 +205,14 @@ def _format_symbol_cell(info: DeprecationWrapperInfo) -> str:
 
     Examples:
         >>> print(_format_symbol_cell(DeprecationWrapperInfo(module="pkg", function="Parcel.size|unit")))
-        `pkg.Parcel.size\|unit`
+        <code>pkg.Parcel.size&#124;unit</code>
 
     """
-    # GitHub reads `\|` as a plain bar inside a code span of a table, too
-    symbol = _format_report_symbol(info).translate({ord("|"): r"\|", ord("\n"): r"\n", ord("\r"): r"\r"})
+    symbol = _format_report_symbol(info).translate({ord("\n"): r"\n", ord("\r"): r"\r"})
+    # Python-Markdown preserves a backslash inside backticks. Encode punctuation outside Markdown code spans.
+    if "|" in symbol:
+        escaped = "".join(c if c.isalnum() or c in " ." else f"&#{ord(c)};" for c in symbol)
+        return f"<code>{escaped}</code>"
     return f"`{symbol}`"
 
 

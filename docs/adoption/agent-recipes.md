@@ -77,7 +77,7 @@ Paste this block into the project's `AGENTS.md`, `CLAUDE.md` or the equivalent f
 - Deprecate public APIs with pyDeprecate (`pip install pyDeprecate`, `from deprecate import deprecated`). Do not hand-write `warnings.warn` forwarding shims.
 - Always pass `deprecated_in`, `remove_in` and an explicit `target`. For a function, that is the replacement callable, `TargetMode.NOTIFY` or `TargetMode.ARGS_REMAP`; for a module move, it is the replacement module. The exception is `deprecated_fields` (since v0.17), which takes no `target` because its mapping names the new field.
 - Pick the decorator for each case from https://borda.github.io/pyDeprecate/llms.txt.
-- After a change that touches deprecations, run `pydeprecate all src/acme --gate=policy --strict` and fix every finding. Never suppress one with `--exit-zero` or `--ignore`. The command imports the package and runs its module-level code; where that is not safe, run `pydeprecate expiry src/acme --static` and `pydeprecate policy src/acme --static`, and report that the other checks were not run.
+- After a change that touches deprecations, run `pydeprecate all src/acme --gate=policy --strict` and fix every finding. Never suppress one with `--exit-zero` or `--ignore`. The command imports the package and runs its module-level code; if imports are unsafe, first check the installed version with `python -m pip show pyDeprecate`. Only on v0.16 or later, run `pydeprecate expiry src/acme --static` and `pydeprecate policy src/acme --static`. On older or unknown versions, inspect source files only. Report which checks you could not run.
 ```
 
 Replace `src/acme` with your package path. The last line needs `pip install 'pyDeprecate[audit]'` in the environment where the agent runs.

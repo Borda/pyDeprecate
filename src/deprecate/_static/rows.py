@@ -460,7 +460,7 @@ def _field_issue(lineage: Sequence[_PlainClass]) -> Optional[str]:
 
 
 def _slot_names(cls: _PlainClass) -> Optional[set[str]]:
-    """Return the names a literal ``__slots__`` string, tuple or list spells, or ``None`` for any other value.
+    """Return descriptor names for a literal ``__slots__`` string, tuple or list, or ``None`` for any other value.
 
     Examples:
         >>> sources = ["'a'", "['a', 'b']", "()", "('a', NAME)", "['a']; __slots__.append('b')"]
@@ -470,7 +470,9 @@ def _slot_names(cls: _PlainClass) -> Optional[set[str]]:
         [['a'], ['a', 'b'], [], None, None]
 
     """
-    body = cls.definition.body if cls.definition is not None else []
+    if cls.definition is None:
+        return None
+    body = cls.definition.body
     binding = _single(_scope_events(body), "__slots__")
     uses = [node for stmt in body for node in ast.walk(stmt) if isinstance(node, ast.Name) and node.id == "__slots__"]
     # a second use may extend a list
@@ -480,7 +482,13 @@ def _slot_names(cls: _PlainClass) -> Optional[set[str]]:
     names = [
         element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)
     ]
-    return set(names) if len(names) == len(elements) else None
+    if len(names) != len(elements):
+        return None
+    # Python strips leading underscores from the declaring class before prefixing private slots.
+    owner = cls.definition.name.lstrip("_")
+    return {
+        f"_{owner}{name}" if owner and name.startswith("__") and not name.endswith("__") else name for name in names
+    }
 
 
 def _field_layout_issue(cls: _PlainClass, inherited: Collection[str], is_dataclass: bool) -> Optional[str]:

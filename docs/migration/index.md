@@ -327,7 +327,9 @@ True
 
 </details>
 
-Change `def` to `async def` in the same step as the upgrade. Your callers stay as they are. On v0.16 the `async def` form returns an un-awaited coroutine, so do not ship it before upgrading.
+If callers already **await** the result, change `def` to `async def` in the same step as the upgrade. On v0.16 the `async def` form returns an un-awaited coroutine, so do not ship it before upgrading.
+
+If callers iterate over results, **keep the iteration protocol**. A generator needs a target that returns an iterable. An async generator needs one that returns an async iterable. Adding `async` to a function containing `yield` creates an async generator and still fails with a coroutine target. Generator-based coroutines decorated with `types.coroutine` already support `await`.
 
 ### Star imports give the new API
 

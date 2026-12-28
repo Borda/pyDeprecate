@@ -1078,6 +1078,16 @@ class TestCallFormWrapping:
         ("publish", "reported"),
         [
             pytest.param("old = {later}(_old if flag else new)", "_old if flag else new", id="conditional"),
+            pytest.param(
+                "_registry = {{'old': _old}}\nold = {later}(_registry['old'] if flag else new)",
+                "_registry['old'] if flag else new",
+                id="registry",
+            ),
+            pytest.param(
+                "def wrap(fn): return fn\nold = {later}([wrap(_old)][0] if flag else new)",
+                "[wrap(_old)][0] if flag else new",
+                id="indexed-call",
+            ),
             pytest.param("old = {later}(_old or new)", "_old or new", id="boolean"),
             pytest.param(
                 "_mid = {later}(_old if flag else new)\nold = {later}(_mid)", "_old if flag else new", id="layer"

@@ -437,7 +437,10 @@ def _resolve_mapped(
         with _guard_redirect(module_name, name):
             try:
                 return getattr(target, mapped)
-            except AttributeError:
+            except AttributeError as error:
+                # A failed replacement import must not fall back to a stale child of the intermediate shim.
+                if hasattr(error, _CHILD_ERROR_ATTR):
+                    raise
                 child = _load_declared_child(target, mapped)
                 if child is None:
                     raise

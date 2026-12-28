@@ -1361,6 +1361,14 @@ class _AsyncPartial(partial):
         return super().__call__(*args, **kwargs)
 
 
+class _SyncPartial(partial):
+    """Run the wrapped coroutine to completion for synchronous clients."""
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        """Return the result to the synchronous caller."""
+        return asyncio.run(super().__call__(*args, **kwargs))
+
+
 def test_async_partial_subclass_is_awaited() -> None:
     """Await a replacement whose own ``__call__`` is async although the function it binds is not.
 
@@ -1378,6 +1386,12 @@ def test_async_partial_subclass_is_awaited() -> None:
     assert asyncio.run(forward(old_async)(4)) == 8
     with pytest.raises(TypeError, match="cannot be invoked from a sync wrapper"):
         forward(old_sync)
+
+    inner = _AsyncPartial(double_value)
+    # An instance attribute prevents CPython from flattening the nested partial.
+    setattr(inner, "label", "worker")
+    adapter = _SyncPartial(inner)
+    assert deprecated(target=adapter, stream=None, **_DEPRS_CASE_STD_ARGS)(old_sync)(4) == 8
 
 
 @pytest.mark.parametrize(

@@ -61,6 +61,17 @@ _ASSIGNMENTS: tuple[type, ...] = (ast.Assign, ast.AnnAssign, ast.AugAssign)
 _VALUE_STATEMENTS: tuple[type, ...] = (ast.Expr, *_ASSIGNMENTS)
 
 
+def _mutated_list(node: ast.AST) -> Optional[ast.expr]:
+    """Identify the receiver of an item write, augmented assignment or list mutation."""
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return node.value
+    if isinstance(node, ast.AugAssign):
+        return node.target
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _LIST_MUTATORS:
+        return node.func.value
+    return None
+
+
 class _TreeReader:
     """Parse and analyze the modules of one scanned tree on demand, following in-tree imports between them.
 
@@ -236,12 +247,12 @@ class _TreeReader:
         for alias in node.names:
             if alias.name != "*":
                 source = f"{origin}.{alias.name}"
-                if not self._holds_attribute(package=origin, name=alias.name):
+                if not self._holds_attribute(package=origin, name=alias.name, importer=parsed.name):
                     dependencies.add(source)
                 self._reexports[f"{parsed.name}.{alias.asname or alias.name}"].add(source)
         return dependencies
 
-    def _holds_attribute(self, package: str, name: str) -> bool:
+    def _holds_attribute(self, package: str, name: str, importer: str) -> bool:
         """Tell whether *package* surely binds *name* itself, so importing the name from it loads no submodule.
 
         ``from package import name`` falls back to the submodule only where the package has no such attribute. The
@@ -257,6 +268,11 @@ class _TreeReader:
             return False  # indexing the package itself reports that it is nested too deeply
         event = _single(scope.events, name)
         if event is None or event.value not in scope.direct:
+            return False
+        # A facade loaded before this binding can still trigger the submodule fallback.
+        if not isinstance(event.value, (ast.stmt, ast.expr)):
+            return False
+        if self._imports_before(package=parsed, module=importer, binding=event.value) is not False:
             return False
         # the package's own import of the submodule, which is what loads it
         return not (
@@ -294,38 +310,79 @@ class _TreeReader:
             elif isinstance(node, ast.Attribute):
                 self._attribute_writes.add(f"{parsed.name}.{name}")
 
+    def _index_list_mutations(self, parsed: _ParsedModule, nodes: Sequence[ast.AST], *, any_root: bool) -> None:
+        """Track changes to imported lists, including direct local aliases of a sibling's export list."""
+        # Keep the full imported path until all modules are indexed. A local alias is not a module re-export.
+        mutations: dict[str, list[int]] = defaultdict(list)
+        for node in nodes:
+            changed = _mutated_list(node)
+            if changed is None:
+                continue
+            if isinstance(changed, ast.Name):
+                mutations[changed.id].append(changed.lineno)
+            name = self._imported_name(parsed, changed, any_root=any_root)
+            if name is not None:
+                self._mutated.add(name)
+        if not mutations:
+            return
+
+        self._index_export_aliases(parsed, nodes, mutations, any_root=any_root)
+
+    def _index_export_aliases(
+        self, parsed: _ParsedModule, nodes: Sequence[ast.AST], mutations: dict[str, list[int]], *, any_root: bool
+    ) -> None:
+        """Link writes through direct aliases to the sibling whose export list they can change."""
+        # A direct copy only separates the writes between this binding and the next alias assignment.
+        copies = {
+            stmt.targets[0].id: stmt.lineno
+            for stmt in parsed.tree.body
+            if isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and isinstance(stmt.value, ast.Call)
+            and _dotted(stmt.value.func) == f"{stmt.targets[0].id}.copy"
+        }
+        for node in nodes:
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            if not isinstance(node.value, ast.Attribute) or node.value.attr != "__all__":
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                copied = copies.get(target.id, 0)
+                if any(not node.lineno < copied < line for line in mutations.get(target.id, ())):
+                    origin = self._imported_name(parsed, node.value, any_root=any_root)
+                    if origin is not None:
+                        self._mutated.add(origin)
+
     def _index_object_writes(self, parsed: _ParsedModule, nodes: Sequence[ast.AST], *, any_root: bool) -> None:
         """Record the imported objects *parsed* changes in place, and the attributes its import writes on others.
 
-        *nodes* holds every node that may run, function bodies included. An attribute write counts only where the import
-        runs it, as a write in the module that defines the class does. With *any_root*, a star import may bind any name,
-        so every root counts as imported.
+        A list may change in a function another module calls at startup, so every body counts. An attribute write counts
+        only where the import runs it, as a write in the module that defines the class does. With *any_root*, a star
+        import may bind any name, so every root counts as imported.
 
         """
-        scope = self._scope(parsed)
-        qualify = functools.partial(_qualified_name, parsed, scope.events)
+        qualify = functools.partial(_qualified_name, parsed, self._scope(parsed).events)
         writes: list[tuple[int, str, Optional[str]]] = []
+        self._index_list_mutations(parsed, nodes, any_root=any_root)
         for node in nodes:
-            changed: Optional[ast.expr] = None
-            if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                changed = node.value
-            elif isinstance(node, ast.AugAssign):
-                changed = node.target
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                changed = node.func.value if node.func.attr in _LIST_MUTATORS else None
-            name = self._imported_name(parsed, changed, any_root=any_root) if changed is not None else None
-            if name is not None:
-                self._mutated.add(name)
             write = _class_write(node, qualify=qualify)
             if write is not None and (owner := self._imported_name(parsed, write[0], any_root=any_root)) is not None:
                 writes.append((id(node), owner, write[1]))
         if not writes:
             return
-        executed = _executed_nodes(parsed.tree, deferred=_deferred_annotations(parsed.tree), dead=scope.dead)
+        dead = self._scope(parsed).dead
+        executed = _executed_nodes(parsed.tree, deferred=_deferred_annotations(parsed.tree), dead=dead)
         runs = {id(node) for node, _, _ in executed}
         for node_id, owner, attr in writes:
             if node_id in runs:
                 self._sibling_writes[owner].add(attr)
+            # Startup helpers can replace exports with setattr without an attribute store node.
+            if attr == "__all__":
+                self._attribute_writes.add(f"{owner}.__all__")
 
     def _imported_name(self, parsed: _ParsedModule, node: ast.expr, *, any_root: bool) -> Optional[str]:
         """Return the dotted name *node* spells below *parsed* when its root is or may be imported from the tree."""

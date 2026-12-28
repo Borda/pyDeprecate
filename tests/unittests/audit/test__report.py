@@ -208,7 +208,7 @@ class TestSymbolCell:
     @pytest.mark.parametrize(
         ("alias", "shown"),
         [
-            pytest.param("size|unit", r"size\|unit", id="bar"),
+            pytest.param("size|unit", "size&#124;unit", id="bar"),
             pytest.param("size\nunit", r"size\nunit", id="line-feed"),
             pytest.param("size\r\nunit", r"size\r\nunit", id="carriage-return"),
         ],
@@ -222,7 +222,8 @@ class TestSymbolCell:
         """
         table = _render_deprecation_table([_matrix_row(f"Parcel.{alias}", "1.0", "2.0")], None, None, style)
         header, _, row = table.split("\n")
-        assert f"| `pkg.Parcel.{shown}` |" in row
+        cell = f"<code>pkg.Parcel.{shown}</code>" if "|" in alias else f"`pkg.Parcel.{shown}`"
+        assert f"| {cell} |" in row
         assert row.replace(r"\|", "").count("|") == header.count("|")
 
 
