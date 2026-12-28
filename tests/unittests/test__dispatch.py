@@ -1380,6 +1380,50 @@ def test_async_partial_subclass_is_awaited() -> None:
         forward(old_sync)
 
 
+class _BlockingPartial(partial):
+    """A partial that runs the awaitable it gets to its end."""
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        return asyncio.run(super().__call__(*args, **kwargs))
+
+
+def test_blocking_partial_over_async_partial_is_sync() -> None:
+    """Forward a sync function to an adapter that waits for an async partial and returns its value.
+
+    A command-line tool keeps its sync API and runs the service's async step to its end. The adapter hands out a plain
+    value, so the deprecated function must load and return it, whatever the partial below the adapter is.
+    """
+    step = _AsyncPartial(double_value)
+    vars(step)["label"] = "service"  # an attribute keeps Python from merging the two partials into one
+
+    def old_sync(x: int) -> int:
+        return x
+
+    forward = deprecated(target=_BlockingPartial(step), stream=None, **_DEPRS_CASE_STD_ARGS)
+    assert forward(old_sync)(4) == 8
+
+
+def test_passing_partial_subclass_keeps_async_target() -> None:
+    """Await a coroutine function behind a partial whose own ``__call__`` only passes the call on.
+
+    A service counts calls in a ``functools.partial`` subclass over an async replacement. The awaited deprecated
+    function must return the value, not the coroutine.
+    """
+
+    class _Counting(partial):
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            return super().__call__(*args, **kwargs)
+
+    async def fetch(x: int) -> int:
+        return x * 2
+
+    async def old_async(x: int) -> int:
+        return x
+
+    forward = deprecated(target=_Counting(fetch), stream=None, **_DEPRS_CASE_STD_ARGS)
+    assert asyncio.run(forward(old_async)(4)) == 8
+
+
 @pytest.mark.parametrize(
     ("variadic", "args", "kwargs", "expected"),
     [

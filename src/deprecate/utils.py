@@ -218,7 +218,8 @@ def _remap_kwargs(
                 stacklevel=_caller_stacklevel(),
             )
     # An ignored old name must not hold a place in the keyword order either: a further rename could pick by that order.
-    skipped = dropped.union(old for old, _ in collisions)
+    # A name mapped to itself is not ignored, so it stays where the caller put it.
+    skipped = dropped.union(old for old, new in collisions if old != new)
     remapped = {(mapping.get(key) or key): value for key, value in kwargs.items() if key not in skipped}
     # The rename above is last-write-wins on the key order; restore every explicitly passed new-name value.
     remapped.update({new: kwargs[new] for _, new in collisions})
