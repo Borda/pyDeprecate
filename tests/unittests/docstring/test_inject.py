@@ -172,7 +172,7 @@ class TestDocstringStyleOutput:
 
     The inline ``@deprecated`` decorator is parametrize-coupled (``docstring_style=style`` resolves from the parametrize
     fixture), so it cannot be moved to :mod:`tests.collections.api_deprecated.core` without losing the per-case
-    configuration. This is one of the AGENTS.md three-layer-rule exceptions.
+    configuration. This is one of the CONTRIBUTING three-layer-rule exceptions.
     """
 
     @pytest.mark.parametrize(
