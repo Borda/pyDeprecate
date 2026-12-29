@@ -247,14 +247,13 @@ def _proxy_members(
     if wrapped.may_be_replaced or not wrapper.proxy:
         return []
     # an unsettled served share matters only when it may hide a member no row lists, or an unread base
-    if reason and (
-        _has_auditable_members(reader=reader, value=wrapped, listed=only or ())
-        # a base no public binding lists leaves its renames to this class
-        or _inherits_field_claim(reader=reader, module=module, value=wrapped, module_classes=module_classes)
-    ):
+    if reason and _has_auditable_members(reader=reader, value=wrapped, listed=only or ()):
         reader.gaps.append(
             _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {reason}", subject=(module, name))
         )
+    elif reason:
+        # a base no public binding lists leaves its renames to this class, unless another subclass lists them
+        unclaimed.append(_FieldClaim(cls=wrapped, name=name, module_classes=module_classes, reason=reason))
     if only is not None and not only:
         return []
     _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=module_classes), eligible=only is None)
@@ -285,12 +284,23 @@ def _has_auditable_members(reader: _TreeReader, value: _PlainClass, *, listed: C
 
 
 def _inherits_field_claim(
-    reader: _TreeReader, module: str, value: _PlainClass, module_classes: Optional[Mapping[_PlainClass, str]]
+    reader: _TreeReader,
+    module: str,
+    value: _PlainClass,
+    module_classes: Optional[Mapping[_PlainClass, str]],
+    seen: Collection[int] = (),
 ) -> bool:
-    """Tell whether a class inherits field renames that no public binding of their own class lists."""
+    """Tell whether a class inherits field renames that no public binding of their own class lists.
+
+    *seen* holds the ids of the classes whose renames a row already lists, under whichever name.
+
+    """
     lineage: list[_PlainClass] = []
     reader.class_members(info=value, unaudited=[], lineage=lineage)
-    return any(base.field_layers and _is_unlisted_base(base, module, module_classes) for base in lineage[1:])
+    return any(
+        base.field_layers and id(base) not in seen and _is_unlisted_base(base, module, module_classes)
+        for base in lineage[1:]
+    )
 
 
 def _may_rename(wrapper: _SourceWrapper) -> bool:
@@ -738,6 +748,8 @@ class _FieldClaim(NamedTuple):
     name: str
     #: The classes with a public binding of their own, ``None`` for a proxy bound in a class body.
     module_classes: Optional[dict[_PlainClass, str]]
+    #: Why the served share is not settled: the claim then only reports the renames that nothing else lists.
+    reason: Optional[str] = None
 
 
 def _defer_claim(unclaimed: Optional[list[_FieldClaim]], claim: _FieldClaim, *, eligible: bool) -> None:
@@ -758,7 +770,13 @@ def _claim_private_fields(
     """
     rows: list[DeprecationWrapperInfo] = []
     published = {id(cls) for value, _ in facts.published for cls in _published_lineage(reader=reader, published=value)}
-    for claim in claims:
+    # what stays unlisted is known only after every claim that can list a rename
+    for claim in sorted(claims, key=lambda claim: claim.reason is not None):
+        if claim.reason:
+            if _inherits_field_claim(reader, module, claim.cls, claim.module_classes, seen=seen):
+                detail = f"{module}.{claim.name}: {claim.reason}"
+                reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail, subject=(module, claim.name)))
+            continue
         unaudited: list[str] = []
         lineage: list[_PlainClass] = []
         members = reader.class_members(info=claim.cls, unaudited=unaudited, lineage=lineage)

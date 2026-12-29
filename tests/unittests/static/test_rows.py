@@ -165,6 +165,12 @@ class TestProxyMembers:
                 id="public-base",
             ),
             pytest.param(
+                _PRIVATE_BASE + _SWITCHED + "class Parcel(_B): pass\nclass Sibling(_B): pass\n",
+                ["Parcel", "Sibling.__init__", "Sibling.__setstate__", "Sibling.amount"],
+                None,
+                id="listed-by-later-sibling",
+            ),
+            pytest.param(
                 _PRIVATE_BASE + _SWITCHED.replace("lambda: False", "True") + "class Parcel(_B): pass\n",
                 ["Parcel", "Parcel.__init__", "Parcel.__setstate__", "Parcel.amount"],
                 None,
@@ -182,8 +188,9 @@ class TestProxyMembers:
 
         A model with a renamed field is being replaced and keeps a rollback switch that a runtime condition controls.
         The rename sits on a base without a public name, so the replaced model is the only class that could list its
-        deadline. While the switch decides whether callers still reach it, both scans must say so. A public base lists
-        its own renames, and a switch that is always on exposes them under the model, so neither needs a gap.
+        deadline. While the switch decides whether callers still reach it, both scans must say so. A public base or
+        another public subclass lists the renames, and a switch that is always on exposes them under the model, so none
+        of these needs a gap.
 
         """
         static, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + "class New: pass\n" + source}))

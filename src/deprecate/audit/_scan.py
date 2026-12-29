@@ -794,12 +794,17 @@ class _FieldClaim(NamedTuple):
         cls: The class behind the proxy.
         name: Name the proxy is reported under.
         module_classes: The classes with a public binding of their own, as for :func:`_scan_class`.
+        reason: Why the served share of the class is not settled. The claim then lists nothing and only reports the
+            declarations that no other class lists.
+        scan: The member scan of the class, given with *reason*.
 
     """
 
     cls: type
     name: str
     module_classes: Optional[frozenset[int]]
+    reason: Optional[str] = None
+    scan: Optional[Callable[..., list[DeprecationWrapperInfo]]] = None
 
 
 def _defer_claim(unclaimed: Optional[list[_FieldClaim]], claim: _FieldClaim, *, eligible: bool) -> None:
@@ -815,6 +820,12 @@ def _claim_private_fields(claim: _FieldClaim, module_name: str, seen: set[int]) 
     own declarations are already reported with its members.
 
     """
+    if claim.scan is not None:
+        # the class's own declarations are already judged, so only an inherited one that no class listed counts
+        own_rows = claim.scan()
+        if claim.reason and any(row not in own_rows for row in claim.scan(seen=set(seen))):
+            _report_omission(subject=f"{module_name}.{claim.name}", reason=claim.reason)
+        return []
     own = {id(layer) for layer in _field_layers(claim.cls)}
     claimed = seen | own
     try:
@@ -1186,9 +1197,11 @@ def _proxy_members(
     _defer_claim(unclaimed, _FieldClaim(wrapped, info.function, module_classes), eligible=only is None)
     rows = [] if only is not None and not only else scan(only=only, unclaimed=unclaimed)
     # An unsettled reason matters only when the source has deprecations beyond the reported ones, which are a subset.
-    # An empty record of listed declarations counts those a base without a public binding leaves to this class.
-    if reason and len(scan(seen=set())) > len(rows):
+    # A base without a public binding leaves its declarations to this class, unless another subclass lists them.
+    if reason and (len(scan()) > len(rows) or (unclaimed is None and len(scan(seen=set())) > len(rows))):
         _report_omission(subject=f"{info.module}.{info.function}", reason=reason)
+    elif reason and unclaimed is not None:
+        unclaimed.append(_FieldClaim(wrapped, info.function, module_classes, reason=reason, scan=scan))
     return rows
 
 
@@ -1358,7 +1371,8 @@ def _scan_module(
                 unclaimed=unclaimed,
             )
         )
-    for claim in unclaimed:
+    # what stays unlisted is known only after every claim that can list a declaration
+    for claim in sorted(unclaimed, key=lambda claim: claim.reason is not None):
         results.extend(_claim_private_fields(claim, module_name=mod_name, seen=seen))
     return results
 
