@@ -39,7 +39,7 @@ from deprecate._types import (
     _WrapperState,
     get_deprecation_config,
 )
-from deprecate._validate import _validate_callable_mode
+from deprecate._validate import _MAJOR_BREAK_VERSION
 from deprecate.messaging import (
     TEMPLATE_WARNING_ARGUMENTS,
     TEMPLATE_WARNING_CALLABLE,
@@ -342,6 +342,9 @@ class _Signature:
 
     def __get__(self, obj: object, owner: type) -> inspect.Signature:
         """Ignore synthetic allocators and bind the implicit receiver as inspect would."""
+        if obj is not None:
+            # An instance has no signature of its own, so inspect falls back to its ``__call__``.
+            raise AttributeError(f"{owner.__name__!r} object has no attribute '__signature__'")
         if inspect.isfunction(type(owner).__call__):
             return _signature(MethodType(type(owner).__call__, owner))
         for base in owner.__mro__[:-1]:
@@ -373,6 +376,29 @@ def _next_allocator(receiver: type, hook: Callable) -> Callable:
     return object.__new__
 
 
+def _run_allocator(
+    allocator: Callable,
+    receiver: type,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    legacy: dict[str, _Layer],
+    *,
+    constructing: bool,
+) -> object:
+    """Run a custom allocator on a call with old keywords; *constructing* tells an outer call from a ``super()`` one."""
+    # Only the initializer spends a warning, but strict mode must refuse the call before the allocator acts on it.
+    if any(_resolve_as_exception(layer.config.as_exception) for layer in legacy.values()):
+        _translate(dict(kwargs), legacy, warn=True)
+    # An allocator can require the new spelling too.
+    accepted = dict(kwargs)
+    _translate(accepted, _eligible(allocator, legacy), warn=False)
+    created = allocator(receiver, *args, **accepted)
+    # Python skips the initializer, and so its notice, for an object of another type.
+    if constructing and receiver not in type(created).__mro__:
+        _translate(dict(kwargs), legacy, warn=True)
+    return created
+
+
 def _hook(cls: type) -> None:
     """Intercept allocation before Python looks up a possibly generated initializer."""
     original = cls.__new__
@@ -394,8 +420,9 @@ def _hook(cls: type) -> None:
             if legacy:
                 return allocator(receiver)
         elif legacy:
-            # An allocator can require the new spelling too. Only the initializer spends a warning.
-            _translate(kwargs, _eligible(allocator, eligible), warn=False)
+            layers = {old: eligible[old] for old in legacy}
+            constructing = receiver.__new__ is allocate
+            return _run_allocator(allocator, receiver, args, kwargs, layers, constructing=constructing)
         return allocator(receiver, *args, **kwargs)
 
     if original is not object.__new__:
@@ -449,7 +476,10 @@ def _restore_state(obj: object, state: Any) -> None:  # noqa: ANN401
     """Restore default pickle storage, including fields that moved between dictionaries and slots."""
     data, slots = state if isinstance(state, tuple) else (state, {})
     for key, value in (data or {}).items():
-        if isinstance(key, str) and inspect.ismemberdescriptor(inspect.getattr_static(type(obj), key, None)):
+        # a dictionary value named like a slot that has a value of its own stays in the dictionary, as pickle leaves it
+        beside_slot = key in slots and hasattr(obj, "__dict__")
+        is_slot = isinstance(key, str) and inspect.ismemberdescriptor(inspect.getattr_static(type(obj), key, None))
+        if is_slot and not beside_slot:
             object.__setattr__(obj, key, value)
         else:
             vars(obj)[key] = value
@@ -627,8 +657,13 @@ def deprecated_fields(
         """Install one layer only after validating the complete declaration."""
         if not isinstance(cls, type):
             raise TypeError("deprecated_fields requires a class")
-        # Use the same no-effect diagnostic as other argument renames.
-        if _validate_callable_mode(TargetMode.ARGS_REMAP, cls.__name__, aliases, factory="@deprecated_fields"):
+        if not aliases:
+            warnings.warn(
+                f"`@deprecated_fields` on `{cls.__name__}` got an empty mapping, so it renames no field. Map each old"
+                f" name to its new one. This will be `TypeError` in `{_MAJOR_BREAK_VERSION}`.",
+                UserWarning,
+                stacklevel=_caller_stacklevel(),
+            )
             return cls
         # Both sets of accessors describe the same migration, with a single release schedule.
         config = DeprecationConfig(

@@ -1,9 +1,9 @@
 """Caller-frame walk that points every pyDeprecate warning at user code.
 
-Every warning pyDeprecate raises — deprecation notices at call time and configuration notices at decoration time — must
-report the first frame outside the ``deprecate`` package, whatever internal path led to the warn call (stacked wrappers,
-the class front door, proxy dunders, descriptor accessors).  Counting those frames by hand at each site broke whenever a
-helper was extracted; :func:`_caller_stacklevel` measures the distance at the moment of warning instead.
+Every warning pyDeprecate raises — deprecation notices at call time and configuration notices at decoration time —
+must report the first frame outside the ``deprecate`` package, whatever internal path led to the warn call (stacked
+wrappers, the class front door, proxy dunders, descriptor accessors).  Counting those frames by hand at each site broke
+whenever a helper was extracted; :func:`_caller_stacklevel` measures the distance at the moment of warning instead.
 
 The module is private and dependency-free so every other ``deprecate`` module can import it without cycles.
 
@@ -96,7 +96,10 @@ def _caller_stacklevel(*, skip_modules: tuple[str, ...] = ()) -> int:
     level = 1
     # keep walking outward while inside this package, up to the frame cap
     while frame is not None and level < _MAX_FRAMES:
-        if not _is_internal(frame) and frame.f_globals.get("__name__") not in skip_modules:
+        name = frame.f_globals.get("__name__")
+        # stop at the first frame outside the package, unless its module only forwards the call; ``exec`` code may bind
+        # ``__name__`` to an object whose comparison raises, so only a string is compared
+        if not _is_internal(frame) and not (isinstance(name, str) and name in skip_modules):
             break
         frame = frame.f_back
         while frame is not None and _is_import_bootstrap(frame):

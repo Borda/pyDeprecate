@@ -26,7 +26,7 @@
   <text x="155" y="229" font-size="13" fill="#F7F9FC" text-anchor="middle" class="mono">Palette.color</text>
   <line x1="256" y1="224" x2="400" y2="224" stroke="#EAA238" stroke-width="2.2" marker-end="url(#aha)"/>
   <rect x="410" y="206" width="190" height="36" rx="18" fill="#141B26" stroke="#EAA238" stroke-width="1.6"/>
-  <text x="505" y="229" font-size="12" fill="#EAA238" text-anchor="middle" font-weight="600">warns, then redirects</text>
+  <text x="505" y="229" font-size="12" fill="#EAA238" text-anchor="middle" font-weight="600">redirects and warns</text>
   <line x1="606" y1="224" x2="690" y2="224" stroke="#EAA238" stroke-width="2.2" marker-end="url(#aha)"/>
   <rect x="700" y="206" width="200" height="36" rx="8" fill="#263246" stroke="#3A4A60" stroke-width="1.5"/>
   <text x="800" y="229" font-size="13" fill="#F7F9FC" text-anchor="middle" class="mono">Palette.colour</text>
@@ -48,5 +48,5 @@
   <line x1="606" y1="368" x2="690" y2="368" stroke="#6FCF97" stroke-width="2.2" marker-end="url(#ahg)"/>
   <rect x="700" y="350" width="200" height="36" rx="8" fill="#263246" stroke="#3A4A60" stroke-width="1.5"/>
   <text x="800" y="373" font-size="13" fill="#F7F9FC" text-anchor="middle" class="mono">Palette.size</text>
-  <text x="40" y="432" font-size="12" fill="#9FB0C6">Keys = names callers use today. Read, write, delete of a mapped key behave the same.</text>
+  <text x="40" y="432" font-size="12" fill="#9FB0C6">Keys = names callers use today. A read warns when it succeeds; write and delete warn first.</text>
 </svg>

@@ -2790,6 +2790,43 @@ def test_inner_grace_with_computed_outer_date(
     assert computed in data["gaps"][0]["detail"]
 
 
+@pytest.mark.parametrize(
+    ("outer_start", "layers"),
+    [
+        pytest.param("'1.0'", ["inner"], id="literal-outer-start"),
+        pytest.param("date()", ["outer", "inner"], id="computed-outer-start"),
+    ],
+)
+def test_computed_start_names_its_layer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    outer_start: str,
+    layers: list[str],
+) -> None:
+    """Say which schedule of a stack the grace window left unchecked when a release function supplies a start.
+
+    A package deprecates an already deprecated function again and computes the start of the inner deprecation. A
+    maintainer who reads that the outer schedule was skipped would look at the wrong decorator, so the gap must name
+    the inner one, and each layer must have its own line when both starts are computed.
+    """
+    source = (
+        _DEP
+        + "def date(): return '1.0'\ndef new(): pass\n"
+        + f"@deprecated(new, deprecated_in={outer_start}, remove_in='9.0')\n"
+        + "@deprecated(new, deprecated_in=date(), remove_in='9.0')\ndef old(): pass\n"
+    )
+    pkg = _write(tmp_path, {"__init__.py": source})
+    monkeypatch.setattr(sys, "argv", ["pydeprecate", "policy", str(pkg), "--static"])
+    with pytest.raises(SystemExit) as exited:
+        cli()
+    assert exited.value.code == 0
+    lines = [line for line in capsys.readouterr().err.splitlines() if "`deprecated_in` is `date()`" in line]
+    assert [line.rpartition(f"`{_PKG}.old` ")[2] for line in lines] == [
+        f"{layer} schedule not checked)" for layer in layers
+    ]
+
+
 def test_star_import_of_unbound_child_module(probe_package: Callable[..., Path]) -> None:
     """Resolve a submodule exported by a package that never explicitly imports it.
 
@@ -3649,17 +3686,22 @@ def test_proxy_target_identity(
 
 
 @pytest.mark.parametrize(
-    ("settings", "members"),
+    ("settings", "source_members", "served"),
     [
-        pytest.param("target={}, skip_if=True", True, id="always-skipped"),
-        pytest.param("target=TargetMode.NOTIFY", True, id="no-replacement"),
-        pytest.param("target={}", False, id="replacement-without-fallback"),
-        pytest.param("target={}, attrs_mapping={'copy': None}", False, id="fallback-the-replacement-has"),
-        pytest.param("target={}, attrs_mapping={'old': None}", True, id="fallback-the-replacement-lacks"),
+        pytest.param("target={}, skip_if=True", "", ["old"], id="always-skipped"),
+        pytest.param("target=TargetMode.NOTIFY", "", ["old"], id="no-replacement"),
+        pytest.param("target={}", "", [], id="replacement-without-fallback"),
+        pytest.param(
+            "target={}, attrs_mapping={'copy': None}",
+            f"    @{_EXPIRED}\n    def copy(self): pass\n",
+            [],
+            id="fallback-the-replacement-has",
+        ),
+        pytest.param("target={}, attrs_mapping={'old': None}", "", ["old"], id="fallback-the-replacement-lacks"),
     ],
 )
 def test_proxy_source_share_matches_import_scan(
-    probe_package: Callable[..., Path], settings: str, members: bool
+    probe_package: Callable[..., Path], settings: str, source_members: str, served: list[str]
 ) -> None:
     """Serve the same source members of a proxied class whether the package is imported or read statically.
 
@@ -3672,11 +3714,12 @@ def test_proxy_source_share_matches_import_scan(
             "__init__.py": _DEP
             + "from deprecate import TargetMode, deprecated_instance\n"
             + _WIDGET_CLASS
+            + source_members
             + f"Widget = deprecated_instance(_Widget, {settings}, deprecated_in='1', remove_in='4')\n"
         }
     )
     static, gaps = _read_package(pkg)
-    expected = [f"{_PKG}:Widget", f"{_PKG}:Widget.old"] if members else [f"{_PKG}:Widget"]
+    expected = [f"{_PKG}:Widget", *(f"{_PKG}:Widget.{name}" for name in served)]
     assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == expected
     assert not gaps
 

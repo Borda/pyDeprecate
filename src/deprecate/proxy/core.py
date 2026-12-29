@@ -88,10 +88,14 @@ class _AttributeOperation:
 
     def __init__(self) -> None:
         """Start with no decisions, including for a re-entrant operation on the same proxy."""
+        self.mutating = False
         self._decisions: dict[int, Union[tuple[Any, bool], AttributeError]] = {}
         #: The latest lookup or deletion that failed: the error's id, then the object and name it was raised for. The
         #: error itself is not kept, because its traceback refers back to this operation.
         self._failure: Optional[tuple[int, Any, str]] = None
+        #: Fields found or missing so far, by the object's id and the name. A computed value may answer only once, and
+        #: every layer of the route has to act on the same answer.
+        self._fields: dict[tuple[int, str], bool] = {}
 
     def activation(self, proxy: "_DeprecatedProxy") -> tuple[Any, bool]:
         """Choose each layer's active object once, without hashing or comparing the proxy."""
@@ -134,8 +138,11 @@ class _AttributeOperation:
 
         """
         if not issubclass(type(obj), _DeprecatedProxy) or name == "__deprecated__":
-            # a descriptor is not read; a computed value is, because a write can shadow it
-            return _holds_field(obj=obj, name=name) or hasattr(obj, name)
+            key = (id(obj), name)
+            if key not in self._fields:
+                # a descriptor is not read; a computed value is, because a write can shadow it
+                self._fields[key] = _holds_field(obj=obj, name=name) or hasattr(obj, name)
+            return self._fields[key]
         # A proxy answers its own attributes first on a read, so a write of such a name belongs to it as well.
         if _holds_field(obj=obj, name=name):
             return True
@@ -184,9 +191,32 @@ class _AttributeOperation:
             self._fail(error, obj, name)
             raise
 
+    def warning_owner(self, obj: Any, name: str) -> Any:  # noqa: ANN401
+        """Name the reachable destination without activating a layer behind a guard or a proxy property."""
+        seen: set[int] = set()
+        while issubclass(type(obj), _DeprecatedProxy) and id(obj) not in seen:
+            seen.add(id(obj))
+            # Reads have already selected their layers. Writes warn before passing through the next guard.
+            if not self.mutating:
+                decision = self._decisions.get(id(obj))
+                if not isinstance(decision, tuple):
+                    break
+                obj = decision[0]
+                continue
+            if name == "__deprecated__":
+                break
+            active, live = self.activation(obj)
+            if live:
+                mapping = obj._cfg.attrs_mapping or {}
+                if obj._cfg.read_only or (name in mapping and _resolve_as_exception(obj._dep.as_exception)):
+                    break
+                name = mapping.get(name) or name
+            obj = active
+        return type(obj) if issubclass(type(obj), _DeprecatedProxy) else obj
+
     def callable_name(self, proxy: "_DeprecatedProxy") -> tuple[str, str]:
         """Name the object a callable proxy serves in this operation, without asking any ``skip_if`` again."""
-        active = _innermost_active(proxy, route=self)
+        active = self.warning_owner(proxy, "")
         # Looking into a partial could run foreign code, such as the condition of a proxy inside it. Name a partial,
         # like an unresolved chain, by its type.
         by_type = issubclass(type(active), (functools.partial, _DeprecatedProxy))
@@ -782,7 +812,7 @@ class _DeprecatedProxy:
         Args:
             live: The second element of the pair returned by :meth:`_gate` or :meth:`_activation`.
             arg_name: Per-argument tracking key, as for :meth:`_warn`.
-            route: Decisions from a plain attribute read, reused when naming a callable target.
+            route: Decisions of the attribute operation, reused when naming the target.
 
         """
         # Every delivery is a data-producing use of the deprecated object — structural probes (``__eq__``, ordering,
@@ -963,7 +993,7 @@ class _DeprecatedProxy:
                 arg_name = f"__attr__:{name}"
                 self._refuse_fatal(arg_name)
                 attr_name, attr = self._resolve_mapped_attr(attrs_mapping, name, active, route)
-                self._deliver(live, arg_name=arg_name)
+                self._deliver(live, arg_name=arg_name, route=route)
                 return self._guard_read_only_mutator(attr, attr_name)
             # Not a deprecated attr — silent passthrough, no warning.
             attr = route.read(active, name)
@@ -1014,6 +1044,7 @@ class _DeprecatedProxy:
             The active object, the name there, and whether the wrapped source is the fallback when *name* is missing.
 
         """
+        route.mutating = True
         active, live = route.activation(self)
         if not live:
             return active, name, False
@@ -1023,7 +1054,7 @@ class _DeprecatedProxy:
             return active, name, False
         arg_name = f"__attr__:{name}"
         self._refuse_fatal(arg_name=arg_name)
-        self._deliver(live=live, arg_name=arg_name)
+        self._deliver(live=live, arg_name=arg_name, route=route)
         redirect = mapping[name]
         if redirect is not None:
             return active, redirect, False
@@ -1774,8 +1805,9 @@ def _proxy_call_mapped(
     elif not cfg.args_extra:
         return active(*args, **kwargs)
     # A rewritten call holds such keywords out of the split, as the ``@deprecated`` dispatcher does, so the called
-    # object still binds them to its ``**kwargs``.
-    kwargs, keyword_overflow = _take_keyword_overflow(cfg.facts.source_keyword_overflow, mapping, kwargs)
+    # object still binds them to its ``**kwargs``. An empty mapping renames nothing, so its name is held out too.
+    renamed = {old: new for old, new in mapping.items() if new != ""}
+    kwargs, keyword_overflow = _take_keyword_overflow(cfg.facts.source_keyword_overflow, renamed, kwargs)
     mapped_kwargs = _remap_call_kwargs(proxy, dep, args, kwargs)
     mapped_kwargs = proxy._merge_args_extra(mapped_kwargs)
     return _proxy_call_with_positional_split(active, cfg.facts, args, mapped_kwargs, keyword_overflow, name=dep.name)
@@ -1865,7 +1897,13 @@ def _build_proxy_warn_msg(
             )
         owner = dep.name
         if _is_replacement_target(target):
-            target_owner = _get_static_attr_owner(_DeprecatedProxy, target)
+            # An inner proxy that is skipped serves its source. Name the object this operation reaches, by the same
+            # decisions, or the configured one when the caller has made none.
+            target_owner = (
+                _get_static_attr_owner(_DeprecatedProxy, target)
+                if route is None
+                else route.warning_owner(target, new_attr)
+            )
             # Callable instances and partials may have no __name__; resolve their display name without proxy access.
             owner = (
                 _callable_display_name(target_owner)[0]

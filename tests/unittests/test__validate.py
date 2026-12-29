@@ -30,6 +30,7 @@ from tests.collections.api_deprecated.core import (
     loc_stack_notify_inner,
     loc_stack_remap_inner,
 )
+from tests.collections.api_deprecated.forwarding import DeprecatedAttrsPalette
 
 
 class TestCrossClassMethodGuard:
@@ -438,6 +439,7 @@ _STACK_INNER_SOURCES: dict[str, Callable[..., Any]] = {
     "callable": loc_stack_callable_inner,
     "notify": loc_stack_notify_inner,
     "args_remap": loc_stack_remap_inner,
+    "other": DeprecatedAttrsPalette,
 }
 
 
@@ -456,6 +458,8 @@ class TestStackingTable:
         """
         kinds = set(_STACK_OUTER_TARGETS)
         assert set(_STACKING_MESSAGES) == {(outer, inner) for outer in kinds for inner in kinds}
+        # the warning cases below need a wrapped source of every kind
+        assert set(_STACK_INNER_SOURCES) == kinds
 
     @pytest.mark.parametrize(
         ("outer_kind", "inner_kind"),
@@ -512,6 +516,10 @@ class TestStackingTable:
             pytest.param("other", "callable", _STACK_UNSUPPORTED, id="other-over-callable"),
             pytest.param("other", "notify", _STACK_UNSUPPORTED, id="other-over-notify"),
             pytest.param("other", "args_remap", _STACK_UNSUPPORTED, id="other-over-args_remap"),
+            pytest.param("callable", "other", _STACK_UNSUPPORTED, id="callable-over-other"),
+            pytest.param("notify", "other", _STACK_UNSUPPORTED, id="notify-over-other"),
+            pytest.param("args_remap", "other", _STACK_UNSUPPORTED, id="args_remap-over-other"),
+            pytest.param("other", "other", _STACK_UNSUPPORTED, id="other-over-other"),
         ],
     )
     def test_unsupported_pair_warns(self, outer_kind: str, inner_kind: str, expected: str) -> None:

@@ -1069,7 +1069,7 @@ class TestActionSummary:
         _use_repo_checkout(monkeypatch)
         _set_action_env(
             monkeypatch,
-            subcommand="check",
+            subcommand="chains",
             path="tests.collections.chains",
             install="false",
             summary=str(summary),
@@ -1077,7 +1077,9 @@ class TestActionSummary:
         )
         code = action_runner.main()
         out = capsys.readouterr().out
-        assert code == 0
+        # the collection holds real chains, so only a gate that ran can fail the step
+        assert code == 1
+        assert "::error title=pyDeprecate::pydeprecate chains exited 1" in out
         assert "::warning title=pyDeprecate::the installed pyDeprecate predates `--report-json`" in out
         assert ("::warning title=pyDeprecate::no pyDeprecate report is available" in out) is summary
         assert ("the `sarif` input is skipped (the `sarif-file` output stays empty)" in out) is sarif

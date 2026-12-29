@@ -2,7 +2,7 @@
 
 import ast
 import types
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Callable, Optional
 
 from deprecate import TargetMode
@@ -43,6 +43,7 @@ class _TargetClassifier:
         in_tree: Callable[[str], bool],
         imported: Callable[[str, str], Optional[_SettingValue]],
         binding: Callable[[ast.Name], Optional[_NameBinding]],
+        direct: Optional[Collection[ast.AST]] = None,
     ) -> None:
         self.parsed = parsed
         self.aliases = aliases
@@ -51,6 +52,8 @@ class _TargetClassifier:
         #: Classifies what an in-tree module binds a name to; ``None`` when that module's source cannot be read.
         self.imported = imported
         self.binding = binding
+        #: The bindings every run makes, class bodies included; an ``if`` or loop may skip any other one.
+        self.direct = scope.direct if direct is None else direct
 
     def classify(self, node: ast.expr, shadow: Mapping[str, list], depth: int) -> _SettingValue:
         """Classify a ``target`` expression as ``("const", value)`` or ``("replacement", text, kind)``."""
@@ -113,12 +116,15 @@ class _TargetClassifier:
         return read is not None and read.reason is None and read.value[0] == "replacement" and read.value[2] == "class"
 
     def _binding_at_use(self, node: ast.Name, shadow: Mapping[str, list]) -> Optional[_NameBinding]:
-        """Leave class bindings after the use and module aliases shadowed in the class unsettled."""
+        """Leave class bindings after the use or under a condition, and module aliases the class shadows, unsettled."""
         if node.id in shadow:
             event = _single(shadow, node.id)
             value = event.value if event is not None else None
             use = (node.lineno, node.col_offset)
-            if isinstance(value, (ast.stmt, ast.expr)) and (value.lineno, value.col_offset) >= use:
+            # a binding a block may skip leaves the module-level name visible, as one that follows the use does
+            if isinstance(value, (ast.stmt, ast.expr)) and (
+                value not in self.direct or (value.lineno, value.col_offset) >= use
+            ):
                 return _NameBinding("other")
             return event
         event = self.binding(node)

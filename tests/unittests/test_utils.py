@@ -133,6 +133,15 @@ class TestRemapKwargs:
         assert result == kwargs
         assert result is not kwargs
 
+    def test_name_mapped_to_itself_keeps_position(self) -> None:
+        """Keep the caller's keyword order when a mapping names an argument as its own replacement.
+
+        A function builds table columns from its keywords, and its mapping still lists an argument that was never
+        renamed. The entry changes nothing, so the columns must stay in the order the caller wrote.
+        """
+        result = _remap_kwargs({"price": "price"}, {"price": 1, "size": 2}, name="old_func", stream=None)
+        assert list(result.items()) == [("price", 1), ("size", 2)]
+
 
 class TestSignatureFacts:
     """Tests for _signature_facts, the one reader of a callable's signature at decoration time."""

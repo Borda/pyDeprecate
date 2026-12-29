@@ -27,7 +27,7 @@ from operator import methodcaller
 
 import pytest
 
-from deprecate import DeprecatedError, as_exceptions, deprecated, find_deprecation_wrappers
+from deprecate import DeprecatedError, as_exceptions, assert_no_warnings, deprecated, find_deprecation_wrappers
 from tests._helpers import _captured_warnings
 from tests.collections.api_current.forwarding import walk_down
 from tests.collections.api_deprecated import forwarding as api_deprecated_forwarding
@@ -66,6 +66,7 @@ from tests.collections.api_deprecated.forwarding import (
     gen_notify_skipped,
     gen_notify_unlimited,
     gen_stacked,
+    make_async_gen_coroutine_target_skip_flag,
     make_gen_skip_if_flag,
 )
 
@@ -1156,6 +1157,25 @@ async def test_async_generator_with_sync_iterable_target_raises_curated_type_err
         with pytest.raises(TypeError, match=r"Target `squares_list` of async generator `async_squares_source`") as err:
             await agen.__anext__()
     assert "`list`, which is not an async iterable" in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_async_generator_with_coroutine_target_is_rejected_only_once_forwarding_is_on() -> None:
+    """A callable ``skip_if`` defers the coroutine-target error of an async generator until a step forwards.
+
+    A maintainer prepares a rollout: the old stream keeps serving behind a flag while the named replacement is still a
+    plain coroutine. Importing the module must succeed and a skipped stream must yield its own items silently. Once the
+    flag enables forwarding, the first step must say that the target cannot replace an async generator.
+
+    """
+    wrapper, flag = make_async_gen_coroutine_target_skip_flag()
+    with assert_no_warnings(FutureWarning):
+        items = [item async for item in wrapper(2)]
+    flag["skip"] = False
+    stream = wrapper(2)
+    with _captured_warnings(), pytest.raises(TypeError, match=r"cannot replace async generator `async_gen_target`"):
+        await stream.__anext__()
+    assert items == [2, 4, 6]
 
 
 @pytest.mark.asyncio

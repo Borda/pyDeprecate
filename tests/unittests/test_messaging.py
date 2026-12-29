@@ -6,6 +6,8 @@ import functools
 import gc
 import inspect
 import logging
+import re
+import sys
 import warnings
 import weakref
 from collections.abc import Callable
@@ -739,13 +741,16 @@ class TestTemplateBareConversion:
                 return 1
 
 
-#: ``stream`` values that are neither ``None`` nor callable; before the ``is not None`` checks some of them silenced
-#: warnings by being falsy.
+#: ``stream`` values that are neither ``None`` nor callable; before the ``is not None`` checks the falsy ones silenced
+#: warnings, and a truthy one only failed on the first warning.
 _NON_CALLABLE_STREAMS = [
     pytest.param(False, id="false"),
     pytest.param(0, id="zero"),
     pytest.param("", id="empty-string"),
     pytest.param([], id="plain-list"),
+    pytest.param(True, id="true"),
+    pytest.param("stderr", id="stream-name"),
+    pytest.param(sys.stderr, id="file-object"),
 ]
 
 
@@ -793,7 +798,8 @@ class TestValidateStream:
         silence it. The error must surface there, naming the value and the silencing option, not on the first call or
         attribute access of the deprecated API, and no other warning may fire first.
         """
-        message = r"^`stream` must be a callable or None, got .* Pass `stream=None`"
+        named = re.escape(f"{stream!r} ({type(stream).__name__})")
+        message = rf"^`stream` must be a callable or None, got {named}\. Pass `stream=None`"
         with _captured_warnings() as caught, pytest.raises(TypeError, match=message):
             declare(stream)
         assert caught == []

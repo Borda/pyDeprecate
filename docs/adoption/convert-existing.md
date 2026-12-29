@@ -52,26 +52,28 @@ print(load_dataset("data", num_proc=4, workers=2))  # warns: DeprecationWarning
 
 </details>
 
-With `TargetMode.ARGS_REMAP` the function keeps only the new name, and the decorator renames the old one for callers who still pass it.
+With `TargetMode.ARGS_REMAP` the decorator renames the old argument for callers who still pass it, so the body handles only the new name. Keep `num_proc` in the signature until you remove it, because `pydeprecate check` rejects a mapping that names a missing argument.
 
 ```python
+from typing import Optional
+
 from deprecate import TargetMode, deprecated
 
 
-# NEW API — only the replacement argument remains in the signature
+# NEW API — the body reads only `workers`; `num_proc` stays listed until removal
 @deprecated(
     target=TargetMode.ARGS_REMAP,
     args_mapping={"num_proc": "workers"},
     deprecated_in="1.4",
     remove_in="2.0",
 )
-def load_dataset(path: str, *, workers: int = 0) -> dict:
+def load_dataset(path: str, *, workers: int = 0, num_proc: Optional[int] = None) -> dict:
     return {"path": path, "workers": workers}
 
 
 print(load_dataset("data", num_proc=4))  # warns: FutureWarning
 print(load_dataset("data", workers=2))
-print(load_dataset("data", num_proc=None))  # warns: FutureWarning (warning budget permitting)
+print(load_dataset("data", num_proc=None))  # silent: the one warning is already used
 print(load_dataset("data", num_proc=4, workers=2))  # warns: UserWarning
 ```
 

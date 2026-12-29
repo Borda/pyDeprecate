@@ -73,17 +73,23 @@ def deprecated_double_twin(x: int) -> int:
 
 
 class HolderWithDeprecatedCallableMethod:
-    """Class whose classmethod is deprecated via the strict alias (descriptor-path smoke).
+    """Class whose renamed classmethod is deprecated via the strict alias and forwards to its replacement.
 
-    Warn-only (default ``TargetMode.NOTIFY``) so the descriptor path is exercised without the
-    ``cls``-forwarding signature concerns of a callable target — the body executes and returns.
+    Examples:
+        A team renames a classmethod and keeps the old name for one release. Calling the old name on the class runs
+        the replacement; the old body is empty, so a value coming back shows that forwarding happened.
     """
 
-    @deprecated_callable(**_DEPRS_CASE_STD_INF_ARGS)
+    @classmethod
+    def new_double(cls, x: int) -> int:
+        """Double the input, the replacement of ``old_double``."""
+        return double_value(x)
+
+    @deprecated_callable(target=new_double, **_DEPRS_CASE_STD_INF_ARGS)
     @classmethod
     def old_double(cls, x: int) -> int:
-        """Deprecated classmethod (warn-only) — body executes and doubles the input."""
-        return x * 2
+        """Deprecated classmethod that forwards to ``new_double``."""
+        return void(x)
 
 
 def make_deprecated_callable_on_class() -> type:
@@ -516,10 +522,15 @@ def make_fatal_args_remap(source: Callable[..., int]) -> Callable[..., int]:
     return deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_FATAL_ARGS, args_mapping={"old_a": "a"})(source)
 
 
-@deprecated(target=base_sum_kwargs, **_DEPRS_CASE_FATAL_ARGS, args_mapping={"old_a": "a"})
-def decorated_args_fatal(old_a: int = 0, b: int = 5) -> int:
-    """Fatal deprecation reached through the renamed-argument reason rather than the callable reason."""
-    return old_a + b
+@deprecated(target=TargetMode.ARGS_REMAP, **_DEPRS_CASE_FATAL_ARGS, args_mapping={"old_a": "a"})
+def decorated_args_fatal(old_a: int = 0, b: int = 5, a: int = 0) -> int:
+    """Fatal deprecation reached through the renamed-argument reason rather than the callable reason.
+
+    Examples:
+        A caller still passes ``old_a``, renamed to ``a``. The function itself is not going away, so only the old
+        argument name turns the call into an error.
+    """
+    return a + b
 
 
 @deprecated_class(**_DEPRS_CASE_FATAL_ARGS)
@@ -1317,8 +1328,8 @@ class InPlaceUnhashableReduce:
 InPlaceAlias = deprecated_class(**_DEPRS_CASE_STD_INF_ARGS)(InPlaceAliasSource)
 
 
-def _restore_protocol_enum(name: str) -> Any:  # noqa: ANN401
-    """Restore a member without pickling the shadowed class name."""
+def _restore_protocol_enum(name: str, protocol: int) -> Any:  # noqa: ANN401
+    """Restore a member without pickling the shadowed class name; the payload records the writer's *protocol*."""
     alias: Any = ProtocolEnum
     return alias.__wrapped__[name]
 
@@ -1333,7 +1344,7 @@ class ProtocolEnum(Enum):
         """Select a module-level rebuilder when the pickle protocol supports the format."""
         if not isinstance(protocol, int) or protocol < 4:
             raise ValueError(f"Protocol 4 or higher required, got {protocol}")
-        return _restore_protocol_enum, (self.name,)
+        return _restore_protocol_enum, (self.name, protocol)
 
 
 @deprecated_class(**_DEPRS_CASE_STD_INF_ARGS)

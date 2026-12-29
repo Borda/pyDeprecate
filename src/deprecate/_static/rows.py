@@ -11,7 +11,7 @@ from dataclasses import replace
 from typing import NamedTuple, Optional, Union
 
 from deprecate._gaps import _STACKED_RENAME, _FoundGap, _GapKind
-from deprecate._static.consts import _CYCLE
+from deprecate._static.consts import _CYCLE, _INNER_START
 from deprecate._static.discovery import _plain_modules, _StaticSource, _walk_namespace, _walk_package
 from deprecate._static.model import _inner_layers, _ModuleFacts, _PlainClass, _SourceWrapper, _StaticWrapperInfo
 from deprecate._static.reader import _TreeReader
@@ -50,18 +50,22 @@ def _row(
 
     """
     inner: tuple[DeprecationConfig, ...] = ()
+    unresolved = dict(wrapper.unresolved)
     # Report hidden schedules only for public rows that survived selection and member filtering.
     if reader is not None:
-        wrapped, _ = reader.resolve(value=wrapper.wrapped)
-        inner, reason = _inner_layers(wrapper=wrapper, resolve=reader.resolve)
-        if reason is None and wrapped is None and wrapper.unresolved_input:
-            reason = f"factory input `{wrapper.unresolved_input}` is not resolved"
-        if reason:
+        layers = _inner_layers(wrapper=wrapper, resolve=reader.resolve)
+        inner = layers.schedules
+        if layers.reason:
             reader.gaps.append(
                 _FoundGap(
-                    kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{function}: {reason}", subject=(module, function)
+                    kind=_GapKind.STATIC_UNRESOLVED,
+                    detail=f"{module}.{function}: {layers.reason}",
+                    subject=(module, function),
                 )
             )
+        # Only a check that reads the start of a layer may name it, so it travels with the row, not as a gap here.
+        if layers.start_reason and inner:
+            unresolved[_INNER_START] = layers.start_reason
     config = replace(wrapper.config, name=function.rsplit(".", 1)[-1] if function else module)
     return _StaticWrapperInfo(
         module=module,
@@ -70,7 +74,7 @@ def _row(
         api_type=wrapper.api_type,
         _policy_api_types=wrapper.policy_api_types,
         _inner_schedules=inner,
-        unresolved=dict(wrapper.unresolved),
+        unresolved=unresolved,
         source_file=wrapper.source_file,
         source_line=wrapper.source_line,
     )
@@ -105,6 +109,7 @@ def _module_rows(
     }
     # a class proxy the module exports has its row under that binding, not a second one as a nested class
     exported = {id(value) for value, _ in resolved.values() if isinstance(value, _SourceWrapper) and value.proxy}
+    unclaimed: list[_FieldClaim] = []
     for name, (value, cycle) in resolved.items():
         if cycle:
             reader.gaps.append(
@@ -131,6 +136,7 @@ def _module_rows(
                         exclude=exclude,
                         module_classes=defined,
                         exported=exported,
+                        unclaimed=unclaimed,
                     )
                 )
         # audit the members of a class this module defines itself; classes imported from elsewhere are audited there
@@ -150,8 +156,10 @@ def _module_rows(
                     exported=exported,
                     seen=seen,
                     claim_fields=owners[value] == name,
+                    unclaimed=unclaimed,
                 )
             )
+    rows.extend(_claim_private_fields(reader=reader, module=module, facts=facts, claims=unclaimed, seen=seen))
     return rows
 
 
@@ -199,11 +207,15 @@ def _proxy_members(
     exclude: Sequence[str],
     module_classes: dict[_PlainClass, str],
     exported: Collection[int] = (),
+    *,
+    unclaimed: list["_FieldClaim"],
 ) -> list[DeprecationWrapperInfo]:
     """Scan retained classes under the public proxy binding, including re-exports.
 
     *module_classes* holds the classes the module scan already reads under their own binding, so a nested class of the
     source that is also bound at module level is reported once, under that binding, as the import scan reports it.
+    *unclaimed* receives a class that still serves every member and the classes nested in it (see
+    :func:`_claim_private_fields`).
 
     """
     # a function wrapper has no source members; one of unknown kind may still wrap a class
@@ -220,21 +232,19 @@ def _proxy_members(
     # audit on purpose, so it stays silent here too, as the import scan skips it
     if _is_excluded(wrapped.module, exclude):
         return []
-    if wrapped.may_be_replaced:
-        # a decorator may have swapped the class, so its members cannot be audited; that matters only while the proxy
-        # may still serve some of them, and only here, where member scanning is on
-        if only is None or only or reason is not None:
-            reader.gaps.append(
-                _FoundGap(
-                    kind=_GapKind.STATIC_UNRESOLVED,
-                    detail=f"{module}.{name}: a decorator may replace class `{wrapped.own_name}`;"
-                    " its members are not audited",
-                    subject=(module, name),
-                )
+    # a decorator may have swapped the class, so its members cannot be audited; that matters only while the proxy
+    # may still serve some of them, and only here, where member scanning is on
+    if wrapped.may_be_replaced and (only is None or only or reason is not None):
+        reader.gaps.append(
+            _FoundGap(
+                kind=_GapKind.STATIC_UNRESOLVED,
+                detail=f"{module}.{name}: a decorator may replace class `{wrapped.own_name}`;"
+                " its members are not audited",
+                subject=(module, name),
             )
-        return []
-    # a wrapper of unknown kind reports no member rows, as before
-    if not wrapper.proxy:
+        )
+    # neither a class that may have been swapped nor a wrapper of unknown kind has member rows
+    if wrapped.may_be_replaced or not wrapper.proxy:
         return []
     # an unsettled served share matters only when it may hide a member no row lists, or an unread base
     if reason and _has_auditable_members(reader=reader, value=wrapped, listed=only or ()):
@@ -243,6 +253,7 @@ def _proxy_members(
         )
     if only is not None and not only:
         return []
+    _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=module_classes), eligible=only is None)
     # scan every source member, or only those a warn-only fallback still exposes
     return _member_rows(
         reader=reader,
@@ -253,6 +264,7 @@ def _proxy_members(
         module_classes=module_classes,
         only=only,
         exported=exported,
+        unclaimed=unclaimed,
     )
 
 
@@ -282,38 +294,51 @@ def _may_rename(wrapper: _SourceWrapper) -> bool:
     return fallback is None or any(key not in fallback for key in wrapper.config.attrs_mapping or {})
 
 
-def _nested_proxy_hides(
+def _audit_nested_proxy(
     reader: _TreeReader,
     module: str,
+    name: str,
     wrapper: _SourceWrapper,
     module_classes: Mapping[_PlainClass, str],
     exclude: Sequence[str],
-    nested: Collection[_PlainClass] = (),
-) -> bool:
-    """Tell whether a class proxy bound in a class body may serve source members that no row lists.
+    nested: Collection[_PlainClass],
+    unclaimed: Optional[list["_FieldClaim"]],
+) -> None:
+    """Report a class proxy bound in a class body that may serve source members no row lists.
 
     The import scan lists them one level down; static mode names the proxy by a gap instead. *nested* holds the classes
-    nested in the scanned class or its bases, so a proxy inherited from a base in another module still counts. A source
-    class from another module that is not nested there, one a module-level binding already scans, one excluded on
-    purpose, or one the proxy replaces for good hides nothing here.
+    nested in the scanned class or its bases, so a proxy inherited from a base in another module still counts, as does
+    one a decorator built over the class statement there. A source class from another module that is not nested there,
+    one a module-level binding already scans, one excluded on purpose, or one the proxy replaces for good hides nothing
+    here. *unclaimed* receives a class that still serves every member (see :func:`_claim_private_fields`).
 
     """
     if not wrapper.proxy:
-        return False
+        return
     wrapped, only, reason = _proxy_source(reader=reader, wrapper=wrapper)
     # only a class of this module, or one nested in the scanned class or its bases, that no module-level binding scans
     # and no pattern excludes is left unread
     if (
         not isinstance(wrapped, _PlainClass)
-        or (wrapped.module != module and wrapped not in nested)  # another module's class not nested in the class
+        # another module's class, neither nested in the scanned class nor deprecated in place there
+        or (wrapped.module != module and wrapped not in nested and wrapper.nested_name is None)
         or wrapped in module_classes
         or _is_excluded(modname=wrapped.module, exclude=exclude)
     ):
-        return False
+        return
     # a layer that replaces the class for good serves none of its members
     if only is not None and not only and reason is None:
-        return False
-    return wrapped.may_be_replaced or _has_auditable_members(reader=reader, value=wrapped)
+        return
+    if wrapped.may_be_replaced or _has_auditable_members(reader=reader, value=wrapped):
+        reader.gaps.append(
+            _FoundGap(
+                kind=_GapKind.STATIC_UNRESOLVED,
+                detail=f"{module}.{name}: members of a nested class proxy are not audited",
+                subject=(module, name),
+            )
+        )
+    else:
+        _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=None), eligible=only is None)
 
 
 def _served_source(wrapper: _SourceWrapper, *, same_class: bool = False) -> tuple[Optional[set[str]], Optional[str]]:
@@ -390,9 +415,12 @@ def _field_parameters(lineage: Sequence[_PlainClass]) -> tuple[set[str], set[str
 
 def _field_property_issue(old: str, layer: _SourceWrapper, lineage: Sequence[_PlainClass]) -> Optional[str]:
     """Require a deprecated getter and a matching schedule on every deprecated accessor."""
-    owner = next((cls for cls in lineage if old in cls.members), None)
+    # The nearest class that binds the old name decides, a literal slot of that name included.
+    owner = next((cls for cls in lineage if old in cls.members or old in (_slot_names(cls) or ())), None)
     if owner is None:
         return f"existing attribute `{old}`" if hasattr(type, old) else None
+    if old not in owner.members:
+        return f"slots of `{owner.own_name}` already define `{old}`"
     slots = owner.properties.get(old, {})
     if not slots.get("fget") or slots["fget"] is not owner.members[old]:
         return f"`{old}` is not a deprecated property"
@@ -432,7 +460,7 @@ def _field_issue(lineage: Sequence[_PlainClass]) -> Optional[str]:
 
 
 def _slot_names(cls: _PlainClass) -> Optional[set[str]]:
-    """Return the names a literal ``__slots__`` string, tuple or list spells, or ``None`` for any other value.
+    """Return descriptor names for a literal ``__slots__`` string, tuple or list, or ``None`` for any other value.
 
     Examples:
         >>> sources = ["'a'", "['a', 'b']", "()", "('a', NAME)", "['a']; __slots__.append('b')"]
@@ -442,7 +470,9 @@ def _slot_names(cls: _PlainClass) -> Optional[set[str]]:
         [['a'], ['a', 'b'], [], None, None]
 
     """
-    body = cls.definition.body if cls.definition is not None else []
+    if cls.definition is None:
+        return None
+    body = cls.definition.body
     binding = _single(_scope_events(body), "__slots__")
     uses = [node for stmt in body for node in ast.walk(stmt) if isinstance(node, ast.Name) and node.id == "__slots__"]
     # a second use may extend a list
@@ -452,7 +482,13 @@ def _slot_names(cls: _PlainClass) -> Optional[set[str]]:
     names = [
         element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)
     ]
-    return set(names) if len(names) == len(elements) else None
+    if len(names) != len(elements):
+        return None
+    # Python strips leading underscores from the declaring class before prefixing private slots.
+    owner = cls.definition.name.lstrip("_")
+    return {
+        f"_{owner}{name}" if owner and name.startswith("__") and not name.endswith("__") else name for name in names
+    }
 
 
 def _field_layout_issue(cls: _PlainClass, inherited: Collection[str], is_dataclass: bool) -> Optional[str]:
@@ -462,7 +498,7 @@ def _field_layout_issue(cls: _PlainClass, inherited: Collection[str], is_datacla
     property, so an old name found there is already rejected when the class is decorated.
 
     """
-    # Slots on the declaring class cannot hold an alias, but a subclass may shadow one it inherits.
+    # The decorator rejects an alias in slots it already sees, but a subclass may shadow one it inherits.
     if inherited and "__slots__" in cls.members:
         slots = _slot_names(cls)
         if slots is None or not slots.isdisjoint(inherited):
@@ -632,13 +668,16 @@ def _field_rows(
         cls = owner.cls
         # Determine which binding owns the hooks even when a gap stops us from emitting rows.
         claim = claim_fields and (seen is None or id(cls) not in seen)
-        # A base without a public binding can be claimed by its first public subclass, but not through a proxy.
+        # A base without a public binding can be claimed by its first public subclass. The member scan of a proxy only
+        # names the conflict that keeps it from doing so: its turn comes last (see _claim_private_fields).
+        deferred = seen is None and cls is not lineage[0]
         if claim and cls is not lineage[0]:
-            claim = seen is not None and _claims_base(
-                reader, module, name, owner, module_classes, report=not issue, settled_members=settled_members
+            report = not issue and not deferred
+            claim = _claims_base(
+                reader, module, name, owner, module_classes, report=report, settled_members=settled_members
             )
         field_class = name if claim else field_class
-        claim = claim and not issue
+        claim = claim and not issue and not deferred
         # An added property replaces a later member. An accepted one keeps its row where its layers are claimed.
         for old in (owner.generated if claim else _field_renames(cls).keys()) - owner.hidden:
             members.pop(old, None)
@@ -664,6 +703,67 @@ def _field_rows(
     return rows
 
 
+class _FieldClaim(NamedTuple):
+    """A class behind a proxy that serves every member, so it may list the field renames of its private bases."""
+
+    cls: _PlainClass
+    #: Name the proxy is reported under.
+    name: str
+    #: The classes with a public binding of their own, ``None`` for a proxy bound in a class body.
+    module_classes: Optional[dict[_PlainClass, str]]
+
+
+def _defer_claim(unclaimed: Optional[list[_FieldClaim]], claim: _FieldClaim, *, eligible: bool) -> None:
+    """Keep *claim* for :func:`_claim_private_fields` when it is *eligible* and the scan collects claims at all."""
+    if eligible and unclaimed is not None:
+        unclaimed.append(claim)
+
+
+def _claim_private_fields(
+    reader: _TreeReader, module: str, facts: _ModuleFacts, claims: Sequence[_FieldClaim], seen: set[int]
+) -> list[DeprecationWrapperInfo]:
+    """List the private field renames that only a class behind a proxy still serves, as the import scan does.
+
+    Runs after every ordinary class of the module, which lists a rename it shares with such a class. The class's own
+    renames are left to the member scan of its proxy. So are, to their own gap (see :func:`_published_field_gaps`),
+    those of a class that the module may also publish as an ordinary one in a way the source does not show.
+
+    """
+    rows: list[DeprecationWrapperInfo] = []
+    published = {id(cls) for value, _ in facts.published for cls in _published_lineage(reader=reader, published=value)}
+    for claim in claims:
+        unaudited: list[str] = []
+        lineage: list[_PlainClass] = []
+        members = reader.class_members(info=claim.cls, unaudited=unaudited, lineage=lineage)
+        # an unread base already has a gap, as has a conflict the member scan of a module-level proxy found
+        if unaudited or (claim.module_classes is not None and _field_conflict(reader=reader, lineage=lineage)):
+            continue
+        skipped = published | {id(claim.cls)}
+        claimed = seen | skipped
+        rows += _field_rows(
+            reader=reader,
+            module=module,
+            name=claim.name,
+            lineage=lineage,
+            members=members,
+            module_classes=claim.module_classes,
+            seen=claimed,
+            only=None,
+            claim_fields=True,
+            settled_members=_settled_members(claim.cls),
+        )
+        # a skipped class stays available to another binding, which then lists its own renames
+        seen.update(claimed - skipped)
+    return rows
+
+
+def _settled_members(value: _PlainClass) -> frozenset[str]:
+    """Return the plain methods of a class that no later write may have replaced."""
+    if None in value.changed_attrs:
+        return frozenset()
+    return frozenset(value.plain_methods.difference(value.changed_attrs))
+
+
 def _member_rows(
     reader: _TreeReader,
     module: str,
@@ -676,8 +776,13 @@ def _member_rows(
     only: Optional[set[str]] = None,
     seen: Optional[set[int]] = None,
     claim_fields: bool = True,
+    unclaimed: Optional[list[_FieldClaim]] = None,
 ) -> list[DeprecationWrapperInfo]:
-    """Collect inherited and declared members, retaining diagnostics for unread bases."""
+    """Collect inherited and declared members, retaining diagnostics for unread bases.
+
+    *unclaimed* receives the nested classes behind a proxy that may still list a private field rename.
+
+    """
     if value.may_be_replaced:
         reader.settled_fields.add(id(value))
         # the decorator may return another class with members of its own, so even an empty class body is a gap
@@ -708,9 +813,7 @@ def _member_rows(
             )
         members = {key: member for key, member in members.items() if key in only and key not in forwarded}
     # Already-read methods remain visible when an inherited member or field schedule is unresolved.
-    settled_members = (
-        frozenset() if None in value.changed_attrs else frozenset(value.plain_methods.difference(value.changed_attrs))
-    )
+    settled_members = _settled_members(value)
     for base in dict.fromkeys(unaudited):
         reader.settled_fields.add(id(value))
         reader.gaps.append(
@@ -746,16 +849,11 @@ def _member_rows(
             if module_classes is not None and exported_elsewhere:
                 continue
             rows.append(_row(module=module, function=qualified, wrapper=member, reader=reader))
-            # the import scan lists a nested class proxy's source members one level down, which are not read here
-            if module_classes is not None and _nested_proxy_hides(
-                reader, module, member, module_classes, exclude, nested=nested
-            ):
-                reader.gaps.append(
-                    _FoundGap(
-                        kind=_GapKind.STATIC_UNRESOLVED,
-                        detail=f"{module}.{qualified}: members of a nested class proxy are not audited",
-                        subject=(module, qualified),
-                    )
+            # the import scan lists a public nested class proxy's source members one level down, which are not read
+            # here, unless the row of the same proxy at module level lists them
+            if module_classes is not None and not attr.startswith("_") and id(member) not in exported:
+                _audit_nested_proxy(
+                    reader, module, qualified, member, module_classes, exclude, nested=nested, unclaimed=unclaimed
                 )
         # recurse once into a nested class under its own name, unless excluded or bound at module level
         elif (
@@ -764,6 +862,9 @@ def _member_rows(
             and owners.get(member) == attr
             and not _is_excluded(modname=member.module, exclude=exclude)
         ):
+            # below a class proxy, a nested class lists the renames of its private bases last, as the proxy itself does
+            below_proxy = seen is None and not member.may_be_replaced
+            _defer_claim(unclaimed, _FieldClaim(cls=member, name=qualified, module_classes=None), eligible=below_proxy)
             rows.extend(
                 _member_rows(
                     reader=reader,
@@ -839,17 +940,22 @@ def _captured_gaps(reader: _TreeReader, modules: Sequence[str], reported: set[in
         )
 
 
+def _published_lineage(reader: _TreeReader, published: _PlainClass) -> list[_PlainClass]:
+    """List a class that module-level code may publish, its bases, and those of the classes nested in it."""
+    lineage: list[_PlainClass] = []
+    members = reader.class_members(info=published, unaudited=[], lineage=lineage)
+    # a public name also lists the classes nested in the class it holds
+    for nested in _class_names(bindings=members):
+        reader.class_members(info=nested, unaudited=[], lineage=lineage)
+    return lineage
+
+
 def _published_field_gaps(reader: _TreeReader, modules: Sequence[str]) -> None:
     """Report, once each, the field renames that module-level code may publish under a name no row covers."""
     for module in modules:
         facts = reader.facts(module)
         for published, line in facts.published if facts is not None else ():
-            lineage: list[_PlainClass] = []
-            members = reader.class_members(info=published, unaudited=[], lineage=lineage)
-            # a public name also lists the classes nested in the class it holds
-            for nested in _class_names(bindings=members):
-                reader.class_members(info=nested, unaudited=[], lineage=lineage)
-            for cls in lineage:
+            for cls in _published_lineage(reader=reader, published=published):
                 # another module's public class is left to its own scan, as the import scan leaves it
                 foreign = cls.module != module and not cls.own_name.startswith("_")
                 if not cls.field_layers or foreign or id(cls) in reader.settled_fields:

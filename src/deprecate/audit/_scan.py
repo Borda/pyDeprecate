@@ -24,7 +24,7 @@ from dataclasses import replace
 from functools import cached_property, partial
 from importlib.machinery import all_suffixes
 from pathlib import Path
-from typing import Any, Optional, Union, cast
+from typing import Any, NamedTuple, Optional, Union, cast
 
 from deprecate._fields import _Layer
 from deprecate._frames import _caller_stacklevel
@@ -766,6 +766,56 @@ def _scan_fields(
     return rows, [(name, value) for name, value in members if name not in aliases]
 
 
+class _FieldClaim(NamedTuple):
+    """A class deprecated in place that may list the field declarations of its private bases.
+
+    Attributes:
+        cls: The class behind the proxy.
+        name: Name the proxy is reported under.
+        module_classes: The classes with a public binding of their own, as for :func:`_scan_class`.
+
+    """
+
+    cls: type
+    name: str
+    module_classes: Optional[frozenset[int]]
+
+
+def _defer_claim(unclaimed: Optional[list[_FieldClaim]], claim: _FieldClaim, *, eligible: bool) -> None:
+    """Keep *claim* for :func:`_claim_private_fields` when it is *eligible* and the scan collects claims at all."""
+    if eligible and unclaimed is not None:
+        unclaimed.append(claim)
+
+
+def _claim_private_fields(claim: _FieldClaim, module_name: str, seen: set[int]) -> list[DeprecationWrapperInfo]:
+    """Report the private field declarations that only a class deprecated in place still serves.
+
+    Runs after every ordinary class of the module, which lists a declaration it shares with such a class. The class's
+    own declarations are already reported with its members.
+
+    """
+    own = {id(layer) for layer in _field_layers(claim.cls)}
+    claimed = seen | own
+    try:
+        rows, _ = _scan_fields(
+            claim.cls,
+            module_name,
+            claim.name,
+            members=[],
+            only=None,
+            claimed=True,
+            module_classes=claim.module_classes,
+            seen=claimed,
+        )
+    except Exception as exc:
+        # A metaclass hook of the audited package can raise any error; one class must not end the audit of the others.
+        _report_omission(subject=f"{module_name}.{claim.name}", reason=f"cannot inspect class members: {exc!r}")
+        return []
+    # the class can also be bound under its own name elsewhere, which then lists its own declarations again
+    seen.update(claimed - own)
+    return rows
+
+
 def _scan_class(
     cls: Any,  # noqa: ANN401
     module_name: str,
@@ -777,12 +827,15 @@ def _scan_class(
     only: Optional[set[str]] = None,
     claim_fields: bool = True,
     seen: Optional[set[int]] = None,
+    unclaimed: Optional[list[_FieldClaim]] = None,
 ) -> list[DeprecationWrapperInfo]:
     """Scan class members, peeking through descriptors.
 
     With ``include_pep702`` a PEP 702 marker counts only on a member the class defines itself (see
     :func:`_pep702_member_names`). Field migrations belong to their declaring class. Other pyDeprecate members include
-    inherited bindings either way. ``only`` limits the scan to the members a replacing proxy still serves.
+    inherited bindings either way. ``only`` limits the scan to the members a replacing proxy still serves, and
+    ``unclaimed`` collects the nested classes behind a proxy that may still list a private field declaration (see
+    :func:`_proxy_members`).
 
     """
     results: list[DeprecationWrapperInfo] = []
@@ -838,8 +891,10 @@ def _scan_class(
         # descend once into a nested class that has no module-level binding, under its chosen attribute name
         if not nested or module_classes is None or id(_innermost_source(obj)) in module_classes:
             continue
+        # below a class proxy, a nested class lists the declarations of its private bases last, as the proxy itself does
+        _defer_claim(unclaimed, _FieldClaim(obj, qualified, None), eligible=not nested_proxy and seen is None)
         nested_rows = (
-            _proxy_members(obj, result, attr_name in pep702_names, exclude, module_classes=None)
+            _proxy_members(obj, result, attr_name in pep702_names, exclude, module_classes=None, unclaimed=unclaimed)
             if nested_proxy and result is not None
             else _scan_class(obj, module_name, qualified, attr_name in pep702_names, module_classes=None, seen=seen)
         )
@@ -963,7 +1018,7 @@ def _claim_class_members(cls: Any, name: str, seen: set[int], canonical: frozens
         False
 
     """
-    if name != cls.__name__ and id(cls) in canonical:
+    if name != type.__dict__["__name__"].__get__(cls) and id(cls) in canonical:
         return False
     key = -id(cls)
     if key in seen:
@@ -1069,12 +1124,15 @@ def _proxy_members(
     exclude: Sequence[str],
     *,
     module_classes: Optional[frozenset[int]] = frozenset(),
+    unclaimed: Optional[list[_FieldClaim]] = None,
 ) -> list[DeprecationWrapperInfo]:
     """Inspect source members the proxy still serves without calling the proxy or its condition.
 
     ``module_classes`` holds the classes whose members the module-level scan already reads directly, so a nested class
     of the source that is also bound at module level is reported once, under that binding. A nested proxy passes
-    ``None`` to keep the scan one level deep.
+    ``None`` to keep the scan one level deep. ``unclaimed`` receives a class that still serves every member, and the
+    classes nested in it, so the module scan can list the field declarations of their private bases there once no
+    ordinary class has done so.
 
     """
     if not issubclass(type(obj), _DeprecatedProxy):
@@ -1103,7 +1161,9 @@ def _proxy_members(
         module_classes=module_classes,
         exclude=exclude,
     )
-    rows = [] if only is not None and not only else scan(only=only)
+    # the class itself comes before the classes nested in it, which the scan of its members adds
+    _defer_claim(unclaimed, _FieldClaim(wrapped, info.function, module_classes), eligible=only is None)
+    rows = [] if only is not None and not only else scan(only=only, unclaimed=unclaimed)
     # An unsettled reason matters only when the source has deprecations beyond the reported ones, which are a subset.
     if reason and len(scan()) > len(rows):
         _report_omission(subject=f"{info.module}.{info.function}", reason=reason)
@@ -1120,7 +1180,8 @@ def _defines_class(obj: Any, mod_name: str) -> bool:  # noqa: ANN401
         False
 
     """
-    return inspect.isclass(obj) and getattr(obj, "__module__", None) == mod_name
+    # the built-in descriptor reads the stored name, so no metaclass hook of the audited package runs
+    return issubclass(type(obj), type) and type.__dict__["__module__"].__get__(obj) == mod_name
 
 
 def _scan_module_member(
@@ -1138,6 +1199,7 @@ def _scan_module_member(
     module_classes: frozenset[int] = frozenset(),
     canonical_wrappers: frozenset[int] = frozenset(),
     bindings: Optional[dict[str, Any]] = None,
+    unclaimed: Optional[list[_FieldClaim]] = None,
 ) -> list[DeprecationWrapperInfo]:
     """Scan one module member for deprecated wrappers or nested class members."""
     if name.startswith("_") or inspect.ismodule(obj):
@@ -1161,7 +1223,12 @@ def _scan_module_member(
         # owns to that scan
         source_rows = (
             _proxy_members(
-                obj=obj, info=result, include_pep702=include_pep702, exclude=exclude, module_classes=module_classes
+                obj=obj,
+                info=result,
+                include_pep702=include_pep702,
+                exclude=exclude,
+                module_classes=module_classes,
+                unclaimed=unclaimed,
             )
             if include_members
             else []
@@ -1191,6 +1258,7 @@ def _scan_module_member(
                 seen=seen,
                 module_classes=module_classes if claimed else None,  # nested classes only under the claiming binding
                 exclude=exclude,
+                unclaimed=unclaimed,
             )
         )
     return results
@@ -1236,7 +1304,10 @@ def _scan_module(
     mod_name = mod.__name__ if hasattr(mod, "__name__") else str(mod)
     # Prefer the class's own name when claiming nested classes and PEP 702 members.
     canonical_classes = frozenset(
-        id(obj) for name, obj in members if not name.startswith("_") and inspect.isclass(obj) and name == obj.__name__
+        id(obj)
+        for name, obj in members
+        # a public class bound under its own name, read without a metaclass hook
+        if not name.startswith("_") and issubclass(type(obj), type) and name == type.__dict__["__name__"].__get__(obj)
     )
     canonical_wrappers = _canonical_wrapper_ids(members)
     # Public proxies also own their members. A foreign plain class is skipped here, so its owner still descends.
@@ -1246,6 +1317,7 @@ def _scan_module(
         if not name.startswith("_") and (issubclass(type(obj), _DeprecatedProxy) or _defines_class(obj, mod_name))
     )
     bindings = dict(members)
+    unclaimed: list[_FieldClaim] = []
     for name, obj in members:
         results.extend(
             _scan_module_member(
@@ -1262,8 +1334,11 @@ def _scan_module(
                 module_classes=module_classes,
                 canonical_wrappers=canonical_wrappers,
                 bindings=bindings,
+                unclaimed=unclaimed,
             )
         )
+    for claim in unclaimed:
+        results.extend(_claim_private_fields(claim, module_name=mod_name, seen=seen))
     return results
 
 
@@ -1499,9 +1574,10 @@ def _walk_submodules(package: Any, exclude: Sequence[str]) -> Iterator[Any]:  # 
     remaining submodules.
 
     """
-    locations = [Path(location) for location in package.__path__]
-    _report_namespace_omissions(locations, package.__name__, exclude)
-    for _finder, modname, ispkg in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
+    # read once, since a package may set its search path to an iterator
+    search_path = list(package.__path__)
+    _report_namespace_omissions([Path(location) for location in search_path], package.__name__, exclude)
+    for _finder, modname, ispkg in pkgutil.iter_modules(search_path, package.__name__ + "."):
         if _is_excluded(modname, exclude):
             continue
         try:

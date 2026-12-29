@@ -33,6 +33,25 @@ class TestWrapperFindings:
         findings = _wrapper_findings(info)
         assert [(finding.id, finding.details) for finding in findings] == [("invalid-args:pkg:old_fn", ("a", "b", "c"))]
 
+    @pytest.mark.parametrize(
+        ("field", "rule"),
+        [
+            pytest.param("invalid_args", "invalid-args", id="unknown-argument"),
+            pytest.param("identity_args_mapping", "identity-mapping", id="mapped-to-itself"),
+            pytest.param("args_mapping_positional_only", "positional-only-mapping", id="positional-only"),
+        ],
+    )
+    def test_argument_names_that_are_no_strings(self, field: str, rule: str) -> None:
+        """Name an argument key that is not a string by its text instead of failing on it.
+
+        A maintainer writes ``args_mapping={1: "amount"}``, meaning the first argument. The audit has to report that
+        mistake, and one such wrapper must not end an audit of the whole package.
+        """
+        wrong: Any = [1, "b"]
+        (finding,) = _wrapper_findings(DeprecationWrapperInfo(module="pkg", function="old_fn", **{field: wrong}))
+        assert (finding.rule.value, finding.details) == (rule, ("1", "b"))
+        assert finding.message.endswith(": 1, b")
+
     def test_rules_come_in_fixed_order(self) -> None:
         """A wrapper with every flag set yields the rules in report order, the chain one from the ``chains`` family.
 

@@ -153,7 +153,7 @@ print(calculate(1, 2))
 
 ### Partial and callable-instance targets
 
-`target` accepts any callable, including a named function, a class, a `functools.partial` that presets arguments, or an instance with `__call__`.
+`target` accepts any callable, including a named function, a class, a `functools.partial` that presets arguments, or an instance with `__call__`. Since v0.17, a coroutine target needs an `async def` source: a sync or generator function that always forwards to one raises `TypeError` at decoration. See [Async](async.md) for the async forms.
 
 The warning names what a caller can import:
 

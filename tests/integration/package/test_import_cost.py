@@ -111,21 +111,22 @@ class TestLazyAuditImport:
         )
         assert _run_isolated_python(code) == "[]"
 
-    def test_dir_lists_audit_names(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.subprocess
+    def test_dir_lists_audit_names(self) -> None:
         """``dir(deprecate)`` lists the lazily served audit names before they are loaded.
 
         Editors, ``help()`` and API-listing tools enumerate a module with ``dir()``; the audit names must appear there
-        even while the audit tooling has not been imported yet. Earlier tests in this process have cached those names
-        on the package, so they are removed for this test to restore the not-yet-loaded state.
+        even while the audit tooling has not been imported yet. Only a fresh interpreter has that state: in this process
+        earlier tests have imported ``deprecate.audit`` and cached its names on the package.
 
         """
-        lazy = {"audit", *(set(deprecate.__all__) & set(deprecate.audit.__all__))}
-        for name in lazy:
-            monkeypatch.delitem(vars(deprecate), name, raising=False)
-
-        listed = set(dir(deprecate))
-        assert {"audit", "find_deprecation_wrappers", "validate_deprecation_expiry"} <= listed
-        assert set(deprecate.__all__) <= listed
+        code = (
+            "import sys, deprecate\n"
+            "listed = set(dir(deprecate))\n"
+            "wanted = {'audit', 'find_deprecation_wrappers', 'validate_deprecation_expiry', *deprecate.__all__}\n"
+            "print(sorted(wanted - listed), 'deprecate.audit' in sys.modules)\n"
+        )
+        assert _run_isolated_python(code) == "[] False"
 
     def test_unknown_name_raises_attribute_error(self) -> None:
         """An unknown attribute still raises ``AttributeError`` naming the module and the attribute.

@@ -21,8 +21,9 @@ from deprecate.audit._lifecycle import (
     _is_unset_version,
     _parse_version,
     _safe_parse_version,
+    _version_text,
 )
-from deprecate.audit._scan import find_deprecation_wrappers
+from deprecate.audit._scan import _reject_function_target, find_deprecation_wrappers
 from deprecate.audit._static import StaticScanResult, _static_result_rows
 from deprecate.audit._wrappers import DeprecationWrapperInfo, _ApiType, _format_report_symbol
 from deprecate.messaging import _callable_display_name
@@ -160,7 +161,8 @@ def _version_key(raw: object) -> _VersionKey:
     """
     # ``0 == False`` would merge two values, and a list cannot be hashed, so values that are not strings are keyed by
     # their type and text
-    return raw if isinstance(raw, str) else (type(raw).__qualname__, repr(raw))
+    text = _version_text(raw)
+    return text if text is not None else (type(raw).__qualname__, repr(raw))
 
 
 def _matrix_columns(wrappers: Sequence[DeprecationWrapperInfo]) -> tuple[list[str], dict[_VersionKey, int]]:
@@ -195,6 +197,25 @@ def _matrix_columns(wrappers: Sequence[DeprecationWrapperInfo]) -> tuple[list[st
     return headers, col_idx
 
 
+def _format_symbol_cell(info: DeprecationWrapperInfo) -> str:
+    r"""Name the wrapper in a table cell, with any character that would end the cell or its row escaped.
+
+    An old field name given to ``@deprecated_fields`` may be any string, such as the ``size|unit`` header of a data
+    file.
+
+    Examples:
+        >>> print(_format_symbol_cell(DeprecationWrapperInfo(module="pkg", function="Parcel.size|unit")))
+        <code>pkg.Parcel.size&#124;unit</code>
+
+    """
+    symbol = _format_report_symbol(info).translate({ord("\n"): r"\n", ord("\r"): r"\r"})
+    # Python-Markdown preserves a backslash inside backticks. Encode punctuation outside Markdown code spans.
+    if "|" in symbol:
+        escaped = "".join(c if c.isalnum() or c in " ." else f"&#{ord(c)};" for c in symbol)
+        return f"<code>{escaped}</code>"
+    return f"`{symbol}`"
+
+
 def _format_matrix_row(info: DeprecationWrapperInfo, col_idx: dict[_VersionKey, int], n_versions: int) -> str:
     """Format one matrix-style table row for a deprecated wrapper."""
     markers: list[str] = [" "] * n_versions
@@ -206,7 +227,7 @@ def _format_matrix_row(info: DeprecationWrapperInfo, col_idx: dict[_VersionKey, 
         i = col_idx[rem_in]
         markers[i] = "R" if markers[i] == " " else "D/R"
     cells = (
-        f"`{_format_report_symbol(info)}`",
+        _format_symbol_cell(info),
         _format_report_api_type(info),
         f"`{_format_report_target(info.deprecated_info.target)}`",
         *markers,
@@ -264,6 +285,7 @@ def generate_deprecation_table(
             ``current_version`` is supplied explicitly but is not a valid PEP 440
             version string and ``packaging`` is installed. Also raised for a static result with ``recursive=False``
             or ``include_members=False`` because its scan options are already fixed.
+        TypeError: If *module* is a function or method.
 
     Example:
         >>> from tests.collections.api_deprecated import core as pkg
@@ -287,6 +309,8 @@ def generate_deprecation_table(
             version_explicit=current_version is not None,
         )
     else:
+        # before the version lookup, which imports a package by name and could pick a namesake of the function
+        _reject_function_target(module)
         resolved_version, parsed_version = _resolve_table_version(module, current_version=current_version)
         wrappers = find_deprecation_wrappers(
             module, recursive=recursive, include_members=include_members, exclude=exclude
@@ -328,7 +352,7 @@ def _render_deprecation_table(
         for info in wrappers:
             rows.append(
                 "| "
-                f"`{_format_report_symbol(info)}` | "
+                f"{_format_symbol_cell(info)} | "
                 f"{_format_report_api_type(info)} | "
                 f"`{_format_report_target(info.deprecated_info.target)}` | "
                 f"{_format_version(info.deprecated_info.deprecated_in)} | "

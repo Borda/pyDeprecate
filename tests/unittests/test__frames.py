@@ -30,6 +30,15 @@ _OUTER_SRC = "def outer(fn):\n    return fn()\n"
 _BOOTSTRAP_FILENAME = "<frozen importlib._bootstrap>"
 
 
+class _UncomparableName:
+    """Module name that is resolved later and refuses any comparison until then."""
+
+    def __eq__(self, other: object) -> bool:
+        raise RuntimeError("name is not resolved")
+
+    __hash__ = None  # type: ignore[assignment]
+
+
 def _namespaced(module_name: str, source: str, func_name: str, filename: str = "<frames-test>") -> Callable[..., Any]:
     """Compile ``source`` into a fresh namespace whose ``__name__`` is ``module_name`` and return ``func_name``.
 
@@ -138,6 +147,16 @@ class TestCallerStacklevel:
         """
         recurse = _namespaced("deprecate.x", _RECURSIVE_SRC, "recurse")
         assert recurse(depth) == expected
+
+    def test_skipped_modules_compare_only_strings(self) -> None:
+        """Stop at a frame whose module name is an object that refuses to be compared.
+
+        A template engine runs generated code in a namespace whose ``__name__`` is a lazy text object. The search for
+        forwarding modules runs on every field warning, so an error in it would break each deprecated call made there.
+        """
+        emit = _namespaced("template", "def emit():\n    return _caller_stacklevel(skip_modules=('copy',))\n", "emit")
+        emit.__globals__["__name__"] = _UncomparableName()
+        assert emit() == 1
 
     def test_unavailable_frame_falls_back_to_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """When the interpreter cannot provide the caller frame, the level falls back to ``1``.

@@ -270,6 +270,19 @@ class TestSarifDocument:
         assert result["partialFingerprints"] == {"pydeprecateFindingId/v1": r"no-effect:pkg:old_\udcff"}
         assert "Could not write" not in capsys.readouterr().err
 
+    def test_lone_surrogate_and_its_spelling_keep_two_fingerprints(self, tmp_path: Path) -> None:
+        r"""A symbol with a lone surrogate and one holding the text ``\udcff`` are two alerts, not one.
+
+        Code scanning tracks an alert by its fingerprint. A shared one would make GitHub close or keep both alerts
+        together, although each names another old field.
+
+        """
+        target = tmp_path / "report.sarif"
+        findings = [_finding(_Rule.NO_EFFECT, name, str(tmp_path / "pkg.py")) for name in ("old_\udcff", r"old_\udcff")]
+        _write_sarif(str(target), _record("check", *findings), 0)
+        results = _run(json.loads(target.read_text(encoding="utf-8")))["results"]
+        assert len({result["partialFingerprints"]["pydeprecateFindingId/v1"] for result in results}) == 2
+
     def test_undecodable_file_name_stays_inside_the_root(self) -> None:
         """A source file whose name is not valid UTF-8 keeps its repository-relative location.
 

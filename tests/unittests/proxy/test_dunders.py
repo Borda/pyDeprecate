@@ -17,7 +17,7 @@ import weakref
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import pytest
@@ -729,31 +729,37 @@ class TestDeniedFrameInspection:
         """Run the block and release the lock when ``sys._getframe`` is refused.
 
         A sandbox installs an audit hook that rejects frame inspection, either before the block or while it runs. The
-        frame only helps to pair entry and exit, so the block works without it.
+        frame only helps to pair entry and exit, so the block works without it. With a callable ``skip_if`` the
+        migration flag also flips while the block runs, and the block must still leave the replacement lock it entered.
         """
-        skip_if = (lambda: False) if dynamic else False
-        locked: list[bool] = []
+        flag = [False]
+        skip_if = (lambda: flag[0]) if dynamic else False
+        locked: list[tuple[bool, bool]] = []
         denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=RuntimeError("frame access disabled"))
 
-        def _guard(lock: Any) -> Any:  # noqa: ANN401
-            return deprecated_instance(lock, skip_if=skip_if, stream=None, deprecated_in="1.0", remove_in="2.0")
+        def _guard(retired: Any, replacement: Any) -> Any:  # noqa: ANN401
+            return deprecated_instance(
+                retired, target=replacement, skip_if=skip_if, stream=None, deprecated_in="1.0", remove_in="2.0"
+            )
+
+        def _inside(retired: Any, replacement: Any) -> None:  # noqa: ANN401
+            locked.append((retired.locked(), replacement.locked()))
+            flag[0] = True
+            if denied_inside:
+                denied.start()
 
         async def _enter_async() -> None:
             # Python 3.9 creates an asyncio lock only inside a running loop.
-            lock = asyncio.Lock()
-            async with _guard(lock):
-                locked.append(lock.locked())
-                if denied_inside:
-                    denied.start()
-            locked.append(lock.locked())
+            retired, replacement = asyncio.Lock(), asyncio.Lock()
+            async with _guard(retired, replacement):
+                _inside(retired, replacement)
+            locked.append((retired.locked(), replacement.locked()))
 
         def _enter() -> None:
-            lock = threading.Lock()
-            with _guard(lock):
-                locked.append(lock.locked())
-                if denied_inside:
-                    denied.start()
-            locked.append(lock.locked())
+            retired, replacement = threading.Lock(), threading.Lock()
+            with _guard(retired, replacement):
+                _inside(retired, replacement)
+            locked.append((retired.locked(), replacement.locked()))
 
         if not denied_inside:
             denied.start()
@@ -761,7 +767,7 @@ class TestDeniedFrameInspection:
             asyncio.run(_enter_async()) if asynchronous else _enter()
         finally:
             denied.stop()
-        assert locked == [True, False]
+        assert locked == [(False, True), (False, False)]
 
     def test_only_open_block_is_left_without_inspection(self) -> None:
         """Release the lock of a single open block even when the host stops inspection with a fatal error.
@@ -782,6 +788,59 @@ class TestDeniedFrameInspection:
         finally:
             denied.stop()
         assert not lock.locked()
+
+    @pytest.mark.parametrize("asynchronous", [pytest.param(False, id="with"), pytest.param(True, id="async-with")])
+    def test_overlapping_blocks_are_left_before_fatal_error(self, asynchronous: bool) -> None:
+        """Release both entries of a reentrant lock when the host stops inspection with a fatal error.
+
+        Two nested blocks hold the same deprecated lock, so leaving the inner one looks at the frame to pair them. The
+        audit hook of a sandbox ends the program at that point, and its error must arrive with nothing left locked. Each
+        exit is told about that error, because a transaction that hears of none would commit.
+        """
+
+        class _Refused(BaseException):
+            """An error that a handler for ``Exception`` does not catch."""
+
+        class _Reentrant:
+            """Count open entries, as a reentrant lock does, and keep the error each exit is told about."""
+
+            depth = 0
+            errors: ClassVar[list[object]] = []
+
+            def __enter__(self) -> None:
+                self.depth += 1
+
+            def __exit__(self, *exc_info: object) -> None:
+                self.depth -= 1
+                self.errors.append(exc_info[0])
+
+            async def __aenter__(self) -> None:
+                self.__enter__()
+
+            async def __aexit__(self, *exc_info: object) -> None:
+                self.__exit__(*exc_info)
+
+        lock = _Reentrant()
+        proxy = deprecated_instance(lock, skip_if=lambda: False, stream=None, deprecated_in="1.0", remove_in="2.0")
+        denied = patch.object(proxy_dunders.sys, "_getframe", side_effect=_Refused("frame access disabled"))
+
+        async def _enter_async() -> None:
+            async with proxy, proxy:
+                assert lock.depth == 2
+                denied.start()
+
+        def _enter() -> None:
+            with proxy, proxy:
+                assert lock.depth == 2
+                denied.start()
+
+        try:
+            with pytest.raises(_Refused):
+                asyncio.run(_enter_async()) if asynchronous else _enter()
+        finally:
+            denied.stop()
+        assert lock.depth == 0
+        assert lock.errors == [_Refused, _Refused]
 
     def test_failed_warning_still_unwinds_inner_proxy(self) -> None:
         """Release the inner lock and keep the delivery error when the outer warning fails in such a host."""

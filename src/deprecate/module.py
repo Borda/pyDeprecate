@@ -286,7 +286,7 @@ def _is_tooling_name(name: str, value: Any) -> bool:  # noqa: ANN401
         return True
     # Read origins through built-in descriptors so custom object and metaclass hooks never run.
     # A proxy's type origin does not identify it as one of the imported factories.
-    is_function = value_type in (types.FunctionType, types.BuiltinFunctionType)
+    is_function = value_type is types.FunctionType or value_type is types.BuiltinFunctionType
     if is_function:
         origin = value.__module__
     else:
@@ -350,6 +350,10 @@ def _guard_redirect(module_name: str, name: str) -> Iterator[None]:
         _redirect_guard.reset(token)
 
 
+#: Marks an ``AttributeError`` raised inside a child module, so an outer shim does not take it for a missing name.
+_CHILD_ERROR_ATTR: Final = "_deprecate_child_error"
+
+
 def _load_declared_child(target: types.ModuleType, name: str) -> Optional[types.ModuleType]:
     """Load a package child named in the replacement's export list, keeping import errors visible."""
     # Native package star imports also load declared child modules. Keep other misses on the normal fallback path.
@@ -361,6 +365,9 @@ def _load_declared_child(target: types.ModuleType, name: str) -> Optional[types.
     except ModuleNotFoundError as error:
         if error.name != child_name:
             raise
+    except AttributeError as error:
+        setattr(error, _CHILD_ERROR_ATTR, True)
+        raise
     return None
 
 
@@ -396,7 +403,10 @@ def _resolve_missing_attr(
         with _guard_redirect(module_name, name):
             try:
                 return getattr(target, name)
-            except AttributeError:
+            except AttributeError as error:
+                # The target is a shim too, and it found the name: the child it stands for failed to import.
+                if hasattr(error, _CHILD_ERROR_ATTR):
+                    raise
                 # Import the child outside the attribute lookup try block, so its own errors cannot trigger fallback.
                 child = _load_declared_child(target, name)
                 if child is not None:
@@ -427,7 +437,10 @@ def _resolve_mapped(
         with _guard_redirect(module_name, name):
             try:
                 return getattr(target, mapped)
-            except AttributeError:
+            except AttributeError as error:
+                # A failed replacement import must not fall back to a stale child of the intermediate shim.
+                if hasattr(error, _CHILD_ERROR_ATTR):
+                    raise
                 child = _load_declared_child(target, mapped)
                 if child is None:
                     raise

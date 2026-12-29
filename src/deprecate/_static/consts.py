@@ -12,9 +12,11 @@ from deprecate import TargetMode, deprecated, deprecated_callable, deprecated_cl
 from deprecate._fields import deprecated_fields
 from deprecate.module import deprecated_module
 
+#: The unresolved start of an inner layer with a readable deadline, which only the grace window reads.
+_INNER_START = "inner deprecated_in"
 #: The settings each check reads; a wrapper with one of them unresolved is left out of that check, with a gap.
 _EXPIRY_KEYWORDS = ("remove_in",)
-_GRACE_KEYWORDS = ("deprecated_in", "remove_in")
+_GRACE_KEYWORDS = ("deprecated_in", "remove_in", _INNER_START)
 _GUIDANCE_KEYWORDS = ("target", "args_mapping", "attrs_mapping", "message_template")
 #: Why a name re-exported through in-tree modules is not followed: the re-exports lead back to where they started.
 _CYCLE = "is re-exported in an import cycle; not followed"

@@ -113,6 +113,32 @@ class TestImportObject:
         assert doc.object is Regular
         assert not hasattr(doc, "_proxy_doc")
 
+    def test_super_returns_false_skips_proxy_swap(self) -> None:
+        """When super().import_object() returns False, no proxy swap occurs.
+
+        When the base documenter reports an import failure, the documenter must not act on whatever object was left
+        behind.  Even if that object is a deprecation proxy, it must propagate the ``False`` result, leave
+        ``doc.object`` pointing at the proxy and not stash any ``_proxy_doc``, so the failure is not masked by a
+        swap on an object that was never imported successfully.  The parent ``import_object`` is faked to set the
+        proxy and return ``False``.
+
+        """
+        proxy, _ = _make_proxy()
+        doc = object.__new__(_DeprecatedProxyClassDocumenter)
+
+        base = _DeprecatedProxyClassDocumenter.__bases__[0]
+
+        def _fake_super_import(self_inner: Any, raiseerror: bool = False) -> bool:  # noqa: ANN401
+            self_inner.object = proxy
+            return False
+
+        with patch.object(base, "import_object", _fake_super_import):
+            result = doc.import_object()
+
+        assert result is False
+        assert getattr(doc, "object") is proxy
+        assert not hasattr(doc, "_proxy_doc")
+
 
 @_skipif_sphinx_missing
 class TestGetDoc:

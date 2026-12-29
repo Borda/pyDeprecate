@@ -97,11 +97,13 @@ class TestDocstringStyleValidation:
     def test_update_docstring_idempotent(self) -> None:
         """Calling ``_update_docstring_with_deprecation`` twice must not duplicate the notice."""
 
-        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", update_docstring=True)
+        @deprecated(target=TargetMode.NOTIFY, deprecated_in="1.0", update_docstring=True, docstring_style="rst")
         def some_func() -> None:
             """A function."""
 
         original_doc = some_func.__doc__
+        assert original_doc is not None
+        assert original_doc.count(".. deprecated:: 1.0") == 1
         _update_docstring_with_deprecation(some_func)
         assert some_func.__doc__ == original_doc
 

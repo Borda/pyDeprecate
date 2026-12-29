@@ -5,7 +5,7 @@ description: Upgrade pyDeprecate safely with source-version checklists, compatib
 
 # Migration Guide
 
-The latest release is **v0.16**; every release's changes are listed in the [Changelog](../changelog.md). This guide contains *only* rewrites, deprecations, and observable changes that existing users need to handle when upgrading. New APIs and capabilities belong in the [Changelog](../changelog.md) and topic guides.
+The latest release is **v0.17**; every release's changes are listed in the [Changelog](../changelog.md). This guide contains *only* rewrites, deprecations, and observable changes that existing users need to handle when upgrading. New APIs and capabilities belong in the [Changelog](../changelog.md) and topic guides.
 
 ## Migrate legacy target values
 
@@ -237,6 +237,138 @@ False
 
 ______________________________________________________________________
 
+## Upgrade to v0.17
+
+All three breaking changes make a problem visible earlier or make a redirect export what you meant.
+
+### A wrong `stream` fails at import
+
+**What you gain:** passing a file object is an easy mistake. It used to pass import and then crash the first caller of your deprecated function. Now your own test run catches it at import, and the message says what to do.
+
+**Who is affected:** code that passes a `stream` which is neither callable nor `None`, such as `sys.stderr` or `False`.
+
+```diff
+- # DEPRECATED API — a file object: v0.16 accepts it, then raises TypeError to your caller
+- @deprecated(stream=sys.stderr, deprecated_in="1.4", remove_in="2.0")
++ # DEPRECATED API — current form, a callable that writes to that file object
++ @deprecated(stream=functools.partial(print, file=sys.stderr), deprecated_in="1.4", remove_in="2.0")
+```
+
+```python
+import functools
+import sys
+
+from deprecate import deprecated
+
+
+# DEPRECATED API — `export_report` will be removed; its notice goes to stderr
+@deprecated(stream=functools.partial(print, file=sys.stderr), deprecated_in="1.4", remove_in="2.0")
+def export_report() -> str:
+    return "ok"
+
+
+print(export_report())
+```
+
+<details>
+  <summary>Output: <code>export_report()</code></summary>
+
+```
+ok
+```
+
+</details>
+
+If you used `stream=False`, `0` or `""` to silence warnings, those did work before. Write `stream=None` instead. Both fixes also run on v0.16, so you can apply them before upgrading.
+
+### Async replacements need `async def`
+
+**What you gain:** a wrapper declared `async def` is recognised as a coroutine function, so frameworks and test tools that check `inspect.iscoroutinefunction` treat it correctly. A mismatch now shows up at import with the fix in the message.
+
+**Who is affected:** a sync or generator function that forwards to a coroutine target. With an `async def` target every call already failed. One shape did work: a `def` function forwarding to an object with `async def __call__`, awaited by the caller.
+
+```diff
+  @deprecated(target=ProfileClient(), deprecated_in="1.4", remove_in="2.0")
+- def fetch_profile(user_id):
++ async def fetch_profile(user_id):
+      pass
+```
+
+```python
+import asyncio
+import inspect
+
+from deprecate import deprecated
+
+
+# NEW API — the client callers should move to
+class ProfileClient:
+    async def __call__(self, user_id: int) -> dict:
+        return {"id": user_id}
+
+
+# DEPRECATED API — `fetch_profile` replaced by `ProfileClient`
+@deprecated(target=ProfileClient(), deprecated_in="1.4", remove_in="2.0")
+async def fetch_profile(user_id: int) -> dict:
+    pass
+
+
+print(asyncio.run(fetch_profile(7)))  # warns: FutureWarning
+print(inspect.iscoroutinefunction(fetch_profile))
+```
+
+<details>
+  <summary>Output: <code>fetch_profile(7)</code> and the coroutine check</summary>
+
+```
+{'id': 7}
+True
+```
+
+</details>
+
+If callers already **await** the result, change `def` to `async def` in the same step as the upgrade. On v0.16 the `async def` form returns an un-awaited coroutine, so do not ship it before upgrading.
+
+If callers iterate over results, **keep the iteration protocol**. A generator needs a target that returns an iterable. An async generator needs one that returns an async iterable. Adding `async` to a function containing `yield` creates an async generator and still fails with a coroutine target. Generator-based coroutines decorated with `types.coroutine` already support `await`.
+
+### Star imports give the new API
+
+**What you gain:** people still on the old import path now get the replacement's names, and no longer pick up your shim's internal imports.
+
+**Who is affected:** a `deprecated_module(..., target=...)` shim with no `__all__`, whose users star-import it and rely on an imported module name.
+
+```python
+# phmdoctest:skip — shim module template; billing is not installed
+# payments.py — DEPRECATED API; billing.py defines create_invoice and lists it in __all__
+import logging
+
+import billing as _billing
+from deprecate import deprecated_module
+
+
+def legacy_total():
+    return 0
+
+
+deprecated_module(__name__, target=_billing, deprecated_in="1.4", remove_in="2.0")
+```
+
+What `from payments import *` binds in caller code:
+
+| Release | Names bound                                    |
+| ------- | ---------------------------------------------- |
+| v0.16   | `deprecated_module`, `legacy_total`, `logging` |
+| v0.17   | `create_invoice`, `legacy_total`               |
+
+To keep a name such as `logging` exported, list what you want in `__all__`. An explicit list behaves the same on v0.16 and v0.17, so you can add it first:
+
+```python
+# phmdoctest:skip — one line of the shim template above
+__all__ = ["create_invoice", "legacy_total", "logging"]
+```
+
+______________________________________________________________________
+
 ## Pick your upgrade path
 
 Find the section matching the version you are upgrading **from**. Each section aggregates every later migration-relevant compatibility change into two tabs:
@@ -249,7 +381,17 @@ This guide works at **minor-line granularity**. `v0.N.x` means the latest availa
 
 Patch and post releases are folded into their minor interval rather than receiving separate sections.
 
-Releases with no migration work are skipped. Where a later release superseded an intermediate behavior, the section describes the final v0.16.x behavior.
+Releases with no migration work are skipped. Where a later release superseded an intermediate behavior, the section describes the final v0.17.x behavior.
+
+### Coming from v0.16.x
+
+=== "Breaking changes"
+
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
+=== "Behavior changes"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.15.x
 
@@ -257,9 +399,13 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.14.x
 
@@ -269,11 +415,15 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.13.x
 
@@ -283,6 +433,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.13-to-v0.14.md"
@@ -290,6 +442,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.12.x
 
@@ -301,6 +455,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.12-to-v0.13.md"
@@ -310,6 +466,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.11.x
 
@@ -323,6 +481,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.11-to-v0.12.md"
@@ -334,6 +494,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.10.x
 
@@ -349,6 +511,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.10-to-v0.11.md"
@@ -362,6 +526,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.9.x
 
@@ -379,6 +545,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.9-to-v0.10.md"
@@ -394,6 +562,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.8.x
 
@@ -413,6 +583,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.8-to-v0.9.md"
@@ -430,6 +602,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.7.x
 
@@ -451,6 +625,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.7-to-v0.8.md"
@@ -470,6 +646,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.6.x
 
@@ -491,6 +669,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.7-to-v0.8.md"
@@ -510,6 +690,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.5.x
 
@@ -533,6 +715,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.5-to-v0.6.md"
@@ -554,6 +738,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.4.x
 
@@ -577,6 +763,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.5-to-v0.6.md"
@@ -598,6 +786,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.3.x
 
@@ -623,6 +813,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.3-to-v0.4.md"
@@ -646,6 +838,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.2.x
 
@@ -671,6 +865,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.3-to-v0.4.md"
@@ -694,6 +890,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ### Coming from v0.1.x
 
@@ -719,6 +917,8 @@ Releases with no migration work are skipped. Where a later release superseded an
 
     --8<-- "migration/_deltas/breaking/v0.15-to-v0.16.md"
 
+    --8<-- "migration/_deltas/breaking/v0.16-to-v0.17.md"
+
 === "Behavior changes"
 
     --8<-- "migration/_deltas/behavior/v0.3-to-v0.4.md"
@@ -742,6 +942,8 @@ Releases with no migration work are skipped. Where a later release superseded an
     --8<-- "migration/_deltas/behavior/v0.14-to-v0.15.md"
 
     --8<-- "migration/_deltas/behavior/v0.15-to-v0.16.md"
+
+    --8<-- "migration/_deltas/behavior/v0.16-to-v0.17.md"
 
 ______________________________________________________________________
 

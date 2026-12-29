@@ -88,15 +88,18 @@ class TestDeprecatedClassGuard:
 
     @pytest.mark.parametrize("target_val", _NOTIFY_PARAMS)
     def test_stream_none_suppresses_meta_warning(self, target_val: Union[TargetMode, None]) -> None:
-        """``stream=None`` suppresses the UserWarning when @deprecated is applied to a class."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            warnings.filterwarnings("ignore", category=FutureWarning)
+        """``stream=None`` suppresses the UserWarning when @deprecated is applied to a class.
+
+        Silence is complete for ``TargetMode.NOTIFY``; the legacy ``target=None`` still reports only its own spelling.
+        """
+        with _captured_warnings() as caught:
 
             @deprecated(target=target_val, stream=None, **_DEPRS_CASE_CONFIG_ARGS)
             class _MyClass:
                 pass
 
+        notices = [(w.category, "target=None" in str(w.message)) for w in caught]
+        assert notices == ([(FutureWarning, True)] if target_val is None else [])
         assert isinstance(_MyClass, _DeprecatedProxy)
 
     @pytest.mark.parametrize("target_val", _NOTIFY_PARAMS)
@@ -165,7 +168,7 @@ class TestEmptyVersionGuard:
         ],
     )
     def test_silent_at_decoration(self, decorate: Callable[[], object]) -> None:
-        """No UserWarning when the stream is off, a custom template is used or ``deprecated_in`` is set.
+        """Decoration is silent when the stream is off, a custom template is used or ``deprecated_in`` is set.
 
         A caller that silenced the decorator, or that owns the whole wording through ``message_template``, does not rely
         on ``deprecated_in``; setting ``deprecated_in`` alone is a complete declaration.
@@ -173,7 +176,7 @@ class TestEmptyVersionGuard:
         with _captured_warnings() as caught:
             decorate()
 
-        assert not [w for w in caught if issubclass(w.category, UserWarning)]
+        assert [str(w.message) for w in caught] == []
 
     def test_notice_names_source_and_blames_decoration_site(self) -> None:
         """The notice names the decorated function and points at the file that applied the decorator.
@@ -336,17 +339,26 @@ class TestDecorationGuards:
             pytest.param(async_non_cycle_double, AsyncCallableObject(), id="coroutine-to-async-call-object"),
             pytest.param(async_non_cycle_double, double_value, id="coroutine-to-sync"),
             pytest.param(async_gen_target, async_gen_target, id="async-generator-to-async-generator"),
-            pytest.param(double_value, generator_based_double, id="sync-to-generator-based-coroutine"),
         ],
     )
     def test_accepts_target_the_wrapper_can_run(self, source: Callable[..., Any], target: Any) -> None:  # noqa: ANN401
         """A target whose result the source's wrapper kind can return or await passes the guard.
 
         An ``async def`` source awaits a coroutine target and returns a sync target's result directly; an async
-        generator iterates another async generator; a ``@types.coroutine`` generator target is not a coroutine
-        function, so a sync wrapper keeps returning its awaitable as before.
+        generator iterates another async generator.
         """
         deprecated(target=target, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(source)
+
+    @pytest.mark.asyncio
+    async def test_sync_source_forwards_to_generator_based_coroutine(self) -> None:
+        """A sync source forwarding to a ``@types.coroutine`` target hands back its awaitable.
+
+        The target is a plain generator function that ``await`` accepts, so the guard must not mistake it for an
+        ``async def``: the legacy call stays synchronous and awaiting what it returns yields the target's result.
+        """
+        wrapper = deprecated(target=generator_based_double, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(double_value)
+        # typed as the sync source; at run time the target's awaitable comes back
+        assert await wrapper(3) == 6  # type: ignore[misc]
 
     @pytest.mark.parametrize(
         "skip_if",

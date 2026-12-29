@@ -663,7 +663,7 @@ def test_no_expired_deprecations():
 
 For CI, `pydeprecate all --gate=policy --strict src/` makes policy violations and recorded gaps fail the run. Plain `all` treats policy as advisory. Review recorded gaps: check an inner deadline of a stacked decorator by hand only when the scan could not read that layer, or use the import scan on trusted code. Inspect Python subdirectories without `__init__.py`. See [audit scope](https://borda.github.io/pyDeprecate/stable/audit/index.html#scanning-a-package-for-deprecated-wrappers).
 
-In the development version (unreleased), `validate_deprecation_policy(my_package, min_grace={"module": "1.0", "instance": None})` can set a different minimum grace window for each kind of API. Omitted kinds use the default window of three minor releases. In `pyproject.toml`, use `min-grace = { module = "1.0", instance = false }` under `[tool.pydeprecate.policy]`. The CLI flag `--min-grace` overrides that table with one window for every kind.
+Since v0.17, `validate_deprecation_policy(my_package, min_grace={"module": "1.0", "instance": None})` can set a different minimum grace window for each kind of API. Omitted kinds use the default window of three minor releases. In `pyproject.toml`, use `min-grace = { module = "1.0", instance = false }` under `[tool.pydeprecate.policy]`. The CLI flag `--min-grace` overrides that table with one window for every kind.
 
 The [audit guide](https://borda.github.io/pyDeprecate/stable/audit/index.html) covers the Python API, deprecation tables, [policy checks](https://borda.github.io/pyDeprecate/stable/audit/policy.html#enforcing-a-deprecation-policy) and [chain detection](https://borda.github.io/pyDeprecate/stable/audit/index.html#detecting-deprecation-chains).
 

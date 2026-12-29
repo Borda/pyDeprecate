@@ -676,7 +676,8 @@ class TestMultiPath:
         pkg_b = _project(tmp_path / "b", "pkg_b")
         out_file = tmp_path / "DEPRECATIONS.md"
         phases = {name: {"stdout": "", "stderr": ""} for name in ("expiry", "policy", "chains", "table")}
-        payload = {"wrapper_count": 0, "checks": {"expiry": [], "policy": [], "chains": []}, "phases": phases}
+        checks: dict[str, list] = {"expiry": [], "policy": [], "chains": []}
+        payload = {"wrapper_count": 0, "checks": checks, "phases": phases, "exempt_ids": []}
         mock_worker.side_effect = [
             _ScanRecord(str(pkg_a), [], "1.0", worker={**payload, "table": None, "table_error": "boom"}),
             _ScanRecord(str(pkg_b), [], "1.0", worker={**payload, "table": _ALL_TABLE, "table_error": None}),

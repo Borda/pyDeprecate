@@ -70,6 +70,36 @@ class TestDocsTestGenerator:
         assert (output / "conftest.py").read_text(encoding="utf-8") == "# marker\n"
         assert (output / "test_widget.cjs").is_file()
 
+    @pytest.mark.parametrize(
+        "directory",
+        [pytest.param("docs", id="page-tests"), pytest.param("integration", id="readme-test")],
+    )
+    def test_refuses_linked_output_directory(self, project: Path, directory: str) -> None:
+        """Reject a redirected output directory before replacing or retiring tests.
+
+        A contributor links a test directory to a shared tree. Neither the README test nor stale page tests in that tree
+        should change when the documentation examples are regenerated.
+
+        """
+        destination = project / "tests" / directory
+        shared = project / "shared"
+        destination.rename(shared)
+        try:
+            destination.symlink_to(shared, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            pytest.skip("Creating directory links requires the Windows symbolic link privilege")
+        readme = project / "tests/integration/test_readme.py"
+        stale = project / "tests/docs/test_stale.py"
+        readme.write_bytes(b"previous")
+        stale.write_bytes(b"keep")
+
+        with pytest.raises(ValueError, match=f"tests.{directory} must be a real directory"):
+            _GENERATOR.main()
+        assert readme.read_bytes() == b"previous"
+        assert stale.read_bytes() == b"keep"
+
     def test_replaces_link_without_changing_original(self, project: Path) -> None:
         """Keep unrelated content intact when a generated filename links to another file.
 

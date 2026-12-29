@@ -37,6 +37,18 @@ class Parcel:
     mass: float = 0.0
     span: float = 0.0
 """
+_GUARDED_STATE = """
+from deprecate import deprecated_instance
+
+class GuardedState:
+    @property
+    def __dict__(self):
+        raise AttributeError("__dict__")
+
+state = deprecated_instance(
+    GuardedState(), name="state", deprecated_in="1.0", remove_in="3.0", message_template="use current"
+)
+"""
 #: The same field rename on a private class, and a public subclass that serves it from another module.
 _PRIVATE_FIELD_RENAME = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"').replace(
     "class Parcel", "class _Parcel"
@@ -107,6 +119,17 @@ class TestStaleBaselineScope:
     @pytest.mark.parametrize(
         ("files", "command", "kwargs", "ids", "stale"),
         [
+            pytest.param(
+                {"__init__.py": _GUARDED_STATE},
+                cmd_policy,
+                {},
+                ["message-required:gappkg:state"],
+                1,
+                id="outer-message-checked",
+            ),
+            pytest.param(
+                {"__init__.py": _GUARDED_STATE}, cmd_policy, {}, ["min-grace:gappkg:state"], 0, id="inner-grace-unknown"
+            ),
             pytest.param(
                 {"__init__.py": _VERSIONED_WRAPPER_INIT.format(versions='deprecated_in="1.0", remove_in="next"')},
                 cmd_expiry,
@@ -602,6 +625,90 @@ class Parcel(make_base()):
         assert result == 1
         assert [finding.id for finding in run.findings] == ["expired:gappkg:old_fn"]
         assert ("gappkg", "[weight%ED%B3%BF]Parcel.__init__") in {gap.subject for gap in run.gaps}
+
+    @pytest.mark.parametrize(
+        "paths",
+        [pytest.param(1, id="one-path"), pytest.param(2, marks=pytest.mark.subprocess, id="isolated-paths")],
+    )
+    @pytest.mark.parametrize(
+        ("setting", "stale"),
+        [
+            pytest.param("min-grace = {instance = false}", 1, id="kind-off"),
+            pytest.param("min-grace = false", 0, id="rule-off"),
+        ],
+    )
+    @pytest.mark.filterwarnings("ignore:.*unparsable:UserWarning")
+    def test_ids_of_a_switched_off_window_are_not_stale(
+        self, setting: str, stale: int, paths: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """An accepted ``min-grace`` id is not stale while the settings exempt its wrapper.
+
+        A team accepted a short window of a deprecated constant and later stopped checking constants. The run cannot
+        report that finding any more, so it says nothing about the entry, and advice to regenerate the baseline would
+        lose it. The id of a constant that is gone is still stale, unless the whole rule is off. A run over several
+        paths scans each one in its own interpreter and must count the same.
+        """
+        body = (
+            "from deprecate import deprecated_instance\n\n"
+            "class Deadline:\n    def __bool__(self):\n        raise ValueError('schedule read')\n\n"
+            'LIMITS = deprecated_instance({"rows": 5}, deprecated_in="1.0", remove_in=Deadline(), '
+            'message_template="gone")\n'
+        )
+        # An unreadable schedule and an exempt constant must both survive the same baseline update.
+        if paths == 1:
+            body += _VERSIONED_WRAPPER_INIT.format(versions='deprecated_in="first", remove_in="2.0"')
+        pyproject = f"[tool.pydeprecate.policy]\n{setting}\n"
+        packages = [
+            _project(tmp_path / name, name, pyproject=pyproject, body=body) for name in ("pkg_a", "pkg_b")[:paths]
+        ]
+        ids = [f"min-grace:{pkg.name}:{symbol}" for pkg in packages for symbol in ("LIMITS", "REMOVED")]
+        if paths == 1:
+            ids.append("min-grace:pkg_a:old_fn")
+        baseline = _write_baseline(tmp_path / "baseline.json", ids)
+        with _record_run() as run:
+            result = cmd_policy(path=[str(pkg) for pkg in packages], baseline=str(baseline))
+        assert result == 0
+        assert run.baseline_unmatched == stale * paths
+        err = capsys.readouterr().err
+        assert ("retain unchecked entries" in err) is bool(stale)
+        assert ("resolve the gaps affecting accepted baseline entries" in err) is (bool(stale) and paths == 1)
+        assert "regenerate the baseline from a full-scope run" not in err
+
+    def test_ids_of_a_switched_off_message_rule_are_not_stale(self, tmp_path: Path) -> None:
+        """An accepted ``message-required`` id says nothing about the baseline while that rule is off.
+
+        A project pauses the rule during a large migration. The ids it accepted earlier have nothing to match, so the
+        run must not advise dropping them.
+        """
+        pkg = _project(tmp_path / "a", "pkg_a", body=_REMOVED_IN_TWO)
+        baseline = _write_baseline(tmp_path / "baseline.json", ["message-required:pkg_a:other_fn"])
+        with _record_run() as run:
+            result = cmd_policy(path=str(pkg), message_required=False, baseline=str(baseline))
+        assert result == 0
+        assert run.baseline_unmatched == 0
+
+    def test_ids_of_a_class_that_cannot_be_inspected_are_not_stale(self, tmp_path: Path) -> None:
+        """The accepted method ids of a class the scan failed to read are not stale, and its neighbour's still are.
+
+        A registry class refuses to list its members until it is configured, which a CI job does not do. The run names
+        the class in a gap, so its accepted methods had no chance to match and must stay in the baseline.
+        """
+        body = (
+            "class Meta(type):\n"
+            "    def __getattribute__(cls, name):\n"
+            "        if name == '__dict__':\n"
+            "            raise ValueError('registry is not configured')\n"
+            "        return super().__getattribute__(name)\n\n\n"
+            "class Registry(metaclass=Meta):\n    pass\n"
+        )
+        pkg = _project(tmp_path / "a", "pkg_a", body=body)
+        ids = ["expired:pkg_a:Registry.old", "expired:pkg_a:RegistryView.old"]
+        baseline = _write_baseline(tmp_path / "baseline.json", ids)
+        with _record_run() as run:
+            result = cmd_expiry(path=str(pkg), version="3.0", baseline=str(baseline))
+        assert result == 0
+        assert [gap.detail.split(":", 1)[0] for gap in run.gaps] == ["pkg_a.Registry"]
+        assert run.baseline_unmatched == 1
 
     def test_skipped_check_of_one_path_keeps_its_ids(self, tmp_path: Path) -> None:
         """Ids of a path whose expiry check was skipped stay expected-free, although another path ran the check.

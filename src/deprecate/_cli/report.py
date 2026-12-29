@@ -164,6 +164,9 @@ class _RunRecord:
     #: Ignore entries that matched no finding, and baseline ids of an evaluated rule that matched none.
     ignore_unmatched: int = 0
     baseline_unmatched: int = 0
+    #: Per scan path, the ids of the findings that no run with these settings can report, because the settings switch
+    #: the rule off for that kind of wrapper.
+    exempt_ids: dict[Optional[str], set[str]] = field(default_factory=dict)
     #: The checks ``--gate`` added for each scan path (``all`` only); a finding's level in the report follows its path.
     gates_by_path: dict[Optional[str], frozenset[str]] = field(default_factory=dict)
 
@@ -213,6 +216,13 @@ def _record_scan(scan: _ScanRecord) -> None:
     if record is not None:
         record.scan = scan
         record.scans.append(scan)
+
+
+def _record_exempt(ids: Iterable[str]) -> None:
+    """Keep the finding *ids* that the settings of the current path rule out, so the baseline check skips them."""
+    record = _RUN_RECORD.get()
+    if record is not None:
+        record.exempt_ids.setdefault(record.current_path, set()).update(ids)
 
 
 def _record_findings(findings: list[_Finding]) -> list[_Finding]:

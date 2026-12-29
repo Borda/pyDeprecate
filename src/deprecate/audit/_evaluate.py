@@ -282,9 +282,10 @@ def audit_deprecations(
         The findings, the gaps and the version the deadlines were compared against.
 
     Raises:
-        ValueError: If ``current_version`` is not a valid PEP 440 version, ``min_grace`` is not a valid window, or
-            ``rules`` is empty, names an unknown rule, or holds only the ``min-grace`` rule that ``min_grace``
-            switches off. An empty selection would evaluate nothing and look clean.
+        ValueError: If ``min_grace`` is not a valid window, or ``rules`` is empty, names an unknown rule, or holds
+            only the ``min-grace`` rule that ``min_grace`` switches off. An empty selection would evaluate nothing
+            and look clean. Also if ``current_version`` is not a valid PEP 440 version and ``packaging`` is installed;
+            without ``packaging`` the version is not judged, and the rules that need it leave gaps.
         TypeError: If ``module`` is neither a module nor a dotted module path. A
             :class:`~deprecate.audit.StaticScanResult` carries no configuration checks.
         Exception: Any error the import of ``module`` itself raises. A submodule that fails to import is a gap, next to

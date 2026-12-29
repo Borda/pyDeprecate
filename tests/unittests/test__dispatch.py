@@ -1237,6 +1237,31 @@ def test_kept_keyword_stays_where_the_caller_wrote_it(
     assert wrapped(*args, **kwargs) == expected
 
 
+@pytest.mark.parametrize(
+    ("args", "kwargs"),
+    [
+        pytest.param((), {"a": 7}, id="keyword"),
+        pytest.param((1,), {"a": 7}, id="position-and-keyword"),
+        pytest.param((), {"first": 1, "a": 7, "last": 3}, id="between-options"),
+    ],
+)
+def test_kept_keyword_never_fills_slot_without_var_positional(args: tuple[int, ...], kwargs: dict[str, int]) -> None:
+    """Leave a kept keyword to the extra options of a function that takes no ``*args`` either.
+
+    A library announces that the option ``a`` will go and keeps its name for now. The function also has a
+    positional-only parameter called ``a``, so the wrapped call must bind exactly as the undecorated one and still warn
+    once.
+    """
+
+    def options(a: int = 0, /, **kwargs: int) -> tuple[int, list[tuple[str, int]]]:
+        return a, list(kwargs.items())
+
+    wrapped = deprecated(target=TargetMode.ARGS_REMAP, args_mapping={"a": ""}, **_DEPRS_CASE_STD_ARGS)(options)
+    with _captured_warnings() as caught:
+        assert wrapped(*args, **kwargs) == options(*args, **kwargs)
+    assert [item.category for item in caught] == [FutureWarning]
+
+
 def _remap(mapping: dict[str, Optional[str]], *, skip_if: bool = False) -> Callable[..., Any]:
     """Build a silent same-function remap, the one decorator the stacked cases below repeat."""
     return deprecated(
@@ -1298,28 +1323,127 @@ class TestStackedRemapKeepsPositions:
         assert wrapped(3, 4, old=7) == (3, 4)
 
 
+def _pick_plain(p: int = 0, q: int = 0, z: int = 0) -> int:
+    """Return ``z``, the option that ``p`` and ``q`` were merged into."""
+    return z
+
+
+def _pick_open(x: int = 0, /, p: int = 0, q: int = 0, z: int = 0, **options: int) -> int:
+    """Return ``z`` of a function that keeps a keyword named ``x`` among its extra options."""
+    return z
+
+
 @pytest.mark.parametrize(
-    ("args", "kwargs", "expected"),
+    ("source", "args", "kwargs"),
     [
-        pytest.param((5,), {"alias": 7}, (7, ()), id="position-and-keyword"),
-        pytest.param((5, 8), {"alias": 7}, (7, (8,)), id="with-tail"),
-        pytest.param((), {"old": 5, "alias": 7}, (7, ()), id="keywords"),
-        pytest.param((5,), {"alias": 7, "new": 9}, (9, ()), id="new-name-wins"),
+        pytest.param(_pick_plain, (), {"q": 3, "p": 2}, id="keywords"),
+        pytest.param(_pick_plain, (2,), {"q": 3}, id="position"),
+        pytest.param(_pick_open, (), {"q": 3, "p": 2, "x": 9}, id="beside-split-off-keyword"),
     ],
 )
-def test_later_alias_wins_over_position(
-    args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+def test_ignored_alias_does_not_change_stacked_choice(
+    source: Callable[..., int], args: tuple[int, ...], kwargs: dict[str, int]
 ) -> None:
-    """Pick the same value whether the first of two old names is passed by position or by name.
+    """Serve the same value as without an old keyword that is ignored anyway.
 
-    Two old options were merged into one. A caller passes both, which is a mistake the wrapper has always settled for
-    the later keyword. Spelling the first one by position must not change which value is used.
+    One release merged ``p`` and ``q`` into ``z``, and a later one renamed ``old`` to ``p``. A caller passes ``old``
+    beside the current ``p``. The wrapper ignores ``old``, so the function must settle on the value it picks when the
+    caller leaves ``old`` out.
+    """
+    inner = _remap({"p": "z", "q": "z"})(source)
+    assert _remap({"old": "p"})(inner)(*args, old=1, **kwargs) == inner(*args, **kwargs) == 2
+
+
+class _AsyncPartial(partial):
+    """A partial that adds an awaited step around the sync function it wraps."""
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        return super().__call__(*args, **kwargs)
+
+
+class _SyncPartial(partial):
+    """Run the wrapped coroutine to completion for synchronous clients."""
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        """Return the result to the synchronous caller."""
+        return asyncio.run(super().__call__(*args, **kwargs))
+
+
+def test_async_partial_subclass_is_awaited() -> None:
+    """Await a replacement whose own ``__call__`` is async although the function it binds is not.
+
+    A service subclasses ``functools.partial`` to add an awaited step to a sync helper. An async deprecated function
+    must return the value, and a sync one must be refused, since it could only hand out a coroutine nobody awaits.
     """
 
-    def options(old: int = 0, *items: int, alias: int = 0, new: int = 0) -> tuple[int, tuple[int, ...]]:
+    async def old_async(x: int) -> int:
+        return x
+
+    def old_sync(x: int) -> int:
+        return x
+
+    forward = deprecated(target=_AsyncPartial(double_value), stream=None, **_DEPRS_CASE_STD_ARGS)
+    assert asyncio.run(forward(old_async)(4)) == 8
+    with pytest.raises(TypeError, match="cannot be invoked from a sync wrapper"):
+        forward(old_sync)
+
+    inner = _AsyncPartial(double_value)
+    # An instance attribute prevents CPython from flattening the nested partial.
+    setattr(inner, "label", "worker")
+    adapter = _SyncPartial(inner)
+    assert deprecated(target=adapter, stream=None, **_DEPRS_CASE_STD_ARGS)(old_sync)(4) == 8
+
+
+def test_passing_partial_subclass_keeps_async_target() -> None:
+    """Await a coroutine function behind a partial whose own ``__call__`` only passes the call on.
+
+    A service counts calls in a ``functools.partial`` subclass over an async replacement. The awaited deprecated
+    function must return the value, not the coroutine.
+    """
+
+    class _Counting(partial):
+        def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            return super().__call__(*args, **kwargs)
+
+    async def fetch(x: int) -> int:
+        return x * 2
+
+    async def old_async(x: int) -> int:
+        return x
+
+    forward = deprecated(target=_Counting(fetch), stream=None, **_DEPRS_CASE_STD_ARGS)
+    assert asyncio.run(forward(old_async)(4)) == 8
+
+
+@pytest.mark.parametrize(
+    ("variadic", "args", "kwargs", "expected"),
+    [
+        pytest.param(True, (5,), {"alias": 7}, (7, ()), id="var-positional-position-and-keyword"),
+        pytest.param(False, (5,), {"alias": 7}, (5, ()), id="plain-position-and-keyword"),
+        pytest.param(True, (5, 8), {"alias": 7}, (7, (8,)), id="var-positional-with-tail"),
+        pytest.param(True, (), {"old": 5, "alias": 7}, (7, ()), id="var-positional-keywords"),
+        pytest.param(False, (), {"old": 5, "alias": 7}, (7, ()), id="plain-keywords"),
+        pytest.param(True, (5,), {"alias": 7, "new": 9}, (9, ()), id="var-positional-new-name-wins"),
+        pytest.param(False, (5,), {"alias": 7, "new": 9}, (9, ()), id="plain-new-name-wins"),
+    ],
+)
+def test_two_old_names_keep_value_per_signature(
+    variadic: bool, args: tuple[int, ...], kwargs: dict[str, int], expected: tuple[object, ...]
+) -> None:
+    """Pick between two old names of one new name as each signature shape did in v0.16.
+
+    Two old options were merged into one and a caller passes both. With ``*args`` the later keyword wins, also over the
+    first old name passed by position. Without ``*args`` the value passed by position is kept.
+    """
+
+    def var_positional(old: int = 0, *items: int, alias: int = 0, new: int = 0) -> tuple[int, tuple[int, ...]]:
         return new, items
 
-    assert _remap({"old": "new", "alias": "new"})(options)(*args, **kwargs) == expected
+    def plain(old: int = 0, alias: int = 0, new: int = 0) -> tuple[int, tuple[int, ...]]:
+        return new, ()
+
+    source = var_positional if variadic else plain
+    assert _remap({"old": "new", "alias": "new"})(source)(*args, **kwargs) == expected
 
 
 def test_chained_rename_reaches_stacked_target() -> None:

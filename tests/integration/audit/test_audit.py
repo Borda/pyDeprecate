@@ -5,6 +5,7 @@ import importlib.metadata
 import importlib.util
 import inspect
 import pkgutil
+import re
 import sys
 import types
 import warnings
@@ -446,8 +447,15 @@ class TestFindDeprecatedWrappers:
 
     @patch.object(inspect, "getattr_static", side_effect=TypeError("bad module"))
     def test_scan_handles_uninspectable_module(self, mock_getattr_static: MagicMock) -> None:
-        """Scan skips a module whose member inspection raises rather than crashing."""
-        results = find_deprecation_wrappers(proxy_module, recursive=False)
+        """A module whose members cannot be inspected is reported as not scanned rather than crashing the audit.
+
+        An expiry gate that only got an empty result would pass although nothing in the module was checked, so the scan
+        has to say which module it skipped and why.
+
+        """
+        gap = rf"audit: skipped {re.escape(proxy_module.__name__)}: cannot inspect module members: .*bad module"
+        with pytest.warns(UserWarning, match=gap):
+            results = find_deprecation_wrappers(proxy_module, recursive=False)
         assert results == []
 
     @patch.object(pkgutil, "iter_modules", side_effect=OSError("no walk"))

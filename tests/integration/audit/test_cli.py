@@ -583,28 +583,31 @@ class TestCliSubcommands:
 
     @_requires_packaging
     @pytest.mark.parametrize(
-        ("table", "exit_code"),
+        ("table", "echo", "exit_code"),
         [
-            pytest.param("{ function = false }", 0, id="function-window-off"),
-            pytest.param('{ module = "1.0" }', 1, id="other-kind-leaves-functions-on-default"),
+            pytest.param("{ function = false }", "{'function': False}", 0, id="function-window-off"),
+            pytest.param('{ function = "0.1" }', "{'function': '0.1'}", 0, id="function-window-applies"),
+            pytest.param('{ module = "0.1" }', "{'module': '0.1'}", 1, id="other-kind-leaves-functions-on-default"),
         ],
     )
     @pytest.mark.parametrize("scan_flags", [(), ("--static",)], ids=["import", "static"])
     def test_policy_pyproject_kind_table(
-        self, tmp_path: Path, table: str, exit_code: int, scan_flags: tuple[str, ...]
+        self, tmp_path: Path, table: str, echo: str, exit_code: int, scan_flags: tuple[str, ...]
     ) -> None:
         """``min-grace`` in ``pyproject.toml`` can set a window per kind, and both scan modes honour it.
 
-        A project removes functions on a quick cadence but guards its modules. The aggressive package's function
-        fails the built-in window; switching the *function* window off lets it pass, while tightening only the
-        *module* window leaves the function on the default and still fails. The import scan and the ``--static``
-        source scan must reach the same verdict, and the header must echo the table the project declared.
+        A project removes functions on a quick cadence but guards its modules. The package's function is removed one
+        minor release after its deprecation, short of the built-in three. Switching the *function* window off, or
+        setting it to one minor, lets it pass; setting only the *module* window to one minor leaves the function on the
+        default, so it still fails and a window applied to every kind would be caught. The import scan and the
+        ``--static`` source scan must reach the same verdict, and the header must echo the table the project declared.
         """
-        pkg = _make_pkg(tmp_path, name="aggressivepkgkind", content=_MYPKG_INIT_AGGRESSIVE)
+        content = _MYPKG_INIT_AGGRESSIVE.replace('remove_in="1.0"', 'remove_in="1.1"')
+        pkg = _make_pkg(tmp_path, name="aggressivepkgkind", content=content)
         (tmp_path / "pyproject.toml").write_text(f"[tool.pydeprecate.policy]\nmin-grace = {table}\n")
         result = _run_cli("policy", str(pkg), *scan_flags, cwd=tmp_path)
         assert result.returncode == exit_code, result
-        assert "(pyproject.toml)" in result.stdout
+        assert f"min-grace={echo} (pyproject.toml)" in result.stdout
 
     @_requires_packaging
     @pytest.mark.parametrize(
@@ -793,10 +796,14 @@ class TestCliSubcommands:
             '[tool.pydeprecate.policy]\nmin-grace = { function = false, class = "1.0" }\nmessage-required = false\n'
         )
 
-        result = _run_cli("policy", str(pkg), "--strict", "--static", cwd=tmp_path)
+        report = tmp_path / "report.json"
+
+        result = _run_cli("policy", str(pkg), "--strict", "--static", f"--report-json={report}", cwd=tmp_path)
 
         assert result.returncode == 0, result
         assert "pydeprecate gap:" not in result.stderr, result
+        # an empty scan passes both checks above, so the wrapper itself has to be in the report
+        assert "`mypkg.Old`" in json.loads(report.read_text(encoding="utf-8"))["table"]
 
     def test_subcommand_help(self) -> None:
         """``expiry --help`` exits 0 and shows the expiry-specific ``--version`` option.

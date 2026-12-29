@@ -2,6 +2,16 @@
 
 All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
+## [0.12.0] - Unreleased
+
+### Added
+
+- `sunset` checks whether imports are safe. `prune` checks nested classes and star imports before removing a name.
+
+### Changed
+
+- The skills support pyDeprecate since v0.14 and document the v0.17 audit and migration behavior.
+
 ## [0.11.0] - Unreleased
 
 ### Added

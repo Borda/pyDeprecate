@@ -57,6 +57,13 @@ def _positional_default_echo(x: int = 1, /, **kwargs: object) -> tuple[int, dict
     return x, kwargs
 
 
+def _positional_items_echo(
+    x: int = 1, /, *items: int, **kwargs: object
+) -> tuple[int, tuple[int, ...], dict[str, object]]:
+    """Return the positional-only ``x``, the surplus values and the extra keywords of a call."""
+    return x, items, kwargs
+
+
 def _positional_pair(a: int = 0, b: int = 0, /) -> tuple[int, int]:
     """Return both positional-only parameters, showing which value reached ``a``."""
     return a, b
@@ -640,6 +647,27 @@ class TestProxyArgsMappingBehavior:
         with pytest.warns(FutureWarning):
             instance = ProxyArgsMappedToEmpty(new_key=3)
         assert instance.new_key == 3
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(_positional_default_echo, id="keywords-only"),
+            pytest.param(_positional_items_echo, id="with-var-positional"),
+        ],
+    )
+    @pytest.mark.parametrize("args", [pytest.param((), id="keyword"), pytest.param((3,), id="position-and-keyword")])
+    def test_kept_name_never_fills_positional_only_slot(
+        self, source: Callable[..., object], args: tuple[int, ...]
+    ) -> None:
+        """A keyword kept by an empty mapping stays in ``**kwargs`` when it is named like a positional-only parameter.
+
+        A deprecated callable object announces that its option ``x`` will go. The parameter of the same name is
+        positional-only, so the call through the proxy must bind exactly as the direct one and still warn once.
+        """
+        proxy = deprecated_instance(source, name="legacy", args_mapping={"x": ""}, num_warns=-1, **_DEPRS_CASE_STD_ARGS)
+        with _captured_warnings() as caught:
+            assert proxy(*args, x=7) == source(*args, x=7)
+        assert [item.category for item in caught] == [FutureWarning]
 
     def test_callable_target_with_args_mapping_warns_on_new_arg(self) -> None:
         """Proxy forwarding to callable target always warns (class deprecated) even with new arg name.

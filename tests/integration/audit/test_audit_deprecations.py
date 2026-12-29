@@ -149,9 +149,17 @@ class TestReportParity:
         """Both entry points snapshot package version before a child updates it.
 
         An uninstalled package exposes an initial version on its root. Importing the bootstrap child updates it,
-        but that side effect should not change which release an audit uses.
+        but that side effect should not change which release an audit uses. The child holds a wrapper of its own, due
+        at the updated version, so auditing the child alone also shows which version was taken.
         """
-        bootstrap = 'import shop\nshop.__version__ = "2.0"\n'
+        bootstrap = (
+            "import shop\n"
+            "from deprecate import deprecated\n"
+            'shop.__version__ = "2.0"\n'
+            '@deprecated(target=shop.charge, deprecated_in="1.0", remove_in="2.0")\n'
+            "def refund(amount: int) -> int:\n"
+            "    pass\n"
+        )
         source = _SHOP_INIT.replace('__version__ = "2.0"', '__version__ = "1.0"')
         source = source.replace('remove_in="1.5"', 'remove_in="2.0"')
         path = make_shop(source, bootstrap=bootstrap)
@@ -237,8 +245,7 @@ class TestFindings:
         """
         make_shop()
         result = audit_deprecations("shop", rules=rules, min_grace=min_grace)
-        # the two-major window also flags ``settle``, whose schedule is not the subject here
-        assert [finding_id for finding_id in _ids(result) if finding_id != "min-grace:shop:settle"] == expected
+        assert _ids(result) == expected
 
     @_requires_packaging
     @pytest.mark.parametrize("scan", [pytest.param("import", id="import"), pytest.param("static", id="static")])

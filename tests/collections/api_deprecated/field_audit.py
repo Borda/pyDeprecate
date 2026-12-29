@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
 
-from deprecate import TargetMode, deprecated, deprecated_fields
+from deprecate import TargetMode, deprecated, deprecated_class, deprecated_fields
 
 _DEPRS_CASE_HOOK_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "2.0"}
 _DEPRS_CASE_INVOICE_ARGS: dict[str, Any] = {"deprecated_in": "1.0", "remove_in": "3.0"}
@@ -57,6 +57,17 @@ def private_base_models(layout: str) -> ModuleType:
         vars(module)["Shop"] = Shop
         return module
 
+    if layout == "retired-nested":
+
+        @deprecated_class(deprecated_in="1.1", remove_in="9.0", stream=None)
+        class Store:
+            @deprecated_class(deprecated_in="1.1", remove_in="9.0", stream=None)
+            class Order(_Record):
+                """Expose the internal record through a model that goes away with its container."""
+
+        vars(module)["Store"] = Store
+        return module
+
     if layout in ("shared", "replaced"):
 
         @deprecated_fields({"amount": "total"}, deprecated_in="1.2", remove_in="3.1")
@@ -76,6 +87,13 @@ def private_base_models(layout: str) -> ModuleType:
 
     class Shipment(_Record):
         pass
+
+    if layout in ("retired", "retired-alone"):
+        # the class itself is on its way out as well, and nothing replaces it
+        retired = deprecated_class(deprecated_in="1.1", remove_in="9.0", stream=None)(Order)
+        siblings = {"Shipment": Shipment} if layout == "retired" else {}
+        vars(module).update(Order=retired, **siblings)
+        return module
 
     if layout == "shadowed":
         setattr(Order, "amount", 0)

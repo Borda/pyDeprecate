@@ -1,15 +1,17 @@
 """Unit tests for the rows a static run builds over proxies and classes, and the gaps it leaves beside them."""
 
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 import pytest
 
 from deprecate._cli.static import _static_policy_findings
 from deprecate._gaps import _STACKED_RENAME, _GapKind
 from deprecate._static.checks import _unresolved
+from deprecate._static.consts import _INNER_START
 from deprecate.audit import DeprecationWrapperInfo, find_deprecation_wrappers
-from deprecate.audit._policy import _build_policy_spec
+from deprecate.audit._lifecycle import _expiry_findings
+from deprecate.audit._policy import _build_policy_spec, _policy_findings
 from deprecate.audit._scan import _collect_skipped_modules
 from tests.unittests.static._helpers import _DEP, _EXPIRED, _PKG, _read_module, _read_package, _rows
 from tests.unittests.static._helpers import probe_package as probe_package
@@ -27,6 +29,8 @@ _DISPLAY = f"    @{_EXPIRED}\n    def display(self): pass\n"
 _PROXY = f"@deprecated_class({_SCHEDULE})\n"
 _PUBLIC_CHILD = _MODEL + "class D(C): pass\n"
 _ACCEPTING_BASE = "class Shape:\n" + _GETTER + f"@{_RENAME}\nclass Box(Shape):\n    total: int\n"
+#: The rows the import scan lists for a nested class proxy ``Inner`` over a class with one renamed field.
+_INNER_RENAMES = ("Inner", "Inner.__init__", "Inner.__setstate__", "Inner.amount")
 _NESTED = f"class Shop:\n    @{_RENAME}\n    class Order:\n        total: int\n"
 
 
@@ -287,6 +291,47 @@ class TestClassMembers:
             ),
             pytest.param(
                 {
+                    "core.py": _FIELD_HEADER + "class _Base:\n"
+                    f"    @deprecated_class({_SCHEDULE})\n    @{_RENAME}\n    class Inner:\n        total: int\n",
+                    "__init__.py": f"from {_PKG}.core import _Base\nclass Outer(_Base): pass\n",
+                },
+                [f"{_PKG}:Outer.{name}" for name in _INNER_RENAMES],
+                [f"{_PKG}:Outer.Inner"],
+                True,
+                id="decorated-source-inherited-from-other-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _HEADER + f"class _Base:\n    @{_EXPIRED}\n    def old(self): pass\n"
+                    f"class Outer:\n    @deprecated_class({_SCHEDULE})\n    class Inner(_Base): pass\n"
+                },
+                [f"{_PKG}:Outer.Inner", f"{_PKG}:Outer.Inner.old"],
+                [f"{_PKG}:Outer.Inner"],
+                True,
+                id="decorated-source-inherits-from-private-base",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _HEADER + f"class Outer:\n    @deprecated_class({_SCHEDULE})\n    class Inner:\n"
+                    "        def new(self): pass\n"
+                },
+                [f"{_PKG}:Outer.Inner"],
+                [f"{_PKG}:Outer.Inner"],
+                False,
+                id="decorated-source-without-deprecations",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _HEADER + f"class _Impl:\n    @{_EXPIRED}\n    def old(self): pass\n"
+                    f"class Outer:\n    Inner = deprecated_class({_SCHEDULE})(_Impl)\nInner = Outer.Inner\n"
+                },
+                [f"{_PKG}:Inner", f"{_PKG}:Inner.old", f"{_PKG}:Outer.Inner"],
+                [f"{_PKG}:Inner", f"{_PKG}:Inner.old", f"{_PKG}:Outer.Inner"],
+                False,
+                id="proxy-bound-at-module-level",
+            ),
+            pytest.param(
+                {
                     "core.py": _DEP + f"class Impl:\n    @{_EXPIRED}\n    def old(self): pass\n",
                     "__init__.py": _HEADER
                     + f"from {_PKG}.core import Impl\n"
@@ -312,8 +357,10 @@ class TestClassMembers:
         A settings class keeps a retired inner class behind a future-dated proxy, and the inner class has an expired
         method. The import scan lists ``Outer.Inner.old`` one level down; the static scan lists only the proxy, so a
         strict run passed with the expired method unseen. The same holds when the public class inherits the proxy from
-        a private base in another module of the package. When the source class is also a public module-level class,
-        here or in another module, its own binding already lists the method and no gap is due.
+        a private base in another module of the package, when a decorator deprecates the inner class in place, and when
+        the inner class inherits the method. When the source class or the proxy itself is also bound at module level,
+        here or in another module, that binding already lists the method and no gap is due, and neither is one for an
+        inner class without any deprecated member.
 
         """
         rows, gaps = _read_package(probe_package(files))
@@ -397,7 +444,7 @@ class TestFieldRows:
                 f"@deprecated_fields({{}}, {_SCHEDULE})\nclass C:\n" + _DISPLAY,
                 True,
                 1,
-                marks=pytest.mark.filterwarnings("ignore:.*requires `args_mapping`:UserWarning"),
+                marks=pytest.mark.filterwarnings("ignore:.*got an empty mapping:UserWarning"),
                 id="empty-mapping-keeps-method",
             ),
             pytest.param(_PROXY + _MODEL + _DISPLAY, False, 1, id="members-disabled-keeps-proxy"),
@@ -421,6 +468,14 @@ class TestFieldRows:
                 True,
                 3,
                 id="standard-library-bases",
+            ),
+            pytest.param(
+                _MODEL.replace("amount", "__old").replace(
+                    "total: int", "__slots__ = ('__old', 'total')\n    total: int"
+                ),
+                True,
+                3,
+                id="private-slot-distinct-from-alias",
             ),
             pytest.param(
                 _MODEL.replace("total: int", "__slots__ = ('total',)\n    total: int"), True, 3, id="declared-slots"
@@ -554,6 +609,37 @@ class TestFieldRows:
                 id="proxied-child-leaves-private-base",
             ),
             pytest.param(
+                _PRIVATE_BASE + _PROXY + "class C(_B): pass\n" + _PROXY + "class E(_B): pass\n",
+                True,
+                5,
+                id="first-proxied-child-lists-private-base",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + _PROXY + f"@deprecated_fields({{'code': 'currency'}}, {_SCHEDULE})\n"
+                "class C(_B):\n    currency: str\n" + _DISPLAY,
+                True,
+                8,
+                id="proxied-child-with-own-schedule",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + f"class Shop:\n    {_PROXY}    class Order(_B): pass\n",
+                True,
+                4,
+                id="nested-proxied-child-lists-private-base",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + _PROXY + f"class Shop:\n    {_PROXY}    class Order(_B): pass\n",
+                True,
+                5,
+                id="proxied-child-inside-proxied-class",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + _PROXY + "class Shop:\n    class Order(_B): pass\n",
+                True,
+                4,
+                id="plain-child-inside-proxied-class",
+            ),
+            pytest.param(
                 f"@dataclass\nclass _Base:\n    total: int\n@{_RENAME}\nclass C(_Base): pass\n",
                 True,
                 3,
@@ -598,7 +684,7 @@ class TestFieldRows:
                 f"EMPTY = {{}}\n@deprecated_fields(EMPTY, {_SCHEDULE})\nclass C:\n" + _DISPLAY,
                 True,
                 1,
-                marks=pytest.mark.filterwarnings("ignore:.*requires `args_mapping`:UserWarning"),
+                marks=pytest.mark.filterwarnings("ignore:.*got an empty mapping:UserWarning"),
                 id="empty-mapping-constant",
             ),
         ],
@@ -609,7 +695,9 @@ class TestFieldRows:
         """Report each migration on the same binding and in the same order as an import scan.
 
         A library retires constructor keywords and stored field names while retaining older methods. The two scans
-        must agree on which bindings own each schedule, including the original locations of handwritten getters.
+        must agree on which bindings own each schedule, including the original locations of handwritten getters. A
+        schedule on a private base belongs to an ordinary subclass first, and to one deprecated in place only when no
+        ordinary subclass serves it.
 
         """
         pkg = probe_package({"__init__.py": _FIELD_HEADER + source})
@@ -1081,6 +1169,40 @@ class TestFieldRows:
                 "C",
                 id="mapping-shared-with-instance-proxy",
             ),
+            pytest.param(
+                {
+                    "__init__.py": f"@{_RENAME}\nclass C:\n    __slots__ = ('amount', 'total')\n"
+                    "    def __init__(self, total): self.total = total\n"
+                },
+                "C",
+                id="old-name-in-slots",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class _Base:\n    __slots__ = '__old'\n"
+                    + _MODEL.replace("class C:", "class C(_Base):").replace("amount", "_Base__old")
+                },
+                "C",
+                id="mangled-base-slot-conflicts-with-alias",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "class _Base:\n    __slots__ = ('amount',)\n"
+                    + _MODEL.replace("class C:", "class C(_Base):")
+                },
+                "C",
+                id="old-name-in-base-slots",
+            ),
+            pytest.param(
+                {"models.py": _MODEL, "__init__.py": "from .models import C\nC.amount = 0\n"},
+                "models.C",
+                id="alias-overwritten-by-sibling",
+            ),
+            pytest.param(
+                {"models.py": _MODEL, "__init__.py": "from . import models\ndelattr(models.C, 'amount')\n"},
+                "models.C",
+                id="alias-deleted-by-sibling",
+            ),
         ],
     )
     def test_unsettled_declaration_names_class(
@@ -1088,7 +1210,8 @@ class TestFieldRows:
     ) -> None:
         """Name the affected class without inventing schedules for aliases that may never be installed.
 
-        A package can change its field descriptors while loading plugins or combine declarations rejected at import.
+        A package can change its field descriptors while loading plugins, from the module that declares them or from
+        another one, or combine declarations rejected at import.
         A source audit must flag the uncertainty while preserving schedules already confirmed on a public base.
 
         """
@@ -1120,6 +1243,21 @@ class TestFieldRows:
                 },
                 5,
                 id="instance-proxy-serves-one-alias",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": _PRIVATE_BASE
+                    + f"class _C(_B): pass\nold = deprecated_instance(_C, {_SCHEDULE})\n"
+                    + f"Old = deprecated_class({_SCHEDULE}, target=int)(_C)\n"
+                },
+                5,
+                id="instance-proxy-lists-private-base",
+            ),
+            pytest.param({"__init__.py": _MODEL + "C.amount: int\n"}, 3, id="bare-annotation-stores-nothing"),
+            pytest.param(
+                {"models.py": _MODEL, "__init__.py": "from .models import C\ndef reset():\n    C.amount = 0\n"},
+                3,
+                id="uncalled-sibling-write",
             ),
         ],
     )
@@ -1198,6 +1336,18 @@ class TestFieldRows:
                 "C: a dynamic skip_if may expose additional source members",
                 id="renames-behind-dynamic-skip",
             ),
+            pytest.param(
+                _PRIVATE_BASE + _PROXY + "class C(_B):\n    amount = 0\n",
+                ["C"],
+                "C: shadowed field aliases on _B",
+                id="proxied-child-shadows-private-base",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + f"class Shop:\n    {_PROXY}    class Order(_B): pass\n_B.amount = 0\n",
+                ["Shop.Order"],
+                "Shop.Order: a field alias may have been overwritten or deleted",
+                id="nested-proxied-child-with-overwritten-alias",
+            ),
         ],
     )
     def test_gap_beside_listed_rows(
@@ -1258,3 +1408,66 @@ class TestPolicyGaps:
             f"arguments come from `**make_options()` (Callable `{_PKG}.old` outer schedule and migration guidance"
             " not checked)"
         )
+
+    @pytest.mark.parametrize(
+        "outer",
+        [
+            pytest.param("", id="undated-outer"),
+            pytest.param(", deprecated_in='1.1'", id="outer-start-only"),
+            pytest.param(", deprecated_in='1.1', remove_in='9.0'", id="dated-outer"),
+        ],
+    )
+    @pytest.mark.parametrize("remove_in", ["1.2", None], ids=["inner-window", "inner-start-only"])
+    def test_unsettled_kind_leaves_inner_window_unchecked(
+        self,
+        probe_package: Callable[..., Path],
+        capsys: pytest.CaptureFixture[str],
+        outer: str,
+        remove_in: Optional[str],
+    ) -> None:
+        """Report an inner window that the static scan cannot choose, whatever dates the outer layer has.
+
+        A package wraps a shared object twice. Its policy gives instances a longer window than functions, and the source
+        does not settle which kind the object is. The import scan flags the short inner window, so a strict static run
+        must say that it left the window unchecked, even when the outer layer has no window of its own. A wrapper none
+        of whose layers has both dates has no window to check, so it needs no gap.
+
+        """
+        inner = "deprecated_in='1.0'" + (f", remove_in='{remove_in}'" if remove_in else "")
+        source = f"class C: pass\n_x = deprecated_instance(C(), {inner})\nold = deprecated_instance(_x{outer})\n"
+        static, gaps = _read_package(probe_package({"__init__.py": _HEADER + source}))
+        spec = _build_policy_spec({"instance": "1.0"}, False)
+        assert not gaps
+        assert _static_policy_findings(static, spec) == []
+        has_window = bool(remove_in) or "remove_in" in outer
+        assert bool(_policy_findings(find_deprecation_wrappers(_PKG), spec)) == bool(remove_in)
+        assert ("wrapper kind is not statically resolvable" in capsys.readouterr().err) is has_window
+
+    @pytest.mark.parametrize("start", ["release()", "START"], ids=["call", "computed-name"])
+    def test_computed_inner_start_blocks_only_grace(
+        self, probe_package: Callable[..., Path], capsys: pytest.CaptureFixture[str], start: str
+    ) -> None:
+        """Leave a gap for a computed inner start only where the grace window reads it.
+
+        A release helper supplies the start of an inner deprecation whose removal release is a literal. Expiry and the
+        migration guidance do not read the start, so they must stay clean as they do after an import; only the grace
+        window has to say that it could not check the layer.
+
+        """
+        source = (
+            _DEP + "def release(): return '1.0'\nSTART = release()\ndef new(): pass\n"
+            "@deprecated(new, deprecated_in='1.0', remove_in='9.0')\n"
+            f"@deprecated(new, deprecated_in={start}, remove_in='9.0')\ndef old(): pass\n"
+        )
+        static, gaps = _read_package(probe_package({"__init__.py": source}))
+        (row,) = static
+        assert not gaps
+        assert [layer.remove_in for layer in row._inner_schedules] == ["9.0"]
+        assert set(_unresolved(row)) == {_INNER_START}
+        assert _expiry_findings(static, current_version="5.0") == []
+        assert _static_policy_findings(static, _build_policy_spec(None, True)) == []
+        assert not capsys.readouterr().err
+        assert _static_policy_findings(static, _build_policy_spec("0.3", True)) == []
+        (line,) = capsys.readouterr().err.splitlines()
+        assert "inner deprecation: " in line
+        assert f"`deprecated_in` is `{start}`" in line

@@ -1,6 +1,7 @@
 """Unit tests for :mod:`deprecate._cli.commands`: the subcommands (all external calls fully mocked)."""
 
 import inspect
+import io
 import sys
 import warnings
 from collections.abc import Callable
@@ -10,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from deprecate._cli import cli
 from deprecate._cli.commands import (
     cmd_all,
     cmd_chains,
@@ -1126,8 +1128,10 @@ class TestCmdStatus:
         assert out_file.exists()
         assert "| Col |" in out_file.read_text()
 
-    @pytest.mark.parametrize("command", [pytest.param(cmd_status, id="status"), pytest.param(cmd_all, id="all")])
-    def test_output_escapes_a_lone_surrogate(self, command: Callable[..., int], tmp_path: Path) -> None:
+    @pytest.mark.parametrize("command", [pytest.param("status", id="status"), pytest.param("all", id="all")])
+    def test_output_escapes_a_lone_surrogate(
+        self, command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         r"""A field alias UTF-8 cannot encode is written to the table file as ``\udcff``, as on the console.
 
         A package can take an alias from a file name that is not valid UTF-8. The inventory job must still get its
@@ -1137,7 +1141,18 @@ class TestCmdStatus:
         source = _FIELD_RENAME_INIT.format(versions='deprecated_in="1.0", remove_in="2.0"')
         pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source.replace('"weight"', r'"weight\udcff"')})
         out_file = tmp_path / "DEPRECATIONS.md"
-        assert command(path=str(pkg), version="1.5", output=str(out_file)) == 0
+        # a strict UTF-8 console, whatever the capture mode of this run: ``cli()`` has to make it take the alias
+        console = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
+        monkeypatch.setattr(sys, "stdout", console)
+        argv = ["pydeprecate", command, str(pkg), "--version", "1.5", "--output", str(out_file)]
+        monkeypatch.setattr(sys, "argv", argv)
+
+        with pytest.raises(SystemExit) as exit_info:
+            cli()
+
+        console.flush()
+        assert exit_info.value.code == 0
+        assert rb"weight\udcff" in console.buffer.getvalue()
         assert r"weight\udcff" in out_file.read_text(encoding="utf-8")
 
 

@@ -123,11 +123,11 @@ def _binds_package_only(events: Sequence["_NameBinding"], name: str) -> bool:
     )
 
 
-def _module_level_nodes(tree: ast.Module) -> set[int]:
+def _module_level_nodes(tree: ast.Module, dead: Collection[int] = frozenset()) -> set[int]:
     """Return the ids of the nodes that run at module level: everything outside function, class and lambda bodies.
 
     Used to tell an import that always runs at import time from one hidden inside a function (a lazy import), whose
-    binding is not settled.
+    binding is not settled. The body of an ``if`` whose ``id`` is in *dead* never runs, so it is left out as well.
 
     """
     found: set[int] = set()
@@ -135,7 +135,9 @@ def _module_level_nodes(tree: ast.Module) -> set[int]:
     while stack:
         node = stack.pop()
         found.add(id(node))
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        if isinstance(node, ast.If) and id(node) in dead:
+            stack.extend([node.test, *node.orelse])
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             stack.extend(ast.iter_child_nodes(node))
     return found
 
@@ -369,11 +371,12 @@ def _deferred_annotations(tree: ast.Module) -> bool:
     )
 
 
-def _globals_rebinds(tree: ast.Module) -> Optional[set[str]]:
+def _globals_rebinds(tree: ast.Module, dead: Collection[int] = frozenset()) -> Optional[set[str]]:
     r"""Return the names the module rebinds through ``globals()``, ``vars()`` or ``setattr(sys.modules[...], ...)``.
 
     ``None`` when such a write names no literal key (``globals().update(...)``, ``globals()[key] = ...``), so it may
-    rebind any name. Function bodies count here too because a helper may be called later.
+    rebind any name. Function bodies count here too because a helper may be called later; the body of an ``if`` whose
+    ``id`` is in *dead* (``if TYPE_CHECKING:``) never runs, so it does not.
 
     Examples:
         >>> tree = ast.parse("import sys\nglobals()['A'] = 1\nsetattr(sys.modules[__name__], 'B', 2)")
@@ -383,7 +386,27 @@ def _globals_rebinds(tree: ast.Module) -> Optional[set[str]]:
         True
 
     """
-    return _namespace_writes(_executed_nodes(tree, deferred=_deferred_annotations(tree), include_bodies=True))
+    return _namespace_writes(
+        _executed_nodes(tree, deferred=_deferred_annotations(tree), include_bodies=True, dead=dead)
+    )
+
+
+def _may_be_empty(clauses: Sequence[ast.comprehension]) -> bool:
+    """Tell whether the *clauses* of a comprehension may give no item, so its result expression may never run.
+
+    Examples:
+        >>> sources = ("[x for x in (1, 2)]", "[x for x in (1, 2) if x]", "[x for x in items]", "[x for x in (*a,)]")
+        >>> [_may_be_empty(ast.parse(source, mode="eval").body.generators) for source in sources]
+        [False, True, True, True]
+
+    """
+    # A filter can drop every item. Only an explicit element guarantees a literal is nonempty.
+    return any(
+        clause.ifs
+        or not isinstance(clause.iter, (ast.Tuple, ast.List, ast.Set))
+        or all(isinstance(item, ast.Starred) for item in clause.iter.elts)
+        for clause in clauses
+    )
 
 
 def _executed_nodes(
@@ -399,7 +422,9 @@ def _executed_nodes(
     Only the whole-module binding inventory includes function bodies. The statement walk visits
     decorators, defaults and eager annotations in the enclosing scope and class bodies in their own.
     *module_scope* is the flag of *tree* itself, ``False`` for a statement of a class body. The body of an ``if``
-    whose ``id`` is in *dead*, such as an ``if TYPE_CHECKING:`` body, never runs, so it is skipped.
+    whose ``id`` is in *dead*, such as an ``if TYPE_CHECKING:`` body, never runs, so it is skipped. A bare annotation
+    (``owner.name: int``) evaluates the owner of its target but stores nothing, so the target itself is left out. The
+    message of an ``assert`` runs only when the test fails.
 
     Examples:
         >>> tree = ast.parse("@deco\ndef f(a=default):\n    return body")
@@ -409,28 +434,31 @@ def _executed_nodes(
         >>> walked = _executed_nodes(tree, deferred=False, dead={id(tree.body[0])})
         >>> sorted(n.id for n, _, _ in walked if isinstance(n, ast.Name))
         ['TYPE_CHECKING', 'kept']
+        >>> tree = ast.parse("owner.name: int")
+        >>> [ast.unparse(n) for n, _, _ in _executed_nodes(tree, deferred=True) if isinstance(n, ast.expr)]
+        ['owner']
 
     """
     stack = [(tree, module_scope, False)]
     while stack:
         node, module_scope, conditional = stack.pop()
         yield node, module_scope, conditional
+        if isinstance(node, ast.AnnAssign) and node.value is None:
+            # the statement runs every part of its target but the final store, then its annotation unless deferred
+            parts = [part for part in ast.iter_child_nodes(node.target) if isinstance(part, ast.expr)]
+            parts += [] if deferred else [node.annotation]
+            stack.extend((part, module_scope, conditional) for part in parts)
+            continue
         if isinstance(node, ast.GeneratorExp) and not include_bodies:
             # Only the outer iterable runs when the generator is constructed.
             stack.append((node.generators[0].iter, module_scope, conditional))
             continue
-        # A filter can drop every item. Only an explicit element guarantees a literal is nonempty.
-        skippable = isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)) and any(
-            clause.ifs
-            or not isinstance(clause.iter, (ast.Tuple, ast.List, ast.Set))
-            or not any(not isinstance(item, ast.Starred) for item in clause.iter.elts)
-            for clause in node.generators
-        )
+        skippable = isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp)) and _may_be_empty(node.generators)
         for field_name, value in ast.iter_fields(node):
-            if deferred and field_name in ("annotation", "returns"):
-                continue
-            # a statically dead ``if`` body, such as one read by type checkers only, never runs
-            if field_name == "body" and isinstance(node, ast.If) and id(node) in dead:
+            # neither a deferred annotation nor a dead ``if`` body, such as one only type checkers read, ever runs
+            if (deferred and field_name in ("annotation", "returns")) or (
+                field_name == "body" and isinstance(node, ast.If) and id(node) in dead
+            ):
                 continue
             child_module_scope = module_scope
             # Defaults and decorators still use the enclosing namespace, even on a nested definition.
@@ -446,6 +474,7 @@ def _executed_nodes(
                 conditional
                 or isinstance(node, _CONDITIONAL_STATEMENTS)
                 or (isinstance(node, ast.IfExp) and field_name != "test")
+                or (isinstance(node, ast.Assert) and field_name == "msg")  # built only for a failing test
                 or (skippable and field_name != "generators")
                 or (isinstance(node, ast.comprehension) and field_name != "iter")
             )
@@ -536,9 +565,8 @@ def _module_entry(owner: ast.expr, module: Optional[str]) -> Optional[bool]:
     """Tell whether a namespace *owner* is this module (``True``), another one (``False``), or may be either (``None``).
 
     ``globals()``, ``vars()`` and ``sys.modules[__name__]`` (or its ``__dict__``) are this module, as is the
-    ``sys.modules``
-    entry under its
-    own name *module*; another literal entry is a different module once *module* is known.
+    ``sys.modules`` entry under its own name *module*; another literal entry is a different module once *module* is
+    known.
 
     Examples:
         >>> [
@@ -637,6 +665,56 @@ def _generator_bodies(executed: Iterable[tuple[ast.AST, bool, bool]]) -> Iterato
                     yield inner, module_scope, True
 
 
+def _comprehension_frames(root: ast.AST) -> set[int]:
+    """Return the ids of the nodes below *root* that run in the frame of a comprehension or generator expression.
+
+    ``vars()`` and ``locals()`` there return that frame's own names, not those of an enclosing class body. The iterable
+    of the first clause still runs in the enclosing frame.
+
+    Examples:
+        >>> tree = ast.parse("[item.pop() for item in first if test for other in second]")
+        >>> frames = _comprehension_frames(tree)
+        >>> sorted({n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and id(n) in frames})
+        ['item', 'other', 'second', 'test']
+
+    """
+    found: set[int] = set()
+    for node in ast.walk(root):
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            results = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            first, *later = node.generators
+            for part in (*results, first.target, *first.ifs, *later):
+                found.update(id(inner) for inner in ast.walk(part))
+    return found
+
+
+def _selected_values(value: ast.expr) -> list[ast.expr]:
+    """List the expressions of which *value* evaluates to exactly one, in source order.
+
+    A conditional expression gives one of its branches, a boolean operation one of its operands and an assignment
+    expression its value; any other expression is its own only result.
+
+    Examples:
+        >>> source = "_old if flag else (kept := fallback or new)"
+        >>> [ast.unparse(part) for part in _selected_values(ast.parse(source, mode="eval").body)]
+        ['_old', 'fallback', 'new']
+
+    """
+    found: list[ast.expr] = []
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.IfExp):
+            pending += [node.orelse, node.body]
+        elif isinstance(node, ast.BoolOp):
+            pending += reversed(node.values)
+        elif isinstance(node, ast.NamedExpr):
+            pending.append(node.value)
+        else:
+            found.append(node)
+    return found
+
+
 def _dynamic_namespace(
     tree: ast.Module, *, deferred: bool, module: Optional[str] = None, dead: Collection[int] = frozenset()
 ) -> bool:
@@ -679,7 +757,7 @@ def _dynamic_namespace(
         return True
     if _namespace_alias_changed(executed, module=module) or _module_name_rebound(executed):
         return True
-    if _namespace_respelled(executed):
+    if _namespace_respelled(executed, module=module):
         return True
     # any namespace write or deletion in a generator body other than into another module's literal entry; the
     # generator's own scope has no ``vars()`` of the module
@@ -720,16 +798,20 @@ def _plain_bindings(executed: Iterable[tuple[ast.AST, bool, bool]]) -> Iterator[
         yield from ((target.id, value, scope) for target in targets if isinstance(target, ast.Name))
 
 
-def _namespace_respelled(executed: Sequence[tuple[ast.AST, bool, bool]]) -> bool:
+def _namespace_respelled(executed: Sequence[tuple[ast.AST, bool, bool]], module: Optional[str] = None) -> bool:
     r"""Tell whether the run among *executed* reaches the module namespace under another spelling.
 
     A namespace builtin bound to another name and then called (``g = globals``, then ``g()``), and a
-    ``sys.modules[__name__]`` read through another name of ``sys`` or ``sys.modules``, are not followed.
+    ``sys.modules[__name__]`` read through another name of ``sys`` or ``sys.modules``, are not followed. An entry
+    spelled with *module*, the module's own name once it is known, is the same entry.
 
     Examples:
         >>> sources = ["g = globals\ng()['old'] = 1", "import sys as s\ns.modules[__name__].old = 1", "g = globals"]
         >>> [_namespace_respelled(list(_executed_nodes(ast.parse(src), deferred=False))) for src in sources]
         [True, True, False]
+        >>> executed = list(_executed_nodes(ast.parse("import sys as s\ns.modules['pkg'].old = 1"), deferred=False))
+        >>> [_namespace_respelled(executed, module=name) for name in ("pkg", "other")]
+        [True, False]
 
     """
     builtins_ = {
@@ -746,7 +828,11 @@ def _namespace_respelled(executed: Sequence[tuple[ast.AST, bool, bool]]) -> bool
     tables.discard("sys.modules")
     return any(
         (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in builtins_)
-        or (isinstance(node, ast.Subscript) and _dotted(node.value) in tables and _dotted(node.slice) == "__name__")
+        or (
+            isinstance(node, ast.Subscript)
+            and _dotted(node.value) in tables
+            and _module_entry(owner=node, module=module) is True  # ``__name__``, or this module's literal name
+        )
         for node, _, _ in executed
     )
 

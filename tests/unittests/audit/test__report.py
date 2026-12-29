@@ -3,6 +3,7 @@
 import functools
 import warnings
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -10,7 +11,8 @@ import pytest
 
 import tests.collections.misconfigured as clean_module
 from deprecate._types import DeprecationConfig
-from deprecate.audit import DeprecationStatus, DeprecationWrapperInfo, TableStyle
+from deprecate.audit import DeprecationStatus, DeprecationWrapperInfo, TableStyle, generate_deprecation_table
+from deprecate.audit._lifecycle import _expiry_findings
 from deprecate.audit._report import _format_report_target, _render_deprecation_table
 from deprecate.proxy import deprecated_class
 from tests._helpers import _PACKAGING_AVAILABLE, _requires_packaging
@@ -24,6 +26,8 @@ from tests.collections.api_current.core import (
     partial_new_cls_target,
     partial_target,
 )
+from tests.unittests.static._helpers import _PKG
+from tests.unittests.static._helpers import probe_package as probe_package
 
 # Optional dependency: ``packaging`` ships with the ``[audit]`` extra. Guard the import at module level so
 # collection never fails; the tests that use ``Version`` are gated by ``@_requires_packaging``.
@@ -197,14 +201,57 @@ class TestMatrixVersionColumns:
         ]
 
 
-#: Versions declared as a number, a boolean or an empty container: none is a string, and the falsy ones once read
-#: as "no target".
+class TestSymbolCell:
+    """The first cell of a row names the wrapper without breaking the table."""
+
+    @pytest.mark.parametrize("style", list(TableStyle))
+    @pytest.mark.parametrize(
+        ("alias", "shown"),
+        [
+            pytest.param("size|unit", "size&#124;unit", id="bar"),
+            pytest.param("size\nunit", r"size\nunit", id="line-feed"),
+            pytest.param("size\r\nunit", r"size\r\nunit", id="carriage-return"),
+        ],
+    )
+    def test_field_name_stays_in_its_cell(self, alias: str, shown: str, style: TableStyle) -> None:
+        """An old field name taken from the header of a data file keeps the row on one line with its own columns.
+
+        A loader maps headers such as ``size|unit`` to dataclass fields with ``deprecated_fields``. The bar opened an
+        extra column and a line break ended the row, so the published table was unreadable from that row on.
+
+        """
+        table = _render_deprecation_table([_matrix_row(f"Parcel.{alias}", "1.0", "2.0")], None, None, style)
+        header, _, row = table.split("\n")
+        cell = f"<code>pkg.Parcel.{shown}</code>" if "|" in alias else f"`pkg.Parcel.{shown}`"
+        assert f"| {cell} |" in row
+        assert row.replace(r"\|", "").count("|") == header.count("|")
+
+
+class _LazyVersion:
+    """Version of a build tool that knows its type, or how to compare, only once the build is configured."""
+
+    @property  # type: ignore[misc]
+    def __class__(self) -> type:
+        raise RuntimeError("build is not configured")
+
+    def __eq__(self, other: object) -> bool:
+        raise RuntimeError("build is not configured")
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return "LazyVersion()"
+
+
+#: Versions declared as a number, a boolean, an empty container or a foreign object: none is a string, and the falsy
+#: ones once read as "no target".
 _NON_STRING_VERSIONS = [
     pytest.param(3, id="int"),
     pytest.param(0, id="zero"),
     pytest.param(False, id="false"),
     pytest.param([], id="empty-list"),
     pytest.param({}, id="empty-dict"),
+    pytest.param(_LazyVersion(), id="failing-class-lookup"),
 ]
 
 
@@ -252,6 +299,39 @@ class TestNonStringVersions:
         rows = [_matrix_row("bool_removal", "1.0", false_removal), _matrix_row("zero_removal", "1.0", zero_removal)]
         assert _matrix_header(rows) == ["v1.0", "0", "False"]
         assert _matrix_cells(rows) == [["D", "", "R"], ["D", "R", ""]]
+
+
+@_requires_packaging
+def test_expired_inner_layer_is_shown_past_removal() -> None:
+    """Show a stacked wrapper as overdue when the expiry gate fails on its older layer.
+
+    A library plans a second deprecation for release 3.0 on a function that release 1.5 should have removed. The gate
+    fails on it in release 2.0, so the table of the same run must not list it as a deprecation that has yet to start.
+    """
+    row = DeprecationWrapperInfo(
+        module="pkg",
+        function="old",
+        deprecated_info=DeprecationConfig(deprecated_in="3.0", remove_in="4.0"),
+        _inner_schedules=(DeprecationConfig(deprecated_in="1.0", remove_in="1.5"),),
+    )
+    table = _render_deprecation_table([row], "2.0", Version("2.0"), TableStyle.COMPACT)
+    assert table.splitlines()[-1].endswith(f"| v3.0 | v4.0 | {DeprecationStatus.PAST_REMOVAL_DATE.value} |")
+    assert _expiry_findings([row], "2.0")
+
+
+def test_function_is_refused_without_importing_namesake(probe_package: Callable[..., Path]) -> None:
+    """Refuse a function before looking up the version of a package that shares its name.
+
+    A maintainer passes a deprecated function instead of its module. A script of the same name lies next to it and
+    exits on import, so the lookup must not run it: the caller needs the error that names the mistake.
+    """
+    probe_package({"__init__.py": "raise SystemExit(7)\n"})
+
+    def old() -> None: ...
+
+    old.__name__ = _PKG
+    with pytest.raises(TypeError, match=f"got the function `{_PKG}`"):
+        generate_deprecation_table(old)
 
 
 def test_format_proxy_target_does_not_evaluate_skip() -> None:

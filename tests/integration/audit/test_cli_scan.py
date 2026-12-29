@@ -113,13 +113,14 @@ class TestCliPackageRootScan:
         """``pydeprecate check`` in a directory with no package keeps scanning its top-level modules.
 
         Only two or more packages are ambiguous. A scripts directory with no ``__init__.py`` has nothing to choose
-        between, so the top-level-module fallback still applies and a clean directory exits 0.
+        between, so the top-level-module fallback still applies and a clean directory exits 0. The script holds a sound
+        wrapper, so the output shows that the module was read rather than skipped.
 
         """
-        (tmp_path / "plain_script.py").write_text("VALUE = 1\n")
+        (tmp_path / "plain_script.py").write_text(_PLAIN_MODULE_SRC)
         result = _run_cli("check", cwd=tmp_path)
         assert result.returncode == 0, result.stderr
-        assert "No deprecated callables found." in result.stdout
+        assert "All deprecated wrappers look correct!" in result.stdout
 
 
 # Top-level module of a plain directory (no ``__init__.py``): one wrapper overdue at 3.0, clean for check/policy.

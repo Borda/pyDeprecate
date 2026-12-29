@@ -269,9 +269,9 @@ class TestDeprecationWarnings:
             for _ in range(5):
                 assert func(3) == 8
 
-        with pytest.warns(FutureWarning) as record:
+        with _captured_warnings() as record:
             _call()
-        assert len(record) == warnings_expected
+        assert [warning.category for warning in record] == [FutureWarning] * warnings_expected
 
     @pytest.mark.parametrize(
         ("func", "name"),
