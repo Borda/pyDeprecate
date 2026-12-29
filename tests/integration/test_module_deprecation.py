@@ -450,6 +450,22 @@ class TestDerivedAll:
         assert sys.modules.get(child_name) is None
         assert f"{shim.__name__}.child" not in sys.modules
 
+    def test_missing_listed_child_is_an_ordinary_miss(
+        self, make_tmp_module: Callable[..., types.ModuleType], tmp_path: Path
+    ) -> None:
+        """A listed name that the replacement cannot supply reads as absent, as it does on the replacement itself.
+
+        A package lists an optional submodule that a slim install leaves out, and callers detect it with ``hasattr``.
+        Nothing failed to import, so the check through the old name must stay ``False`` and not raise.
+        """
+        shim = make_tmp_module("_test_package_missing_old")
+        target = make_tmp_module("_test_package_missing_new")
+        vars(target).update(__path__=[str(tmp_path)], __all__=["optional"])
+        deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+        assert not hasattr(target, "optional")
+        assert not hasattr(shim, "optional")
+        assert getattr(shim, "optional", None) is None
+
     @pytest.mark.parametrize("name", ["child", "legacy_child"])
     def test_child_error_crosses_a_second_shim(
         self, make_tmp_module: Callable[..., types.ModuleType], tmp_path: Path, name: str

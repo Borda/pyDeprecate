@@ -1136,10 +1136,48 @@ class TestCallFormWrapping:
             pytest.param("def wrap(fn): return fn\nold = {later}(wrap(_old))", "wrap(_old)", id="call"),
             pytest.param("old = {later}(new if flag else other)", None, id="plain-functions"),
             pytest.param(
-                "_configs = {{'v1': {{}}}}\n"
-                "old = deprecated_instance(_configs['v1'], deprecated_in='1.0', remove_in='9.0')",
+                "_registry = {{'old': _shared}}\n"
+                "old = deprecated_instance(_registry['old'], deprecated_in='1.0', remove_in='9.0')",
+                "_registry['old']",
+                id="instance-lookup",
+            ),
+            pytest.param(
+                "_registry = {{}}\n_registry['old'] = _shared\n"
+                "old = deprecated_instance(_registry['old'], deprecated_in='1.0', remove_in='9.0')",
+                "_registry['old']",
+                id="instance-lookup-registered-later",
+            ),
+            pytest.param(
+                "_registry = {{'old': 1}}\n_registry.update(old=_shared)\n"
+                "old = deprecated_instance(_registry['old'], deprecated_in='1.0', remove_in='9.0')",
+                "_registry['old']",
+                id="instance-lookup-of-updated-data",
+            ),
+            pytest.param(
+                "_configs = {{'v1': {{'size': [1, 2]}}}}\n"
+                "old = deprecated_instance(_configs['v1']['size'], deprecated_in='1.0', remove_in='9.0')",
                 None,
                 id="lookup-of-data",
+            ),
+            pytest.param(
+                "import os\nold = deprecated_instance(os.environ['PATH'], deprecated_in='1.0', remove_in='9.0')",
+                None,
+                id="lookup-in-stdlib-object",
+            ),
+            pytest.param(
+                "_handlers = {{'v1': new}}\nold = {later}(_handlers['v1'])",
+                None,
+                id="lookup-of-plain-function",
+            ),
+            pytest.param(
+                "_first = {{'v1': new}}\n_second = {{'v2': _first['v1']}}\nold = {later}(_second['v2'])",
+                None,
+                id="lookup-through-two-containers",
+            ),
+            pytest.param(
+                "from typing import Dict\nold = {later}(Dict[str, int])",
+                None,
+                id="generic-alias",
             ),
             pytest.param("def wrap(fn): return fn\nold = {later}(wrap(new))", None, id="call-over-plain-function"),
         ],
@@ -1152,8 +1190,8 @@ class TestCallFormWrapping:
         A package deprecates a function for a far release, but the function it wraps comes from a runtime flag, a
         fallback, a registry, a helper call or another module, and may already carry an expired deprecation. Importing
         the package lists that inner deadline. The source read cannot tell which object runs, so a strict audit must say
-        so, also when the choice sits under a second deprecation; a choice between two plain functions, or a helper that
-        receives one, hides nothing and needs no gap.
+        so, also when the choice sits under a second deprecation; a choice between two plain functions, a helper that
+        receives one, or a lookup in a literal of plain values that nothing changes hides nothing and needs no gap.
         """
         later = "deprecated(deprecated_in='1.0', remove_in='9.0')"
         source = (

@@ -415,11 +415,39 @@ class _ModuleScope(NamedTuple):
     dead: frozenset[int]
 
 
+def _class_shadowed(scope: ast.ClassDef, flags: Mapping[int, str]) -> set[int]:
+    """Return the ids of the *flags* blocks in a class body that may read a flag the class bound before them."""
+    events = _scope_events(scope.body)
+    if events.keys().isdisjoint(flags.values()):
+        return set()
+    shadowed: set[int] = set()
+    # the flag says whether a loop encloses the statement, whose next round sees a binding that follows it
+    pending: list[tuple[ast.AST, bool]] = [(stmt, False) for stmt in scope.body]
+    while pending:
+        node, looped = pending.pop()
+        # a method or nested class does not see the names of the class around it
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if (
+            isinstance(node, ast.If)
+            and id(node) in flags
+            and any(
+                # only a binding whose position is known to follow the block leaves the import visible
+                looped or not isinstance(event.value, (ast.stmt, ast.expr)) or event.value.lineno < node.lineno
+                for event in events.get(flags[id(node)], [])
+            )
+        ):
+            shadowed.add(id(node))
+        looped = looped or isinstance(node, (ast.For, ast.AsyncFor, ast.While))
+        pending += [(child, looped) for child in ast.iter_child_nodes(node)]
+    return shadowed
+
+
 def _type_checking_blocks(parsed: _ParsedModule, events: Mapping[str, list[_NameBinding]]) -> frozenset[int]:
     r"""Return the ids of the ``if TYPE_CHECKING:`` statements that read the flag imported at module level.
 
-    A block counts at any depth. A class or function that binds the name of the flag itself hides the import from its
-    body, so a block in there may run and is left out.
+    A block counts at any depth. A function that binds the name of the flag itself hides the import from its body, so a
+    block in there may run and is left out. A class does so only from the binding on, and never for its methods.
 
     Examples:
         >>> source = "from typing import TYPE_CHECKING\n{}\n    if TYPE_CHECKING: pass"
@@ -427,6 +455,10 @@ def _type_checking_blocks(parsed: _ParsedModule, events: Mapping[str, list[_Name
         >>> modules = [_ParsedModule("m", Path("m.py"), ast.parse(source.format(scope))) for scope in scopes]
         >>> [len(_type_checking_blocks(parsed, _scope_events(parsed.tree.body))) for parsed in modules]
         [1, 1, 0, 0]
+        >>> late = "from typing import TYPE_CHECKING\nclass C:\n    if TYPE_CHECKING: pass\n    TYPE_CHECKING = True"
+        >>> module = _ParsedModule("m", Path("m.py"), ast.parse(late))
+        >>> len(_type_checking_blocks(module, _scope_events(module.tree.body)))
+        1
 
     """
     # Resolve only imported flags. A local object can share the spelling.
@@ -441,8 +473,13 @@ def _type_checking_blocks(parsed: _ParsedModule, events: Mapping[str, list[_Name
     for scope in ast.walk(parsed.tree) if flags else ():
         if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
-        parameters = [] if isinstance(scope, ast.ClassDef) else ast.walk(scope.args)
-        bound = {node.arg for node in parameters if isinstance(node, ast.arg)}.union(_scope_events(scope.body))
+        if isinstance(scope, ast.ClassDef):
+            shadowed = _class_shadowed(scope, flags)
+            flags = {block: root for block, root in flags.items() if block not in shadowed}
+            continue
+        bound = {node.arg for node in ast.walk(scope.args) if isinstance(node, ast.arg)}.union(
+            _scope_events(scope.body)
+        )
         if not bound.isdisjoint(flags.values()):
             shadowed = {id(node) for node in ast.walk(scope) if flags.get(id(node)) in bound}
             flags = {block: root for block, root in flags.items() if block not in shadowed}
