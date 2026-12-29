@@ -719,13 +719,15 @@ def _is_only_indexed(tree: ast.Module, name: str) -> bool:
 def _literal_values(value: ast.expr) -> Optional[list[ast.expr]]:
     """List the values a dictionary, list or tuple literal holds at any depth, or ``None`` when it does not show them.
 
-    Constants are left out. An empty container counts as unsettled, as one filled later from elsewhere starts out so.
+    Constants are left out, and an entry that picks between values lists each of them. An empty container counts as
+    unsettled, as one filled later from elsewhere starts out so.
 
     Examples:
-        >>> sources = ["{'a': [1, {'b': old}], 'c': 2}", "[1, 2]", "{}", "[*others]", "{**others}", "load()"]
+        >>> sources = ["{'a': [1, {'b': old}], 'c': 2}", "[1, 2]", "{}"]
+        >>> sources += ["[*others]", "{**others}", "[a or b]", "[a + b]"]
         >>> values = [_literal_values(ast.parse(source, mode="eval").body) for source in sources]
         >>> [part if part is None else [ast.unparse(node) for node in part] for part in values]
-        [['old'], [], None, None, None, None]
+        [['old'], [], None, None, None, ['b', 'a'], None]
 
     """
     if not isinstance(value, (ast.Dict, ast.List, ast.Tuple)):
@@ -740,10 +742,12 @@ def _literal_values(value: ast.expr) -> Optional[list[ast.expr]]:
             if (node is value and not parts) or (isinstance(node, ast.Dict) and None in node.keys):
                 return None
             pending += parts
-        elif isinstance(node, ast.Starred):
-            return None
-        elif node is not None and not isinstance(node, ast.Constant):
+        elif isinstance(node, (ast.IfExp, ast.BoolOp, ast.NamedExpr)):
+            pending += _selected_values(node)
+        elif isinstance(node, (ast.Name, ast.Attribute, ast.Call, ast.Subscript, ast.Lambda)):
             found.append(node)
+        elif not isinstance(node, ast.Constant):
+            return None  # a splat, or an entry the source computes
     return found
 
 

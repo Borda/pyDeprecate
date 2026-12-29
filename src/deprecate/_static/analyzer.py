@@ -2040,8 +2040,9 @@ class _ModuleAnalyzer:
     def _held_values(self, lookup: ast.Subscript, shadow: Mapping[str, list]) -> Optional[list[ast.expr]]:
         """List the values a container lookup may give, or return ``None`` when the source does not settle them.
 
-        Settled are a literal bound once at module level that the module only ever reads by key, and an object of the
-        standard library or a generic alias (``os.environ["HOME"]``, ``Dict[str, int]``), which hold no wrapper.
+        Settled are a literal bound once at module level that the module only ever reads by key, whose entries name
+        nothing the module binds twice, and an object of the standard library or a generic alias
+        (``os.environ["HOME"]``, ``Dict[str, int]``), which hold no wrapper.
 
         """
         container: ast.expr = lookup
@@ -2057,6 +2058,9 @@ class _ModuleAnalyzer:
             return []
         event = _single(self.scope, root)
         if event is None or not isinstance(event.value, ast.expr) or not _is_only_indexed(self.parsed.tree, root):
+            return None
+        # an entry keeps the object its name had when the container was built, whatever the name is bound to later
+        if any(isinstance(node, ast.Name) and len(self.scope.get(node.id, ())) > 1 for node in ast.walk(event.value)):
             return None
         return _literal_values(event.value)
 

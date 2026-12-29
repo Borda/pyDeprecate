@@ -352,20 +352,23 @@ def _audit_nested_proxy(
     # a layer that replaces the class for good serves none of its members
     if only is not None and not only and reason is None:
         return
+    hidden = "members of a nested class proxy are not audited"
     if (
         wrapped.may_be_replaced
         or _has_auditable_members(reader=reader, value=wrapped)
-        # renames of a private base, which a settled layer lists later and an unsettled one may hide
-        or (reason and _inherits_field_claim(reader=reader, module=module, value=wrapped, module_classes=None))
+        # renames of a private base that an unsettled layer may hide, with no later pass to see whether a row lists them
+        or (
+            reason
+            and unclaimed is None
+            and _inherits_field_claim(reader=reader, module=module, value=wrapped, module_classes=None)
+        )
     ):
         reader.gaps.append(
-            _FoundGap(
-                kind=_GapKind.STATIC_UNRESOLVED,
-                detail=f"{module}.{name}: members of a nested class proxy are not audited",
-                subject=(module, name),
-            )
+            _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {hidden}", subject=(module, name))
         )
     else:
+        claim = _FieldClaim(cls=wrapped, name=name, module_classes=None, reason=hidden)
+        _defer_claim(unclaimed, claim, eligible=reason is not None)
         _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=None), eligible=only is None)
 
 

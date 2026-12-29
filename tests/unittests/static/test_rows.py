@@ -171,6 +171,15 @@ class TestProxyMembers:
                 id="listed-by-later-sibling",
             ),
             pytest.param(
+                _PRIVATE_BASE
+                + "class Shop:\n    "
+                + _SWITCHED
+                + "    class Parcel(_B): pass\nclass Sibling(_B): pass\n",
+                ["Shop.Parcel", "Sibling.__init__", "Sibling.__setstate__", "Sibling.amount"],
+                None,
+                id="nested-listed-by-sibling",
+            ),
+            pytest.param(
                 _PRIVATE_BASE + _SWITCHED.replace("lambda: False", "True") + "class Parcel(_B): pass\n",
                 ["Parcel", "Parcel.__init__", "Parcel.__setstate__", "Parcel.amount"],
                 None,

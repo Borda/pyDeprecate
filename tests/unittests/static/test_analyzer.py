@@ -1170,12 +1170,33 @@ class TestCallFormWrapping:
                 id="lookup-of-plain-function",
             ),
             pytest.param(
+                "_registry = {{'old': _old if flag else new}}\nold = {later}(_registry['old'])",
+                "_registry['old']",
+                id="lookup-of-conditional-entry",
+            ),
+            pytest.param(
+                "_registry = {{'old': _old or new}}\nold = {later}(_registry['old'])",
+                "_registry['old']",
+                id="lookup-of-boolean-entry",
+            ),
+            pytest.param(
+                "_registry = {{'old': _old}}\n_old = new\nold = {later}(_registry['old'])",
+                "_registry['old']",
+                id="lookup-of-entry-rebound-later",
+            ),
+            pytest.param(
+                "_registry = {{'old': [part for part in [_old]][0]}}\nold = {later}(_registry['old'])",
+                "_registry['old']",
+                id="lookup-of-computed-entry",
+            ),
+            pytest.param(
                 "_first = {{'v1': new}}\n_second = {{'v2': _first['v1']}}\nold = {later}(_second['v2'])",
                 None,
                 id="lookup-through-two-containers",
             ),
             pytest.param(
-                "from typing import Dict\nold = {later}(Dict[str, int])",
+                "from typing import Dict\n"
+                "old = deprecated_instance(Dict[str, int], deprecated_in='1.0', remove_in='9.0')",
                 None,
                 id="generic-alias",
             ),
