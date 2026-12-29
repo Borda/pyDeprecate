@@ -3688,8 +3688,7 @@ module-level :func:<code>logging.warning</code> before Python 3.11, land one fra
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Map or skip arguments when forwarding — <code>{"old_arg": "new_arg"}</code> renames, <code>{"old_arg":
-None}</code> drops. When <code>target</code> is omitted, a mapping auto-resolves a callable or class source to
+                <p>Map or skip arguments when forwarding — <code>{"old_arg": "new_arg"}</code> renames, <code>{"old_arg": None}</code> drops. When <code>target</code> is omitted, a mapping auto-resolves a callable or class source to
 :attr:<code>~deprecate.TargetMode.ARGS_REMAP</code>. An explicit :attr:<code>~deprecate.TargetMode.NOTIFY</code> leaves the
 mapping inert and emits :class:<code>UserWarning</code>.</p>
               </div>
@@ -4760,8 +4759,7 @@ per-argument for <code>args_mapping</code>).  Available <code>%</code>-style pla
 <li><code>%(target_name)s</code> — replacement callable, renamed keyword, or replacement attribute name,
   depending on the warning kind</li>
 <li><code>%(target_path)s</code> — fully-qualified replacement callable or replacement attribute path</li>
-<li><code>%(argument_map)s</code> — formatted <code>\`old\` -&gt; \`new\``` string, or</code>`old` (kept)<code>for an argument
-  mapped to</code>""<code>. Available in per-argument warnings from</code>ARGS_REMAP`` and dataclass field aliases
+<li><code>%(argument_map)s</code> — formatted <code>\`old\` -&gt; \`new\``` string, or</code>`old` (kept)<code>for an argument mapped to</code>""<code>. Available in per-argument warnings from</code>ARGS_REMAP`` and dataclass field aliases
   that automatically map constructor keywords on the wrapped class.</li>
 </ul>
 <p>Example: <code>"v%(deprecated_in)s:</code>%(source_name)s<code>-&gt;</code>%(target_name)s<code>"</code>.</p>
@@ -5684,8 +5682,7 @@ reading it in a hot loop, or pass <code>num_warns</code> to cap warning-path del
             <td>
               <div class="doc-md-description">
                 <p>The <code>__name__</code> of the module being deprecated.  When omitted (or <code>None</code>), the caller's
-<code>__name__</code> is detected automatically via <code>sys._getframe()</code>, so calling <code>deprecated_module(
-deprecated_in="1.0", remove_in="2.0")</code> from inside a module body works without explicitly passing
+<code>__name__</code> is detected automatically via <code>sys._getframe()</code>, so calling <code>deprecated_module( deprecated_in="1.0", remove_in="2.0")</code> from inside a module body works without explicitly passing
 <code>__name__</code>.  Auto-detection reads the <em>direct</em> caller frame, so it must be called straight from the
 module body — not from a helper function (which would deprecate the helper's module) and not from a
 script run as <code>__main__</code> (which would deprecate <code>"__main__"</code>).  Pass <code>name</code> explicitly to
@@ -6322,9 +6319,10 @@ the distribution named like <em>module</em>, else from its top-level package, as
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If <code>current_version</code> is not a valid PEP 440 version, <code>min_grace</code> is not a valid window, or
-<code>rules</code> is empty, names an unknown rule, or holds only the <code>min-grace</code> rule that <code>min_grace</code>
-switches off. An empty selection would evaluate nothing and look clean.</p>
+                <p>If <code>min_grace</code> is not a valid window, or <code>rules</code> is empty, names an unknown rule, or holds
+only the <code>min-grace</code> rule that <code>min_grace</code> switches off. An empty selection would evaluate nothing
+and look clean. Also if <code>current_version</code> is not a valid PEP 440 version and <code>packaging</code> is installed;
+without <code>packaging</code> the version is not judged, and the rules that need it leave gaps.</p>
               </div>
             </td>
           </tr>
@@ -7849,7 +7847,7 @@ directly. <code>None</code> skips the rule; a bare <code>"1"</code> is rejected 
 component with everything below it reset (<code>1.2</code> → <code>1.5</code> or <code>2.0</code>, never <code>2.3</code>); a coarser bump
 always satisfies the window regardless of the count (<code>1.2</code> → <code>2.0</code> clears <code>"0.3"</code>), a finer one
 never does. The count restricts distance only within its own component. A table keyed by kind --
-<code>"function"</code>, <code>"class"</code>, <code>"instance"</code>, <code>"module"</code> -- gives each kind its own window (unreleased):
+<code>"function"</code>, <code>"class"</code>, <code>"instance"</code>, <code>"module"</code> -- gives each kind its own window (since v0.17):
 <code>{"module": "1.0", "instance": None}</code>. A kind left out keeps <code>"0.3"</code>, <code>None</code> switches that kind off,
 and any other key raises :class:<code>ValueError</code>.</p>
               </div>
@@ -8565,6 +8563,16 @@ nothing.</p>
 <code>current_version</code> is supplied explicitly but is not a valid PEP 440
 version string and <code>packaging</code> is installed. Also raised for a static result with <code>recursive=False</code>
 or <code>include_members=False</code> because its scan options are already fixed.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <em>module</em> is a function or method.</p>
               </div>
             </td>
           </tr>

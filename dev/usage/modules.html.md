@@ -66,7 +66,7 @@ deprecated_module(
 
 ## Mode 2 — redirect to a replacement module
 
-Use this when you rename an entire module. Attribute lookups missing from the old module's `__dict__` are forwarded to `new_calculator`, so callers get both a warning and the correct value. Real attributes already defined in the old module (functions, constants) are served from its `__dict__` directly; they warn but are **not forwarded**.
+Use this when you rename an entire module. Attribute lookups missing from the old module's `__dict__` are forwarded to `new_calculator`, so callers get both a warning and the correct value. Dunders and underscore names are not forwarded, except a private name listed in the old module's `__all__` (since v0.17). Real attributes already defined in the old module (functions, constants) are served from its `__dict__` directly; they warn but are **not forwarded**.
 
 Redirect cycle detection uses context-local state and restores the prior state when the outer lookup finishes. Cyclic redirects raise `AttributeError` rather than recursing indefinitely. Contexts copied during a lookup can resolve the same name again after that lookup finishes. This applies whether it returned a value or raised an exception.
 
@@ -151,7 +151,7 @@ True
 
 </details>
 
-!!! info "Changed (unreleased)"
+!!! info "Changed in v0.17"
 
     A redirect shim without its own `__all__` now gets one from its target, and a private name listed in `__all__` is forwarded and warns like a public name. Before this change, `from old_module import *` on such a shim bound all of the shim's own names, including `deprecated_module`, and missed every forwarded name.
 

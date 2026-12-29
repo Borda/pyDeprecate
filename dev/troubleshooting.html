@@ -5054,7 +5054,7 @@
 <p><strong>Q:</strong> My deprecated <code>functools.singledispatch</code> source fails with <code>TypeError: ... requires at least 1 positional argument</code> or receives unexpected keywords. A source with <code>__signature__</code> differing from its real call shape can also reject calls the plain function accepts.</p>
 <p>Two cases still differ from calling the source directly:</p>
 <ul>
-<li><strong>Deprecated names with <code>TargetMode.ARGS_REMAP</code>, or any <code>args_extra</code>.</strong> Rewriting can turn positional values into keywords. For a nonempty <code>*args</code> tail, the wrapper rebuilds the leading positional values after remapping and preserves the tail in order. Keep the dispatcher outside the rename: decorate a plain <code>def</code> accepting both names, then call the dispatcher positionally.</li>
+<li><strong>Deprecated names with <code>TargetMode.ARGS_REMAP</code>, or any <code>args_extra</code>.</strong> Rewriting can turn positional values into keywords. For a nonempty <code>*args</code> tail, the wrapper rebuilds the leading positional values after remapping and preserves the tail in order, except when one remap is stacked over another: then the outer rename moves only keywords, so pass the renamed argument by name. Keep the dispatcher outside the rename: decorate a plain <code>def</code> accepting both names, then call the dispatcher positionally.</li>
 <li><strong>A patched <code>__signature__</code> omits accepted positional parameters.</strong> The wrapper checks positional argument count against <code>inspect.signature(source)</code>. Calls filling more slots than that signature lists raise <code>TypeError: ... takes N positional argument(s) but got M positional argument(s)</code>. This can reject calls the real source accepts. List every positional slot in <code>__signature__</code>, or give it a <code>*args</code> parameter.</li>
 </ul>
 <h3 id="why-does-a-classmethod-receiver-keyword-raise-even-when-mapped-to-an-empty-string">Why does a classmethod receiver keyword raise even when mapped to an empty string?<a class="headerlink" href="#why-does-a-classmethod-receiver-keyword-raise-even-when-mapped-to-an-empty-string" title="Permanent link">🔗</a></h3>
@@ -5909,7 +5909,7 @@
 <p>Three modes are available.</p>
 <ul>
 <li><strong>Mode 1, without <code>target=</code>:</strong> The module's <code>__class__</code> becomes an intercepting wrapper. It delivers a <code>FutureWarning</code> on every public attribute access, including functions, classes, and constants already in <code>__dict__</code>.</li>
-<li><strong>Mode 2</strong> (<code>target=new_module</code>) also forwards every missing-attribute lookup to the replacement module, optionally with <code>attrs_mapping</code> for per-name redirects. Use it when callers must be redirected to the new name transparently.</li>
+<li><strong>Mode 2</strong> (<code>target=new_module</code>) also forwards missing-attribute lookups to the replacement module, optionally with <code>attrs_mapping</code> for per-name redirects. Dunders and underscore names stay local, except a private name listed in the old module's <code>__all__</code> (since v0.17). Use it when callers must be redirected to the new name transparently.</li>
 <li><strong>Mode 3</strong> uses <code>deprecated_instance()</code> in the parent package <code>__init__.py</code> to expose the old module name as a deprecated attribute; no extra API is needed.</li>
 </ul>
 <p><code>num_warns=-1</code> is the default and delivers on every access; <code>0</code> delivers none and a positive <code>N</code> delivers exactly <code>N</code>. See the <a href="usage/modules.html">module deprecation guide</a> for each mode with runnable examples.</p>
@@ -5948,7 +5948,7 @@
 <a id="__codelineno-90-6" name="__codelineno-90-6" href="#__codelineno-90-6"></a>
 <a id="__codelineno-90-7" name="__codelineno-90-7" href="#__codelineno-90-7"></a><span class="n">deprecated_module</span><span class="p">(</span><span class="vm">__name__</span><span class="p">,</span> <span class="n">target</span><span class="o">=</span><span class="n">_new_calculator</span><span class="p">,</span> <span class="n">deprecated_in</span><span class="o">=</span><span class="s2">"2.0"</span><span class="p">,</span> <span class="n">remove_in</span><span class="o">=</span><span class="s2">"3.0"</span><span class="p">)</span>
 </code></pre></div>
-<p>The star import copies the replacement's objects, so identity checks and pickles can use those bindings. <code>target=</code> names the replacement in the warning and forwards eligible missing names. A shim without its own <code>__all__</code> derives a list from the target and its own eligible public names (unreleased change). An unlisted private name uses normal local lookup. In tests, patch the binding the caller reads, whether it lives on the shim, the replacement, or the consumer. See <a href="usage/modules.html#typed-redirect-shims">Typed redirect shims</a> for the <code>if TYPE_CHECKING:</code> variant.</p>
+<p>The star import copies the replacement's objects, so identity checks and pickles can use those bindings. <code>target=</code> names the replacement in the warning and forwards eligible missing names. A shim without its own <code>__all__</code> derives a list from the target and its own eligible public names (since v0.17). An unlisted private name uses normal local lookup. In tests, patch the binding the caller reads, whether it lives on the shim, the replacement, or the consumer. See <a href="usage/modules.html#typed-redirect-shims">Typed redirect shims</a> for the <code>if TYPE_CHECKING:</code> variant.</p>
 <h3 id="can-a-context-copied-during-a-module-redirect-resolve-the-same-name-later">Can a context copied during a module redirect resolve the same name later?<a class="headerlink" href="#can-a-context-copied-during-a-module-redirect-resolve-the-same-name-later" title="Permanent link">🔗</a></h3>
 <p>Yes. Redirect guards expire when the original lookup finishes, whether it returns a value or raises. Later work in a copied context can resolve the same name normally.</p>
 <p><strong>Q:</strong> A redirect target captures <code>contextvars.copy_context()</code> while resolving a missing attribute. Can later work in that context access the same deprecated attribute?</p>
@@ -5957,7 +5957,7 @@
 <p>Yes, <code>from module import *</code> still invokes the warning path. CPython's <code>IMPORT_STAR</code> calls <code>getattr(module, name)</code> once for each imported public name. It uses <code>__all__</code> if present, otherwise all non-underscore names.</p>
 <p><strong>Q:</strong> I used <code>from old_calculator import *</code> after calling <code>deprecated_module()</code> on it. Does that star import emit a <code>FutureWarning</code>, or does it slip through silently?</p>
 <p>Each call passes through <code>_DeprecatedModuleWrapper.__getattribute__</code>, like any other attribute access. Standard warning filters can suppress repeated display.</p>
-<p>This holds for Mode 1 and Mode 2 of <code>deprecated_module()</code>. In Mode 2 a module without its own <code>__all__</code> derives a list from the replacement's exports and the shim's eligible public names (unreleased change). The derived list omits explicitly removed names and dunders found only on the replacement.</p>
+<p>This holds for Mode 1 and Mode 2 of <code>deprecated_module()</code>. In Mode 2 a module without its own <code>__all__</code> derives a list from the replacement's exports and the shim's eligible public names (since v0.17). The derived list omits explicitly removed names and dunders found only on the replacement.</p>
 <p>A PEP 562 module-level <code>__getattr__</code> hook would fire only for missing names. It would miss <code>IMPORT_STAR</code> lookups of existing names and leave them unwarned.</p>
 <h3 id="why-does-num_warns-1-still-appear-in-profiling">Why does <code>num_warns=-1</code> still appear in profiling?<a class="headerlink" href="#why-does-num_warns-1-still-appear-in-profiling" title="Permanent link">🔗</a></h3>
 <p><code>-1</code> disables only budget accounting. Each public access still looks up module deprecation metadata and delivers the configured warning path; the standard warnings filter may suppress repeated display, but it still evaluates the warning. Use a finite <code>num_warns</code> when the warning delivery work itself must stop after a known number of accesses.</p>
@@ -6639,7 +6639,7 @@
 <p><strong>Q:</strong> The pyDeprecate GitHub Action warns <code>the pyDeprecate report is not of layout version 1; ignoring it</code> and adds no gap annotations or job summary, although the CLI ran.</p>
 <p>The step still uses the CLI's exit code, so the gate result remains correct. Only annotations and the summary are skipped.</p>
 <ul>
-<li>Pin the action to the installed release, such as <code>uses: Borda/pyDeprecate@v0.16.0</code>.</li>
+<li>Pin the action to the installed release, such as <code>uses: Borda/pyDeprecate@v0.17.0</code>.</li>
 <li>Alternatively, keep <code>install: true</code> so the action installs the CLI from its own ref.</li>
 </ul>
 <h3 id="why-does-a-pydeprecate-annotation-show-no-file-or-line">Why does a pyDeprecate annotation show no file or line?<a class="headerlink" href="#why-does-a-pydeprecate-annotation-show-no-file-or-line" title="Permanent link">🔗</a></h3>
@@ -6750,7 +6750,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 27, 2026 23:03:23 UTC">2026-12-27</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 13:08:06 UTC">2026-12-29</span>
   </span>
 
     

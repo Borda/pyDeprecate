@@ -57,7 +57,7 @@ For audits of deprecations a project already declares, ask:
 
 > “Audit `src/acme` with pyDeprecate and list what is misconfigured, chained, expired or badly scheduled; do not edit.”
 
-The audit skill runs the CLI audits, reads every gap, and returns findings by rule with their source location. It edits only after you confirm a fix list, and it adds pre-commit, GitHub Action or pytest gates only when asked. Run the following command only when it is safe to execute the package and submodule initializers. The temporary directory holds the report, while import-time code runs in the current environment. The command uses options available since v0.16.
+The audit skill runs the CLI audits, reads every gap, and returns findings by rule, with their source location where one exists (`deprecated_instance` objects have none). It edits only after you confirm a fix list, and it adds pre-commit, GitHub Action or pytest gates only when asked. Run the following command only when it is safe to execute the package and submodule initializers. The temporary directory holds the report, while import-time code runs in the current environment. The command uses options available since v0.16.
 
 ```bash
 report_dir="$(mktemp -d)" &&
@@ -75,9 +75,9 @@ Paste this block into the project's `AGENTS.md`, `CLAUDE.md` or the equivalent f
 
 - Keep backward compatibility only for what already shipped in a release we still support (fetch tags first). If there are signs that stored data or a deployment uses the old form, or you cannot tell whether it was released, ask. Otherwise, if no supported release contains it, change it in place: no shim, alias, fallback or type coercion.
 - Deprecate public APIs with pyDeprecate (`pip install pyDeprecate`, `from deprecate import deprecated`). Do not hand-write `warnings.warn` forwarding shims.
-- Always pass `deprecated_in`, `remove_in` and an explicit `target`. For a function, that is the replacement callable, `TargetMode.NOTIFY` or `TargetMode.ARGS_REMAP`; for a module move, it is the replacement module.
+- Always pass `deprecated_in`, `remove_in` and an explicit `target`. For a function, that is the replacement callable, `TargetMode.NOTIFY` or `TargetMode.ARGS_REMAP`; for a module move, it is the replacement module. The exception is `deprecated_fields` (since v0.17), which takes no `target` because its mapping names the new field.
 - Pick the decorator for each case from https://borda.github.io/pyDeprecate/llms.txt.
-- After a change that touches deprecations, run `pydeprecate all src/acme --gate=policy --strict` and fix every finding. Never suppress one with `--exit-zero` or `--ignore`.
+- After a change that touches deprecations, run `pydeprecate all src/acme --gate=policy --strict` and fix every finding. Never suppress one with `--exit-zero` or `--ignore`. The command imports the package and runs its module-level code; if imports are unsafe, first check the installed version with `python -m pip show pyDeprecate`. Only on v0.16 or later, run `pydeprecate expiry src/acme --static` and `pydeprecate policy src/acme --static`. On older or unknown versions, inspect source files only. Report which checks you could not run.
 ```
 
 Replace `src/acme` with your package path. The last line needs `pip install 'pyDeprecate[audit]'` in the environment where the agent runs.

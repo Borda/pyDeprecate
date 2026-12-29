@@ -207,8 +207,8 @@ from deprecate import deprecated
 class Config:
     timeout_ms: int = 30_000  # renamed from `timeout`
 
-    @property
     @deprecated(deprecated_in="1.0", remove_in="2.0")
+    @property
     def timeout(self) -> int:
         """Deprecated — use ``timeout_ms`` instead."""
         return self.timeout_ms // 1000

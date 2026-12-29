@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-10-29",
-  "dateModified": "2026-12-22"
+  "dateModified": "2026-12-29"
 }
 </script>
 
@@ -2709,7 +2709,7 @@
 <summary>Older payloads and the <code>find_class</code> workaround</summary>
 <p>A payload pickled before the in-place deprecation loads only while its recorded <code>module.qualname</code> still names the real class. Once that name is rebound to the proxy, loading fails.</p>
 <p>Re-pickling before deprecating does not help. A payload written while the name is still bound to the real class names that class directly. Load such payloads through a <code>pickle.Unpickler.find_class</code> override that unwraps the proxy.</p>
-<p>This includes exception and <code>OrderedDict</code> subclasses, whose inherited <code>__reduce__</code> calls the class. Enum members using the standard by-value reducer load back as the same member. Custom <code>__reduce_ex__</code> overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise <code>PicklingError</code>.</p>
+<p>This includes exception and <code>OrderedDict</code> subclasses, whose inherited <code>__reduce__</code> calls the class. Enum members using the standard by-value reducer load back as the same member. A payload written before the deprecation calls the class by its published name, so loading it emits the deprecation warning and fails under warnings-as-errors. Custom <code>__reduce_ex__</code> overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise <code>PicklingError</code>.</p>
 </details>
 <h3 id="pickled-instances-of-a-class-deprecated-in-place-load-only-while-the-deprecation-is-in-place">Pickled instances of a class deprecated in place load only while the deprecation is in place<a class="headerlink" href="#pickled-instances-of-a-class-deprecated-in-place-load-only-while-the-deprecation-is-in-place" title="Permanent link">🔗</a></h3>
 <p>Their payload names one of pyDeprecate's rebuild helpers instead of the class, so the loading process needs pyDeprecate installed. Once the deprecation is removed, the helpers refuse the plain class with <code>AttributeError</code>.</p>
@@ -2787,9 +2787,10 @@
 <p>The full audit imports the package, so its <u>module-level code runs</u> and its runtime dependencies must be installed in the scanning environment. The import-mode remote pre-commit hooks therefore only suit packages without such dependencies; use a <code>repo: local</code> hook otherwise.</p>
 <p>See <a href="audit/index.html">Audit Tools</a> and <a href="audit/cli.html">the CLI reference</a>.</p>
 <h3 id="a-rename-stacked-on-a-replaced-class-is-a-gap">A rename stacked on a replaced class is a gap<a class="headerlink" href="#a-rename-stacked-on-a-replaced-class-is-a-gap" title="Permanent link">🔗</a></h3>
-<p>The full audit also lists the deprecated methods that callers still reach on the original class behind a <code>deprecated_class</code> proxy. When proxies are stacked, and one layer replaces the class while <em>another</em> redirects attribute names with <code>attrs_mapping</code>, the audit does not work out which name reaches which method. If the original class has deprecated methods, the audit reports this gap instead, and <code>--strict</code> fails:</p>
+<p>The full audit also lists the deprecated methods that callers still reach on the original class behind a <code>deprecated_class</code> proxy. When proxies are stacked, one layer can replace the class while <em>another</em> redirects attribute names with <code>attrs_mapping</code>. If the replacing layer still lets a name fall back to the original class (a <code>None</code> entry in its own <code>attrs_mapping</code> for a name the replacement lacks), the audit does not work out which name reaches which method. It then reports this gap for an original class with deprecated methods, and <code>--strict</code> fails:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>pydeprecate gap: module not audited: mypackage.Catalog: a stacked proxy renames attributes of a replaced source
 </code></pre></div>
+<p>A replacing layer with no such entry and no callable <code>skip_if</code> hides every original method behind the proxy, so there is nothing to list and no gap. A callable <code>skip_if</code> gets a gap of its own, because it can expose more members at run time.</p>
 <p>Declare the replacement and the renames in <strong>one</strong> <code>deprecated_class</code>, which the audit can read. This works when the replacement has every name the renames lead to; otherwise check the deadlines of the original class's methods yourself. The deadlines of the proxies themselves are always checked.</p>
 <h3 id="cli-static-covers-expiry-and-policy-only-and-only-what-the-source-spells">CLI <code>--static</code> covers <code>expiry</code> and <code>policy</code> only, and only what the source spells<a class="headerlink" href="#cli-static-covers-expiry-and-policy-only-and-only-what-the-source-spells" title="Permanent link">🔗</a></h3>
 <p><code>pydeprecate expiry --static</code> and <code>policy --static</code> read the source with <code>ast</code>. <code>check</code>, <code>chains</code>, <code>all</code> and <code>status</code> need the imported wrappers, so they have no static mode.</p>
@@ -2810,7 +2811,7 @@
 <li>It cannot resolve wrappers built in loops, in <code>if</code> blocks or through <code>getattr</code>, <code>importlib</code> or <code>exec</code>; a loop or branch use of <code>deprecated</code> prints an <code>unrecognized use</code> gap. A computed <code>globals()</code> or <code>setattr(sys.modules[...])</code> write leaves every wrapper of that module unresolved.</li>
 <li>It cannot see a proxy built from the private <code>_DeprecatedProxy</code> directly.</li>
 <li>It cannot see a deprecated object or configured decorator imported from outside the scanned package.</li>
-<li>A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named <code>dataclass</code> that replaces the class, a class attribute that copies a bound method through an alias of an imported instance, and members a nested class inherits under its own <code>@deprecated_class</code>. An empty nested class under a replacement proxy can give a gap the import scan does not need.</li>
+<li>A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named <code>dataclass</code> that replaces the class, and a class attribute that copies a bound method through an alias of an imported instance. An empty nested class under a replacement proxy can give a gap the import scan does not need.</li>
 </ul>
 <p>It reads a <code>target</code> imported from outside the package as a replacement, even when it holds <code>None</code> or a <code>TargetMode</code> member. Members inherited from a base class outside the package are a gap. Its <code>--report-json</code> table names a replacement by its source text.</p>
 <p>See <a href="audit/cli.html#static-mode">Static mode</a>.</p>
@@ -2853,7 +2854,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 22, 2026 18:37:35 UTC">2026-12-22</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 13:08:06 UTC">2026-12-29</span>
   </span>
 
     

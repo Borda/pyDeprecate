@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-16"
+  "dateModified": "2026-12-29"
 }
 </script>
 
@@ -1978,7 +1978,7 @@
 <p><code>attrs_mapping</code> also works here without a <code>target</code>. <code>{"old_name": "new_name"}</code> serves the module's own <code>new_name</code> for <code>old_name</code>, even when <code>old_name</code> still exists in the module, and <code>{"gone": None}</code> makes <code>gone</code> raise <code>AttributeError</code>. Use it to rename or remove a module attribute in place.</p>
 <p><strong>Call it at module top level when omitting <code>name</code>.</strong> Auto-detection reads the caller frame's <code>__name__</code>. This only names the intended module when the call sits directly in the module body. Calling without <code>name</code> from a function or class body (e.g. a <code>_setup_deprecations()</code> helper) raises <code>TypeError</code>. The frame's <code>__name__</code> would point at the enclosing module and silently deprecate all of it. Pass <code>name</code> explicitly to call from any other scope.</p>
 <h2 id="mode-2-redirect-to-a-replacement-module">Mode 2 — redirect to a replacement module<a class="headerlink" href="#mode-2-redirect-to-a-replacement-module" title="Permanent link">🔗</a></h2>
-<p>Use this when you rename an entire module. Attribute lookups missing from the old module's <code>__dict__</code> are forwarded to <code>new_calculator</code>, so callers get both a warning and the correct value. Real attributes already defined in the old module (functions, constants) are served from its <code>__dict__</code> directly; they warn but are <strong>not forwarded</strong>.</p>
+<p>Use this when you rename an entire module. Attribute lookups missing from the old module's <code>__dict__</code> are forwarded to <code>new_calculator</code>, so callers get both a warning and the correct value. Dunders and underscore names are not forwarded, except a private name listed in the old module's <code>__all__</code> (since v0.17). Real attributes already defined in the old module (functions, constants) are served from its <code>__dict__</code> directly; they warn but are <strong>not forwarded</strong>.</p>
 <p>Redirect cycle detection uses context-local state and restores the prior state when the outer lookup finishes. Cyclic redirects raise <code>AttributeError</code> rather than recursing indefinitely. Contexts copied during a lookup can resolve the same name again after that lookup finishes. This applies whether it returned a value or raised an exception.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1"># phmdoctest:skip — CI template; new_calculator is not installed</span>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="c1"># old_calculator.py — DEPRECATED API — redirect to new_calculator</span>
@@ -2048,7 +2048,7 @@
 </details>
 
 <div class="admonition info">
-<p class="admonition-title">Changed (unreleased)</p>
+<p class="admonition-title">Changed in v0.17</p>
 <p>A redirect shim without its own <code>__all__</code> now gets one from its target, and a private name listed in <code>__all__</code> is forwarded and warns like a public name. Before this change, <code>from old_module import *</code> on such a shim bound all of the shim's own names, including <code>deprecated_module</code>, and missed every forwarded name.</p>
 </div>
 <h3 id="what-the-shim-exports">What the shim exports<a class="headerlink" href="#what-the-shim-exports" title="Permanent link">🔗</a></h3>
@@ -2184,7 +2184,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 16, 2026 15:49:31 UTC">2026-12-16</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 13:08:06 UTC">2026-12-29</span>
   </span>
 
     

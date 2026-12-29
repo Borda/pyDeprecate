@@ -78,7 +78,7 @@ not checked: ()
 
 </details>
 
-- **Check `gaps` as well as `findings`.** A submodule that fails to import leaves a gap and emits a `UserWarning`. A warnings-as-errors filter raises that warning before the result is returned. An undetected version or missing `packaging` library leaves a gap while the checks that can still run continue. The `validate_*` functions raise an error for a missing version or library.
+- **Check `gaps` as well as `findings`.** A submodule that fails to import leaves a gap and emits a `UserWarning`. A warnings-as-errors filter raises that warning before the result is returned. An undetected version or missing `packaging` library leaves a gap while the checks that can still run continue. `validate_deprecation_expiry` raises for a missing version or `packaging`, `validate_deprecation_policy` raises for a missing `packaging`, and `validate_deprecation_chains` needs neither.
 - **Accept a known finding by its `id`**, the same string the CLI report and its baselines use. See [the pytest example](../audit/ci-integration.md#pytest-integration).
 - **Pass settings as arguments.** `rules` selects the rules, *all ten* by default, and `min_grace` sets the grace window. The function reads no `pyproject.toml`, ignore list or baseline.
 - **Match on `id` or `rule`, not on text.** Ids, rule values and field names are stable; the wording of messages and gaps may change.
@@ -779,10 +779,10 @@ The function accepts the same `module`, `recursive`, and `include_members` argum
 
 `generate_deprecation_table()` renders discovered wrapper metadata as a Markdown table suitable for embedding in your project documentation. It supports two `style=` options:
 
-| Style                 | Layout                                                                                                                                                                  |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"compact"` (default) | One row per wrapper with a **Current Status** column: `📢 Deprecation Active`, `💥 Past Removal Date`, `ℹ️ No Removal Target`, and the other labels in the table below. |
-| `"matrix"`            | One column per release, with `D` (deprecated), `R` (remove), and `D/R` (both in the same release) markers.                                                              |
+| Style                 | Layout                                                                                                                                                                                                                                                                                             |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"compact"` (default) | One row per wrapper with a **Current Status** column: `📢 Deprecation Active`, `💥 Past Removal Date`, `ℹ️ No Removal Target`, and the other labels in the table below. For stacked deprecations, the status is the most urgent one of all layers, while the version columns show the outer layer. |
+| `"matrix"`            | One column per release, with `D` (deprecated), `R` (remove), and `D/R` (both in the same release) markers.                                                                                                                                                                                         |
 
 **Equivalent release spellings.** Matrix columns combine spellings such as `1.0`, `v1.0`, and `1.0.0` under the shortest spelling when the `audit` extra is installed. Without `packaging`, only the `v` prefix is ignored.
 
