@@ -826,12 +826,20 @@ class _ModuleAnalyzer:
             value = value.args[1]
         if isinstance(value, (ast.Name, ast.Attribute)):
             bound = self._binding(node=value)
-            # an attribute of an instance, which looks like any plain value, named like a method a class here deprecates
-            if (
-                isinstance(value, ast.Attribute)
-                and isinstance(bound, _PlainValue)
-                and isinstance(self._factory_input(obj=value.value, members=None), _PlainValue)
-                and self._unresolved_member(source=value, member=bound)
+            # an attribute of an instance, named like a method a class here deprecates
+            if isinstance(value, ast.Attribute) and (
+                # built on the spot from a class that serves the method, so nothing binds the instance
+                (
+                    isinstance(value.value, ast.Call)
+                    and value.attr
+                    in self._served_methods({"": self._factory_input(obj=value.value.func, members=None)})
+                )
+                # a bound instance looks like any plain value
+                or (
+                    isinstance(bound, _PlainValue)
+                    and isinstance(self._factory_input(obj=value.value, members=None), _PlainValue)
+                    and self._unresolved_member(source=value, member=bound)
+                )
             ):
                 self._unfollowed(
                     node=value, reason="is not resolved, so the deprecated method it may copy is not audited"
@@ -1909,7 +1917,8 @@ class _ModuleAnalyzer:
                 and len(policy_types) > 1
                 and self.targets.classify(node=obj, shadow=shadow, depth=0).value[0] != "data"
             )
-            or self._picks_unread_input(obj=obj, shadow=shadow, members=members)  # picked at runtime
+            # picked at runtime; a lone lookup usually gives plain data, which carries no deprecation
+            or self._picks_unread_input(obj=obj, shadow=shadow, members=members, lone=False)
         ):
             wrapper.unresolved_input = ast.unparse(obj)
         # an ``args_mapping`` only matters when calling the proxy, and the target may not be callable
@@ -1985,17 +1994,18 @@ class _ModuleAnalyzer:
         )
 
     def _picks_unread_input(
-        self, obj: ast.expr, shadow: Mapping[str, list], members: Optional[Mapping[str, _Value]]
+        self, obj: ast.expr, shadow: Mapping[str, list], members: Optional[Mapping[str, _Value]], *, lone: bool = True
     ) -> bool:
         """Tell whether a factory input picks its object at runtime and a candidate may carry a deprecation.
 
         A candidate counts when it is a wrapper or a class that serves one, a call that may return one, or a name that
         would leave the wrapper unresolved on its own. ``new_a if flag else new_b`` over two plain functions hides
-        nothing, whichever one it gives.
+        nothing, whichever one it gives. With *lone*, a lookup or a call is such a pick even as the whole input.
 
         """
         candidates = _selected_values(obj)
-        if candidates == [obj]:
+        # the caller judges an input that spells its object, such as a name
+        if candidates == [obj] and not (lone and isinstance(obj, (ast.Subscript, ast.Call))):
             return False
         for candidate in candidates:
             if isinstance(candidate, ast.Call):

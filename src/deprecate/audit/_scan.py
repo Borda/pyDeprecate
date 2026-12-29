@@ -622,6 +622,28 @@ def _member_defined_in_other_package(obj: Any, module_name: str) -> bool:  # noq
     return owner is not None and _defined_in_other_package(owner, module_name)
 
 
+def _stored_module(cls: type) -> Optional[str]:
+    """Return the module name Python stored on a class, or ``None`` when it stored none.
+
+    A class that ``type(...)`` creates in a namespace without ``__name__``, as ``exec`` in a new dict is, has none. The
+    built-in descriptor reads the stored name, so no metaclass hook of the audited package runs.
+
+    Examples:
+        >>> _stored_module(inspect.Signature)
+        'inspect'
+        >>> namespace = {}
+        >>> exec("Bare = type('Bare', (), {})", namespace)
+        >>> _stored_module(namespace["Bare"]) is None
+        True
+
+    """
+    try:
+        module = type.__dict__["__module__"].__get__(cls)
+    except AttributeError:
+        return None
+    return module if isinstance(module, str) else None
+
+
 def _nested_class_names(
     cls: type,
     members: Sequence[tuple[str, Any]],
@@ -648,16 +670,15 @@ def _nested_class_names(
         # A metaclass attribute alone is not a binding on the scanned class.
         if not any(attr in namespace for namespace in namespaces):
             continue
-        module = type.__dict__["__module__"].__get__(obj)
+        module = _stored_module(obj)
         # skip classes without a module name, from another package, or from an excluded module
-        if not isinstance(module, str) or not _same_top_package(module, module_name) or _is_excluded(module, exclude):
+        if module is None or not _same_top_package(module, module_name) or _is_excluded(module, exclude):
             continue
         name = type.__dict__["__name__"].__get__(obj)
         qualified = type.__dict__["__qualname__"].__get__(obj)
         # A subclass can rebind a base's nested class. Its defining parent need not own the public alias.
         if not any(
-            module == type.__dict__["__module__"].__get__(base)
-            and qualified == f"{type.__dict__['__qualname__'].__get__(base)}.{name}"
+            module == _stored_module(base) and qualified == f"{type.__dict__['__qualname__'].__get__(base)}.{name}"
             for base in mro
         ):
             continue
@@ -683,7 +704,7 @@ def _field_bases(cls: type, module_name: str, module_classes: Optional[frozenset
         if not layers or (module_classes is not None and id(base) in module_classes):
             continue
         # Leave other modules' public declarations to their own scan.
-        owner = type.__dict__["__module__"].__get__(base)
+        owner = _stored_module(base)
         name = type.__dict__["__name__"].__get__(base)
         if (owner != module_name or module_classes is None) and not name.startswith("_"):
             continue
@@ -1140,8 +1161,8 @@ def _proxy_members(
     *layers, wrapped = _proxy_sources(obj)
     if not issubclass(type(wrapped), type):
         return []
-    module = type.__dict__["__module__"].__get__(wrapped)
-    if not isinstance(module, str):
+    module = _stored_module(wrapped)
+    if module is None:
         _report_omission(subject=f"{info.module}.{info.function}", reason="cannot identify proxy source module")
         return []
     if not _same_top_package(module, info.module) or _is_excluded(modname=module, exclude=exclude):
@@ -1165,7 +1186,8 @@ def _proxy_members(
     _defer_claim(unclaimed, _FieldClaim(wrapped, info.function, module_classes), eligible=only is None)
     rows = [] if only is not None and not only else scan(only=only, unclaimed=unclaimed)
     # An unsettled reason matters only when the source has deprecations beyond the reported ones, which are a subset.
-    if reason and len(scan()) > len(rows):
+    # An empty record of listed declarations counts those a base without a public binding leaves to this class.
+    if reason and len(scan(seen=set())) > len(rows):
         _report_omission(subject=f"{info.module}.{info.function}", reason=reason)
     return rows
 
@@ -1180,8 +1202,7 @@ def _defines_class(obj: Any, mod_name: str) -> bool:  # noqa: ANN401
         False
 
     """
-    # the built-in descriptor reads the stored name, so no metaclass hook of the audited package runs
-    return issubclass(type(obj), type) and type.__dict__["__module__"].__get__(obj) == mod_name
+    return issubclass(type(obj), type) and _stored_module(obj) == mod_name
 
 
 def _scan_module_member(
@@ -1482,6 +1503,8 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
         >>> _holds_module(child=Path(inspect.__file__).parent / "json", package="json", exclude=[])
         True
         >>> _holds_module(child=Path(inspect.__file__).parent / "json", package="json", exclude=["json.*"])
+        True
+        >>> _holds_module(child=Path(inspect.__file__).parent / "json", package="json", exclude=["json"])
         False
 
     """
@@ -1502,7 +1525,8 @@ def _holds_module(child: Path, package: str, exclude: Sequence[str]) -> bool:
             continue
         for path in entries:
             name = _importable_name(path)
-            if name is None or _is_excluded(f"{parent}.{name}", exclude):
+            # an initializer is the package itself, so only a pattern that covers the package leaves it out
+            if name is None or _is_excluded(parent if name == "__init__" else f"{parent}.{name}", exclude):
                 continue
             # A failed stat must not cost the remaining entries their inspection.
             try:

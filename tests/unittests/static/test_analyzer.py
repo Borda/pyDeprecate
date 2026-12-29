@@ -533,6 +533,31 @@ class TestImportedClassAlias:
                 False,
                 id="unserved-attribute",
             ),
+            pytest.param({"__init__.py": _PRIVATE_SERVICE_INSTANCE}, "old = _Service().old", True, id="temporary"),
+            pytest.param(
+                {"__init__.py": "from .sibling import _Service\n", "sibling.py": _PRIVATE_SERVICE_INSTANCE},
+                "old = _Service().old",
+                True,
+                id="temporary-of-imported-class",
+            ),
+            pytest.param(
+                {"__init__.py": _PRIVATE_SERVICE_INSTANCE},
+                "label = _Service().label",
+                False,
+                id="unserved-attribute-of-temporary",
+            ),
+            pytest.param(
+                {"__init__.py": f"from pathlib import Path\n{_PRIVATE_SERVICE_INSTANCE.replace('old', 'parent')}"},
+                "folder = Path(__file__).parent",
+                False,
+                id="namesake-of-stdlib-object",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_SERVICE_INSTANCE}class _Plain:\n    old = 1\n"},
+                "value = _Plain().old",
+                False,
+                id="namesake-of-another-class",
+            ),
         ],
     )
     def test_module_instance_method_copy_matches_import_scan_or_gap(
@@ -540,16 +565,17 @@ class TestImportedClassAlias:
     ) -> None:
         """A module-level copy of an instance's deprecated method is a gap, as the same copy in a class body is.
 
-        A package keeps a shared instance of a private service class whose ``old`` method is expired, and publishes the
-        bound method at module level as ``old``. The private class is not scanned on its own, so the public copy is the
-        only place a strict audit can catch the expired method. The instance's type is not inferred, but a class of the
-        instance's module serves a deprecated ``old``, so the source read must name the copy in a gap. An attribute
-        that no class of the module deprecates stays exact, with no gap.
+        A package keeps a shared instance of a private service class whose ``old`` method is expired, or builds one on
+        the spot, and publishes the bound method at module level as ``old``. The private class is not scanned on its
+        own, so the public copy is the only place a strict audit can catch the expired method. The instance's type is
+        not inferred, but a class the module defines or imports serves a deprecated ``old``, so the source read must
+        name the copy in a gap. An attribute that no class of the module deprecates stays exact, with no gap.
         """
         pkg = probe_package({**files, "__init__.py": f"{files['__init__.py']}{binding}\n"})
         assert (f"{_PKG}:old" in _rows(find_deprecation_wrappers(_PKG))) is gapped
         details = _assert_rows_or_gap(pkg, dynamic=False)
-        assert any("`instance.old` is not resolved" in detail for detail in details) is gapped
+        copied = "_Service().old" if "_Service()" in binding else "instance.old"
+        assert any(f"`{copied}` is not resolved" in detail for detail in details) is gapped
         # a copy that needs no gap stays exact, with no gap of any other kind either
         assert gapped or details == []
 
@@ -983,6 +1009,8 @@ class TestTrackedNamespaceChange:
         )
         pkg = probe_package({"__init__.py": source})
         assert bool(_assert_rows_or_gap(pkg, dynamic=False)) is gapped
+        # the base declares the method itself, whatever the subclass does with it
+        assert f"{_PKG}:Base.old" in _rows(_read_package(pkg)[0])
 
     @pytest.mark.parametrize(
         ("bindings", "flag"),
@@ -1007,6 +1035,8 @@ class TestTrackedNamespaceChange:
         pkg = probe_package({"__init__.py": source, "options.py": "__all__ = []\n"})
         details = _assert_rows_or_gap(pkg, dynamic=False)
         assert any("conditional override of `old`" in detail for detail in details)
+        # the base declares the method itself, whatever the subclass does with it
+        assert f"{_PKG}:Base.old" in _rows(_read_package(pkg)[0])
 
 
 class TestCallFormWrapping:
@@ -1100,7 +1130,18 @@ class TestCallFormWrapping:
                 "_shared if flag else new",
                 id="instance",
             ),
+            pytest.param(
+                "_registry = {{'old': _old}}\nold = {later}(_registry['old'])", "_registry['old']", id="lookup"
+            ),
+            pytest.param("def wrap(fn): return fn\nold = {later}(wrap(_old))", "wrap(_old)", id="call"),
             pytest.param("old = {later}(new if flag else other)", None, id="plain-functions"),
+            pytest.param(
+                "_configs = {{'v1': {{}}}}\n"
+                "old = deprecated_instance(_configs['v1'], deprecated_in='1.0', remove_in='9.0')",
+                None,
+                id="lookup-of-data",
+            ),
+            pytest.param("def wrap(fn): return fn\nold = {later}(wrap(new))", None, id="call-over-plain-function"),
         ],
     )
     def test_runtime_choice_of_input_is_gap(
@@ -1109,9 +1150,10 @@ class TestCallFormWrapping:
         """A wrapper over an input picked at runtime names that input when it may hide a passed deadline.
 
         A package deprecates a function for a far release, but the function it wraps comes from a runtime flag, a
-        fallback or another module, and may already carry an expired deprecation. Importing the package lists that inner
-        deadline. The source read cannot tell which object runs, so a strict audit must say so, also when the choice
-        sits under a second deprecation; a choice between two plain functions hides nothing and needs no gap.
+        fallback, a registry, a helper call or another module, and may already carry an expired deprecation. Importing
+        the package lists that inner deadline. The source read cannot tell which object runs, so a strict audit must say
+        so, also when the choice sits under a second deprecation; a choice between two plain functions, or a helper that
+        receives one, hides nothing and needs no gap.
         """
         later = "deprecated(deprecated_in='1.0', remove_in='9.0')"
         source = (

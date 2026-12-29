@@ -309,7 +309,7 @@ class TestDecorationGuards:
         asks for a target that returns an iterable instead of telling the author to make the generator ``async def``.
         """
         with pytest.raises(
-            TypeError, match=r"Async target `.*async_target` cannot replace generator `gen_target`"
+            TypeError, match=r"Async target `.*async_target` cannot replace generator `gen_target`.*return an iterable"
         ) as e:
             deprecated(target=async_target, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(gen_target)
         assert "Declare" not in str(e.value)
@@ -328,7 +328,9 @@ class TestDecorationGuards:
         that an async generator's target has to return an async iterable, and it must do so when the module defining
         the wrapper is imported, not on the first step.
         """
-        with pytest.raises(TypeError, match=r"cannot replace async generator `async_gen_target`") as err:
+        with pytest.raises(
+            TypeError, match=r"cannot replace async generator `async_gen_target`.*return an async iterable"
+        ) as err:
             deprecated(target=target, stream=None, **_DEPRS_CASE_CONFIG_ARGS)(async_gen_target)
         assert "Declare" not in str(err.value)
 

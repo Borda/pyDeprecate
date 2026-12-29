@@ -283,9 +283,9 @@ If you used `stream=False`, `0` or `""` to silence warnings, those did work befo
 
 ### Async replacements need `async def`
 
-**What you gain:** a wrapper declared `async def` is recognised as a coroutine function, so frameworks and test tools that check `inspect.iscoroutinefunction` treat it correctly. A mismatch now shows up at import with the fix in the message.
+**What you gain:** a wrapper declared `async def` is recognised as a coroutine function, so frameworks and test tools that check `inspect.iscoroutinefunction` treat it correctly. A wrapper that always forwards now fails at import with the fix in the message; one with a callable `skip_if` still fails at its first forwarded call.
 
-**Who is affected:** a sync or generator function that forwards to a coroutine target. With an `async def` target every call already failed. One shape did work: a `def` function forwarding to an object with `async def __call__`, awaited by the caller.
+**Who is affected:** a sync or generator function that forwards to a coroutine target. With an `async def` target every call already failed. Shapes that did work: a `def` function forwarding to an object with `async def __call__`, or to a `functools.partial` subclass with an async `__call__`, awaited by the caller.
 
 ```diff
   @deprecated(target=ProfileClient(), deprecated_in="1.4", remove_in="2.0")
@@ -360,7 +360,7 @@ What `from payments import *` binds in caller code:
 | v0.16   | `deprecated_module`, `legacy_total`, `logging` |
 | v0.17   | `create_invoice`, `legacy_total`               |
 
-To keep a name such as `logging` exported, list what you want in `__all__`. An explicit list behaves the same on v0.16 and v0.17, so you can add it first:
+To keep a name such as `logging` exported, list what you want in `__all__`. An explicit list of public names binds the same names on v0.16 and v0.17, so you can add it first:
 
 ```python
 # phmdoctest:skip — one line of the shim template above

@@ -1399,6 +1399,25 @@ class TestNoSilentMiss:
                 False,
                 id="type-only-store",
             ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nclass Config:\n    if TYPE_CHECKING: helper.__all__.clear()",
+                [],
+                False,
+                id="type-only-in-class",
+            ),
+            pytest.param(
+                "import typing\ndef setup():\n    if typing.TYPE_CHECKING: helper.__all__.clear()\nsetup()",
+                [],
+                False,
+                id="type-only-in-function",
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\ndef setup(TYPE_CHECKING):\n"
+                "    if TYPE_CHECKING: helper.__all__.clear()\nsetup(True)",
+                ["old"],
+                True,
+                id="shadowed-by-parameter",
+            ),
             pytest.param("def setup(): helper.__all__.clear()\nsetup()", ["old"], True, id="startup"),
             pytest.param("helper.__all__[0] = 'other'", ["old"], True, id="item-assignment"),
             pytest.param("helper.__all__.remove('old')", ["old"], True, id="method-call"),

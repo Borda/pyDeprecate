@@ -23,7 +23,7 @@ import sys
 import threading
 import warnings
 from collections.abc import Iterator
-from typing import Any, Callable, cast
+from typing import Any, Callable, Optional, cast
 
 import pytest
 
@@ -202,22 +202,29 @@ class TestFix3bTargetFalseOnClass:
     """Fix 3b — invalid ``target=False`` must surface as ``misconfigured=True``."""
 
     @pytest.mark.parametrize(
-        "make_class",
+        ("make_class", "mode"),
         [
-            pytest.param(make_class_target_false, id="misconfigured_flag_set"),
-            pytest.param(make_class_target_false_with_args_mapping, id="misconfigured_flag_set_with_args_mapping"),
+            pytest.param(make_class_target_false, None, id="misconfigured_flag_set"),
+            pytest.param(
+                make_class_target_false_with_args_mapping,
+                TargetMode.ARGS_REMAP,
+                id="misconfigured_flag_set_with_args_mapping",
+            ),
         ],
     )
-    def test_keeps_misconfigured_flag(self, make_class: Callable[[], Callable[..., object]]) -> None:
-        """``target=False`` on a class normalises to NOTIFY but keeps ``misconfigured=True``.
+    def test_keeps_misconfigured_flag(
+        self, make_class: Callable[[], Callable[..., object]], mode: Optional[TargetMode]
+    ) -> None:
+        """``target=False`` on a class counts as an omitted target but keeps ``misconfigured=True``.
 
-        This holds for a bare ``target=False`` and for ``target=False`` combined with ``args_mapping``.
+        A bare ``target=False`` leaves the mode unset. Together with ``args_mapping`` it selects ``ARGS_REMAP``, so the
+        class still renames the old keyword.
         """
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             cls = make_class()
         dep = object.__getattribute__(cls, "__deprecation_config__")
-        assert dep.misconfigured is True
+        assert (dep.misconfigured, dep.target) == (True, mode)
 
     @pytest.mark.parametrize(
         "make_class",

@@ -1455,15 +1455,15 @@ def _wraps_argument_mapping(source: Callable[..., Any]) -> bool:
     return False
 
 
-def _stacked_var_positional_call(
+def _unmoved_var_positional_call(
     ctx: _WrapperContext, plan: _CallPlan, args: tuple[Any, ...]
 ) -> tuple[list[Any], dict[str, Any]]:
-    """Return the caller's own positional tuple with renamed keywords, for a source that maps arguments itself.
+    """Return the caller's own positional tuple with renamed keywords, for a source whose slots cannot be refilled.
 
-    An inner deprecation cannot tell a restored default from an argument the caller passed, so no slot is refilled and a
-    positional value keeps its slot even when its name is renamed. A keyword the rename produced for a positionally
-    bound name is dropped, because the positional value wins. An ``args_extra`` value replaces it, because
-    ``args_extra`` wins over both.
+    An inner deprecation cannot tell a restored default from an argument the caller passed, and a required slot has no
+    default to restore. So no slot is refilled and a positional value keeps its slot even when its name is renamed. A
+    keyword the rename produced for a positionally bound name is dropped, because the positional value wins. An
+    ``args_extra`` value replaces it, because ``args_extra`` wins over both.
 
     """
     pos_args = list(args)
@@ -1489,18 +1489,23 @@ def _var_positional_source_call(
 
     A rename can vacate an earlier slot. Restore its default so later values stay in their own slots, including when a
     rename or injected value reaches a positional-only destination beyond the caller's prefix. A source that maps
-    arguments itself gets the caller's positions unchanged instead (see :func:`_stacked_var_positional_call`).
+    arguments itself, and a call whose rename vacates a required slot, get the caller's positions unchanged instead (see
+    :func:`_unmoved_var_positional_call`).
 
     Raises:
-        TypeError: When a vacated slot is required.
+        TypeError: When the caller left out a required slot that comes before a renamed or injected value.
 
     """
     if plan.short_circuit:
         return list(args), plan.original_kwargs
-    if _wraps_argument_mapping(ctx.source):
-        return _stacked_var_positional_call(ctx=ctx, plan=plan, args=args)
     facts = ctx.facts
     names = facts.source_positional_names
+    # the rename emptied a slot that the caller filled and that has no default to restore
+    vacates_required = any(
+        name not in plan.resolved_kwargs and name not in facts.source_defaults for name in names[: len(args)]
+    )
+    if vacates_required or _wraps_argument_mapping(ctx.source):
+        return _unmoved_var_positional_call(ctx=ctx, plan=plan, args=args)
     kw_args = dict(plan.resolved_kwargs)
     width = min(len(names), len(args))
     for index in range(width, len(facts.source_positional_only)):

@@ -45,7 +45,7 @@ To install directly from source (for pre-release or development versions):
 pip install https://github.com/Borda/pyDeprecate/archive/main.zip
 ```
 
-The `audit` extra adds `packaging` for version comparison, needed only by [`validate_deprecation_expiry`](audit/policy.md#enforcing-removal-deadlines) and [`validate_deprecation_policy`](audit/policy.md#enforcing-a-deprecation-policy). Install it when you want to enforce removal deadlines or a deprecation policy in CI:
+The `audit` extra adds `packaging` for version comparison, needed by the expiry checks and the `min-grace` rule, both in Python ([`validate_deprecation_expiry`](audit/policy.md#enforcing-removal-deadlines), [`validate_deprecation_policy`](audit/policy.md#enforcing-a-deprecation-policy), `audit_deprecations`) and in the `pydeprecate` command. Install it when you want to enforce removal deadlines or a deprecation policy in CI:
 
 ```bash
 pip install 'pyDeprecate[audit]'

@@ -267,14 +267,17 @@ def test_option_conflicts(consumer: Callable[..., Any], option: str, static_pack
 def test_exclude_filters_scan_and_consumers(static_package: Path, patterns: Union[str, list[str]]) -> None:
     """Apply module exclusion both during discovery and when consuming saved rows.
 
-    A caller can reuse a complete scan for several checks that exclude different internal modules.
+    A caller can reuse a complete scan for several checks that exclude different internal modules. Each check has
+    something to report on both modules, so the excluded one must disappear from it and the other must stay.
     """
     (static_package / "extra.py").write_text(_SOURCE)
     result = find_deprecation_wrappers_static(static_package)
     filtered = find_deprecation_wrappers_static(static_package, exclude=patterns)
     assert [row.module for row in filtered.wrappers] == [static_package.name]
     assert validate_deprecation_expiry(result, exclude=patterns) == validate_deprecation_expiry(filtered)
-    assert validate_deprecation_policy(result, exclude=patterns) == validate_deprecation_policy(filtered)
+    short_grace = validate_deprecation_policy(filtered, min_grace="2.0")
+    assert len(short_grace) == 1
+    assert validate_deprecation_policy(result, min_grace="2.0", exclude=patterns) == short_grace
     assert generate_deprecation_table(result, exclude=patterns) == generate_deprecation_table(filtered)
 
 

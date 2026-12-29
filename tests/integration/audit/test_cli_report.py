@@ -86,6 +86,8 @@ class Parcel:
         data = json.loads(report.read_text(encoding="utf-8"))
         assert {finding["id"] for finding in data["findings"]} == {"expired:mypkg:mid_fn", "expired:mypkg:old_fn"}
         assert any("Parcel.__init__" in gap["detail"] for gap in data["gaps"])
+        # the report keeps the alias itself, not a replacement character or its escaped spelling
+        assert any("Parcel.weight\udcff" in gap["detail"] for gap in data["gaps"]) is ("udcff" in alias_source)
         assert "version not PEP 440" not in result.stderr
 
     def test_expired_findings_are_recorded_with_stable_ids(self, tmp_path: Path) -> None:

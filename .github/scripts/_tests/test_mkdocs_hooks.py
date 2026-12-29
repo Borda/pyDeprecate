@@ -158,14 +158,22 @@ Use its canonical import.
             {"name": "Which mode?", "text": "Choose one"},
         ]
 
-    def test_wrapped_answer_matches_paragraph(self) -> None:
-        """Compare an answer across physical lines as one paragraph.
+    @pytest.mark.parametrize(
+        ("answer", "expected"),
+        [
+            pytest.param("First line\ncontinues here.", "First line continues here.", id="wrapped"),
+            pytest.param("Use [`old_name`](usage/a.md).", "Use old_name.", id="code-span-in-link-label"),
+        ],
+    )
+    def test_answer_matches_paragraph(self, answer: str, expected: str) -> None:
+        """Read an answer as the plain text a search result shows.
 
-        A prose paragraph can be wrapped by an editor without changing the answer shown in the FAQ.
+        An editor can wrap a prose paragraph, and an answer often links a function written as a code span. Neither may
+        change the text in the structured data, which would otherwise print a literal backtick.
 
         """
-        markdown = "## Topic\n\n### Question?\n\nFirst line\ncontinues here.\n"
-        assert _pydeprecate_faq_entries(markdown) == [{"name": "Question?", "text": "First line continues here."}]
+        markdown = f"## Topic\n\n### Question?\n\n{answer}\n"
+        assert _pydeprecate_faq_entries(markdown) == [{"name": "Question?", "text": expected}]
 
     def test_every_page_question_has_an_entry(self) -> None:
         """Every question on the actual troubleshooting page appears exactly once.

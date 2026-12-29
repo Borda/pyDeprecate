@@ -1739,6 +1739,26 @@ class TestCollectSkippedModules:
 
         assert ([row.function for row in rows], skipped) == (expected, {})
 
+    @pytest.mark.parametrize("holder", ["module", "class", "proxy"])
+    def test_class_without_stored_module_keeps_other_rows(self, holder: str) -> None:
+        """Report the wrappers beside a class that generated code created without a module name.
+
+        A code generator runs ``type(...)`` through ``exec`` in a bare namespace, so Python stores no ``__module__`` on
+        the class. The package exposes it directly, as a nested class or behind a class proxy. It cannot be attributed,
+        but it must not cost the expired function and method beside it their rows.
+        """
+        bare = eval("type('Bare', (), {})", {})  # noqa: S307
+        catalog = type("Catalog", (), {"__module__": col.__name__, "run": staticmethod(col.decorated_sum)})
+        module = types.ModuleType(col.__name__)
+        vars(module).update(Catalog=catalog, old=col.decorated_sum)
+        retired = deprecated_class(deprecated_in="1.0", remove_in="2.0")(bare) if holder == "proxy" else bare
+        setattr(catalog if holder == "class" else module, "Bare", retired)
+        with _collect_skipped_modules() as skipped:
+            rows = find_deprecation_wrappers(module)
+
+        assert [row.function for row in rows if row.function != "Bare"] == ["Catalog.run", "old"]
+        assert skipped == ({f"{col.__name__}.Bare": "cannot identify proxy source module"} if holder == "proxy" else {})
+
     def test_module_namespace_read_without_attribute_hook(self) -> None:
         """Scan a module whose attribute hook refuses its namespace dictionary.
 

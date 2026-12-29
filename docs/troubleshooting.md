@@ -2316,7 +2316,7 @@ Over `@deprecated_class(...)`, both mypy and pyright flag the old class name. Se
 
 ### Why does a renamed field have its default after unpickling?
 
-Use [`deprecated_fields`](usage/attributes.md#load-old-pickles) (since v0.17) to migrate old keys silently at load time. Otherwise, default unpickling can restore the old key directly into `__dict__`, bypassing the constructor and property setter. Reads of the new field can then return its class default. **Re-save old files before removing the decorator** to preserve their values.
+Use [`deprecated_fields`](usage/attributes.md#load-old-pickles) (since v0.17) to migrate old keys silently at load time. A subclass that redefines an old name keeps that key. Otherwise, default unpickling can restore the old key directly into `__dict__`, bypassing the constructor and property setter. Reads of the new field can then return its class default. **Re-save old files before removing the decorator** to preserve their values.
 
 Before v0.17, move the key in `__setstate__`. The following recipe handles a plain dictionary.
 
@@ -2422,7 +2422,7 @@ Two caveats remain:
 
 ### My expiry gate reports more expired wrappers after upgrading
 
-Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. The development version also checks **one level of public nested classes**, including inherited methods. An expired method such as `Catalog.Product.lookup` can therefore start failing the gate even if your code is unchanged.
+Since v0.11, `validate_deprecation_expiry` includes deprecated class members by default (`include_members=True`), matching `find_deprecation_wrappers` and `generate_deprecation_table`. Since v0.17, it also checks **one level of public nested classes**, including inherited methods. An expired method such as `Catalog.Product.lookup` can therefore start failing the gate even if your code is unchanged.
 
 **Q:** After upgrading pyDeprecate, `validate_deprecation_expiry` (and `pydeprecate expiry`) suddenly reports more expired wrappers than before — nothing in my code changed. Why?
 

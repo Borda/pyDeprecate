@@ -1042,12 +1042,14 @@ class TestActionSummary:
 
     @pytest.mark.subprocess
     @pytest.mark.parametrize(
-        ("summary", "sarif"),
+        ("subcommand", "code", "summary", "sarif"),
         [
-            pytest.param(True, False, id="summary-on"),
-            pytest.param(False, False, id="summary-off"),
+            # the collection holds real chains but no misconfigured wrapper, so only a gate that ran gives both results
+            pytest.param("chains", 1, True, False, id="summary-on"),
+            pytest.param("chains", 1, False, False, id="summary-off"),
             # a later ``upload-sarif`` step would otherwise find the ``sarif-file`` output empty with no explanation
-            pytest.param(False, True, id="sarif-on"),
+            pytest.param("chains", 1, False, True, id="sarif-on"),
+            pytest.param("check", 0, False, False, id="passing-gate"),
         ],
     )
     @mock.patch.object(action_runner, "cli_support", autospec=True, return_value=action_runner.CliSupport.NO_REPORT)
@@ -1056,30 +1058,33 @@ class TestActionSummary:
         mock_cli_support: mock.MagicMock,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
+        subcommand: str,
+        code: int,
         summary: bool,
         sarif: bool,
     ) -> None:
         """An installed pyDeprecate older than ``--report-json`` still runs the gate, with a warning about what is lost.
 
         A job sets ``install: false`` and keeps an older pinned release. Passing it ``--report-json`` would make the
-        gate exit 2; instead the gate runs unchanged, one warning says gaps and the summary are unavailable, with
-        ``summary`` on a second one says the summary was skipped, and with ``sarif`` on the warning says no SARIF file
-        is written.
+        gate exit 2; instead the gate runs without a report option and its own result decides the step. One warning
+        says gaps and the summary are unavailable, with ``summary`` on a second one says the summary was skipped, and
+        with ``sarif`` on the warning says no SARIF file is written.
         """
         _use_repo_checkout(monkeypatch)
         _set_action_env(
             monkeypatch,
-            subcommand="chains",
+            subcommand=subcommand,
             path="tests.collections.chains",
             install="false",
             summary=str(summary),
             sarif=str(sarif),
         )
-        code = action_runner.main()
+        with mock.patch.object(action_runner, "run_cli", wraps=action_runner.run_cli) as gate:
+            assert action_runner.main() == code
         out = capsys.readouterr().out
-        # the collection holds real chains, so only a gate that ran can fail the step
-        assert code == 1
-        assert "::error title=pyDeprecate::pydeprecate chains exited 1" in out
+        ((argv,), _) = gate.call_args
+        assert [arg for arg in argv if arg.startswith("--report-")] == []
+        assert ("::error title=pyDeprecate::pydeprecate chains exited 1" in out) is bool(code)
         assert "::warning title=pyDeprecate::the installed pyDeprecate predates `--report-json`" in out
         assert ("::warning title=pyDeprecate::no pyDeprecate report is available" in out) is summary
         assert ("the `sarif` input is skipped (the `sarif-file` output stays empty)" in out) is sarif

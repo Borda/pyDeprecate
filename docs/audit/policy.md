@@ -235,11 +235,11 @@ min-grace = { module = "1.0", instance = false }
 | `instance` | Proxies for objects and constants, including those held as class attributes.                                      |
 | `module`   | `deprecated_module` wrappers.                                                                                     |
 
-For a deprecation announced in 1.2, this policy allows removal in 2.0 for modules and 1.5 for functions and classes. **Choose instance deadlines separately.** Disabling the grace rule for instances leaves the migration message rule in effect.
+For a deprecation announced in 1.2, this policy allows removal in 2.0 for modules and 1.5 for functions and classes. **Choose instance deadlines separately.** Disabling the grace rule for instances leaves the migration message rule in effect. On a stacked wrapper, the window of the published wrapper's kind judges every layer.
 
-A kind value takes any spelling `min-grace` takes, such as `"1.0"` or `{"minor": 3}`, or `false` to switch the rule off for that kind. **A table may only name kinds**: a typo such as `klass`, or a kind mixed with a unit, fails with `ValueError` (exit `2` on the CLI) instead of being ignored. The Python function takes the same table as `min_grace={"module": "1.0", "instance": None}`. The `--min-grace` flag takes one window for every kind and beats the table.
+A kind value takes any spelling `min-grace` takes, such as `"1.0"` or `{ minor = 3 }`, or `false` to switch the rule off for that kind. **A table may only name kinds**: a typo such as `klass`, or a kind mixed with a unit, fails with `ValueError` (exit `2` on the CLI) instead of being ignored. The Python function takes the same table as `min_grace={"module": "1.0", "instance": None}`. The `--min-grace` flag takes one window for every kind and beats the table.
 
-A static scan skips grace checks for a disabled kind, even when its versions are computed. If the source leaves a wrapper’s kind unresolved and the possible kinds have different windows, the CLI reports a static policy gap. With `--strict` that gap fails the run. The Python validator emits a `UserWarning` for the same skipped check.
+A static scan skips grace checks for a disabled kind, even when its versions are computed. If a scheduled wrapper has a kind the source does not settle, and the possible kinds have different windows, the CLI reports a static policy gap. With `--strict` that gap fails the run. The Python validator emits a `UserWarning` for the same skipped check.
 
 #### Migration guidance
 

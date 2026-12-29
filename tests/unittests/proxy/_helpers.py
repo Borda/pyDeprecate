@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import itertools
+import threading
 import warnings
 from typing import Any, cast
 
@@ -24,6 +25,24 @@ class _P9Config:
     """Active class exposing ``new_attr`` so an ``attrs_mapping`` redirect target validates (fixture)."""
 
     new_attr = 1
+
+
+class _FailFastLock:
+    """A lock that raises instead of blocking, so a proxy that enters it twice fails its test and does not hang it."""
+
+    def __init__(self) -> None:
+        """Start with a free lock and offer its state."""
+        self._lock = threading.Lock()
+        self.locked = self._lock.locked
+
+    def __enter__(self) -> None:
+        """Acquire the lock or refuse at once."""
+        if not self._lock.acquire(blocking=False):
+            raise RuntimeError("the lock is already held")
+
+    def __exit__(self, *_error: object) -> None:
+        """Release the lock."""
+        self._lock.release()
 
 
 def _future_warning_count(caught: list[warnings.WarningMessage]) -> int:

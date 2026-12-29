@@ -633,7 +633,7 @@ The hook **imports the scanned package**, so its imports must resolve without yo
 Add a step after checking out the repository and installing your package:
 
 ```yaml
-- uses: Borda/pyDeprecate@v0.15.0
+- uses: Borda/pyDeprecate@v0.17.0
   with:
     subcommand: expiry
     path: src/mypackage

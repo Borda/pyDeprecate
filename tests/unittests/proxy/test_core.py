@@ -1057,11 +1057,21 @@ class TestProxySubclassing:
         assert (is_list, is_tuple) == (skip, not skip)
         assert not caught
 
-    def test_replacement_stack_checks_each_skip_once(self) -> None:
+    @pytest.mark.parametrize(
+        ("use", "expected"),
+        [
+            pytest.param(int, 10, id="conversion"),
+            pytest.param(
+                lambda outer: deprecated_instance(5, **_DEPRS_CASE_STD_ARGS) + outer, 15, id="operand-of-proxy"
+            ),
+        ],
+    )
+    def test_replacement_stack_checks_each_skip_once(self, use: Callable[[Any], int], expected: int) -> None:
         """Resolve a replacement proxy using one decision per layer.
 
         A nested conditional replacement may change its skip decision on each call. Classifying it as a replacement
-        must not evaluate that condition before the runtime walk reaches the replacement itself.
+        must not evaluate that condition before the runtime walk reaches the replacement itself. The same holds when
+        another proxy looks through the stack to find the operand it works with.
         """
         calls: list[bool] = []
 
@@ -1075,9 +1085,9 @@ class TestProxySubclassing:
         assert not calls
 
         with _captured_warnings():
-            served = int(outer)  # type: ignore[call-overload]
+            served = use(outer)
 
-        assert served == 10
+        assert served == expected
         assert calls == [True]
 
     def test_subclass_base_and_warning_share_skip_decision(self) -> None:

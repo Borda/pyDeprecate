@@ -998,7 +998,7 @@ class TestMyFeature:
   - `test_skill_docs_reference_real_api` in `tests/integration/package/test_agent_plugin.py` guards backticked identifiers and call forms against the installed API:
     - bare tokens (module exports, `TargetMode` members, decorator kwargs such as `deprecated_class`, `TargetMode.ARGS_REMAP` or `skip_if`);
     - the `deprecate.`/`TargetMode.` prefix of dotted tokens;
-    - for each backticked call such as `find_deprecation_wrappers(..., recursive=True)`, the callee, every `kw=` name and every `TargetMode.` member inside it.
+    - for each unqualified backticked call such as `find_deprecation_wrappers(..., recursive=True)`, the callee, every `kw=` name and every `TargetMode.` member inside it.
   - Version strings, extras such as `[audit]`, and every behavioural prose claim (warning category, counter semantics, forwarding side effects) are not machine-checked. Review them by hand on any API change.
 - **Docs and this guide outrank plugin guidance** — `docs/llms.txt`, this guide and `AGENTS.md` are the authoritative contract; `plugins/pydeprecate/skills/*/SKILL.md` is a cached, separately-installed copy that can lag the actual installed package version. On any conflict, trust those and fix the `SKILL.md`, never the reverse.
 - **No extra blank-line spacing in `plugins/**/*.md`** — single blank line between blocks, no blank line between list items in a tight list (see existing `SKILL.md` files for the pattern).

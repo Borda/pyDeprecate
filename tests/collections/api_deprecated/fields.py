@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from typing import ClassVar as SharedValue
 
+import typing_extensions
+
 from deprecate import TargetMode, deprecated, deprecated_fields
 from tests.collections.api_current.fields import Packet, Restorer, SavedPacket
 
@@ -20,6 +22,25 @@ _rename = deprecated_fields({"data": "payload"}, num_warns=-1, **_DEPRS_CASE_REC
 @dataclass
 class Record(Packet):
     """Keep a single alias with unlimited diagnostics."""
+
+
+@typing_extensions.deprecated("Use `Record` instead.")
+class RetiredChild(Record):
+    """Retire a subclass whose parent renamed a field."""
+
+
+@typing_extensions.deprecated("Use `Record` instead.")
+@_rename
+@dataclass
+class RetiredAbove(Packet):
+    """Retire a class above its field rename."""
+
+
+@_rename
+@typing_extensions.deprecated("Use `Record` instead.")
+@dataclass
+class RetiredBelow(Packet):
+    """Retire a class below its field rename."""
 
 
 @_rename
