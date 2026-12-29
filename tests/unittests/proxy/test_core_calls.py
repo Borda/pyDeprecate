@@ -662,7 +662,8 @@ class TestProxyArgsMappingBehavior:
         """A keyword kept by an empty mapping stays in ``**kwargs`` when it is named like a positional-only parameter.
 
         A deprecated callable object announces that its option ``x`` will go. The parameter of the same name is
-        positional-only, so the call through the proxy must bind exactly as the direct one and still warn once.
+        positional-only, so the call through the proxy must fill the same parameters as the direct one and still warn
+        once. The place of ``x`` among several extra options is not covered: the proxy puts it behind the others.
         """
         proxy = deprecated_instance(source, name="legacy", args_mapping={"x": ""}, num_warns=-1, **_DEPRS_CASE_STD_ARGS)
         with _captured_warnings() as caught:

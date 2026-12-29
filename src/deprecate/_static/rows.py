@@ -251,6 +251,9 @@ def _proxy_members(
         reader.gaps.append(
             _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {reason}", subject=(module, name))
         )
+    elif reason:
+        # a base no public binding lists leaves its renames to this class, unless another subclass lists them
+        unclaimed.append(_FieldClaim(cls=wrapped, name=name, module_classes=module_classes, reason=reason))
     if only is not None and not only:
         return []
     _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=module_classes), eligible=only is None)
@@ -278,6 +281,26 @@ def _has_auditable_members(reader: _TreeReader, value: _PlainClass, *, listed: C
     unaudited: list[str] = []
     members = reader.class_members(info=value, unaudited=unaudited)
     return bool(value.field_layers or unaudited) or any(key not in listed for key in members)
+
+
+def _inherits_field_claim(
+    reader: _TreeReader,
+    module: str,
+    value: _PlainClass,
+    module_classes: Optional[Mapping[_PlainClass, str]],
+    seen: Collection[int] = (),
+) -> bool:
+    """Tell whether a class inherits field renames that no public binding of their own class lists.
+
+    *seen* holds the ids of the classes whose renames a row already lists, under whichever name.
+
+    """
+    lineage: list[_PlainClass] = []
+    reader.class_members(info=value, unaudited=[], lineage=lineage)
+    return any(
+        base.field_layers and id(base) not in seen and _is_unlisted_base(base, module, module_classes)
+        for base in lineage[1:]
+    )
 
 
 def _may_rename(wrapper: _SourceWrapper) -> bool:
@@ -329,15 +352,23 @@ def _audit_nested_proxy(
     # a layer that replaces the class for good serves none of its members
     if only is not None and not only and reason is None:
         return
-    if wrapped.may_be_replaced or _has_auditable_members(reader=reader, value=wrapped):
+    hidden = "members of a nested class proxy are not audited"
+    if (
+        wrapped.may_be_replaced
+        or _has_auditable_members(reader=reader, value=wrapped)
+        # renames of a private base that an unsettled layer may hide, with no later pass to see whether a row lists them
+        or (
+            reason
+            and unclaimed is None
+            and _inherits_field_claim(reader=reader, module=module, value=wrapped, module_classes=None)
+        )
+    ):
         reader.gaps.append(
-            _FoundGap(
-                kind=_GapKind.STATIC_UNRESOLVED,
-                detail=f"{module}.{name}: members of a nested class proxy are not audited",
-                subject=(module, name),
-            )
+            _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {hidden}", subject=(module, name))
         )
     else:
+        claim = _FieldClaim(cls=wrapped, name=name, module_classes=None, reason=hidden)
+        _defer_claim(unclaimed, claim, eligible=reason is not None)
         _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=None), eligible=only is None)
 
 
@@ -606,6 +637,18 @@ def _field_owners(
     return owners
 
 
+def _is_unlisted_base(base: _PlainClass, module: str, module_classes: Optional[Mapping[_PlainClass, str]]) -> bool:
+    """Tell whether no public binding lists the renames of *base*, so a subclass scanned in *module* has to.
+
+    *module_classes* holds the classes with a public binding in *module*, ``None`` for a class nested in a class body.
+
+    """
+    # A nested scan can inherit a private declaration even without a module class table.
+    local = module_classes is not None and base.module == module
+    # public bases have their own scan, in this module or their own
+    return base not in (module_classes or {}) and (local or base.own_name.startswith("_"))
+
+
 def _claims_base(
     reader: _TreeReader,
     module: str,
@@ -618,10 +661,7 @@ def _claims_base(
 ) -> bool:
     """Tell whether a subclass lists the renames of an unclaimed base, reporting a private base it cannot list."""
     base = owner.cls
-    # A nested scan can inherit a private declaration even without a module class table.
-    local = module_classes is not None and base.module == module
-    # public bases have their own scan, in this module or their own
-    if base in (module_classes or {}) or not (local or base.own_name.startswith("_")):
+    if not _is_unlisted_base(base, module, module_classes):
         return False
     if base.module == module and not owner.hidden:
         return True
@@ -711,6 +751,8 @@ class _FieldClaim(NamedTuple):
     name: str
     #: The classes with a public binding of their own, ``None`` for a proxy bound in a class body.
     module_classes: Optional[dict[_PlainClass, str]]
+    #: Why the served share is not settled: the claim then only reports the renames that nothing else lists.
+    reason: Optional[str] = None
 
 
 def _defer_claim(unclaimed: Optional[list[_FieldClaim]], claim: _FieldClaim, *, eligible: bool) -> None:
@@ -731,7 +773,13 @@ def _claim_private_fields(
     """
     rows: list[DeprecationWrapperInfo] = []
     published = {id(cls) for value, _ in facts.published for cls in _published_lineage(reader=reader, published=value)}
-    for claim in claims:
+    # what stays unlisted is known only after every claim that can list a rename
+    for claim in sorted(claims, key=lambda claim: claim.reason is not None):
+        if claim.reason:
+            if _inherits_field_claim(reader, module, claim.cls, claim.module_classes, seen=seen):
+                detail = f"{module}.{claim.name}: {claim.reason}"
+                reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail, subject=(module, claim.name)))
+            continue
         unaudited: list[str] = []
         lineage: list[_PlainClass] = []
         members = reader.class_members(info=claim.cls, unaudited=unaudited, lineage=lineage)

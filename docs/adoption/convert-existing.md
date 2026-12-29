@@ -11,14 +11,14 @@ Start from what your code looks like today.
 
 ![Four hand-written deprecation patterns and the pyDeprecate call that replaces each: a warn-then-call function becomes @deprecated with a target, an argument handled by hand becomes TargetMode.ARGS_REMAP, a subclass that only warns becomes @deprecated_class, and a shim module becomes deprecated_module](../assets/images/pydeprecate-convert-map.svg)
 
-| Hand-written pattern                                     | Replace with                                | Where                                                                            |
-| -------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------- |
-| A function that warns, then calls its replacement        | `@deprecated(target=new_function, ...)`     | [Compare tools](compare-python-deprecation-tools.md#migrating-from-warningswarn) |
-| `deprecation` or `Deprecated` decorators                 | `@deprecated(target=new_function, ...)`     | [Compare tools](compare-python-deprecation-tools.md#migrating-from-deprecation)  |
-| An argument handled by hand (`if old is not None: warn`) | `TargetMode.ARGS_REMAP` with `args_mapping` | [Argument rename](#rename-an-argument)                                           |
-| A subclass or alias that warns in `__init__`             | `@deprecated_class(target=NewClass, ...)`   | [Class rename](#rename-a-class)                                                  |
-| A shim module that warns at import                       | `deprecated_module(...)`                    | [Module move](#move-a-module)                                                    |
-| `@warnings.deprecated` for static checkers               | Keep it and stack `@deprecated` underneath  | [Static type checkers](../usage/functions.md#static-type-checkers-pep-702)       |
+| Hand-written pattern                                     | Replace with                                                    | Where                                                                            |
+| -------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| A function that warns, then calls its replacement        | `@deprecated(target=new_function, ...)`                         | [Compare tools](compare-python-deprecation-tools.md#migrating-from-warningswarn) |
+| `deprecation` or `Deprecated` decorators                 | `@deprecated(target=new_function, ...)`                         | [Compare tools](compare-python-deprecation-tools.md#migrating-from-deprecation)  |
+| An argument handled by hand (`if old is not None: warn`) | `TargetMode.ARGS_REMAP` with `args_mapping`                     | [Argument rename](#rename-an-argument)                                           |
+| A subclass or alias that warns in `__init__`             | `@deprecated_class(target=NewClass, ...)`                       | [Class rename](#rename-a-class)                                                  |
+| A shim module that warns at import                       | `deprecated_module(...)`                                        | [Module move](#move-a-module)                                                    |
+| `@warnings.deprecated` for static checkers               | Keep it with `category=None` and stack `@deprecated` underneath | [Static type checkers](../usage/functions.md#static-type-checkers-pep-702)       |
 
 ## Rename an argument
 
@@ -159,7 +159,7 @@ True True
 
 !!! warning "The instance type changes"
 
-    The hand-written subclass returned a `Classifier`. The proxy returns the new class, so code that tests `type(model) is Classifier` stops matching. `isinstance` checks keep working. See [Limitations](../limitations.md) for what else a class proxy changes.
+    The hand-written subclass returned a `Classifier`. The proxy returns the new class, so code that tests `type(model) is Classifier` stops matching. `isinstance(model, Classifier)` still matches, and now also matches instances built through `ImageClassifier`. See [Limitations](../limitations.md) for what else a class proxy changes.
 
 ## Move a module
 
@@ -199,7 +199,7 @@ Place the call at the bottom of the file. See [Modules](../usage/modules.md) for
 ## Check the conversion
 
 1. **Run your tests with the warning as an error** so emitted deprecation warnings fail a test: `python -W error::FutureWarning -m pytest`.
-2. **Run the audit** with `pydeprecate check src/your_package` to catch a mapping that names an argument the function does not have.
+2. **Run the audit** with `pydeprecate check src/your_package` to catch a mapping whose old name is missing from the signature. It does not check the new names, so test each rename.
 3. **Add the deadline gate** with `pydeprecate expiry src/your_package --strict` after installing `pyDeprecate[audit]`. Pass `--version` if automatic detection is unavailable. Strict mode also fails on scan gaps. See [Audit and CI](../audit/ci-integration.md).
 4. **Let an agent do the scan.** The `sunset` skill converts one deprecation at a time, and an adoption scan lists every candidate without editing. See [Agent recipes](agent-recipes.md).
 

@@ -688,6 +688,69 @@ def _comprehension_frames(root: ast.AST) -> set[int]:
     return found
 
 
+def _is_only_indexed(tree: ast.Module, name: str) -> bool:
+    r"""Tell whether *tree* reads the container *name* only by key, so nothing in it adds or replaces a value.
+
+    Examples:
+        >>> uses = ["f(A['x']['y'])", "A['x'] = 1", "A['x']['y'] = 1", "A.update(x=1)", "A['x'].append(1)", "f(A)"]
+        >>> [_is_only_indexed(ast.parse(f"A = {{}}\n{use}"), "A") for use in uses]
+        [True, False, False, False, False, False]
+
+    """
+    reads = {id(node) for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == name}
+    indexed: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            indexed.add(id(node))  # the assignment itself
+        if not isinstance(node, (ast.Subscript, ast.Attribute)):
+            continue
+        base = node.value
+        while isinstance(base, ast.Subscript):
+            base = base.value
+        if id(base) not in reads:
+            continue
+        # an attribute may be a method that changes the container, as ``update`` is
+        if isinstance(node, ast.Attribute) or not isinstance(node.ctx, ast.Load):
+            return False
+        indexed.add(id(base))
+    return reads <= indexed
+
+
+def _literal_values(value: ast.expr) -> Optional[list[ast.expr]]:
+    """List the values a dictionary, list or tuple literal holds at any depth, or ``None`` when it does not show them.
+
+    Constants are left out, and an entry that picks between values lists each of them. An empty container counts as
+    unsettled, as one filled later from elsewhere starts out so.
+
+    Examples:
+        >>> sources = ["{'a': [1, {'b': old}], 'c': 2}", "[1, 2]", "{}"]
+        >>> sources += ["[*others]", "{**others}", "[a or b]", "[a + b]"]
+        >>> values = [_literal_values(ast.parse(source, mode="eval").body) for source in sources]
+        >>> [part if part is None else [ast.unparse(node) for node in part] for part in values]
+        [['old'], [], None, None, None, ['b', 'a'], None]
+
+    """
+    if not isinstance(value, (ast.Dict, ast.List, ast.Tuple)):
+        return None
+    found: list[ast.expr] = []
+    pending: list[Optional[ast.expr]] = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Dict, ast.List, ast.Tuple)):
+            parts = node.values if isinstance(node, ast.Dict) else node.elts
+            # ``{**others}`` has no key for the splat
+            if (node is value and not parts) or (isinstance(node, ast.Dict) and None in node.keys):
+                return None
+            pending += parts
+        elif isinstance(node, (ast.IfExp, ast.BoolOp, ast.NamedExpr)):
+            pending += _selected_values(node)
+        elif isinstance(node, (ast.Name, ast.Attribute, ast.Call, ast.Subscript, ast.Lambda)):
+            found.append(node)
+        elif not isinstance(node, ast.Constant):
+            return None  # a splat, or an entry the source computes
+    return found
+
+
 def _selected_values(value: ast.expr) -> list[ast.expr]:
     """List the expressions of which *value* evaluates to exactly one, in source order.
 

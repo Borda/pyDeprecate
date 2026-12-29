@@ -338,8 +338,9 @@ class TestAutoTargetOnFrontDoor:
     def test_strict_forms_reject_auto(self, strict_factory: Callable[..., Any]) -> None:
         """``target=TargetMode.AUTO`` on a strict factory raises ``TypeError`` naming the front door.
 
-        The strict forms, ``deprecated_callable`` and ``deprecated_class``, never infer a mode: an omitted ``target``
-        keeps their own default and only an explicit ``TargetMode.AUTO`` is rejected. Inference is the front door's job.
+        The strict forms, ``deprecated_callable`` and ``deprecated_class``, reject only an explicit ``TargetMode.AUTO``.
+        An omitted ``target`` stays valid: ``deprecated_callable`` then uses ``NOTIFY``, and ``deprecated_class`` picks
+        its mode from the mapping it was given.
 
         """
         with pytest.raises(TypeError, match="only valid on the `@deprecated` front door"):

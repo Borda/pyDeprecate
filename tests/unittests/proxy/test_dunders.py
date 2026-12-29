@@ -63,6 +63,7 @@ from tests.unittests.proxy._helpers import (
     _drive_anext,
     _drive_await,
     _drive_enter,
+    _FailFastLock,
 )
 
 
@@ -509,7 +510,7 @@ class TestContextExitPairing:
         A scheduler suspends two requests inside the block with different flag values and closes the older one first,
         possibly from a worker thread that entered nothing itself.
         """
-        source, target = threading.Lock(), threading.Lock()
+        source, target = _FailFastLock(), _FailFastLock()
         flag = {"skip": False}
         proxy = make_flag_switched_proxy(source=source, target=target, flag=flag)
 
@@ -594,7 +595,7 @@ class TestContextExitPairing:
         Two aliases of one lock are stacked and only the inner one carries the flag. Nested blocks through the outer
         alias must still end in the lock each of them acquired.
         """
-        source, target = threading.Lock(), threading.Lock()
+        source, target = _FailFastLock(), _FailFastLock()
         flag = {"skip": False}
         proxy = make_silent_proxy_stack(obj=make_flag_switched_proxy(source=source, target=target, flag=flag), layers=1)
         with proxy:
@@ -690,7 +691,7 @@ class TestContextExitPairing:
         The migration flag flips while a thread leaves its block, and a second thread enters the same proxy just before
         the first one picks the manager to leave. The second thread still works under its lock.
         """
-        retired, replacement = threading.Lock(), threading.Lock()
+        retired, replacement = _FailFastLock(), _FailFastLock()
         flag = [False]
         proxy = deprecated_instance(
             retired, target=replacement, skip_if=lambda: flag[0], stream=None, deprecated_in="1.0", remove_in="2.0"

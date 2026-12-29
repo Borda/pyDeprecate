@@ -1,5 +1,6 @@
 """Unit tests for proxy attribute forwarding and mapping behavior."""
 
+import contextlib
 import threading
 import warnings
 import weakref
@@ -987,7 +988,8 @@ class TestDeprecatedAttrs:
     def test_warning_stops_at_fatal_layer(self, action: Callable[[Any], object]) -> None:
         """Keep a fatal rename ahead of an unreachable flag.
 
-        A retired setting refuses writes before the backing store has been configured.
+        A retired setting refuses writes before the backing store has been configured. The outer rename, which only
+        warns, has already announced itself by then.
         """
         flag = Mock(return_value=False)
         source = SimpleNamespace(new=1, alias=1)
@@ -1004,6 +1006,7 @@ class TestDeprecatedAttrs:
         with pytest.raises(DeprecatedError, match="alias"):
             action(proxy)
         flag.assert_not_called()
+        assert len(messages) == 1
         assert vars(source) == {"new": 1, "alias": 1}
 
     @pytest.mark.parametrize(
@@ -1589,19 +1592,27 @@ class TestAttributeWritesUnderSkipIf:
 class TestCustomDeleterOwnsDeletion:
     """A replacement that implements deletion itself decides what ``del proxy.name`` does."""
 
+    @pytest.mark.parametrize(
+        "refusal", [pytest.param(None, id="accepted"), pytest.param("old is locked", id="refused")]
+    )
     @pytest.mark.parametrize("wrap", _REPLACEMENT_WRAPS)
-    def test_delete_of_unreadable_field_reaches_replacement(self, wrap: Callable[[object], object]) -> None:
+    def test_delete_of_unreadable_field_reaches_replacement(
+        self, wrap: Callable[[object], object], refusal: Optional[str]
+    ) -> None:
         """A warn-only name the replacement cannot read still belongs to its ``__delattr__``.
 
         A compatibility object keeps the value privately and offers only removal, and it may sit behind another
         migration proxy. Deleting through the outer proxy must call that hook through every layer and leave the legacy
-        object's value in place, not remove it from the source.
+        object's value in place, not remove it from the source. The hook may also refuse while the value is locked. The
+        caller then gets that error, and the legacy value is kept as well.
         """
 
         class _Replacement:
             removed = False
 
             def __delattr__(self, name: str) -> None:
+                if refusal:
+                    raise AttributeError(refusal)
                 object.__setattr__(self, "removed", True)
 
         source = SimpleNamespace(old=1)
@@ -1610,9 +1621,10 @@ class TestCustomDeleterOwnsDeletion:
             obj=source, target=wrap(target), attrs_mapping={"old": None}, deprecated_in="1", remove_in="2", stream=None
         )
 
-        del proxy.old
+        with pytest.raises(AttributeError, match=refusal) if refusal else contextlib.nullcontext():
+            del proxy.old
 
-        assert target.removed
+        assert target.removed is (refusal is None)
         assert source.old == 1
 
     @pytest.mark.parametrize("wrap", _REPLACEMENT_WRAPS)

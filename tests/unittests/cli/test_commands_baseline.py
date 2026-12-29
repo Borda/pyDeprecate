@@ -296,6 +296,7 @@ class TestStaleBaselineScope:
                     "expired:gappkg.api:[weight]Parcel.__setstate__",
                     "expired:gappkg.api:Parcel.weight",
                     "expired:gappkg.api:Parcel.removed_method",
+                    "expired:gappkg.api:[weight%FF]Parcel.__init__",  # a hand edit left a byte that is not UTF-8
                     "expired:gappkg:[weight]Parcel.__init__",
                 ],
                 2,

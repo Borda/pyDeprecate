@@ -117,11 +117,11 @@ This covers the class object only. Instances of a class deprecated in place pick
 
 ??? info "Older payloads and the `find_class` workaround"
 
-    A payload pickled before the in-place deprecation loads only while its recorded `module.qualname` still names the real class. Once that name is rebound to the proxy, loading fails.
+    A payload pickled before the in-place deprecation records `module.qualname`, which now names the proxy. A payload that needs the real class there, such as a plain instance, fails to load.
 
     Re-pickling before deprecating does not help. A payload written while the name is still bound to the real class names that class directly. Load such payloads through a `pickle.Unpickler.find_class` override that unwraps the proxy.
 
-    This includes exception and `OrderedDict` subclasses, whose inherited `__reduce__` calls the class. Enum members using the standard by-value reducer load back as the same member. A payload written before the deprecation calls the class by its published name, so loading it emits the deprecation warning and fails under warnings-as-errors. Custom `__reduce_ex__` overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise `PicklingError`.
+    A payload that only *calls* the class still loads, as for exception and `OrderedDict` subclasses and Enum members (same member). The call goes through the proxy, so it emits the deprecation warning and fails under warnings-as-errors. Custom `__reduce_ex__` overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise `PicklingError`.
 
 ### Pickled instances of a class deprecated in place load only while the deprecation is in place
 
@@ -288,7 +288,7 @@ A gap does not fail the run unless `--strict` is enabled; strict mode exits with
 - It cannot resolve wrappers built in loops, in `if` blocks or through `getattr`, `importlib` or `exec`; a loop or branch use of `deprecated` prints an `unrecognized use` gap. A computed `globals()` or `setattr(sys.modules[...])` write leaves every wrapper of that module unresolved.
 - It cannot see a proxy built from the private `_DeprecatedProxy` directly.
 - It cannot see a deprecated object or configured decorator imported from outside the scanned package.
-- A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named `dataclass` that replaces the class, and a class attribute that copies a bound method through an alias of an imported instance. An empty nested class under a replacement proxy can give a gap the import scan does not need.
+- A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named `dataclass` that replaces the class, and a class attribute that copies a bound method through an alias of an imported instance. An empty nested class under a replacement proxy can give a gap the import scan does not need. Gaps for namespace changes, export lists and wrapping calls cover only the documented spellings: a second rename or an indirection (another alias, `*args`, a plain copy out of a container such as `old = _registry['old']`, a wrapper input read through a call such as `_registry.get('old')`, a write or deletion made by a sibling module) prints no gap and may leave a stale row. A lookup that a factory wraps, as in `deprecated(...)(_registry['old'])`, is a gap unless it reads a literal of plain values.
 
 It reads a `target` imported from outside the package as a replacement, even when it holds `None` or a `TargetMode` member. Members inherited from a base class outside the package are a gap. Its `--report-json` table names a replacement by its source text.
 

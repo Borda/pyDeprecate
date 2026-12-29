@@ -401,25 +401,70 @@ class TestDerivedAll:
         finally:
             sys.modules.pop(child_name, None)
 
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            pytest.param("import {shim}; {shim}.child", id="attribute"),
+            pytest.param("from {shim} import child", id="from-import"),
+            pytest.param("from {shim} import *", id="star-import"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("blocked", "message"),
+        [
+            pytest.param(False, "cannot import .*: child initialization failed", id="attribute-error"),
+            pytest.param(True, "import of .* halted", id="blocked"),
+        ],
+    )
     def test_child_error_does_not_fall_back_to_shim(
-        self, make_tmp_module: Callable[..., types.ModuleType], tmp_path: Path
+        self,
+        make_tmp_module: Callable[..., types.ModuleType],
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        statement: str,
+        blocked: bool,
+        message: str,
     ) -> None:
-        """An error inside a declared child remains visible to the caller.
+        """A declared child that cannot be imported stays visible to the caller, whatever import form is used.
 
-        A faulty replacement child can raise AttributeError during import. Returning a stale value from the shim's
-        own fallback hook would hide the actual failure and make the result depend on which path the caller used.
+        A package moved, but its old ``child.py`` and its own fallback hook are still there. The new child reads a name
+        that a dependency removed, or a test blocks it with ``None`` in ``sys.modules``. Serving either old copy would
+        hide the failure, and an ``AttributeError`` would make Python itself look for the old file.
         """
         shim = make_tmp_module("_test_package_error_old")
         target = make_tmp_module("_test_package_error_new")
+        child_name = f"{target.__name__}.child"
         vars(target).update(__path__=[str(tmp_path)], __all__=["child"])
-        vars(shim)["__getattr__"] = new_sinks.LazyExports(child="stale")
+        stale = tmp_path / "stale"
+        stale.mkdir()
+        (stale / "child.py").write_text("value = 1\n", encoding="utf-8")
+        vars(shim).update(__path__=[str(stale)], __getattr__=new_sinks.LazyExports(child="stale"))
         (tmp_path / "child.py").write_text('raise AttributeError("child initialization failed")\n', encoding="utf-8")
         with pytest.warns(UserWarning, match="chaining"):
             deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+        if blocked:
+            monkeypatch.setitem(sys.modules, child_name, None)
 
-        with pytest.raises(AttributeError, match="child initialization failed"):
-            getattr(shim, "child")
-        assert f"{target.__name__}.child" not in sys.modules
+        with pytest.raises(ImportError, match=message):
+            exec(statement.format(shim=shim.__name__), {})  # noqa: S102 -- exercise Python's import protocol
+        assert sys.modules.get(child_name) is None
+        assert f"{shim.__name__}.child" not in sys.modules
+
+    def test_missing_listed_child_is_an_ordinary_miss(
+        self, make_tmp_module: Callable[..., types.ModuleType], tmp_path: Path
+    ) -> None:
+        """A listed name that the replacement cannot supply reads as absent, as it does on the replacement itself.
+
+        A package lists an optional submodule that a slim install leaves out, and callers detect it with ``hasattr``.
+        Nothing failed to import, so the check through the old name must stay ``False`` and not raise.
+        """
+        shim = make_tmp_module("_test_package_missing_old")
+        target = make_tmp_module("_test_package_missing_new")
+        vars(target).update(__path__=[str(tmp_path)], __all__=["optional"])
+        deprecated_module(shim.__name__, target=target, num_warns=0, **_DEPRS_CASE_MOD_ARGS)
+        assert not hasattr(target, "optional")
+        assert not hasattr(shim, "optional")
+        assert getattr(shim, "optional", None) is None
 
     @pytest.mark.parametrize("name", ["child", "legacy_child"])
     def test_child_error_crosses_a_second_shim(
@@ -451,7 +496,7 @@ class TestDerivedAll:
                 **_DEPRS_CASE_MOD_ARGS,
             )
 
-        with pytest.raises(AttributeError, match="child initialization failed"):
+        with pytest.raises(ImportError, match="child initialization failed"):
             getattr(oldest, name)
 
     def test_defers_the_target_export_hook(self, make_tmp_module: Callable[..., types.ModuleType]) -> None:

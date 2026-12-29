@@ -1298,12 +1298,13 @@ class TestStackedRemapKeepsPositions:
         assert _remap({"x": "new"})(source)(*args, old=7) == expected
 
     def test_skipped_inner_remap_changes_nothing(self) -> None:
-        """Drop an argument over an inner deprecation that is switched off.
+        """Keep a positional value over an inner deprecation that is switched off.
 
-        The inner rename is disabled by its flag, so its mapping must not decide how the outer call is bound.
+        The flag stops the inner rename, so ``old`` stays ``old``. The two decorators are still a stack, in which an
+        outer rename moves only keywords, so the value passed by position keeps its place as well.
         """
         source = _remap({"old": "x"}, skip_if=True)(self._options)
-        assert _remap({"x": None})(source)(0, 9, old=7) == (0, (9,), 7, 0)
+        assert _remap({"x": None})(source)(5, 9, old=7) == (5, (9,), 7, 0)
 
     def test_three_releases_never_lose_a_value(self) -> None:
         """Refuse a keyword rename onto a positional-only slot instead of dropping another value.
@@ -1598,21 +1599,56 @@ def test_positional_alias_keeps_keyword_order(variadic: bool, kwargs: dict[str, 
     assert _remap({"old": "new", "alias": "new"})(source)(7, **kwargs) == expected
 
 
-def test_required_renamed_slot_cannot_consume_tail() -> None:
-    """Refuse to slide variadic values into a vacated required slot.
+@pytest.mark.parametrize(
+    ("source", "mapping", "args", "kwargs", "expected"),
+    [
+        pytest.param(
+            lambda old, *items, new=0: (old, items, new), {"old": "new"}, (7, 9), {}, (7, (9,), 0), id="with-tail"
+        ),
+        pytest.param(lambda old, *items, new=0: (old, items, new), {"old": "new"}, (7,), {}, (7, (), 0), id="alone"),
+        pytest.param(
+            lambda old, *items, new=0: (old, items, new), {"old": "new"}, (7,), {"new": 3}, (7, (), 3), id="new-name"
+        ),
+        pytest.param(
+            lambda old, *items, **extra: (old, items, extra), {"old": "new"}, (7, 9), {}, (7, (9,), {}), id="open"
+        ),
+        pytest.param(lambda old, *items: (old, items), {"old": None}, (7, 9), {}, (7, (9,)), id="dropped"),
+        pytest.param(
+            lambda keep, old, *items, new=0: (keep, old, items, new),
+            {"old": "new"},
+            (1, 7, 9),
+            {},
+            (1, 7, (9,), 0),
+            id="after-kept-name",
+        ),
+        pytest.param(
+            lambda a, b, *items, x=0, y=0: (a, b, items, x, y),
+            {"a": "x", "b": "y"},
+            (1, 2, 9),
+            {},
+            (1, 2, (9,), 0, 0),
+            id="two-renames",
+        ),
+    ],
+)
+def test_required_renamed_slot_keeps_positional_value(
+    source: Callable[..., object],
+    mapping: dict[str, Optional[str]],
+    args: tuple[int, ...],
+    kwargs: dict[str, int],
+    expected: tuple[object, ...],
+) -> None:
+    """Serve a caller who still passes a required old parameter by position.
 
-    A required old parameter has no default to restore after a rename. Reject the call so the first extra item
-    never silently replaces it.
+    A library announces a new name for a leading parameter and leaves the old one required for now. No default could
+    fill the emptied slot, so the value stays there: the extra items never slide into it, the function never sees the
+    value twice, and the caller still learns about the rename.
     """
-
-    def options(old: int, *items: int, new: int = 0) -> tuple[int, tuple[int, ...], int]:
-        return old, items, new
-
-    wrapped = deprecated(
-        target=TargetMode.ARGS_REMAP, args_mapping={"old": "new"}, stream=None, **_DEPRS_CASE_STD_ARGS
-    )(options)
-    with pytest.raises(TypeError, match="required positional argument: 'old'"):
-        wrapped(7, 9)
+    wrapped = deprecated(target=TargetMode.ARGS_REMAP, args_mapping=mapping, **_DEPRS_CASE_STD_ARGS)(source)
+    # A caller who also passes the new name gets the usual second notice about the pair.
+    with _captured_warnings() as caught:
+        assert wrapped(*args, **kwargs) == expected
+    assert [item.category for item in caught] == [FutureWarning, *([UserWarning] if kwargs else [])]
 
 
 @pytest.mark.parametrize(

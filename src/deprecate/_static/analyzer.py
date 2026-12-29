@@ -57,6 +57,8 @@ from deprecate._static.scope import (
     _is_dataclass,
     _is_memberless_module,
     _is_namespace,
+    _is_only_indexed,
+    _literal_values,
     _mangled,
     _module_entry,
     _NameBinding,
@@ -826,12 +828,20 @@ class _ModuleAnalyzer:
             value = value.args[1]
         if isinstance(value, (ast.Name, ast.Attribute)):
             bound = self._binding(node=value)
-            # an attribute of an instance, which looks like any plain value, named like a method a class here deprecates
-            if (
-                isinstance(value, ast.Attribute)
-                and isinstance(bound, _PlainValue)
-                and isinstance(self._factory_input(obj=value.value, members=None), _PlainValue)
-                and self._unresolved_member(source=value, member=bound)
+            # an attribute of an instance, named like a method a class here deprecates
+            if isinstance(value, ast.Attribute) and (
+                # built on the spot from a class that serves the method, so nothing binds the instance
+                (
+                    isinstance(value.value, ast.Call)
+                    and value.attr
+                    in self._served_methods({"": self._factory_input(obj=value.value.func, members=None)})
+                )
+                # a bound instance looks like any plain value
+                or (
+                    isinstance(bound, _PlainValue)
+                    and isinstance(self._factory_input(obj=value.value, members=None), _PlainValue)
+                    and self._unresolved_member(source=value, member=bound)
+                )
             ):
                 self._unfollowed(
                     node=value, reason="is not resolved, so the deprecated method it may copy is not audited"
@@ -1991,13 +2001,20 @@ class _ModuleAnalyzer:
 
         A candidate counts when it is a wrapper or a class that serves one, a call that may return one, or a name that
         would leave the wrapper unresolved on its own. ``new_a if flag else new_b`` over two plain functions hides
-        nothing, whichever one it gives.
+        nothing, whichever one it gives. A lookup or a call is such a pick even as the whole input, unless the lookup
+        reads a container that holds nothing of the kind.
 
         """
         candidates = _selected_values(obj)
-        if candidates == [obj]:
+        # the caller judges an input that spells its object, such as a name
+        if candidates == [obj] and not isinstance(obj, (ast.Subscript, ast.Call)):
             return False
-        for candidate in candidates:
+        followed: set[int] = set()  # a container may hold a lookup in another one, or in itself
+        while candidates:
+            candidate = candidates.pop()
+            if id(candidate) in followed:
+                continue
+            followed.add(id(candidate))
             if isinstance(candidate, ast.Call):
                 hides = self._passes_wrapper(call=candidate, members=members)
             elif self._may_be_wrapper(value=candidate, members=members):
@@ -2011,12 +2028,41 @@ class _ModuleAnalyzer:
                 )
             elif isinstance(candidate, ast.Subscript):
                 # A registry lookup can select a wrapper whose earlier deadline the outer layer hides.
-                hides = True
+                held = self._held_values(lookup=candidate, shadow=shadow)
+                hides = held is None
+                candidates += held or []
             else:
                 hides = False
             if hides:
                 return True
         return False
+
+    def _held_values(self, lookup: ast.Subscript, shadow: Mapping[str, list]) -> Optional[list[ast.expr]]:
+        """List the values a container lookup may give, or return ``None`` when the source does not settle them.
+
+        Settled are a literal bound once at module level that the module only ever reads by key, whose entries name
+        nothing the module binds twice, and an object of the standard library or a generic alias
+        (``os.environ["HOME"]``, ``Dict[str, int]``), which hold no wrapper.
+
+        """
+        container: ast.expr = lookup
+        while isinstance(container, ast.Subscript):
+            container = container.value
+        root = _dotted(node=container)
+        if root is None or root.split(".")[0] in shadow:
+            return None
+        qualified = self._qualified(node=container)
+        if (hasattr(builtins, root) and root not in self.bindings) or (  # ``dict[str, int]``
+            qualified is not None and "." in qualified and _is_memberless_module(qualified.rpartition(".")[0])
+        ):
+            return []
+        event = _single(self.scope, root)
+        if event is None or not isinstance(event.value, ast.expr) or not _is_only_indexed(self.parsed.tree, root):
+            return None
+        # an entry keeps the object its name had when the container was built, whatever the name is bound to later
+        if any(isinstance(node, ast.Name) and len(self.scope.get(node.id, ())) > 1 for node in ast.walk(event.value)):
+            return None
+        return _literal_values(event.value)
 
     def _callable_origin(self, obj: ast.expr, shadow: Mapping[str, list]) -> Optional[tuple[str, bool]]:
         """Resolve the original name copied by a callable wrapper when its preceding bindings settle it.

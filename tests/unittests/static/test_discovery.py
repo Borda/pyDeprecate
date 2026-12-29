@@ -4,7 +4,7 @@ import os
 import sys
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,8 +12,11 @@ import pytest
 from deprecate._gaps import _NAMESPACE_CHILD, _NAMESPACE_LIMIT, _GapKind
 from deprecate._static.discovery import _locate_static, _StaticSource
 from deprecate._static.rows import _read_static
+from deprecate.audit import find_deprecation_wrappers
+from deprecate.audit._scan import _collect_skipped_modules
 from tests.unittests.static._helpers import (
     _DEP,
+    _EXPIRED,
     _NAMESPACE,
     _PKG,
     _read_package,
@@ -22,6 +25,7 @@ from tests.unittests.static._helpers import (
     _write,
     _write_namespace_portion,
 )
+from tests.unittests.static._helpers import probe_package as probe_package
 
 
 def _split_namespace(root: Path, monkeypatch: pytest.MonkeyPatch, *, shadowed: bool) -> _StaticSource:
@@ -136,6 +140,32 @@ class TestDiscovery:
             _, gaps = _read_package(pkg)
         expected = f"{_PKG}.data: {pkg / 'data'}: {reason}"
         assert [item.detail for item in gaps if item.kind is _GapKind.MODULE_NOT_AUDITED] == [expected]
+
+    @pytest.mark.parametrize(
+        ("exclude", "reported"),
+        [
+            pytest.param("*._*", True, id="private-modules"),
+            pytest.param(f"{_PKG}.plugins.api.*", True, id="modules-below-package"),
+            pytest.param(f"{_PKG}.plugins.api", False, id="package-itself"),
+            pytest.param(f"{_PKG}.plugins", False, id="folder"),
+        ],
+    )
+    def test_exclusion_keeps_gap_of_package_in_scope(
+        self, probe_package: Callable[..., Path], exclude: str, reported: bool
+    ) -> None:
+        """Report a package below a folder without an initializer unless the exclusion covers that package.
+
+        A plugin folder has no ``__init__.py`` but holds one package, which the audit never reaches. A project that
+        leaves private modules, or only the modules below that package, out of its audit still has the package itself
+        in scope, so both scans must name the folder. Excluding the package or the folder leaves nothing to report.
+
+        """
+        pkg = probe_package({"__init__.py": "", "plugins/api/__init__.py": f"{_DEP}@{_EXPIRED}\ndef old(): pass\n"})
+        _, gaps = _read_package(pkg, exclude=(exclude,))
+        with _collect_skipped_modules() as skipped:
+            find_deprecation_wrappers(_PKG, exclude=[exclude])
+        assert [gap.detail for gap in gaps] == ([f"{_PKG}.plugins: {_NAMESPACE_CHILD}"] if reported else [])
+        assert skipped == ({f"{_PKG}.plugins": _NAMESPACE_CHILD} if reported else {})
 
     def test_module_without_source_is_a_gap(self, tmp_path: Path) -> None:
         """A compiled extension module with no ``.py`` beside it is reported, since its wrappers cannot be read.

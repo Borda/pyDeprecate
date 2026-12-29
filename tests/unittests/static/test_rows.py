@@ -27,6 +27,8 @@ _PRIVATE_BASE = f"@{_RENAME}\nclass _B:\n    total: int\n"
 _GETTER = f"    @deprecated({_SCHEDULE}, message_template='Read total')\n    @property\n    def amount(self): pass\n"
 _DISPLAY = f"    @{_EXPIRED}\n    def display(self): pass\n"
 _PROXY = f"@deprecated_class({_SCHEDULE})\n"
+#: A replacement by ``New`` that a runtime condition can switch off, so callers may still reach the old class.
+_SWITCHED = f"@deprecated_class(target=New, {_SCHEDULE}, skip_if=lambda: False)\n"
 _PUBLIC_CHILD = _MODEL + "class D(C): pass\n"
 _ACCEPTING_BASE = "class Shape:\n" + _GETTER + f"@{_RENAME}\nclass Box(Shape):\n    total: int\n"
 #: The rows the import scan lists for a nested class proxy ``Inner`` over a class with one renamed field.
@@ -131,6 +133,84 @@ class TestProxyMembers:
             live = find_deprecation_wrappers(_PKG)
         assert _rows(static) == _rows(live) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
         assert len(gaps) == len(skipped) == int(gapped)
+
+    @pytest.mark.parametrize(
+        ("source", "expected", "gapped"),
+        [
+            pytest.param(
+                _PRIVATE_BASE + _SWITCHED + "class Parcel(_B): pass\n", ["Parcel"], "Parcel", id="private-base"
+            ),
+            pytest.param(
+                _PRIVATE_BASE + "class _Middle(_B): pass\n" + _SWITCHED + "class Parcel(_Middle): pass\n",
+                ["Parcel"],
+                "Parcel",
+                id="distant-private-base",
+            ),
+            pytest.param(
+                _MODEL + _SWITCHED + "class Parcel(C): pass\ndel C\n",
+                ["Parcel"],
+                "Parcel",
+                id="base-no-longer-exported",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + "class Shop:\n    " + _SWITCHED + "    class Parcel(_B): pass\n",
+                ["Shop.Parcel"],
+                "Shop.Parcel",
+                id="nested-in-class",
+            ),
+            pytest.param(
+                _MODEL + _SWITCHED + "class Parcel(C): pass\n",
+                ["C.__init__", "C.__setstate__", "C.amount", "Parcel"],
+                None,
+                id="public-base",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + _SWITCHED + "class Parcel(_B): pass\nclass Sibling(_B): pass\n",
+                ["Parcel", "Sibling.__init__", "Sibling.__setstate__", "Sibling.amount"],
+                None,
+                id="listed-by-later-sibling",
+            ),
+            pytest.param(
+                _PRIVATE_BASE
+                + "class Shop:\n    "
+                + _SWITCHED
+                + "    class Parcel(_B): pass\nclass Sibling(_B): pass\n",
+                ["Shop.Parcel", "Sibling.__init__", "Sibling.__setstate__", "Sibling.amount"],
+                None,
+                id="nested-listed-by-sibling",
+            ),
+            pytest.param(
+                _PRIVATE_BASE + _SWITCHED.replace("lambda: False", "True") + "class Parcel(_B): pass\n",
+                ["Parcel", "Parcel.__init__", "Parcel.__setstate__", "Parcel.amount"],
+                None,
+                id="always-skipped",
+            ),
+            pytest.param(
+                "class _B: pass\n" + _SWITCHED + "class Parcel(_B): pass\n", ["Parcel"], None, id="plain-base"
+            ),
+        ],
+    )
+    def test_dynamic_skip_gaps_inherited_renames(
+        self, probe_package: Callable[..., Path], source: str, expected: list[str], gapped: Optional[str]
+    ) -> None:
+        """Report an unsettled routing gap for field renames a replaced class inherits from an unlisted base.
+
+        A model with a renamed field is being replaced and keeps a rollback switch that a runtime condition controls.
+        The rename sits on a base without a public name, so the replaced model is the only class that could list its
+        deadline. While the switch decides whether callers still reach it, both scans must say so. A public base or
+        another public subclass lists the renames, and a switch that is always on exposes them under the model, so none
+        of these needs a gap.
+
+        """
+        static, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + "class New: pass\n" + source}))
+        with _collect_skipped_modules() as skipped:
+            live = find_deprecation_wrappers(_PKG)
+        assert _rows(live) == [f"{_PKG}:{name}" for name in expected]
+        assert _rows(static) == _rows(live)
+        reason = "a dynamic skip_if may expose additional source members"
+        assert skipped == ({f"{_PKG}.{gapped}": reason} if gapped else {})
+        # the static scan words the gap of a nested proxy differently, so only the named class is compared
+        assert [gap.subject for gap in gaps] == ([(_PKG, gapped)] if gapped else [])
 
     @pytest.mark.parametrize(
         ("mapping", "expected"),
@@ -679,6 +759,14 @@ class TestFieldRows:
                 True,
                 3,
                 id="write-seen-only-by-type-checkers",
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\n"
+                + _MODEL
+                + "class D:\n    if TYPE_CHECKING:\n        C.amount = 0\n",
+                True,
+                3,
+                id="class-body-write-for-type-checkers",
             ),
             pytest.param(
                 f"EMPTY = {{}}\n@deprecated_fields(EMPTY, {_SCHEDULE})\nclass C:\n" + _DISPLAY,
@@ -1471,3 +1559,31 @@ class TestPolicyGaps:
         (line,) = capsys.readouterr().err.splitlines()
         assert "inner deprecation: " in line
         assert f"`deprecated_in` is `{start}`" in line
+
+    @pytest.mark.parametrize(
+        ("inner", "named"),
+        [
+            pytest.param("@early\n@late\n", ["first()", "second()"], id="two-decorators"),
+            pytest.param("@early\n@early\n", ["first()"], id="same-decorator-twice"),
+        ],
+    )
+    def test_computed_starts_of_stack_are_all_named(
+        self, probe_package: Callable[..., Path], inner: str, named: list[str]
+    ) -> None:
+        """Name every computed start of a stack at once, and one that two layers share only once.
+
+        A function was deprecated three times, and release helpers supply the start of both inner deprecations. A
+        maintainer clears a strict run by spelling the starts out, so the gap has to name each of them; naming the
+        first alone brings the next one up only after another run.
+
+        """
+        source = (
+            _DEP + "def first(): return '1.0'\ndef second(): return '1.1'\ndef new(): pass\n"
+            "early = deprecated(new, deprecated_in=first(), remove_in='9.0')\n"
+            "late = deprecated(new, deprecated_in=second(), remove_in='9.0')\n"
+            f"@deprecated(new, deprecated_in='1.2', remove_in='9.0')\n{inner}def old(): pass\n"
+        )
+        ((row,), gaps) = _read_package(probe_package({"__init__.py": source}))
+        assert not gaps
+        reason = _unresolved(row)[_INNER_START]
+        assert [part for part in reason.split("`") if part.endswith("()")] == named

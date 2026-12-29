@@ -796,7 +796,8 @@ class TestValidateStream:
 
         A library declares a deprecation with an invalid ``stream`` at import time, for example ``stream=False`` to
         silence it. The error must surface there, naming the value and the silencing option, not on the first call or
-        attribute access of the deprecated API, and no other warning may fire first.
+        attribute access of the deprecated API. The wrong ``stream`` is the only mistake in the declaration, so no
+        warning comes before the error.
         """
         named = re.escape(f"{stream!r} ({type(stream).__name__})")
         message = rf"^`stream` must be a callable or None, got {named}\. Pass `stream=None`"

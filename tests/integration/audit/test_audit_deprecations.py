@@ -241,9 +241,10 @@ class TestFindings:
         """Only the selected rules report, and the grace window follows ``min_grace``.
 
         A project adopts the audit one rule at a time, or asks for a wider grace window than the default; findings of
-        the other rules must not fail its test.
+        the other rules must not fail its test. One wrapper of the shop leaves callers a single minor release, less than
+        the default window, so a project that switches the window off must not hear about it either.
         """
-        make_shop()
+        make_shop(_SHOP_INIT.replace('remove_in="1.5"', 'remove_in="1.1"'))
         result = audit_deprecations("shop", rules=rules, min_grace=min_grace)
         assert _ids(result) == expected
 

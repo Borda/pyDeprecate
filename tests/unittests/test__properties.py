@@ -973,7 +973,8 @@ class TestPropertyErrorPaths:
 
         A user's getter carries a ``__deprecated__`` string, as PEP 702 decorators set it. Wrapping that property
         with ``@deprecated`` must not trip the double-decorate guard, which only a real ``DeprecationConfig`` should
-        trigger, and the property must still warn on access.
+        trigger, and the property must still warn on access. It also stays pyDeprecate's own property type, so an
+        accessor the class adds later keeps the warning.
 
         """
 
@@ -986,6 +987,7 @@ class TestPropertyErrorPaths:
         class _Cls:
             value = deprecated(deprecated_in="1.0", remove_in="2.0")(property(_getter))  # type: ignore[arg-type]
 
+        assert isinstance(vars(_Cls)["value"], _DeprecatedProperty)
         with pytest.warns(FutureWarning):
             assert _Cls().value == 3
 

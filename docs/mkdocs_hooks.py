@@ -125,12 +125,12 @@ _PYDEPRECATE_FAQ_SKIPPED_PARAGRAPH = ("**Q:**", "!!!", "<", "|", ">", "-")
 
 
 def _pydeprecate_plain_text(markdown: str) -> str:
-    """Return Markdown inline text as plain text: links keep their label, bold markers go, code spans keep their
-    text."""
+    """Return Markdown inline text as plain text: links keep their label without backticks, bold markers go, code spans
+    keep their text."""
 
     def _keep(match: re.Match[str]) -> str:
         code, label = match.group(1), match.group(2)
-        return code if code is not None else (label or "")
+        return code if code is not None else (label or "").replace("`", "")
 
     return re.sub(r"`([^`]*)`|\[([^\]]+)\]\([^)]*\)|\*\*", _keep, markdown).strip()
 

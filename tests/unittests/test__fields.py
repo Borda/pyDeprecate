@@ -13,13 +13,16 @@ import warnings
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import wraps
 from threading import Barrier
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+import typing_extensions
 
 from deprecate import DeprecatedError, as_exceptions, assert_no_warnings, deprecated_fields, get_deprecation_config
+from tests._helpers import _captured_warnings
 from tests.collections.api_current import field_construction as layouts
 from tests.collections.api_current import fields as current
 from tests.collections.api_deprecated import field_construction as grids
@@ -30,6 +33,15 @@ _REQUIRES_SLOTS = pytest.mark.skipif(sys.version_info < (3, 10), reason="Datacla
 #: Python 3.10 dataclasses replace the subclass restorer, and protocols 0 and 1 never call the hooked allocator.
 _COLD_SLOTS = pytest.mark.skipif(sys.version_info < (3, 11), reason="documented limit of Python 3.10")
 
+#: PEP 702 puts its own allocator on a class, so its place next to the field rename matters.
+_RETIRED_CLASSES = pytest.mark.parametrize(
+    "cls",
+    [
+        pytest.param(legacy.RetiredChild, id="on-subclass"),
+        pytest.param(legacy.RetiredAbove, id="above-rename"),
+        pytest.param(legacy.RetiredBelow, id="below-rename"),
+    ],
+)
 
 _ARGUMENT_NOTICE = (
     "The `Record` uses deprecated arguments: `data` -> `payload`."
@@ -587,6 +599,21 @@ class TestConstructorIdentity:
         assert obj.columns == 2
 
 
+def _reject_empty(cls: type) -> type:
+    """Add a check behind the initializer the class has or inherits, keeping its metadata."""
+    initialize: Callable = getattr(cls, "__init__")
+
+    @wraps(initialize)
+    def _checked(self: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        """Refuse a grid without columns."""
+        initialize(self, *args, **kwargs)
+        if self.columns < 1:
+            raise ValueError("columns must be positive")
+
+    setattr(cls, "__init__", _checked)
+    return cls
+
+
 class TestInheritedInitializers:
     """Apply renames at the initializer that actually consumes each keyword."""
 
@@ -618,6 +645,27 @@ class TestInheritedInitializers:
         assert len(seen) == 2
         with pytest.raises(TypeError, match="height"):
             left(columns=1, height=3)
+
+    @pytest.mark.parametrize(
+        "warm",
+        [
+            pytest.param(False, id="child-first"),
+            pytest.param(True, id="parent-first"),
+        ],
+    )
+    def test_wrapped_parent_initializer(self, warm: bool) -> None:
+        """Run the code a subclass adds around the initializer it inherits.
+
+        An application checks its grids in a class decorator that wraps ``cls.__init__`` with ``functools.wraps``. The
+        check must reject an empty grid whether or not anyone has constructed the parent before.
+        """
+        base, _ = grids.grid_hierarchy()
+        if warm:
+            base(columns=1)
+        checked = _reject_empty(type("Checked", (base,), {}))
+        with pytest.raises(ValueError, match="columns must be positive"):
+            checked(columns=0)
+        _renamed(checked)
 
     def test_generated_from_two_bases(self) -> None:
         """Translate two inherited names and retain their distinct schedules.
@@ -734,6 +782,81 @@ class TestAllocation:
             assert Record(data=2) == 2  # type: ignore[call-arg]
         with assert_no_warnings():
             assert Record(payload=3) == 3
+
+    @pytest.mark.parametrize(
+        "retired",
+        [
+            pytest.param(False, id="current"),
+            pytest.param(True, id="pep702"),
+        ],
+    )
+    def test_allocator_returning_new_subclass(self, retired: bool) -> None:
+        """Translate the old keyword for a subclass that a factory class picks for the first time.
+
+        A shape picks its subclass by an option, as ``pathlib.Path`` does by platform. Python then runs the initializer
+        of the subclass, which nobody has constructed before. The factory may carry a PEP 702 decorator as well.
+        """
+
+        @deprecated_fields({"length": "size"}, **_DEPRS_CASE_RECORD_ARGS)
+        @dataclasses.dataclass
+        class Shape:
+            size: int
+            kind: str = "square"
+
+            def __new__(cls, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                return super().__new__(Circle if kwargs.get("kind") == "circle" else cls)
+
+        @dataclasses.dataclass
+        class Circle(Shape):
+            unit: str = "cm"
+
+        factory: Any = typing_extensions.deprecated("Use `Circle` instead.")(Shape) if retired else Shape
+        with _captured_warnings() as seen:
+            assert factory(length=2, kind="circle") == Circle(size=2, kind="circle")
+        assert [item.category for item in seen] == [DeprecationWarning] * retired + [FutureWarning]
+
+    def test_allocator_of_base_without_the_field_argument(self) -> None:
+        """Accept the old keyword on the first call when only the created subclass takes the field.
+
+        A factory base declares and renames the field but leaves its initializer to the subclasses. The first call
+        through the base must behave as every later one, whether or not the subclass was constructed before.
+        """
+
+        @deprecated_fields({"length": "size"}, **_DEPRS_CASE_RECORD_ARGS)
+        class Shape:
+            size: int
+
+            def __new__(cls, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                return object.__new__(Circle if cls is Shape else cls)
+
+        @dataclasses.dataclass
+        class Circle(Shape):
+            size: int = 0
+
+        factory: Any = Shape
+        with pytest.warns(FutureWarning, match="length"):
+            assert factory(length=2) == Circle(size=2)
+
+    @pytest.mark.parametrize(
+        ("args", "kwargs", "renames"),
+        [
+            pytest.param((3,), {}, [], id="positional"),
+            pytest.param((), {"payload": 3}, [], id="current-name"),
+            pytest.param((), {"data": 3}, [FutureWarning], id="old-name"),
+        ],
+    )
+    @_RETIRED_CLASSES
+    def test_pep702_class(
+        self, cls: type, args: tuple[int, ...], kwargs: dict[str, int], renames: list[type[Warning]]
+    ) -> None:
+        """Construct a class that is retired as a whole next to a renamed field.
+
+        A project retires its own subclass with ``@warnings.deprecated`` while the library behind it renames a field, or
+        a library puts both decorators on one class. Every call that worked before the rename must still work.
+        """
+        with _captured_warnings() as seen:
+            assert cls(*args, **kwargs).payload == 3
+        assert [item.category for item in seen] == [DeprecationWarning, *renames]
 
     def test_forward_to_object(self) -> None:
         """Consume the renamed input before it reaches the default allocator.
@@ -1062,6 +1185,21 @@ class TestFieldPickle:
         assert restored is not item
         assert restored == item
         assert metadata.items() <= getattr(restored, "__dict__", {}).items()
+
+    @pytest.mark.filterwarnings("ignore:Use `Record` instead:DeprecationWarning")
+    @pytest.mark.parametrize("operation", [*range(pickle.HIGHEST_PROTOCOL + 1), "copy", "deepcopy"])
+    @_RETIRED_CLASSES
+    def test_round_trip_of_pep702_class(self, cls: type, operation: int | str) -> None:
+        """Copy and reload an object of a class that is retired as a whole.
+
+        A cache still holds objects of a class carrying both a PEP 702 decorator and a renamed field. Pickle allocates
+        them through the class again, and neither step uses the old field name.
+        """
+        item = cls(payload=3)
+        with as_exceptions(), assert_no_warnings(FutureWarning):
+            restored = _round_trip(item, operation)
+        assert type(restored) is cls
+        assert restored == item
 
 
 def _round_trip(item: object, operation: int | str) -> object:

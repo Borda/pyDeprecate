@@ -1399,6 +1399,53 @@ class TestNoSilentMiss:
                 False,
                 id="type-only-store",
             ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nclass Config:\n    if TYPE_CHECKING: helper.__all__.clear()",
+                [],
+                False,
+                id="type-only-in-class",
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nclass Config:\n    if TYPE_CHECKING: helper.__all__.clear()\n"
+                "    TYPE_CHECKING = True",
+                [],
+                False,
+                id="flag-shadowed-after-block",
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nclass Config:\n    for _ in range(2):\n"
+                "        if TYPE_CHECKING: helper.__all__.clear()\n        TYPE_CHECKING = True",
+                ["old"],
+                True,
+                id="flag-shadowed-by-loop",
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nclass Config:\n    TYPE_CHECKING = True\n    def setup():\n"
+                "        if TYPE_CHECKING: helper.__all__.clear()\n    setup()",
+                [],
+                False,
+                id="method-does-not-see-class-flag",
+            ),
+            pytest.param(
+                "import typing\ndef setup():\n    if typing.TYPE_CHECKING: helper.__all__.clear()\nsetup()",
+                [],
+                False,
+                id="type-only-in-function",
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\ndef setup(TYPE_CHECKING):\n"
+                "    if TYPE_CHECKING: helper.__all__.clear()\nsetup(True)",
+                ["old"],
+                True,
+                id="shadowed-by-parameter",
+            ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nglobals()['TYPE_CHECKING'] = True\ndef setup():\n"
+                "    if TYPE_CHECKING: helper.__all__.clear()\nsetup()",
+                ["old"],
+                True,
+                id="flag-rebound-through-globals",
+            ),
             pytest.param("def setup(): helper.__all__.clear()\nsetup()", ["old"], True, id="startup"),
             pytest.param("helper.__all__[0] = 'other'", ["old"], True, id="item-assignment"),
             pytest.param("helper.__all__.remove('old')", ["old"], True, id="method-call"),

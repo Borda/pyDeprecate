@@ -83,6 +83,7 @@ class TestDataclassAutoExpand:
         [
             pytest.param(DepAutoExpandDC, id="generated_init"),
             pytest.param(DepAutoExpandOverriddenInitDC, id="overridden_init_in_range_field"),
+            pytest.param(DepAutoExpandInitFalseDC, id="beside_init_false_field"),
         ],
     )
     def test_auto_expanded_keys_recorded_on_deprecated_meta(self, proxy: object) -> None:
@@ -95,6 +96,9 @@ class TestDataclassAutoExpand:
         ``AutoExpandOverriddenInitDC`` overrides ``__init__`` to accept only ``new_field``.
         ``old_field`` → ``new_field`` must appear in ``args_mapping_auto_expanded`` because
         ``new_field`` is in ``inspect.signature``.
+
+        A computed field declared with ``init=False`` is never expanded, but it must not keep the key of its neighbour
+        ``old_field`` out of the record.
         """
         meta = object.__getattribute__(proxy, "__deprecation_config__")
         assert "old_field" in meta.args_mapping_auto_expanded

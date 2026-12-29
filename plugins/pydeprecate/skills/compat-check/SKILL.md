@@ -17,10 +17,12 @@ Run these in the project you are changing:
 git fetch --tags                                # local tags can be missing or behind
 git tag --sort=-v:refname                       # every release line, highest version first
 git tag --merged HEAD --sort=-v:refname         # the release line your branch descends from
-git grep -n "old_name" "<tag>" --               # was the old form in that release?
-git grep -n "old_name" "<default-branch>" --    # is it on the default branch?
+git grep -n "old_name" "<tag>" -- :/            # was the old form in that release?
+git grep -n "old_name" "<default-branch>" -- :/ # is it on the default branch?
 git show "<tag>:path/to/file.py"                # compare the exact signature or format
 ```
+
+`:/` searches the whole repository from any directory.
 
 - Check the latest final release of every release line the project still supports, always including the line you are changing. While v1 is maintained next to v2, check both. The old form shipped if any of them contains it. If you cannot tell which lines are supported, ask.
 - Pick the latest by PEP 440 order, not by position in the list: git puts v2.0rc1 above v2.0 and v1.0.post1 above v1.0.1. Skip pre-release and development tags; a post-release counts. In a repository with several packages, read the tags of the one you are changing.

@@ -281,7 +281,8 @@ def _wrap_init(init: Callable, eligible: dict[str, _Layer]) -> Callable:
             _translate(kwargs, eligible, warn=True)
         return init(*args, **kwargs)
 
-    setattr(initialize, "_field_init", init)
+    # functools.wraps copies this marker onto a function around the wrapper, so it also names the wrapper it belongs to.
+    setattr(initialize, "_field_init", (initialize, init))
     return initialize
 
 
@@ -290,7 +291,8 @@ def _prepare_init(cls: type, entries: dict[str, _Layer]) -> dict[str, _Layer]:
     owner = next(parent for parent in cls.__mro__ if "__init__" in vars(parent))
     descriptor = vars(owner)["__init__"]
     method = getattr(descriptor, "__func__", descriptor)
-    init = getattr(method, "_field_init", method)
+    marked, original = getattr(method, "_field_init", (method, method))
+    init = original if marked is method else method
     eligible = _eligible(descriptor, entries)
     if is_dataclass(cls):
         # A plain parent's subclass becomes a dataclass only after __init_subclass__ runs.
@@ -411,19 +413,22 @@ def _hook(cls: type) -> None:
         eligible = _prepare(receiver)
         allocator = original if own else _next_allocator(receiver, allocate)
         legacy = kwargs.keys() & eligible.keys()
-        if allocator is object.__new__:
-            # Implicit allocation consumes no arguments. Preserve errors from explicit super() forwarding.
-            if receiver.__new__ is allocate:
-                if getattr(receiver, "__init__") is object.__init__ and (args or kwargs):
-                    raise TypeError(f"{receiver.__name__}() takes no arguments")
-                return allocator(receiver)
-            if legacy:
-                return allocator(receiver)
-        elif legacy:
+        # A wrapper around this hook, such as the one ``warnings.deprecated`` puts on a class, only passes the call on.
+        constructing = inspect.unwrap(receiver.__new__, stop=lambda function: function is allocate) is allocate
+        # Implicit allocation consumes no arguments. Preserve errors from explicit super() forwarding.
+        if allocator is object.__new__ and (constructing or legacy):
+            if constructing and getattr(receiver, "__init__") is object.__init__ and (args or kwargs):
+                raise TypeError(f"{receiver.__name__}() takes no arguments")
+            return allocator(receiver)
+        if legacy:
             layers = {old: eligible[old] for old in legacy}
-            constructing = receiver.__new__ is allocate
-            return _run_allocator(allocator, receiver, args, kwargs, layers, constructing=constructing)
-        return allocator(receiver, *args, **kwargs)
+            created = _run_allocator(allocator, receiver, args, kwargs, layers, constructing=constructing)
+        else:
+            created = allocator(receiver, *args, **kwargs)
+        # Python runs the initializer of the created type, which can be a subclass nobody has constructed yet.
+        if constructing and receiver in type(created).__mro__:
+            _prepare(type(created))
+        return created
 
     if original is not object.__new__:
         update_wrapper(allocate, original)

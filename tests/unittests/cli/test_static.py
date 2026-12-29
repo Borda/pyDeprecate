@@ -3359,7 +3359,8 @@ def test_nested_member_expiry(
 ) -> None:
     """Gate an expired nested method only when member discovery is enabled.
 
-    The package re-exports a class deprecated in place. Its nested method expires before the outer class.
+    The package re-exports a class deprecated in place. Its nested method expires before the outer class, and the
+    strict run must fail on that finding itself, not on a gap about the class.
     """
     pkg = probe_package(
         {
@@ -3368,11 +3369,15 @@ def test_nested_member_expiry(
             f"    class Widget:\n        @{_EXPIRED}\n        def old(self): pass\n",
         }
     )
-    args = ["pydeprecate", "expiry", str(pkg), "--strict", "--version=3", *flags]
+    report_file = pkg.parent / "report.json"
+    args = ["pydeprecate", "expiry", str(pkg), "--strict", "--version=3", f"--report-json={report_file}", *flags]
     monkeypatch.setattr(sys, "argv", args + (["--static"] if static else []))
     with pytest.raises(SystemExit) as exited:
         cli()
     assert exited.value.code == int(not flags)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    expired = [] if flags else [f"expired:{_PKG}:Outer.Widget.old"]
+    assert ([finding["id"] for finding in report["findings"]], report["gaps"]) == (expired, [])
     exclude = (f"{_PKG}.impl",)
     assert (
         _rows(_read_package(pkg=pkg, exclude=exclude)[0])

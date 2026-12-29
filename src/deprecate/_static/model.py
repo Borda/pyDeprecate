@@ -11,7 +11,6 @@ from deprecate._static.consts import _DEPRECATE_MODULES, _TYPE_CHECKING_FLAGS, _
 from deprecate._static.scope import (
     _direct_bindings,
     _dotted,
-    _executed_nodes,
     _globals_rebinds,
     _NameBinding,
     _scope_events,
@@ -158,7 +157,7 @@ class _InnerLayers(NamedTuple):
     schedules: tuple[DeprecationConfig, ...]
     #: Why a layer may be missing, which every rule has to know.
     reason: Optional[str]
-    #: Why the start of a listed schedule is unknown, which matters to the grace window alone.
+    #: Why the start of a listed schedule is unknown, each distinct reason once; it matters to the grace window alone.
     start_reason: Optional[str]
 
 
@@ -182,7 +181,7 @@ def _inner_layers(wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["
     """
     layers: list[DeprecationConfig] = []
     reason = _INNER_DEPRECATION if wrapper.stacked else None
-    start_reason: Optional[str] = None
+    start_reasons: dict[str, None] = {}
     seen = {id(wrapper)}
     innermost = wrapper
     value, _ = resolve(wrapper.wrapped)
@@ -191,14 +190,15 @@ def _inner_layers(wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["
         innermost = value
         if value.stacked or "remove_in" in value.unresolved:
             reason = _INNER_DEPRECATION
-        elif "deprecated_in" in value.unresolved and start_reason is None:
-            start_reason = f"inner deprecation: {value.unresolved['deprecated_in']}"
+        elif "deprecated_in" in value.unresolved:
+            found = f"inner deprecation: {value.unresolved['deprecated_in']}"
+            start_reasons[found] = None
         if "remove_in" not in value.unresolved:
             layers.append(value.config)
         value, _ = resolve(value.wrapped)
     if reason is None and value is None and innermost.unresolved_input:
         reason = f"factory input `{innermost.unresolved_input}` is not resolved"
-    return _InnerLayers(schedules=tuple(layers), reason=reason, start_reason=start_reason)
+    return _InnerLayers(schedules=tuple(layers), reason=reason, start_reason="; ".join(start_reasons) or None)
 
 
 #: A definition the source shows and the import scan places a wrapper at.
@@ -411,8 +411,79 @@ class _ModuleScope(NamedTuple):
     #: Whether a star import may bind names the reader cannot list (pyDeprecate's own star imports aside).
     foreign_star: bool
     direct: set[ast.AST]
-    #: Ids of the ``if TYPE_CHECKING:`` statements, whose bodies type checkers read but the import never runs.
+    #: Ids of the ``if TYPE_CHECKING:`` statements at any depth, whose bodies type checkers read but no import runs.
     dead: frozenset[int]
+
+
+def _class_shadowed(scope: ast.ClassDef, flags: Mapping[int, str]) -> set[int]:
+    """Return the ids of the *flags* blocks in a class body that may read a flag the class bound before them."""
+    events = _scope_events(scope.body)
+    if events.keys().isdisjoint(flags.values()):
+        return set()
+    shadowed: set[int] = set()
+    # the flag says whether a loop encloses the statement, whose next round sees a binding that follows it
+    pending: list[tuple[ast.AST, bool]] = [(stmt, False) for stmt in scope.body]
+    while pending:
+        node, looped = pending.pop()
+        # a method or nested class does not see the names of the class around it
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if (
+            isinstance(node, ast.If)
+            and id(node) in flags
+            and any(
+                # only a binding whose position is known to follow the block leaves the import visible
+                looped or not isinstance(event.value, (ast.stmt, ast.expr)) or event.value.lineno < node.lineno
+                for event in events.get(flags[id(node)], [])
+            )
+        ):
+            shadowed.add(id(node))
+        looped = looped or isinstance(node, (ast.For, ast.AsyncFor, ast.While))
+        pending += [(child, looped) for child in ast.iter_child_nodes(node)]
+    return shadowed
+
+
+def _type_checking_blocks(parsed: _ParsedModule, events: Mapping[str, list[_NameBinding]]) -> frozenset[int]:
+    r"""Return the ids of the ``if TYPE_CHECKING:`` statements that read the flag imported at module level.
+
+    A block counts at any depth. A function that binds the name of the flag itself hides the import from its body, so a
+    block in there may run and is left out. A class does so only from the binding on, and never for its methods.
+
+    Examples:
+        >>> source = "from typing import TYPE_CHECKING\n{}\n    if TYPE_CHECKING: pass"
+        >>> scopes = ("class C:", "def f():", "def f(TYPE_CHECKING):", "class C:\n    TYPE_CHECKING = True")
+        >>> modules = [_ParsedModule("m", Path("m.py"), ast.parse(source.format(scope))) for scope in scopes]
+        >>> [len(_type_checking_blocks(parsed, _scope_events(parsed.tree.body))) for parsed in modules]
+        [1, 1, 0, 0]
+        >>> late = "from typing import TYPE_CHECKING\nclass C:\n    if TYPE_CHECKING: pass\n    TYPE_CHECKING = True"
+        >>> module = _ParsedModule("m", Path("m.py"), ast.parse(late))
+        >>> len(_type_checking_blocks(module, _scope_events(module.tree.body)))
+        1
+
+    """
+    # Resolve only imported flags. A local object can share the spelling.
+    imported = {name for name, bindings in events.items() if len(bindings) == 1 and bindings[0].kind == "import"}
+    flags = {
+        id(node): root
+        for node in ast.walk(parsed.tree)
+        if isinstance(node, ast.If)
+        and (root := (_dotted(node.test) or "").partition(".")[0]) in imported
+        and _qualified_name(parsed, events, node.test) in _TYPE_CHECKING_FLAGS
+    }
+    for scope in ast.walk(parsed.tree) if flags else ():
+        if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(scope, ast.ClassDef):
+            shadowed = _class_shadowed(scope, flags)
+            flags = {block: root for block, root in flags.items() if block not in shadowed}
+            continue
+        bound = {node.arg for node in ast.walk(scope.args) if isinstance(node, ast.arg)}.union(
+            _scope_events(scope.body)
+        )
+        if not bound.isdisjoint(flags.values()):
+            shadowed = {id(node) for node in ast.walk(scope) if flags.get(id(node)) in bound}
+            flags = {block: root for block, root in flags.items() if block not in shadowed}
+    return frozenset(flags)
 
 
 def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
@@ -429,20 +500,12 @@ def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
     for node in ast.walk(parsed.tree):  # a function's ``global name`` may rebind it at runtime
         for name in node.names if isinstance(node, ast.Global) else ():
             events.setdefault(name, []).append(_NameBinding("other"))
-    # Resolve only imported flags at module scope. A class, function or local object can shadow the spelling.
-    imported = {name for name, bindings in events.items() if len(bindings) == 1 and bindings[0].kind == "import"}
-    dead = frozenset(
-        id(node)
-        for node, module_scope, _ in _executed_nodes(parsed.tree, deferred=False)
-        if module_scope
-        and isinstance(node, ast.If)
-        and (root := _dotted(node.test))
-        and root.partition(".")[0] in imported
-        and _qualified_name(parsed, events, node.test) in _TYPE_CHECKING_FLAGS
-    )
+    dead = _type_checking_blocks(parsed, events)
     rebinds = _globals_rebinds(parsed.tree, dead=dead)
     for name in rebinds or ():  # as may ``globals()["NAME"] = ...``
         events.setdefault(name, []).append(_NameBinding("other"))
+    if rebinds:  # such a write can set the flag itself, and its blocks then run
+        dead = _type_checking_blocks(parsed, events)
     foreign_star = any(
         isinstance(node, ast.ImportFrom)
         and any(alias.name == "*" for alias in node.names)
