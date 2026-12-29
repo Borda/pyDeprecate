@@ -2307,6 +2307,8 @@
 <p>Old pickles load silently. The decorator migrates names in dictionary and slot state. If both names are stored, the <strong>new value wins</strong>. Re-save old files before the removal release. Removing a decorator ends pickle migration for its names, so retire one layer at a time and remove any matching hand-written property with it.</p>
 <h3 id="known-edges">Known edges<a class="headerlink" href="#known-edges" title="Permanent link">🔗</a></h3>
 <ul>
+<li>A subclass that redefines an old name keeps that key: loading does not migrate it. pyDeprecate warns about the override when the class is defined, so give the subclass attribute another name.</li>
+<li>Under <code>as_exceptions()</code>, an old pickle of a class with a custom <code>__new__</code> and <code>__getnewargs_ex__</code> that stored an old name raises <code>DeprecatedError</code>.</li>
 <li>A subclass that defines its own <code>__setstate__</code> without <code>super()</code> skips migration. An override that references <code>super().__setstate__</code> receives migrated keys even if the call is conditional. Keep custom handling for formats that store values by position.</li>
 <li>On Python 3.10, construct one instance of a frozen slotted subclass before loading a protocol 0 or 1 pickle with old names.</li>
 <li>Reading the old name on the class itself, such as <code>ShippingLabel.zip_code</code>, returns the property object without a warning. Before the rename it returned the field's default, if there was one.</li>
@@ -3098,7 +3100,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 13:08:06 UTC">2026-12-29</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 22:30:03 UTC">2026-12-29</span>
   </span>
 
     

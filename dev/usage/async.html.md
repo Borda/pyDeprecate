@@ -100,7 +100,7 @@ b'https://example.com'
 
 </details>
 
-An async source awaits a coroutine function, an async callable object, or a partial over either. A synchronous replacement returns its value directly, including a `Future` for the caller to manage. A generator-based coroutine keeps its plain wrapper and can hand a replacement coroutine to the awaiting caller.
+An async source awaits a coroutine function, an async callable object, or a partial over either. A synchronous replacement returns its value directly, including a `Future` for the caller to manage. A `functools.partial` subclass with a synchronous `__call__` over an async callable counts as async, so a plain `def` source refuses it; use a plain function or a class that holds the callable. A generator-based coroutine keeps its plain wrapper and can hand a replacement coroutine to the awaiting caller.
 
 !!! note "Concurrent coroutines and counts"
 

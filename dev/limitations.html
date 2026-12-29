@@ -2707,9 +2707,9 @@
 <p>This covers the class object only. Instances of a class deprecated in place pickle and load as instances of the original class, and neither step warns. <code>deprecated_instance</code> proxies pickle fine. See <a href="troubleshooting.html#does-the-deprecation-survive-copy-deepcopy-and-pickle">copy, deepcopy and pickle</a>.</p>
 <details class="info">
 <summary>Older payloads and the <code>find_class</code> workaround</summary>
-<p>A payload pickled before the in-place deprecation loads only while its recorded <code>module.qualname</code> still names the real class. Once that name is rebound to the proxy, loading fails.</p>
+<p>A payload pickled before the in-place deprecation records <code>module.qualname</code>, which now names the proxy. A payload that needs the real class there, such as a plain instance, fails to load.</p>
 <p>Re-pickling before deprecating does not help. A payload written while the name is still bound to the real class names that class directly. Load such payloads through a <code>pickle.Unpickler.find_class</code> override that unwraps the proxy.</p>
-<p>This includes exception and <code>OrderedDict</code> subclasses, whose inherited <code>__reduce__</code> calls the class. Enum members using the standard by-value reducer load back as the same member. A payload written before the deprecation calls the class by its published name, so loading it emits the deprecation warning and fails under warnings-as-errors. Custom <code>__reduce_ex__</code> overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise <code>PicklingError</code>.</p>
+<p>A payload that only <em>calls</em> the class still loads, as for exception and <code>OrderedDict</code> subclasses and Enum members (same member). The call goes through the proxy, so it emits the deprecation warning and fails under warnings-as-errors. Custom <code>__reduce_ex__</code> overrides in place at decoration keep their own pickle protocol. A reducer that pickles by name and refers to the hidden class can still raise <code>PicklingError</code>.</p>
 </details>
 <h3 id="pickled-instances-of-a-class-deprecated-in-place-load-only-while-the-deprecation-is-in-place">Pickled instances of a class deprecated in place load only while the deprecation is in place<a class="headerlink" href="#pickled-instances-of-a-class-deprecated-in-place-load-only-while-the-deprecation-is-in-place" title="Permanent link">🔗</a></h3>
 <p>Their payload names one of pyDeprecate's rebuild helpers instead of the class, so the loading process needs pyDeprecate installed. Once the deprecation is removed, the helpers refuse the plain class with <code>AttributeError</code>.</p>
@@ -2811,7 +2811,7 @@
 <li>It cannot resolve wrappers built in loops, in <code>if</code> blocks or through <code>getattr</code>, <code>importlib</code> or <code>exec</code>; a loop or branch use of <code>deprecated</code> prints an <code>unrecognized use</code> gap. A computed <code>globals()</code> or <code>setattr(sys.modules[...])</code> write leaves every wrapper of that module unresolved.</li>
 <li>It cannot see a proxy built from the private <code>_DeprecatedProxy</code> directly.</li>
 <li>It cannot see a deprecated object or configured decorator imported from outside the scanned package.</li>
-<li>A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named <code>dataclass</code> that replaces the class, and a class attribute that copies a bound method through an alias of an imported instance. An empty nested class under a replacement proxy can give a gap the import scan does not need.</li>
+<li>A few rare shapes can still give a row the import scan would not, or miss one without a gap: a helper that writes a global under a computed key, a project decorator named <code>dataclass</code> that replaces the class, and a class attribute that copies a bound method through an alias of an imported instance. An empty nested class under a replacement proxy can give a gap the import scan does not need. Gaps for namespace changes, export lists and wrapping calls cover only the documented spellings: a second rename or an indirection (another alias, <code>*args</code>, a plain copy out of a container such as <code>old = _registry['old']</code>, a wrapper input read through a call such as <code>_registry.get('old')</code>, a write or deletion made by a sibling module) prints no gap and may leave a stale row. A lookup that a factory wraps, as in <code>deprecated(...)(_registry['old'])</code>, is a gap unless it reads a literal of plain values.</li>
 </ul>
 <p>It reads a <code>target</code> imported from outside the package as a replacement, even when it holds <code>None</code> or a <code>TargetMode</code> member. Members inherited from a base class outside the package are a gap. Its <code>--report-json</code> table names a replacement by its source text.</p>
 <p>See <a href="audit/cli.html#static-mode">Static mode</a>.</p>
@@ -2854,7 +2854,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 13:08:06 UTC">2026-12-29</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 22:30:03 UTC">2026-12-29</span>
   </span>
 
     

@@ -78,7 +78,7 @@ not checked: ()
 
 </details>
 
-- **Check `gaps` as well as `findings`.** A submodule that fails to import leaves a gap and emits a `UserWarning`. A warnings-as-errors filter raises that warning before the result is returned. An undetected version or missing `packaging` library leaves a gap while the checks that can still run continue. `validate_deprecation_expiry` raises for a missing version or `packaging`, `validate_deprecation_policy` raises for a missing `packaging`, and `validate_deprecation_chains` needs neither.
+- **Check `gaps` as well as `findings`.** A submodule that fails to import leaves a gap and emits a `UserWarning`. A warnings-as-errors filter raises that warning before the result is returned. An undetected version or missing `packaging` library leaves a gap while the checks that can still run continue. `validate_deprecation_expiry` raises for a missing version or `packaging`, `validate_deprecation_policy` raises for a missing `packaging` once its grace-window rule reads a version, and `validate_deprecation_chains` needs neither.
 - **Accept a known finding by its `id`**, the same string the CLI report and its baselines use. See [the pytest example](ci-integration.md#pytest-integration).
 - **Pass settings as arguments.** `rules` selects the rules, *all ten* by default, and `min_grace` sets the grace window. The function reads no `pyproject.toml`, ignore list or baseline.
 - **Match on `id` or `rule`, not on text.** Ids, rule values and field names are stable; the wording of messages and gaps may change.
@@ -352,7 +352,7 @@ Every CLI subcommand accepts the matching `--no-include-members` flag. With memb
 
 Import and static scans include inherited methods, even on a public class defined inside another class. For example, a deprecated method on `Catalog.Product` appears as `Catalog.Product.lookup`. If `Catalog.Item` is an alias of `Catalog.Product`, the scan prefers the class’s own name and lists the method once. Check deeper classes separately.
 
-**Recursive discovery.** When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name. Import mode checks concrete bindings even when `__dir__` omits them and reports incomplete inspection as a gap.
+**Recursive discovery.** When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name of a deprecation wrapper. Deprecated methods and renamed fields of a class are listed only where the class has a public name in its defining module, and a `warnings.deprecated` symbol only where it has one itself. Import mode checks concrete bindings even when `__dir__` omits them and reports incomplete inspection as a gap. A class proxy that a package binds under a public name is audited there, even when its defining module is excluded.
 
 Check [audit limitations](../limitations.md#audit-tooling) for namespace children and stacked schedules. Use `--strict` to fail a CLI gate on recorded gaps.
 

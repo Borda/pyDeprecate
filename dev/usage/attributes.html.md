@@ -100,6 +100,8 @@ Old pickles load silently. The decorator migrates names in dictionary and slot s
 
 ### Known edges
 
+- A subclass that redefines an old name keeps that key: loading does not migrate it. pyDeprecate warns about the override when the class is defined, so give the subclass attribute another name.
+- Under `as_exceptions()`, an old pickle of a class with a custom `__new__` and `__getnewargs_ex__` that stored an old name raises `DeprecatedError`.
 - A subclass that defines its own `__setstate__` without `super()` skips migration. An override that references `super().__setstate__` receives migrated keys even if the call is conditional. Keep custom handling for formats that store values by position.
 - On Python 3.10, construct one instance of a frozen slotted subclass before loading a protocol 0 or 1 pickle with old names.
 - Reading the old name on the class itself, such as `ShippingLabel.zip_code`, returns the property object without a warning. Before the rename it returned the field's default, if there was one.

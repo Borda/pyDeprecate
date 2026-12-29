@@ -305,7 +305,7 @@ print(my_sum(1, 2))
 
 Use `TargetMode.ARGS_REMAP` to rename or drop an argument within the same function. The decorator remaps the old argument name *before* the body runs, so your implementation only needs the new name. This is the right pattern when refactoring a signature without moving the function.
 
-An optional deprecated positional parameter before `*args` can move to a keyword-only parameter. Its original slot takes its default and the extra positional values stay in order. **The new name wins** if the caller supplies both names, normally with a `UserWarning`. Passing the same positional-or-keyword parameter twice raises `TypeError` before the source or replacement runs.
+An optional deprecated positional parameter before `*args` can move to a keyword-only parameter. Its original slot takes its default and the extra positional values stay in order. A *required* one has no default to restore, so a value passed by position stays under the old name and the call still warns. **The new name wins** if the caller supplies both names, normally with a `UserWarning`. Passing the same positional-or-keyword parameter twice raises `TypeError` before the source or replacement runs.
 
 Pass `target=TargetMode.ARGS_REMAP` explicitly alongside `args_mapping` for the recommended, self-documenting form.
 

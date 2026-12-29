@@ -1760,7 +1760,7 @@
 </tr>
 <tr>
 <td><code>@warnings.deprecated</code> for static checkers</td>
-<td>Keep it and stack <code>@deprecated</code> underneath</td>
+<td>Keep it with <code>category=None</code> and stack <code>@deprecated</code> underneath</td>
 <td><a href="../usage/functions.html#static-type-checkers-pep-702">Static type checkers</a></td>
 </tr>
 </tbody>
@@ -1884,7 +1884,7 @@
 
 <div class="admonition warning">
 <p class="admonition-title">The instance type changes</p>
-<p>The hand-written subclass returned a <code>Classifier</code>. The proxy returns the new class, so code that tests <code>type(model) is Classifier</code> stops matching. <code>isinstance</code> checks keep working. See <a href="../limitations.html">Limitations</a> for what else a class proxy changes.</p>
+<p>The hand-written subclass returned a <code>Classifier</code>. The proxy returns the new class, so code that tests <code>type(model) is Classifier</code> stops matching. <code>isinstance(model, Classifier)</code> still matches, and now also matches instances built through <code>ImageClassifier</code>. See <a href="../limitations.html">Limitations</a> for what else a class proxy changes.</p>
 </div>
 <h2 id="move-a-module">Move a module<a class="headerlink" href="#move-a-module" title="Permanent link">🔗</a></h2>
 <p>A hand-written shim warns when the old module is first imported, then re-exports the new one.</p>
@@ -1916,7 +1916,7 @@
 <h2 id="check-the-conversion">Check the conversion<a class="headerlink" href="#check-the-conversion" title="Permanent link">🔗</a></h2>
 <ol>
 <li><strong>Run your tests with the warning as an error</strong> so emitted deprecation warnings fail a test: <code>python -W error::FutureWarning -m pytest</code>.</li>
-<li><strong>Run the audit</strong> with <code>pydeprecate check src/your_package</code> to catch a mapping that names an argument the function does not have.</li>
+<li><strong>Run the audit</strong> with <code>pydeprecate check src/your_package</code> to catch a mapping whose old name is missing from the signature. It does not check the new names, so test each rename.</li>
 <li><strong>Add the deadline gate</strong> with <code>pydeprecate expiry src/your_package --strict</code> after installing <code>pyDeprecate[audit]</code>. Pass <code>--version</code> if automatic detection is unavailable. Strict mode also fails on scan gaps. See <a href="../audit/ci-integration.html">Audit and CI</a>.</li>
 <li><strong>Let an agent do the scan.</strong> The <code>sunset</code> skill converts one deprecation at a time, and an adoption scan lists every candidate without editing. See <a href="agent-recipes.html">Agent recipes</a>.</li>
 </ol>
@@ -1943,7 +1943,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 13:08:06 UTC">2026-12-29</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 22:30:03 UTC">2026-12-29</span>
   </span>
 
     
