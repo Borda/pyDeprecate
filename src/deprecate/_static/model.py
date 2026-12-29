@@ -467,6 +467,8 @@ def _module_scope(parsed: _ParsedModule) -> _ModuleScope:
     rebinds = _globals_rebinds(parsed.tree, dead=dead)
     for name in rebinds or ():  # as may ``globals()["NAME"] = ...``
         events.setdefault(name, []).append(_NameBinding("other"))
+    if rebinds:  # such a write can set the flag itself, and its blocks then run
+        dead = _type_checking_blocks(parsed, events)
     foreign_star = any(
         isinstance(node, ast.ImportFrom)
         and any(alias.name == "*" for alias in node.names)

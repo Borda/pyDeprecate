@@ -1418,6 +1418,13 @@ class TestNoSilentMiss:
                 True,
                 id="shadowed-by-parameter",
             ),
+            pytest.param(
+                "from typing import TYPE_CHECKING\nglobals()['TYPE_CHECKING'] = True\ndef setup():\n"
+                "    if TYPE_CHECKING: helper.__all__.clear()\nsetup()",
+                ["old"],
+                True,
+                id="flag-rebound-through-globals",
+            ),
             pytest.param("def setup(): helper.__all__.clear()\nsetup()", ["old"], True, id="startup"),
             pytest.param("helper.__all__[0] = 'other'", ["old"], True, id="item-assignment"),
             pytest.param("helper.__all__.remove('old')", ["old"], True, id="method-call"),
