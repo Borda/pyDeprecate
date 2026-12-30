@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-05-23",
-  "dateModified": "2026-12-29"
+  "dateModified": "2026-12-30"
 }
 </script>
 
@@ -1840,6 +1840,7 @@
 </div>
 <p>The plan keeps surviving functions or classes available for argument and attribute compatibility, and leaves incomplete scans unresolved. Use the consumer project's installed <code>pyDeprecate</code> with <code>[audit]</code> for expiry and version-based policy checks. On Python 3.9–3.10, any audit that reads project settings from TOML also needs <code>tomli</code>, which <code>[audit]</code> supplies.</p>
 <p>The plugin source lives under <code>plugins/pydeprecate/</code>: <code>.codex-plugin/plugin.json</code>, <code>.claude-plugin/plugin.json</code>, <code>skills/sunset/SKILL.md</code>, <code>skills/audit/SKILL.md</code>, <code>skills/prune/SKILL.md</code>, and <code>skills/compat-check/SKILL.md</code>.</p>
+<p>The two main skills are measured with a small model, Claude Haiku 5.5, on tasks with a hidden answer. For the v0.17.0 release, results written with <code>sunset</code> pass <strong>95% of the known checks</strong> and 98% of the checks on unseen tasks; with the plugin of the previous release it was 79% and 66%. Results written with <code>audit</code> pass 98% and 99%, against 93% and 99% without a plugin. An agent still makes a rare mistake, so review its change as you would any other: when one argument was renamed twice, call the function once with <em>every</em> old name. The <a href="https://github.com/Borda/pyDeprecate/blob/main/plugins/pydeprecate/README.md#benchmark">benchmark section of the plugin README</a> has the full tables, the faults that were found and the limits of the method.</p>
 <p>For adoption scans, ask:</p>
 <blockquote>
 <p>“Scan <code>src/acme</code> for deprecation decorators, warnings, aliases, and shims; suggest supported pyDeprecate conversions without editing.”</p>
@@ -1945,7 +1946,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 13:08:06 UTC">2026-12-29</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 30, 2026 14:36:10 UTC">2026-12-30</span>
   </span>
 
     

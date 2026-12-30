@@ -47,6 +47,8 @@ The plan keeps surviving functions or classes available for argument and attribu
 
 The plugin source lives under `plugins/pydeprecate/`: `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json`, `skills/sunset/SKILL.md`, `skills/audit/SKILL.md`, `skills/prune/SKILL.md`, and `skills/compat-check/SKILL.md`.
 
+The two main skills are measured with a small model, Claude Haiku 5.5, on tasks with a hidden answer. For the v0.17.0 release, results written with `sunset` pass **95% of the known checks** and 98% of the checks on unseen tasks; with the plugin of the previous release it was 79% and 66%. Results written with `audit` pass 98% and 99%, against 93% and 99% without a plugin. An agent still makes a rare mistake, so review its change as you would any other: when one argument was renamed twice, call the function once with *every* old name. The [benchmark section of the plugin README](https://github.com/Borda/pyDeprecate/blob/main/plugins/pydeprecate/README.md#benchmark) has the full tables, the faults that were found and the limits of the method.
+
 For adoption scans, ask:
 
 > “Scan `src/acme` for deprecation decorators, warnings, aliases, and shims; suggest supported pyDeprecate conversions without editing.”

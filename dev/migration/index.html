@@ -110,7 +110,7 @@
   "publisher": { "@type": "Organization", "name": "Jiri Borovec", "url": "https://github.com/Borda", "sameAs": ["https://github.com/Borda", "https://pypi.org/user/Borda/", "https://libraries.io/pypi/pyDeprecate"] },
   "speakable": { "@type": "SpeakableSpecification", "cssSelector": [".md-content h1", ".md-content h2", ".md-content > p"] },
   "datePublished": "2026-11-19",
-  "dateModified": "2026-12-29"
+  "dateModified": "2026-12-30"
 }
 </script>
 
@@ -2505,7 +2505,7 @@
 
 <p>If you used <code>stream=False</code>, <code>0</code> or <code>""</code> to silence warnings, those did work before. Write <code>stream=None</code> instead. Both fixes also run on v0.16, so you can apply them before upgrading.</p>
 <h3 id="async-replacements-need-async-def">Async replacements need <code>async def</code><a class="headerlink" href="#async-replacements-need-async-def" title="Permanent link">🔗</a></h3>
-<p><strong>What you gain:</strong> a wrapper declared <code>async def</code> is recognised as a coroutine function, so frameworks and test tools that check <code>inspect.iscoroutinefunction</code> treat it correctly. A wrapper that always forwards now fails at import with the fix in the message; one with a callable <code>skip_if</code> still fails at its first forwarded call.</p>
+<p><strong>What you gain:</strong> a mismatch in a wrapper that always forwards now fails at import with the fix in the message; one with a callable <code>skip_if</code> fails at its first forwarded call. An <code>async def</code> wrapper over an object with <code>async def __call__</code> now returns the awaited value, so you can declare it the way your callers use it. Frameworks and test tools that check <code>inspect.iscoroutinefunction</code> then treat it correctly.</p>
 <p><strong>Who is affected:</strong> a sync or generator function that forwards to a coroutine target. With an <code>async def</code> target every call already failed. Shapes that did work: a <code>def</code> function forwarding to an object with <code>async def __call__</code>, or to a <code>functools.partial</code> subclass with an async <code>__call__</code>, awaited by the caller.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="w"> </span> @deprecated(target=ProfileClient(), deprecated_in="1.4", remove_in="2.0")
 <a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="gd">- def fetch_profile(user_id):</span>
@@ -2580,7 +2580,7 @@
 </tr>
 </tbody>
 </table>
-<p>To keep a name such as <code>logging</code> exported, list what you want in <code>__all__</code>. An explicit list of public names binds the same names on v0.16 and v0.17, so you can add it first:</p>
+<p>To keep a name such as <code>logging</code> exported, list what you want in <code>__all__</code>. An explicit list of public names binds the same names on v0.16 and v0.17, so you can add it first. One exception: a submodule the replacement has not imported yet raises <code>AttributeError</code> on v0.16, or gives the old package's own copy if it has one. Add that name with the upgrade.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="c1"># phmdoctest:skip — one line of the shim template above</span>
 <a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"create_invoice"</span><span class="p">,</span> <span class="s2">"legacy_total"</span><span class="p">,</span> <span class="s2">"logging"</span><span class="p">]</span>
 </code></pre></div>
@@ -2610,6 +2610,7 @@
 <li><strong>Audits see more, so a strict run can report new items.</strong> Deprecated methods one nested class deeper, each layer of stacked deprecations, re-exports of private wrappers and original methods behind a proxy are now checked. More unreadable code is reported as a gap, which fails <code>--strict</code>, including a deprecated instance whose class defines its own <code>__dict__</code>. Use <code>--no-include-members</code> or <code>include_members=False</code> for a module-only scan.</li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -2650,6 +2651,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -2757,6 +2759,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -2877,6 +2880,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -3011,6 +3015,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -3156,6 +3161,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -3327,6 +3333,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -3509,6 +3516,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -3701,6 +3709,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -3909,6 +3918,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -4117,6 +4127,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -4364,6 +4375,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -4611,6 +4623,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -4866,6 +4879,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -5121,6 +5135,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -5376,6 +5391,7 @@
 </li>
 <li><strong>A stacked deprecation shows its most urgent status</strong> in <code>pydeprecate status</code> and <code>generate_deprecation_table</code>.</li>
 <li><strong>Audit functions refuse a wrong argument.</strong> Passing a function as the module raises <code>TypeError</code> instead of returning an empty result, and a single string is one <code>exclude</code> pattern instead of a list of letters.</li>
+<li><strong>A redirect loads submodules that the replacement lists in <code>__all__</code>.</strong> <code>from old_package import child</code> and <code>old_package.child</code> give the new submodule, where v0.16 served the old package's own copy or failed with <code>ImportError</code> or <code>AttributeError</code>. If the new child fails to import, callers see its error, also from <code>hasattr</code>. <code>import old_package.child</code> still loads an old file that is on disk.</li>
 <li><strong>Private names in a deprecated module's <code>__all__</code> warn and forward</strong> like public names. Other underscore names keep normal module lookup.</li>
 <li><strong>Positional renames before <code>*args</code> keep their value</strong>, and passing the same argument twice raises <code>TypeError</code>. In a stack of remaps, an outer layer still moves only keywords.</li>
 <li><strong>Some <code>args_mapping</code> calls bind differently.</strong> A positional-only parameter passed by keyword raises <code>TypeError</code>, as in Python. A keyword kept with <code>""</code> under such a name reaches <code>**kwargs</code>. When a call passes both the old and the new name, the ignored old one no longer decides the order of <code>**kwargs</code>.</li>
@@ -5411,7 +5427,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 29, 2026 22:30:03 UTC">2026-12-29</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_date" title="December 30, 2026 14:36:10 UTC">2026-12-30</span>
   </span>
 
     
