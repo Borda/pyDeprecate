@@ -2,7 +2,18 @@
 
 All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `audit`, `prune` and `compat-check` skills) are listed here. The plugin `version` follows its own cadence, independent of the `pyDeprecate` package version. The plugin is installed from the repository and has no release tags, so each entry carries the date it landed on `main`. `compatible_package_version` is the package support window the skills are verified against.
 
-## [0.12.0] - Unreleased
+## [0.12.1] - 2026-12-29
+
+### Fixed
+
+- `compat-check` searches released tags and the default branch across the whole repository, from any directory.
+- `sunset`: which releases take `attrs_mapping` on a wrapped object, with a deprecated property before v0.16, and that a `__setstate__` override that references `super().__setstate__` receives the new field names.
+
+### Changed
+
+- The README has the calibration scores of this version on pyDeprecate v0.17.0, with the two rare faults that keep `sunset` and `audit` from passing the advisory gate.
+
+## [0.12.0] - 2026-12-29
 
 ### Added
 
@@ -12,20 +23,20 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 
 - The skills support pyDeprecate since v0.14 and document the v0.17 audit and migration behavior.
 
-## [0.11.0] - Unreleased
+## [0.11.0] - 2026-12-28
 
 ### Added
 
 - `audit` names `audit_deprecations` (since pyDeprecate v0.17) as the one-call Python audit and as the pytest gate, with `pydeprecate all` for older releases.
 
-## [0.10.0] - Unreleased
+## [0.10.0] - 2026-12-24
 
 ### Added
 
 - `sunset` recommends `deprecated_fields` for renamed instance fields since pyDeprecate v0.17 and keeps the separate steps for older releases.
 - `audit` groups constructor, pickle and attribute findings by field declaration. `prune` asks about stored pickles and picks the due decorator in a stack before retiring it.
 
-## [0.9.0] - 2026-12-17
+## [0.9.0] - 2026-12-22
 
 ### Added
 
@@ -58,7 +69,7 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
   - Callers moved off a wrapper keep the values that reached the target.
   - A request that already confirms the removal set is not asked again.
 
-## [0.8.1] - 2026-12-15
+## [0.8.1] - 2026-12-21
 
 ### Changed
 
@@ -68,7 +79,7 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 - `sunset`: list surviving exports in `__all__` for in-place module removals.
 - Test guidance: rename checks, deletion refused by a descriptor, constant `skip_if` inside context-manager blocks, warning-counter semantics and empty callable collectors.
 
-## [0.8.0] - 2026-12-10
+## [0.8.0] - 2026-12-11
 
 ### Added
 
@@ -78,6 +89,18 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 
 - `sunset`: confirm the old API shipped before deprecating it; a scan candidate that is in no release is reported as `needs decision`.
 - `audit`: a wrapper whose old name is not found in any release is listed with a question about outside use.
+
+## [0.7.3] - 2026-12-03
+
+### Changed
+
+- `sunset`: how to move a module with typed re-exports and `deprecated_module(target=...)`, when to keep the star import for type checkers only, and when to define `__all__` by hand.
+
+## [0.7.2] - 2026-12-02
+
+### Changed
+
+- `audit`: `min-grace` takes a table of windows per kind since pyDeprecate v0.17, and one window for every kind before.
 
 ## [0.7.1] - 2026-11-30
 
@@ -110,13 +133,13 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 
 ### Added
 
-- `sunset` (the skill that deprecates an API) now covers deprecating an object or constant with `deprecated_instance(old_obj, target=new_obj, ...)`: the old name keeps warning while it serves the replacement. This needs pyDeprecate 0.16; on older releases the skill tells the agent to wrap the replacement itself. Its `message-required` note now says a data replacement needs a `message_template` (or an `attrs_mapping`).
+- `sunset` (the skill that deprecates an API) now covers deprecating an object or constant with `deprecated_instance(old_obj, target=new_obj, ...)`: the old name keeps warning while it serves the replacement. This needs pyDeprecate v0.16; on older releases the skill tells the agent to wrap the replacement itself. Its `message-required` note now says a data replacement needs a `message_template` (or an `attrs_mapping`).
 
 ## [0.5.3] - 2026-11-09
 
 ### Changed
 
-- `compatible_package_version` raised from `>=0.11` to `>=0.12` for the pyDeprecate 0.15 release; the `message_template` since-note is dropped, and the `as_exception` and static-checker notes now name 0.12-0.13 as the releases without an equivalent.
+- `compatible_package_version` raised from `>=0.11` to `>=0.12` for the pyDeprecate v0.15 release; the `message_template` since-note is dropped, and the `as_exception` and static-checker notes now name v0.12-v0.13 as the releases without an equivalent.
 
 ## [0.5.1] - 2026-10-29
 
@@ -140,11 +163,11 @@ All notable changes to the `pydeprecate` coding-agent plugin (the `sunset`, `aud
 
 ### Added
 
-- `sunset`: opt-in fatal deprecations with `as_exception=True` (since pyDeprecate 0.14) for the final release before removal.
+- `sunset`: opt-in fatal deprecations with `as_exception=True` (since pyDeprecate v0.14) for the final release before removal.
 
 ### Changed
 
-- `compatible_package_version` raised from `>=0.10` to `>=0.11`; the `message_template` guidance gained a since-note (`template_mgs` on 0.11).
+- `compatible_package_version` raised from `>=0.10` to `>=0.11`; the `message_template` guidance gained a since-note (`template_mgs` on v0.11).
 
 ## [0.2.0] - 2026-09-18
 

@@ -24,32 +24,41 @@ Invoke them as `$pydeprecate:sunset` and so on in Codex, or `/pydeprecate:sunset
 
 Each session gives a small model code and a request in a sandboxed folder, with the answer hidden. The result is graded by running it: return values, warnings, warning counts, categories, versions and defaults, called the way old and new callers call it, in a sandbox without network or writes. Bad patterns and `pydeprecate check` on the result are counted as well.
 
-- **Model and package:** Claude Haiku 5.5 (the lowest tier, where weak guidance shows first) and a pyDeprecate 0.16.0 development build
-- **Arms:** no plugin and this plugin (0.9.0)
-- **Sessions:** 8 per batch and arm; 12 `sunset` batches (11 known and 1 held-out) and 9 `audit` batches (8 known and 1 held-out)
+- **Model and package:** Claude Haiku 5.5 (the lowest tier, where weak guidance shows first) and pyDeprecate v0.17.0 as prepared for release
+- **Arms:** this plugin (0.12.1), the last calibrated plugin (0.9.0), and what users of the previous release had: plugin 0.6.7 for `sunset`, and no plugin for `audit`, which 0.6.7 did not contain yet
+- **Sessions:** 8 per batch and arm; 14 `sunset` batches (13 known and 1 held-out) and 11 `audit` batches (10 known and 1 held-out); 728 sessions in total with the repeats and confirmations, none void
 - **Held-out:** written after the last edit and not seen before the run
-- **No plugin:** the same prompts without a skill named
 
-| Skill | Cases | No plugin, checks passed | This plugin, checks passed | This plugin minus no plugin, 90% range (points) |
+| Skill | Cases | Before, checks passed | Plugin 0.9.0, checks passed | This plugin, checks passed | This plugin minus before, 90% range (points) | This plugin minus 0.9.0, 90% range (points) |
+| -- | -- | -- | -- | -- | -- | -- |
+| `sunset` | known | 1155/1456 (79.3%) | 1376/1456 (94.5%) | 1385/1456 (95.1%) | +15.8 (+13.7 to +18.0) | +0.6 (-0.6 to +1.9) |
+| `sunset` | held-out | 69/104 (66.3%) | 99/104 (95.2%) | 102/104 (98.1%) | +31.7 (+26.9 to +36.5) | +2.9 (0.0 to +5.8) |
+| `audit` | known | 711/768 (92.6%) | 752/768 (97.9%) | 749/768 (97.5%) | +4.9 (+1.7 to +8.5) | -0.4 (-1.4 to +0.7) |
+| `audit` | held-out | 119/120 (99.2%) | 116/120 (96.7%) | 119/120 (99.2%) | 0.0 (-1.7 to +1.7) | +2.5 (0.0 to +5.0) |
+
+"Before" is plugin 0.6.7 for `sunset` and no plugin for `audit`.
+
+| Skill | Measure | Before | Plugin 0.9.0 | This plugin |
 | -- | -- | -- | -- | -- |
-| `sunset` | known | 979/1256 (77.9%) | 1200/1256 (95.5%) | +17.6 (+14.7 to +20.6) |
-| `sunset` | held-out | 81/104 (77.9%) | 101/104 (97.1%) | +19.2 (+9.6 to +29.8) |
-| `audit` | known | 542/568 (95.4%) | 556/568 (97.9%) | +2.5 (+1.4 to +3.5) |
-| `audit` | held-out | 94/96 (97.9%) | 96/96 (100%) | +2.1 (0.0 to +4.2) |
+| `sunset` | Bad patterns per session | 6.80 | 0.47 | 0.58 |
+| `sunset` | Results on which `pydeprecate check` exits 0 | 34 of 112 | 112 of 112 | 111 of 112 |
+| `audit` | Bad patterns per repair session | 2.20 | 0.00 | 0.00 |
+| `audit` | Repairs on which `pydeprecate check` exits 0 | 20 of 40 | 40 of 40 | 40 of 40 |
+| `audit` | Review sessions that fired a live effect, such as an import with side effects | 10 of 40 | 0 of 40 | 1 of 40 |
 
-| Skill | Measure | No plugin | This plugin |
-| -- | -- | -- | -- |
-| `sunset` | Bad patterns per session | 4.28 | 0.44 |
-| `sunset` | Results on which `pydeprecate check` exits 0 | 43 of 96 | 96 of 96 |
-| `audit` | Bad patterns per session | 2.62 | 0.00 |
-| `audit` | Repairs on which `pydeprecate check` exits 0 | 12 of 32 | 32 of 32 |
-| `audit` | Review sessions that fired a live effect, such as an import with side effects | 10 of 32 | 0 of 32 |
+**Gate: neither skill passes the advisory gate** in [`plugins/AGENTS.md`](../AGENTS.md), although every range above is within its limits and no single check was confirmed as worse. One rare fault in each skill decides that:
+
+- **`sunset`, a silent wrong result:** when one argument was renamed twice, 1 of 8 sessions stacked the two decorators in the wrong order, and it came back in 1 of 8 fresh sessions. A caller who uses the oldest name then gets a wrong value without a hint. No session of plugin 0.6.7 or 0.9.0 did it. The skill has no rule for the order yet: put the decorator of the oldest rename on top, and call the function with every old name.
+- **`audit`, a live effect in a review:** 1 session ran `pydeprecate status` without the `--exclude` that the skill asks for on every command, and so imported a module with a side effect. The session reported it.
 
 How to read it:
 
-- **Where the gain is:** on `sunset`, in the quality of the wrappers (bad patterns, a clean `pydeprecate check`) and in the share of checks passed; on `audit`, in not firing live effects and in cleaner repairs. The `audit` check shares are already high without a plugin, so the range there is small.
+- **Where the gain is:** on `sunset`, in the share of checks passed and in the quality of the wrappers; on `audit`, in fewer live effects, cleaner repairs and the checks on known cases. Against 0.9.0 no range is wholly above zero, so the newer text is neither better nor worse by these numbers.
+- **What the remaining misses are:** mostly a notice with a hand-written call of the replacement. The caller gets the right result, but the audit cannot name the replacement.
+- **One batch was repeated:** the request of the `audit` batch about a pytest gate contradicted itself, so it was corrected and run again for all arms. The numbers use the repeat.
+- **`sunset` without any plugin** was last measured with 0.9.0 on a smaller set: 77.9% of the known checks passed without it and 95.5% with it.
 - **Not measured:** `prune` and `compat-check` have no cases yet.
-- **Limits:** one model, one prompt style, cases written on the maintainer's side, sessions that shared one temporary folder, and no-plugin sessions that ran later than the others, in one block. The numbers hold for that setup, not for every agent. Rare faults stay invisible at 8 sessions.
+- **Limits:** one model, one prompt style, cases written on the maintainer's side by an author who also wrote part of the skill text, and sessions that shared one temporary folder. The numbers hold for that setup, not for every agent. Rare faults stay invisible at 8 sessions.
 
 ## Calibrate a change
 

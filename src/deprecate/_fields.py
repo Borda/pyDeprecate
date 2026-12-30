@@ -61,6 +61,8 @@ _LOCK = RLock()
 _MISSING = object()
 _POSITIONAL_SETSTATE: Any = getattr(dataclasses, "_dataclass_setstate", _MISSING)
 _KEYWORD_KINDS = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+#: Modules that define a PEP 702 ``deprecated`` decorator; Python 3.14 keeps the standard one in ``_py_warnings``.
+_PEP702_MODULES = frozenset({"warnings", "_py_warnings", "typing_extensions"})
 
 
 @dataclass(eq=False)
@@ -401,6 +403,16 @@ def _run_allocator(
     return created
 
 
+def _is_not_pep702_layer(function: Callable) -> bool:
+    """Stop unwrapping at any allocator that no PEP 702 decorator installed.
+
+    The globals tell where a function was written. Its other metadata does not, because ``functools.wraps`` copies it: a
+    user's own allocator can carry the name, the module and the ``__deprecated__`` message of the one it wraps.
+
+    """
+    return getattr(function, "__globals__", {}).get("__name__") not in _PEP702_MODULES
+
+
 def _hook(cls: type) -> None:
     """Intercept allocation before Python looks up a possibly generated initializer."""
     original = cls.__new__
@@ -413,8 +425,8 @@ def _hook(cls: type) -> None:
         eligible = _prepare(receiver)
         allocator = original if own else _next_allocator(receiver, allocate)
         legacy = kwargs.keys() & eligible.keys()
-        # A wrapper around this hook, such as the one ``warnings.deprecated`` puts on a class, only passes the call on.
-        constructing = inspect.unwrap(receiver.__new__, stop=lambda function: function is allocate) is allocate
+        # The allocator that a PEP 702 decorator puts on a class only passes the call on to this hook.
+        constructing = inspect.unwrap(receiver.__new__, stop=_is_not_pep702_layer) is allocate
         # Implicit allocation consumes no arguments. Preserve errors from explicit super() forwarding.
         if allocator is object.__new__ and (constructing or legacy):
             if constructing and getattr(receiver, "__init__") is object.__init__ and (args or kwargs):

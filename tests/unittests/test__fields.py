@@ -858,6 +858,27 @@ class TestAllocation:
             assert cls(*args, **kwargs).payload == 3
         assert [item.category for item in seen] == [DeprecationWarning, *renames]
 
+    @pytest.mark.parametrize("copies_metadata", [pytest.param(False, id="plain"), pytest.param(True, id="wraps")])
+    def test_subclass_forwarding_current_name(self, copies_metadata: bool) -> None:
+        """Keep Python's own error for a subclass whose allocator hands every argument to the default one.
+
+        A user copies the parent's name and docstring onto their allocator with ``functools.wraps``. That must not turn
+        a call that fails without the field rename into one that passes.
+        """
+
+        @deprecated_fields({"data": "payload"}, **_DEPRS_CASE_RECORD_ARGS)
+        @dataclasses.dataclass
+        class Parent:
+            payload: int = 0
+
+        def forward(cls: type, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            return Parent.__new__(cls, *args, **kwargs)
+
+        allocator = wraps(Parent.__new__)(forward) if copies_metadata else forward
+        child = type("Child", (Parent,), {"__new__": allocator})
+        with pytest.raises(TypeError, match="object.__new__"):
+            child(payload=2)
+
     def test_forward_to_object(self) -> None:
         """Consume the renamed input before it reaches the default allocator.
 
