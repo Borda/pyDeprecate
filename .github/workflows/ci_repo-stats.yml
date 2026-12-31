@@ -1,23 +1,45 @@
 name: Repo stats
 
-# Records the stars, the Used by count and the PyPI downloads of pyDeprecate in docs/assets/repo-stats.svg, through the
-# reusable workflow of Borda/pyRepoStats. `main` is protected, so the update arrives as a pull request. The required
-# checks do not start on it with the default token, so merging it takes an admin.
+# Records the stars, the Used by count and the PyPI downloads of pyDeprecate in `repo-stats.svg` on the branch
+# `repo-stats`, through the action of Borda/pyRepoStats. `main` is protected, so the chart has a branch of its own and
+# the docs embed it by its raw URL. The file holds its own history: never delete or recreate that branch.
 on:
   schedule:
-    # 06:17 UTC Monday to Thursday: Monday records the week, the later runs retry it
+    # 06:17 UTC Monday to Thursday: Monday records the week, the later runs retry it and refresh its numbers
     - cron: "17 6 * * 1-4"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: repo-stats
+  cancel-in-progress: false
+
 jobs:
   stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
-      pull-requests: write
-    uses: Borda/pyRepoStats/.github/workflows/publish-stats.yml@e5f61ac24da1ed32936e10bc1e6995e3bfbed432 # main, 2026-12-21
-    with:
-      package: pyDeprecate
-      output: docs/assets/repo-stats.svg
+    steps:
+      - name: 🔀 Checkout the stats branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: repo-stats
+
+      - name: 📈 Record the stats
+        id: stats
+        uses: Borda/pyRepoStats@e5f61ac24da1ed32936e10bc1e6995e3bfbed432 # main, 2026-12-21
+        with:
+          package: pyDeprecate
+          output: repo-stats.svg
+
+      - name: 📤 Commit and push the chart
+        if: steps.stats.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add repo-stats.svg
+          git commit -m "docs: update repo stats"
+          git push origin HEAD:repo-stats
