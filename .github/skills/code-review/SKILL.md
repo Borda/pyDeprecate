@@ -92,12 +92,13 @@ Rate the trigger first, then the impact.
 **Impact, for a plausible trigger:**
 
 - **High:** wrong result, silent miss, crash, or CI break on a supported path or Python version; an audit gate that passes when it must fail, or that fails on a valid documented configuration; security exposure; data loss.
-- **Medium:** a false gap or false row on valid code that no documented configuration covers, doc or contract drift that misleads users, a copy-paste example or config that fails, a missing regression test for changed behavior, or a missing changelog entry for a user-facing change.
+- **Medium:** a false gap or false row on valid code whose shape the docs do not list as supported, doc or contract drift that misleads users, a copy-paste example or config that fails, a missing regression test for changed behavior, or a missing changelog entry for a user-facing change.
 - **Low:** wording, style, or optional polish.
 
 **Rules for both:**
 
-- **Contrived triggers are never High**, except for security exposure or data loss. Group them into one finding per family: Medium when the code stays silent about the shape, Low when it already reports a gap.
+- **A false gap is High only on documented code.** Every recorded gap fails a `--strict` run, so that failure alone does not raise the rating. It is High when the docs list the code shape or the configuration as supported, and Medium otherwise.
+- **Contrived triggers are never High**, except for security exposure or data loss. Group them into one finding per family: Medium when the code stays silent about the shape, Low when it already reports a gap that also fails a `--strict` run. A gap that is printed but does not fail `--strict` is Medium for a contrived trigger, and High when a plausible trigger reaches the same defect.
 - **Wrong guidance is Medium, not Low.** This covers docs, `docs/llms.txt` and plugin skills that lead a reader or an agent to wrong code, a wrong deletion or a wrong reading of an exit code.
 - **Same defect, same severity**, across review rounds and across stacked pull requests. Say what changed when you rate it differently.
 - **Check the spread.** When about half of the findings are High, test each one again against the trigger rule before you publish.
