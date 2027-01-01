@@ -40,6 +40,15 @@ _DUE, _LATER = "deprecated_in='1.0', remove_in='2.0'", "deprecated_in='1.0', rem
 #: A private class, not deprecated itself, with a deprecated method that is due.
 _PRIVATE_CLASS = f"{_HEADER}class _Base:\n    @deprecated({_DUE})\n    def old(self): pass\n"
 _PRIVATE_OLD = f"{_HEADER}@{_EXPIRED}\ndef _old(): pass\n"
+#: A descriptor and a metaclass whose attribute hooks raise, as those of an object that waits for its configuration.
+_HOOKED = (
+    "class Task(staticmethod):\n    def __getattribute__(self, name): raise RuntimeError('queue is not configured')\n"
+)
+_METACLASS = (
+    "class Meta(type):\n    armed = False\n    def __getattribute__(cls, name):\n"
+    "        if type.__getattribute__(Meta, 'armed') and name in ('__module__', '__qualname__'):\n"
+    "            raise RuntimeError('not configured')\n        return super().__getattribute__(name)\n"
+)
 _NESTED = f"class Shop:\n    @{_RENAME}\n    class Order:\n        total: int\n"
 
 
@@ -1814,6 +1823,106 @@ class TestPrivateBindings:
         names = [f"{_PKG}.{name}" if ":" in name else f"{_PKG}:{name}" for name in expected]
         assert (_rows(rows), gaps) == (names, [])
         assert _rows(find_deprecation_wrappers(_PKG)) == names
+
+    @pytest.mark.parametrize(
+        ("holder", "expected"),
+        [
+            pytest.param("class Service:\n    backend = _Parcel\n", ["Service.backend"], id="public-class"),
+            pytest.param(
+                f"@deprecated_class({_LATER})\nclass Service:\n    backend = _Parcel\n",
+                ["Service", "Service.backend"],
+                id="public-proxy",
+            ),
+            pytest.param(
+                f"@deprecated_class({_LATER})\nclass _Box:\n    content = _Parcel\n",
+                ["_Box", "_Box.content"],
+                id="private-proxy-that-sorts-first",
+            ),
+            pytest.param(
+                f"@deprecated_class({_LATER})\nclass _Tray:\n    content = _Parcel\n",
+                ["_Parcel", "_Tray"],
+                id="private-proxy-that-sorts-last",
+            ),
+            pytest.param(
+                f"class Service:\n    backend = deprecated_class({_LATER})(_Parcel)\n",
+                ["Service.backend"],
+                id="wrapped-once-more",
+            ),
+        ],
+    )
+    def test_method_of_proxy_held_by_another_class(
+        self, probe_package: Callable[..., Path], holder: str, expected: list[str]
+    ) -> None:
+        """A deprecated method keeps its deadline when its private class is an attribute of another class.
+
+        A service keeps its old backend class as an attribute, the usual way to make it replaceable. The row of that
+        attribute answers for the class alone, so the earlier deadline of a method must be listed beside it, whatever
+        the holder is called.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"{_HEADER}@deprecated_class({_LATER})\nclass _Parcel:\n"
+                f"    @deprecated({_DUE})\n    def weigh(self): pass\n{holder}"
+            }
+        )
+        names = sorted(f"{_PKG}:{name}" for name in [*expected, "_Parcel.weigh"])
+        assert sorted(_rows(find_deprecation_wrappers(_PKG))) == names
+        assert sorted(_rows(_read_package(pkg)[0])) == names
+
+    @pytest.mark.parametrize(
+        ("files", "expected"),
+        [
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_OLD}{_HOOKED}_task = Task(_old)\ndel _old\n"}, ["_task"], id="static-method"
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}import privdep\nfrom json import dumps\n"
+                    f"_dumps = deprecated({_DUE})(dumps)\n",
+                    "../privdep.py": f"{_HOOKED}task = Task(len)\n",
+                },
+                ["_dumps"],
+                id="static-method-in-another-package",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from privdep import Old as _Old\n",
+                    "../privdep.py": f"{_HEADER}{_METACLASS}class Base(metaclass=Meta): pass\n"
+                    f"Old = deprecated_class({_DUE})(Base)\nMeta.armed = True\n",
+                },
+                [],
+                id="class-of-another-package",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_METACLASS}class _Old(metaclass=Meta):\n    __deprecated__ = 'Use New'\n"
+                    "Meta.armed = True\n"
+                },
+                ["_Old"],
+                id="pep702-class",
+            ),
+        ],
+    )
+    def test_attribute_hook_behind_private_name(
+        self,
+        probe_package: Callable[..., Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        files: dict[str, str],
+        expected: list[str],
+    ) -> None:
+        """Objects that refuse an attribute read do not stop the scan of private names.
+
+        A task queue registers functions in a ``staticmethod`` subclass that raises until the queue is configured, and a
+        settings class does the same in its metaclass. Releases that skipped private names never touched them, so the
+        audit of such a project must keep working.
+        """
+        probe_package(files)
+        monkeypatch.syspath_prepend(str(tmp_path))
+        # the patch drops the dependency again, so no later scan finds it among the loaded modules
+        with patch.dict(sys.modules):
+            rows = find_deprecation_wrappers(_PKG, include_pep702=True)
+        assert _rows(rows) == [f"{_PKG}:{name}" for name in expected]
 
     def test_helpers_that_wrap_each_other(self, probe_package: Callable[..., Path]) -> None:
         """Two private helpers whose ``__wrapped__`` links form a loop keep their deadlines in the import scan.

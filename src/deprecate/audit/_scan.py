@@ -647,6 +647,17 @@ def _stored_module(cls: type) -> Optional[str]:
     return module if isinstance(module, str) else None
 
 
+def _defining_module(obj: Any) -> Any:  # noqa: ANN401
+    """Return the ``__module__`` of *obj*, for a class the stored one, so that no metaclass hook runs.
+
+    Examples:
+        >>> _defining_module(inspect.Signature), _defining_module(inspect.signature), _defining_module(3)
+        ('inspect', 'inspect', None)
+
+    """
+    return _stored_module(obj) if issubclass(type(obj), type) else getattr(obj, "__module__", None)
+
+
 def _nested_class_names(
     cls: type,
     members: Sequence[tuple[str, Any]],
@@ -963,7 +974,7 @@ def _reexport_module(obj: Any) -> Optional[str]:  # noqa: ANN401
     """
     if isinstance(obj, _DeprecatedProxy):
         return None
-    return getattr(obj, "__module__", None)
+    return _defining_module(obj)
 
 
 def _same_top_package(mod_a: str, mod_b: str) -> bool:
@@ -991,7 +1002,7 @@ def _defined_in_other_package(obj: Any, mod_name: str) -> bool:  # noqa: ANN401
         False
 
     """
-    defining_module = getattr(obj, "__module__", None)
+    defining_module = _defining_module(obj)
     return isinstance(defining_module, str) and not _same_top_package(defining_module, mod_name)
 
 
@@ -1389,7 +1400,8 @@ def _private_wrapper(obj: Any) -> Any:  # noqa: ANN401
         followed.add(id(obj))
         kind = type(obj)
         if issubclass(kind, (types.MethodType, classmethod, staticmethod)):
-            obj = obj.__func__
+            # from storage, because a subclass can answer a normal read with its own code
+            obj = _stored_value(obj, "__func__")
         elif issubclass(kind, _READABLE_KINDS) and _stores_deprecation_meta(obj):
             return obj
         else:
@@ -1430,7 +1442,7 @@ def _foreign_holder(obj: Any, mod_name: str) -> Optional[tuple[str, bool]]:  # n
     source = _innermost_source(obj) if issubclass(type(obj), _DeprecatedProxy) else obj
     if source is not obj and not issubclass(type(source), type):
         return None
-    origin = _stored_module(source) if issubclass(type(source), type) else getattr(source, "__module__", None)
+    origin = _defining_module(source)
     if not isinstance(origin, str) or _same_top_package(origin, mod_name):
         return None
     config = get_deprecation_config(obj)
@@ -1443,10 +1455,12 @@ def _foreign_holder(obj: Any, mod_name: str) -> Optional[tuple[str, bool]]:  # n
 
     owner = origin.split(".")[0]
     holder: Any = sys.modules.get(origin)
-    for part in str(getattr(source, "__qualname__", "")).split("."):
+    is_class = issubclass(type(source), type)
+    path = type.__dict__["__qualname__"].__get__(source) if is_class else getattr(source, "__qualname__", "")
+    for part in str(path).split("."):
         holder = _own_attribute(holder, part)
         if issubclass(type(holder), (classmethod, staticmethod)):
-            holder = holder.__func__
+            holder = _stored_value(holder, "__func__")
         if _is_same(holder):
             return owner, True
         # go on inside the class behind a proxy
@@ -1778,6 +1792,7 @@ def _private_proxy_rows(
     proxies: Mapping[int, _PrivateBinding],
     *,
     covered: set[int],
+    replaced: Collection[int],
     include_members: bool,
     include_pep702: bool,
     exclude: Sequence[str],
@@ -1785,12 +1800,15 @@ def _private_proxy_rows(
 ) -> list[DeprecationWrapperInfo]:
     """List the private proxies with the members they serve, and add the schedules they answer for to *covered*.
 
+    A proxy whose schedule is in *replaced* is left out with its members. One that is merely in *covered* is an
+    attribute of some class: that row answers for the proxy alone, so its members are listed here.
+
     The member scan reads attributes, so a class that holds an object with code behind them is a gap instead.
 
     """
     results: list[DeprecationWrapperInfo] = []
     for key, found in proxies.items():
-        if id(get_deprecation_config(found.obj)) in covered:
+        if id(get_deprecation_config(found.obj)) in replaced:
             continue
         seen.add(key)
         unclaimed: list[_FieldClaim] = []
@@ -1838,12 +1856,16 @@ def _scan_private_bindings(
 
     """
     results: list[DeprecationWrapperInfo] = []
-    covered = _configs(row for row in listed if not _is_excluded(row.module, exclude))
+    audited = [row for row in listed if not _is_excluded(row.module, exclude)]
+    covered = _configs(audited)
+    # a module-level proxy lists the members it still serves of the class below it, which a class attribute does not
+    replaced = _configs(row for row in audited if "." not in row.function)
     candidates = {
         key: found
         for key, found in private.wrappers.items()
         if key not in seen
-        and id(get_deprecation_config(found.obj)) not in covered
+        and id(get_deprecation_config(found.obj))
+        not in (replaced if issubclass(type(found.obj), _DeprecatedProxy) else covered)
         # an import of a wrapper whose defining module the scan never reached is left out, as a public one is
         and (found.owned or _reexport_module(found.obj) in visited)
         and not _wraps_excluded_class(found.obj, exclude)
@@ -1855,12 +1877,15 @@ def _scan_private_bindings(
         inner = {id(config) for config in _inner_schedules(found.obj, own, f"{found.module}.{found.name}")}
         layers.setdefault(id(own), set()).update(inner)
     # wrappers whose links form a loop are each other's layers, so none of them hides another before one has a row
-    covered |= {key for own, inner in layers.items() for key in inner if own not in layers.get(key, ())}
+    lower = {key for own, inner in layers.items() for key in inner if own not in layers.get(key, ())}
+    covered |= lower
+    replaced |= lower
     proxies = {key: found for key, found in candidates.items() if issubclass(type(found.obj), _DeprecatedProxy)}
     results.extend(
         _private_proxy_rows(
             proxies,
             covered=covered,
+            replaced=replaced,
             include_members=include_members,
             include_pep702=include_pep702,
             exclude=exclude,

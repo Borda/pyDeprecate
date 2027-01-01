@@ -305,18 +305,20 @@ def _private_rows(
 
     """
     rows: list[DeprecationWrapperInfo] = []
-    covered = {
-        key
-        for row in listed
-        if isinstance(row, _StaticWrapperInfo) and not _is_excluded(row.module, exclude)
-        for key in row.covers
-    }
-    covered.update(*(_inner_layers(wrapper=wrapper, resolve=reader.resolve).configs for wrapper in private.wrappers))
+    audited = [row for row in listed if isinstance(row, _StaticWrapperInfo) and not _is_excluded(row.module, exclude)]
+    covered = {key for row in audited for key in row.covers}
+    # a module-level proxy lists the members it still serves of the class below it, which a class attribute does not
+    replaced = {key for row in audited if "." not in row.function for key in row.covers}
+    for wrapper in private.wrappers:
+        lower = _inner_layers(wrapper=wrapper, resolve=reader.resolve).configs
+        covered |= lower
+        replaced |= lower
     functions = [(wrapper, found) for wrapper, found in private.wrappers.items() if not wrapper.proxy]
     rows += _private_proxy_rows(
         reader,
         private,
         covered=covered,
+        replaced=replaced,
         include_members=include_members,
         attribute=attribute,
         exclude=exclude,
@@ -358,15 +360,21 @@ def _private_proxy_rows(
     private: _PrivateNames,
     *,
     covered: set[int],
+    replaced: Collection[int],
     include_members: bool,
     attribute: bool,
     exclude: Sequence[str],
     seen: set[int],
 ) -> list[DeprecationWrapperInfo]:
-    """List the private proxies with the members they serve, and add the schedules they answer for to *covered*."""
+    """List the private proxies with the members they serve, and add the schedules they answer for to *covered*.
+
+    A proxy whose schedule is in *replaced* is left out with its members. One that is merely in *covered* is an
+    attribute of some class: that row answers for the proxy alone, so its members are listed here.
+
+    """
     rows: list[DeprecationWrapperInfo] = []
     for wrapper, (module, name, _, module_classes, exported) in private.wrappers.items():
-        if not wrapper.proxy or id(wrapper) in seen or id(wrapper.config) in covered:
+        if not wrapper.proxy or id(wrapper) in seen or id(wrapper.config) in replaced:
             continue
         source, _, _ = _proxy_source(reader=reader, wrapper=wrapper)
         # only a public name brings back a class from an excluded module
