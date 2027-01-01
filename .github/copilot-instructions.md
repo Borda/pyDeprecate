@@ -23,7 +23,7 @@ pyDeprecate is a lightweight Python library (Python 3.9+) for decorator-based de
 - **Circular imports** — in `src/deprecate/`, use `if TYPE_CHECKING:` blocks for type-only imports ([example](CONTRIBUTING.md#project-structure))
 - **Deprecation chains** — handle infinite loops (A deprecates B, B deprecates A) gracefully
 - **Three-layer tests** — targets in `api_current/`, `@deprecated` wrappers in `api_deprecated/`, test logic in `test_*.py`; do not define targets or wrappers in test files, except in the [listed cases](CONTRIBUTING.md#three-layer-rule)
-- **Tests are mandatory** — happy path, failure path and edge cases; a bug fix starts with a failing test ([details](CONTRIBUTING.md#test-requirements))
+- **Tests are mandatory** — happy path, failure path and plausible edge cases; a bug fix starts with a failing test ([details](CONTRIBUTING.md#test-requirements))
 - **Branch names** — `{type}/{issue-nb}-description` with `fix/`, `feat/`, `docs/`, `refactor/`, `test/` or `chore/` ([details](CONTRIBUTING.md#-branch-naming-convention))
 
 ## Where to Look

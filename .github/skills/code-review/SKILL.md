@@ -80,7 +80,7 @@ Every later review of the same PR starts from a ledger of all earlier findings: 
 - **Withdrawn** means inspected evidence disproves a prior finding. Record the evidence in the ledger and remove the finding from the open count.
 - **Defect persists but its thread is resolved or outdated:** carry it forward as open in the current report and reference the earlier finding. Use inline output only where the host supports it and publication is authorized.
 - **Declined or deferred findings:** list them with the maintainer's stated reason. Without a stated reason, treat them as open.
-- **New shapes in an area already reviewed twice:** do not list them one by one. Report one finding that names the family and asks for a wider gap rule or a documented limit, as [Module and Helper Structure](../../CONTRIBUTING.md#module-and-helper-structure) requires. A regression from the latest commits stays a separate finding.
+- **New shapes in an area from the second review round on:** do not list them one by one. Report one finding that names the family and asks for a wider gap rule or a documented limit, as [Addressing Review Findings](../../CONTRIBUTING.md#addressing-review-findings) requires. A regression from the latest commits stays a separate finding.
 - Review the diff since the last reviewed commit in full. Fix commits add new defects as often as they remove old ones.
 
 ## 5. Severity
