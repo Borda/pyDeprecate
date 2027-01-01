@@ -43,6 +43,13 @@ Review each applicable axis separately before consolidation. Delegate independen
 - **Backward compatibility of outputs:** report schemas, SARIF and CLI exit codes, and the composite Action must stay readable by supported older releases, or the change must be flagged.
 - **Changelog:** a user-facing change needs an `[UnReleased]` entry with the PR link; docs-only, test-only, CI, and pure internal refactors do not.
 
+Cover the whole diff before you go deep into one file:
+
+- **Every changed area gets a pass.** Several findings in one module do not replace a look at the other source files, the tests, the docs and the plugin.
+- **Compare with the base.** For each changed guard, default or dispatch rule, name what worked before and check that it still works: fallbacks, generators, awaitable results, custom subclasses.
+- **Follow a defect to its siblings.** After one confirmed defect, check the same rule for functions, classes, instances and modules, for aliases and nested members, and in the other scan mode. Report them as one finding with all affected paths.
+- **Merged or moved tests:** list the assertions that were removed and find where each one lives now.
+
 Include correctness, security, and regression coverage for production-code changes. Docs/config-only changes still need their affected contracts checked. Record each axis as checked, incomplete, or not applicable with a reason.
 
 ## 3. Challenge findings
@@ -57,7 +64,9 @@ Before asserting a defect from a diff hunk, read what the hunk does not show:
 - "dead" code: search `src/` without `tests/`, then the dispatch strings (`getattr`, entry points, `__all__`);
 - "typo" or "wrong name": grep the repository for the identifier; legacy aliases and deprecated spellings are intentional here;
 - "bad default" or "dead branch": check that the path is reachable from its callers;
-- version-specific behavior: use the floor from config, not memory.
+- version-specific behavior: use the floor from config, not memory;
+- "fails on every version" or "fails in CI": name the failing jobs, and claim only the versions they show;
+- "promised" or "documented" behavior: quote the sentence that promises it. A documented fallback or blind spot is not a defect.
 
 Use safe existing checks only when execution is available and permitted; no auto-fixes, tracked-file generation, or privileged execution of PR code. Otherwise use static evidence and CI logs. Never claim execution or independent reviewers that did not occur.
 
@@ -71,15 +80,30 @@ Every later review of the same PR starts from a ledger of all earlier findings: 
 - **Withdrawn** means inspected evidence disproves a prior finding. Record the evidence in the ledger and remove the finding from the open count.
 - **Defect persists but its thread is resolved or outdated:** carry it forward as open in the current report and reference the earlier finding. Use inline output only where the host supports it and publication is authorized.
 - **Declined or deferred findings:** list them with the maintainer's stated reason. Without a stated reason, treat them as open.
+- **New shapes in an area from the second review round on:** do not list them one by one. Report one finding that names the family and asks for a wider gap rule or a documented limit, as [Addressing Review Findings](../../CONTRIBUTING.md#addressing-review-findings) requires. A regression from the latest commits stays a separate finding.
 - Review the diff since the last reviewed commit in full. Fix commits add new defects as often as they remove old ones.
 
 ## 5. Severity
 
-- **High:** wrong result, silent miss, crash, or CI break on a supported path or Python version; security exposure; data loss.
-- **Medium:** doc or contract drift that misleads users, a copy-paste example or config that fails, a missing regression test for changed behavior, or a missing changelog entry for a user-facing change.
+Rate the trigger first, then the impact.
+
+**Trigger.** It is plausible when it is documented usage, an existing fixture, a reported case or an idiom that real packages contain, such as `old = _instance.old` or an import inside `try`. It is contrived when nobody would write it outside a test, such as a namespace write inside a default argument or a walrus inside a comprehension.
+
+**Impact, for a plausible trigger:**
+
+- **High:** wrong result, silent miss, crash, or CI break on a supported path or Python version; an audit gate that passes when it must fail, or that fails on a valid documented configuration; security exposure; data loss.
+- **Medium:** a false gap or false row on valid code whose shape the docs do not list as supported, doc or contract drift that misleads users, a copy-paste example or config that fails, a missing regression test for changed behavior, or a missing changelog entry for a user-facing change.
 - **Low:** wording, style, or optional polish.
 
-The inline comment and the summary carry the same severity. Anchor a docs, changelog, or config finding on the file that needs the change, never on an unrelated source line, so the thread can be matched to its fix.
+**Rules for both:**
+
+- **A false gap is High only on documented code.** Every recorded gap fails a `--strict` run, so that failure alone does not raise the rating. It is High when the docs list the code shape or the configuration as supported, and Medium otherwise.
+- **Contrived triggers are never High**, except for security exposure or data loss. Group them into one finding per family: Medium when the code stays silent about the shape, Low when it already reports a gap that also fails a `--strict` run. A gap that is printed but does not fail `--strict` is Medium for a contrived trigger, and High when a plausible trigger reaches the same defect.
+- **Wrong guidance is Medium, not Low.** This covers docs, `docs/llms.txt` and plugin skills that lead a reader or an agent to wrong code, a wrong deletion or a wrong reading of an exit code.
+- **Same defect, same severity**, across review rounds and across stacked pull requests. Say what changed when you rate it differently.
+- **Check the spread.** When about half of the findings are High, test each one again against the trigger rule before you publish.
+
+Start every inline comment with `[High]`, `[Medium]` or `[Low]`, the same severity as in the summary. Anchor a docs, changelog, or config finding on the file that needs the change, never on an unrelated source line, so the thread can be matched to its fix. A missing changelog entry belongs on `CHANGELOG.md`, or in the summary when that file is not in the diff.
 
 ## 6. Report
 
@@ -89,6 +113,8 @@ The inline comment and the summary carry the same severity. Anchor a docs, chang
   - **Open High or Medium** (new or carried over, inline or summary-only) → Request Changes (🟠), or Block (🔴) for a High security or data-loss defect. A previously confirmed finding stays open until the fix is verified or the finding is withdrawn with evidence. State whether persistence was verified on the current head. Report any verification gap separately.
   - **Else, if verification is incomplete or degraded** (stale head, unreadable files, failed tooling, unverified fix) → Assessment incomplete. Describe the missing evidence.
   - **Else, with complete verification** and only Low or optional items open → Approve (🟢). Earlier High and Medium findings must have a verified fix or an evidence-backed withdrawal. List the Low findings as optional.
+- **Hosts with fixed labels:** "Changes recommended" stands for Request Changes and Block, "Needs a closer look" for Assessment incomplete, and "Approval recommended" for Approve. Never pick "Needs a closer look" while a High or Medium finding is open, and never pick "Approval recommended" when CI on the current head was not checked.
+- **Reviewed commit:** name its short SHA in the summary. The verdict covers that commit only; say that later commits need a new review.
 - **Consistency:** the summary never names a defect missing from the findings list, and every open finding counts toward the verdict.
 - **Coverage:** checked/incomplete/not-applicable perspectives, actual execution evidence, and missing context. State plainly when no actionable issues are found; do not invent findings or imply an exhaustive safety guarantee.
 

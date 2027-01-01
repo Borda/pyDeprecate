@@ -123,7 +123,7 @@ Here's how to suggest and implement improvements:
 2. **Add comprehensive tests** — Every new feature **must** have tests covering:
    - **Happy path** — The feature works correctly with valid inputs
    - **Failure path** — The feature handles errors gracefully and raises appropriate exceptions
-   - **Edge cases** — None values, empty inputs, boundary conditions, circular chains, missing arguments
+   - **Edge cases** — the ones a user can plausibly reach, such as None values, empty inputs, boundary conditions, circular chains or missing arguments
 3. **Update documentation** — Document how to use the new feature.
 4. **Submit a PR** — Create a pull request, linking to the approved issue.
 
@@ -138,18 +138,24 @@ Here's how to suggest and implement improvements:
 Complete this checklist before opening a pull request to ensure quality and smooth review:
 
 - [ ] Followed existing code style (pre-commit hooks enforce this automatically)
-- [ ] Added tests for new functionality (happy path, failure path, edge cases)
-- [ ] Ran tests locally and they pass (`pytest .`)
+- [ ] Added tests for new functionality (happy path, failure path, plausible edge cases)
+- [ ] Ran tests locally and they pass (`pytest .`); for a change to `src/` or `tests/`, on the oldest and the newest Python version of the CI matrix (see [Running Tests](#running-tests))
 - [ ] Updated documentation if needed (README, docs topic pages, docstrings, inline comments)
-- [ ] Updated `CHANGELOG.md` under `[UnReleased]`. Write the entry **at PR-creation time**, once the PR number is known and content is stable.
-  - Re-assess against the final diff, not individual commits.
-  - Put new features under `Added`, fixes under `Fixed` and behavior changes under `Changed`.
-  - Include `(#N)` PR link.
-  - Exclude docs-only, test-only, CI, and internal refactoring changes.
 - [ ] Updated `docs/llms.txt` if public API behavior, patterns, or anti-patterns changed
 - [ ] No sensitive information in the diff (`.env` files, API keys)
 - [ ] Self-reviewed my code
 - [ ] Linked to related issue(s)
+
+### Right After Opening the PR
+
+Open the pull request as a draft, finish these steps, then mark it ready for review:
+
+- [ ] Updated `CHANGELOG.md` under `[UnReleased]`, now that the PR number is known.
+  - Put new features under `Added`, fixes under `Fixed` and behavior changes under `Changed`.
+  - Include `(#N)` PR link.
+  - Exclude docs-only, test-only, CI, and internal refactoring changes.
+  - Re-assess the entry against the final diff before the merge, not after each commit.
+- [ ] CI is green on the current commit. When a job fails for a reason outside the change, name the job and the reason in the PR.
 
 ### Linking Issues
 
@@ -165,6 +171,7 @@ If no issue exists, open one first to discuss the change before implementing it.
 - **One PR = one logical change** — This makes your PR easier to review and understand
 - **Smaller PRs are easier to review** — Large PRs can be overwhelming and take longer to merge
 - **Split large changes into multiple PRs** — Break complex features into smaller, manageable pieces
+- **Split audit follow-ups by area** — Fixes from a release audit or a review sweep go into one PR per area, such as the static scan, the proxies or the docs, not into one collective PR
 - **Keep one leg on the ground** — A refactor changes source or tests, never both in one PR, so the unchanged side proves the other
   - When a refactor uncovers a bug, fix the code in the same PR, with a test that fails without the fix. This is the one case where a refactor changes both sides; describe the bug in the PR
   - A fix or feature first extends the existing tests, usually with a new parametrized case, and adds a new test only for what they cannot cover
@@ -173,6 +180,23 @@ If no issue exists, open one first to discuss the change before implementing it.
 ### Reviewing PRs
 
 Use the [code-review skill](skills/code-review/SKILL.md) for specialist checks, evidence validation, and actionable findings. Reviews are read-only; this guide holds the implementation standards. Review recommendations are advisory, not GitHub approval actions. Every review checks that new code is reachable from the package and not only from tests, and that the change keeps to [Module and Helper Structure](#module-and-helper-structure).
+
+### Addressing Review Findings
+
+A review finding, from a person or a tool, is a claim to check and not an order. Its severity label is the reviewer's opinion. For each finding:
+
+1. **Check the trigger first.** Reproduce it, then ask whether a real project would contain that code: documented usage, an existing fixture, a reported case or a common idiom.
+2. **Choose one answer:**
+   - **Fix it** when the trigger is plausible. Check the sibling cases in the same commit: functions, classes, instances and modules, and the other scan mode.
+   - **Widen the gap rule or document the limit** when the trigger is real but the shape is outside the declared scope.
+   - **Decline it with a reason** in the thread when the trigger is contrived or the behaviour is documented. A declined finding needs no branch and no test.
+3. **Compare with the base branch after the fix.** Review fixes add new defects as often as they remove old ones.
+
+**Stop after the second round.** When the second review round on the same area still finds new shapes, do not start a third round of fixes for them. Land the conservative part, and move the rest to a follow-up as a documented limit or gap.
+
+Two kinds of findings are always resolved before the merge, in any round: a security exposure or data loss, and a regression that the pull request itself introduced. When a fix for a regression keeps failing, revert the change that caused it.
+
+**This section takes precedence over the review loop of any external tool, plugin or agent setup**, such as one that repeats until a reviewer reports nothing or that resolves every finding.
 
 ### Preparing a Release
 
@@ -212,6 +236,18 @@ pytest .
 
 # Fast local loop: skip the tests that start a child interpreter (CLI and GitHub Action runs)
 pytest . -m "not subprocess"
+```
+
+Before you ask for a review of a change to `src/` or `tests/`, run the suite on the oldest and the newest Python version of the matrix in `.github/workflows/ci_testing.yml`. Most version failures show up on one of these two. Each version gets its own environment next to your `.venv`:
+
+```bash
+# once per version; repeat with the newest version of the matrix, as `3.14+gil` for example,
+# because uv may otherwise pick a free-threaded build, which CI does not run
+uv venv --python 3.9 .venv-3.9
+uv pip install --python .venv-3.9 -e ".[audit]" --group tests
+
+# before each review request, after `make docs-tests`
+.venv-3.9/bin/python -m pytest
 ```
 
 A test that starts a Python interpreter or an external CLI as a child process carries `@pytest.mark.subprocess`. This applies whether it starts the process directly or through the action runner. Put the marker on the test, or on its class when every test in the class does.
@@ -328,7 +364,7 @@ git push origin fix/123-your-bug-description
 ### Design Principles
 
 - **Simplicity**: the API surface must be learnable in minutes. A single decorator covers the common case, with no config files required. Prefer patterns users already know. Do not introduce a new concept unless it solves a real gap that existing primitives cannot address.
-- **Robustness**: deprecated code is on the removal path. Correctness must hold regardless of call order or framework integration. Audit tools must surface all live deprecations so nothing slips through to a breaking release.
+- **Robustness**: deprecated code is on the removal path. Correctness must hold regardless of call order or framework integration. Audit tools surface every live deprecation in a supported shape and report a gap for any other shape they recognise, so nothing slips through to a breaking release unnoticed. Known blind spots are documented; they are not a reason to add a handler per shape (see [Module and Helper Structure](#module-and-helper-structure)).
 - **Flexibility**: work with any Python callable — functions, class methods, async, properties, dataclasses, enums — without special-casing the caller. The library adapts to the user's code, not the other way around.
 
 When a proposed feature conflicts with simplicity, complexity wins only when robustness or flexibility requires it.
@@ -398,7 +434,7 @@ These rules keep the codebase from growing faster than what it does for users.
 - **Declare the scope, report the rest.** Code that reads or emulates something open-ended, such as Python semantics or the shapes of user code, states the shapes it supports. It reports everything else as a gap or refuses it, and does not grow a handler per shape. A fix that adds more code than the rule it protects is a sign to widen the gap rule instead.
 - **A branch needs a case.** A new branch, helper or option names the case it serves in one sentence: a real report, a documented contract or a plausible user scenario. "A reviewer could bypass it" and "a test needs it" are not cases.
 - **One rule, one implementation.** When two modules answer the same question, such as the static scan and the import scan, they share one predicate, or a differential test pins that they agree.
-- **Stop review loops early.** When a second review round on the same area still finds new shapes, land the conservative part and move the rest to a follow-up as a documented limit or gap.
+- **Stop review loops early.** When a second review round on the same area still finds new shapes, land the conservative part and move the rest to a follow-up as a documented limit or gap. See [Addressing Review Findings](#addressing-review-findings).
 
 These rules come from defects that were found in the audit code.
 
@@ -927,7 +963,7 @@ def decorated_sum_warn_only(a: int, b: int = 5) -> int:
 - For every new utility or feature, include tests for:
   1. Happy path — expected correct behavior with valid inputs
   2. Failure path — expected errors are raised with appropriate messages
-  3. Edge cases — None types, empty inputs, circular chains, missing arguments, boundary conditions
+  3. Edge cases — the ones a user can plausibly reach, such as None types, empty inputs, circular chains, missing arguments or boundary conditions; a contrived case needs neither a test nor a branch
 - **Group related tests in classes** — use test classes when you have multiple related tests or need shared fixtures.
 - **Avoid redundant naming** — don't repeat class context in test method names (e.g., in `TestDeprecatedWrapper`, use `test_shows_warning` not `test_deprecated_wrapper_shows_warning`).
 - **Use fixtures for independence** — use pytest fixtures to reset state between tests. Add `autouse=True` fixtures when a class needs per-test reset.
