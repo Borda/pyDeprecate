@@ -153,7 +153,7 @@ Show callers your project's deprecation path with a README badge. They receive a
 
 Recent PyPI download statistics show broad production use; see pepy.tech for current numbers.
 
-![Weekly GitHub stars, dependent repositories and PyPI downloads of pyDeprecate](assets/repo-stats.svg)
+![Weekly GitHub stars, dependent repositories and PyPI downloads of pyDeprecate](https://raw.githubusercontent.com/Borda/pyDeprecate/repo-stats/repo-stats.svg)
 
 | Topic                        | Status                                                                                                                                                            |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
