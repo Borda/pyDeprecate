@@ -1746,6 +1746,23 @@ def _configs(rows: Iterable[DeprecationWrapperInfo]) -> set[int]:
     return {id(config) for row in rows for config in (row.deprecated_info, *row._inner_schedules)}
 
 
+def _without_inner_rows(
+    rows: Sequence[DeprecationWrapperInfo], schedules: Sequence[Collection[int]]
+) -> list[DeprecationWrapperInfo]:
+    """Drop each of the *rows* whose *schedules* another row answers for together with its own.
+
+    A private class can hold a function that a class scanned later wraps again. Only the finished list shows that, and
+    the result must not depend on the order of the names.
+
+    Examples:
+        >>> _without_inner_rows(["_A.run", "_Z.run", "_B.run"], [{1}, {1, 2}, {3}])
+        ['_Z.run', '_B.run']
+
+    """
+    stacks = [set(keys) for keys in schedules if len(keys) > 1]
+    return [row for row, keys in zip(rows, schedules) if not keys or not any(set(keys) < stack for stack in stacks)]
+
+
 def _hides_all_members(obj: Any) -> bool:  # noqa: ANN401
     """Tell whether the proxy *obj* surely serves no member of the class it wraps, so the scan reads none."""
     *layers, _ = _proxy_sources(obj)
@@ -1831,10 +1848,14 @@ def _scan_private_bindings(
         and (found.owned or _reexport_module(found.obj) in visited)
         and not _wraps_excluded_class(found.obj, exclude)
     }
+    layers: dict[int, set[int]] = {}
     for found in candidates.values():
         # only the layers below the wrapper: its own configuration must not hide it
         own = cast(DeprecationConfig, get_deprecation_config(found.obj))
-        covered |= {id(config) for config in _inner_schedules(found.obj, own, f"{found.module}.{found.name}")}
+        inner = {id(config) for config in _inner_schedules(found.obj, own, f"{found.module}.{found.name}")}
+        layers.setdefault(id(own), set()).update(inner)
+    # wrappers whose links form a loop are each other's layers, so none of them hides another before one has a row
+    covered |= {key for own, inner in layers.items() for key in inner if own not in layers.get(key, ())}
     proxies = {key: found for key, found in candidates.items() if issubclass(type(found.obj), _DeprecatedProxy)}
     results.extend(
         _private_proxy_rows(
@@ -1858,6 +1879,7 @@ def _scan_private_bindings(
         if row is not None:
             covered |= _configs([row])
             results.append(row)
+    results = _without_inner_rows(results, [_configs([row]) for row in results])
     # only now is it known which schedules no row lists
     for subject, wrapper, reason in hidden:
         if wrapper is None or id(get_deprecation_config(wrapper)) not in covered:

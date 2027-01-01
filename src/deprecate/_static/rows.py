@@ -19,7 +19,7 @@ from deprecate._static.reader import _TreeReader
 from deprecate._static.scope import _scope_events, _single
 from deprecate._types import DeprecationConfig
 from deprecate.audit import DeprecationWrapperInfo
-from deprecate.audit._scan import _is_excluded
+from deprecate.audit._scan import _is_excluded, _without_inner_rows
 from deprecate.audit._wrappers import _classify_member_api_type
 from deprecate.proxy import _DeprecatedProxy
 from deprecate.proxy.core import _PROTOCOL_FORWARDS
@@ -349,7 +349,8 @@ def _private_rows(
                 module_classes=found.module_classes,
                 unclaimed=[],
             )
-    return rows
+    schedules = [row.covers if isinstance(row, _StaticWrapperInfo) else frozenset() for row in rows]
+    return _without_inner_rows(rows, schedules)
 
 
 def _private_proxy_rows(

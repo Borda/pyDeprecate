@@ -1728,6 +1728,30 @@ class TestPrivateBindings:
             ),
             pytest.param(
                 {
+                    "__init__.py": f"{_PRIVATE_OLD}class _A:\n    run = _old\n"
+                    f"class _Z:\n    run = deprecated({_LATER})(_old)\n"
+                },
+                ["_Z.run"],
+                id="stack-in-later-private-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_PRIVATE_OLD}class _A:\n    run = deprecated({_LATER})(_old)\n"
+                    "class _Z:\n    run = _old\n"
+                },
+                ["_A.run"],
+                id="stack-in-earlier-private-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_PRIVATE_OLD}class _A:\n    run = deprecated({_LATER})(_old)\n"
+                    f"class _Z:\n    run = deprecated({_LATER})(_old)\n"
+                },
+                ["_A.run", "_Z.run"],
+                id="two-stacks-over-one-function",
+            ),
+            pytest.param(
+                {
                     "__init__.py": f"{_PRIVATE_CLASS}class Service(_Base): pass\n"
                     f"_Parcel = deprecated_class({_LATER})(_Base)\n"
                 },
@@ -1790,6 +1814,22 @@ class TestPrivateBindings:
         names = [f"{_PKG}.{name}" if ":" in name else f"{_PKG}:{name}" for name in expected]
         assert (_rows(rows), gaps) == (names, [])
         assert _rows(find_deprecation_wrappers(_PKG)) == names
+
+    def test_helpers_that_wrap_each_other(self, probe_package: Callable[..., Path]) -> None:
+        """Two private helpers whose ``__wrapped__`` links form a loop keep their deadlines in the import scan.
+
+        A module patches ``__wrapped__`` by hand to point a pair of helpers at each other. Each one then looks like an
+        inner layer of the other, so one row must carry both schedules instead of none.
+        """
+        probe_package(
+            {
+                "__init__.py": f"{_PRIVATE_OLD}@deprecated({_LATER})\ndef _older(): pass\n"
+                "_old.__wrapped__, _older.__wrapped__ = _older, _old\n"
+            }
+        )
+        (row,) = find_deprecation_wrappers(_PKG)
+        deadlines = {config.remove_in for config in (row.deprecated_info, *row._inner_schedules)}
+        assert (row.function, deadlines) == ("_old", {"2.0", "3.0"})
 
     def test_expired_helper_is_reported(self, probe_package: Callable[..., Path]) -> None:
         """An internal helper past its removal version fails the expiry check.
