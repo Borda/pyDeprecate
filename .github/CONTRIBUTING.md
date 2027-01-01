@@ -503,8 +503,7 @@ pyDeprecate/
 │   ├── demo-mkdocs/, demo-sphinx/  # Local placeholders (index.html, api.html) that the docs build replaces with the rendered docs-integration demos
 │   ├── assets/
 │   │   ├── brand/              # Curated brand subset (logos, icons, PNG touch icon, banners, social card) used by the site and README; full kit lives in the wiki
-│   │   ├── images/             # README and docs screenshots, path illustration, animated flow, lifecycle and per-case SVG diagrams, static concept diagrams (decision map, attributes, module, policy timeline, chains) and terminal-output cards (terminal-*.svg, real output, abridged)
-│   │   └── repo-stats.svg  # Weekly stars, dependents and downloads chart, written by the ci_repo-stats workflow; never edit by hand
+│   │   └── images/             # README and docs screenshots, path illustration, animated flow, lifecycle and per-case SVG diagrams, static concept diagrams (decision map, attributes, module, policy timeline, chains) and terminal-output cards (terminal-*.svg, real output, abridged)
 │   ├── usage/                  # How to deprecate: index.md (use-case map), lifecycle, functions, classes, attributes, modules, properties, async, advanced, customization, void-helper
 │   ├── audit/                  # Enforce and automate: index.md (audit tools), policy, ci-integration, cli
 │   ├── integrations/           # testing, docs-integration (Sphinx and MkDocs)
@@ -578,7 +577,7 @@ pyDeprecate/
 │   ├── scripts/                # Helpers including generate_docs_tests.py, plugin compat-floor, GitHub Action and call benchmark
 │   │   └── _tests/             # Tests of the scripts and the docs site; run with `pytest .github/scripts/_tests`
 │   ├── skills/code-review/     # Shared specialist review process for GitHub-hosted and local agents
-│   ├── workflows/              # CI/CD pipelines
+│   ├── workflows/              # CI/CD pipelines; ci_repo-stats pushes the stats chart of the docs home page to the `repo-stats` branch, never delete it
 │   └── *.md                    # Documentation and guidelines
 ├── .pre-commit-hooks.yaml      # pre-commit hook manifest: one hook id per CLI subcommand (`pydeprecate-check`, …)
 ├── action.yml                  # Composite GitHub Action running the CLI; logic in `.github/scripts/action_runner.py`
