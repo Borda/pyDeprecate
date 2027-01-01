@@ -97,8 +97,8 @@ Rate the trigger first, then the impact.
 
 **Rules for both:**
 
-- **A false gap is High only on documented code.** Every recorded gap fails a `--strict` run, so that failure alone does not raise the rating. It is High when the docs list the code shape or the configuration as supported, and Medium otherwise.
-- **Contrived triggers are never High**, except for security exposure or data loss. Group them into one finding per family: Medium when the code stays silent about the shape, Low when it already reports a gap that also fails a `--strict` run. A gap that is printed but does not fail `--strict` is Medium for a contrived trigger, and High when a plausible trigger reaches the same defect.
+- **A false gap is High only on documented code.** By contract, every recorded gap makes a `--strict` run exit `1`, so that exit alone does not raise the rating. It is High when the docs list the code shape or the configuration as supported, and Medium otherwise.
+- **Contrived triggers are never High**, except for security exposure or data loss. Group them into one finding per family: Medium when the code stays silent about the shape, Low when it already reports a gap and `--strict` exits `1` on it. A change that breaks that contract, so that a gap is printed while `--strict` exits `0`, is Medium when only a contrived trigger reaches it and High when a plausible one does.
 - **Wrong guidance is Medium, not Low.** This covers docs, `docs/llms.txt` and plugin skills that lead a reader or an agent to wrong code, a wrong deletion or a wrong reading of an exit code.
 - **Same defect, same severity**, across review rounds and across stacked pull requests. Say what changed when you rate it differently.
 - **Check the spread.** When about half of the findings are High, test each one again against the trigger rule before you publish.
