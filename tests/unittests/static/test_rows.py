@@ -1916,10 +1916,11 @@ class TestPrivateBindings:
         root.mkdir()
         (root / "privdep.py").write_text(f"{_HEADER}import json\nold = deprecated({_DUE})(json.dumps)\n")
         monkeypatch.syspath_prepend(str(root))
-        probe_package({"__init__.py": "from privdep import old as _old\n"})
+        probe_package({"__init__.py": "from privdep import old as _old\nclass _Compat:\n    go = _old\n"})
         with patch.dict(sys.modules), _collect_skipped_modules() as gaps:
             assert find_deprecation_wrappers(_PKG) == []
-        assert gaps == {f"{_PKG}._old": "package `privdep` holds the same wrapper; its owner is unknown"}
+        reason = "package `privdep` holds the same wrapper; its owner is unknown"
+        assert gaps == {f"{_PKG}._old": reason, f"{_PKG}._Compat.go": reason}
 
     @pytest.mark.parametrize("include_pep702", [pytest.param(False, id="default"), pytest.param(True, id="pep702")])
     def test_lazy_member_of_private_class_stays_asleep(
@@ -1941,6 +1942,35 @@ class TestPrivateBindings:
         )
         rows = find_deprecation_wrappers(_PKG, include_pep702=include_pep702)
         assert _rows(rows) == [f"{_PKG}:_old"]
+
+    def test_property_subclass_with_hook(self, probe_package: Callable[..., Path]) -> None:
+        """A custom property in a private class, which computes its getter, cannot stop the audit of everything else.
+
+        Frameworks subclass ``property`` and resolve the getter on demand, which fails outside a running application.
+        """
+        probe_package(
+            {
+                "__init__.py": f"{_PRIVATE_OLD}class _Setting(property):\n    def __getattribute__(self, name):\n"
+                "        raise RuntimeError('no application')\n"
+                f"class _Store:\n    @_Setting\n    @deprecated({_DUE})\n    def value(self): pass\n"
+            }
+        )
+        with _collect_skipped_modules() as gaps:
+            assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_old"]
+        assert gaps == {f"{_PKG}._Store.value": "the object around the method is not read"}
+
+    def test_lazy_member_hidden_by_replacement_is_no_gap(self, probe_package: Callable[..., Path]) -> None:
+        """A lazy object that callers of a replaced private class can no longer reach leaves a strict audit clean."""
+        probe_package(
+            {
+                "__init__.py": f"{_HEADER}class Lazy:\n    def __getattr__(self, name): raise RuntimeError(name)\n"
+                f"class New: pass\n@deprecated_class({_DUE.replace('target=None, ', '')}, target=New)\n"
+                "class _Old:\n    settings = Lazy()\n"
+            }
+        )
+        with _collect_skipped_modules() as gaps:
+            assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_Old"]
+        assert gaps == {}
 
     def test_lazy_member_behind_private_proxy(self, probe_package: Callable[..., Path]) -> None:
         """A lazy object in a deprecated private class is not loaded, and the gap names the members left out.

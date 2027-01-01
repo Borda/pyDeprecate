@@ -10,7 +10,7 @@
   - A public name anywhere in the scan still wins, so existing finding ids stay the same.
   - Deprecated methods and renamed fields of a private module-level class are listed under it, unless a public subclass or proxy lists them. Classes nested under a private name or in a private class are not covered yet.
   - A wrapper imported privately from another package is left to that package, except a `deprecated_instance` object in import mode; when the import scan cannot tell which package made it, that is a gap.
-  - `--static` reports a private class under a decorator it cannot read, and a deprecated class nested under a private name, as a gap, as it does for public ones, so `--static --strict` can fail on them.
+  - `--static` reports a private class under a decorator it cannot read, and a deprecated class under a private name inside a public class, as a gap, as it does for public ones, so `--static --strict` can fail on them.
 
 ## [0.17.0] — 2026-12-30 — Field renames, one-call audits, & earlier errors
 
