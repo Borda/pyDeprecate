@@ -1887,6 +1887,8 @@ class TestPrivateBindings:
         # the patch drops the dependency again, so no later scan finds it among the loaded modules
         with patch.dict(sys.modules):
             assert _rows(find_deprecation_wrappers(_PKG)) == names
+            # a pyDeprecate wrapper also carries the PEP 702 marker, which must not bring it back
+            assert _rows(find_deprecation_wrappers(_PKG, include_pep702=True)) == names
         assert _rows(_read_package(pkg)[0]) == names
 
     def test_shim_around_dependency_wrapper(

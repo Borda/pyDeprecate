@@ -1897,8 +1897,10 @@ def _own_deprecated_names(found: _PrivateClass, include_pep702: bool, hidden: li
         is_hooked = _runs_code_when_read(value)
         readable = [] if is_hooked else [func for func in funcs if issubclass(type(func), _READABLE_KINDS)]
         holders = [_foreign_holder(func, found.module) for func in readable if _stores_deprecation_meta(func)]
+        # a pyDeprecate wrapper carries the PEP 702 marker too, but its owner is settled already
+        unowned = [func for func in readable if not _stores_deprecation_meta(func)]
         if None in holders or (
-            include_pep702 and any(isinstance(_own_attribute(func, "__deprecated__"), str) for func in readable)
+            include_pep702 and any(isinstance(_own_attribute(func, "__deprecated__"), str) for func in unowned)
         ):
             names.add(name)
             continue
