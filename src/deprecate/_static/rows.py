@@ -218,63 +218,23 @@ def _collect_private_classes(
     public: Mapping[_PlainClass, str],
     private: _PrivateNames,
 ) -> None:
-    """Record the module's private classes and the classes that only a private name leads to inside another class.
+    """Record the classes that only a private module-level name leads to, and every class behind a proxy.
 
-    Like the public scan, this reads one level of nested classes.
+    Classes nested in another class are audited under public names only.
 
     """
     values = {name: reader.resolve(facts.bindings[name])[0] for name in sorted(facts.bindings)}
-    owned = {value: None for value in values.values() if isinstance(value, _PlainClass) and value.module == module}
-    # the public name of a proxy comes first, as its row does
-    for outer, value in sorted(values.items(), key=lambda item: item[0].startswith("_")):
-        if isinstance(value, _SourceWrapper) and value.proxy:
-            source, served, _ = _proxy_source(reader=reader, wrapper=value)
-            # the scan of the proxy itself lists its public nested classes, and reports a class that may be replaced
-            if source is not None and not source.may_be_replaced:
-                _collect_nested_classes(source, module, outer, owned=owned, private=private, served=served)
+    for cls in {value: None for value in values.values() if isinstance(value, _PlainClass) and value.module == module}:
+        if cls not in public:
+            private.classes.setdefault(cls, (module, _best_private_name(cls, values)))
+    for value in values.values():
         followed: set[int] = set()
         # a stack of proxies ends at the class it wraps
-        while isinstance(value, _SourceWrapper) and id(value) not in followed:
+        while isinstance(value, _SourceWrapper) and value.proxy is not False and id(value) not in followed:
             followed.add(id(value))
             value, _ = reader.resolve(value.wrapped)
             if isinstance(value, _PlainClass):
                 private.proxied.add(value)
-    for cls in owned:
-        name = _best_private_name(cls, values)
-        if cls not in public:
-            private.classes.setdefault(cls, (module, name))
-        # a public nested class of a public class has its rows already
-        _collect_nested_classes(cls, module, name, owned=owned, private=private, all_names=cls not in public)
-
-
-def _collect_nested_classes(
-    cls: _PlainClass,
-    module: str,
-    outer: str,
-    *,
-    owned: Collection[_PlainClass],
-    private: _PrivateNames,
-    all_names: bool = False,
-    served: Optional[set[str]] = None,
-) -> None:
-    """Record the classes defined in the body of *cls* that no public name leads to, as ``outer.name``.
-
-    Args:
-        cls: The class whose own members are read.
-        module: Module the rows are reported under.
-        outer: Name *cls* is reported under.
-        owned: Classes with a module-level binding, which are audited there.
-        private: Receives the classes.
-        all_names: Take nested classes with a public name too, for an outer class that is private itself.
-        served: The members a proxy in front of *cls* still serves, or ``None`` for all.
-
-    """
-    for nested in cls.members.values():
-        if not isinstance(nested, _PlainClass) or nested.module != cls.module or nested in owned:
-            continue
-        name = _best_private_name(nested, cls.members)
-        if (all_names or name.startswith("_")) and (served is None or name in served):
-            private.classes.setdefault(nested, (module, f"{outer}.{name}"))
 
 
 def _mangled(cls: _PlainClass, attr: str) -> str:
@@ -406,6 +366,10 @@ def _private_proxy_rows(
     rows: list[DeprecationWrapperInfo] = []
     for wrapper, (module, name, _, module_classes, exported) in private.wrappers.items():
         if not wrapper.proxy or id(wrapper) in seen or id(wrapper.config) in covered:
+            continue
+        source, _, _ = _proxy_source(reader=reader, wrapper=wrapper)
+        # only a public name brings back a class from an excluded module
+        if source is not None and _is_excluded(source.module, exclude):
             continue
         facts = reader.facts(module)
         proxy_rows = _wrapper_rows(module, name, wrapper, reader, attribute=attribute, seen=seen)
@@ -925,6 +889,7 @@ def _layer_rows(
             source_file=layer.source_file,
             source_line=layer.source_line,
             unresolved=layer.unresolved,
+            covers=frozenset({id(layer.config)}),
             _field_aliases=() if attr in generated else aliases,
         )
         for attr in ("__init__", "__setstate__", *sorted(generated))
@@ -1231,8 +1196,8 @@ def _member_rows(
             if module_classes is not None and exported_elsewhere:
                 continue
             rows.append(_row(module=module, function=qualified, wrapper=member, reader=reader))
-            # the import scan lists a nested class proxy's source members one level down, which are not read
-            # here, unless the row of the same proxy at module level lists them
+            # a nested class proxy's source members are not read here, while the import scan lists those of a public
+            # one; they are a gap, unless the row of the same proxy at module level lists them
             if module_classes is not None and id(member) not in exported:
                 _audit_nested_proxy(
                     reader, module, qualified, member, module_classes, exclude, nested=nested, unclaimed=unclaimed

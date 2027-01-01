@@ -1,5 +1,17 @@
 # Changelog
 
+## [UnReleased] - 2027-MM-DD
+
+### Changed
+
+**Audit API**
+
+- **The audit lists deprecated wrappers that only have a private module-level name.** Both scans skipped `_helper` or `_Old` silently, so an expired one passed `pydeprecate expiry`. A project with such wrappers can see new findings, also in `policy`. ([#312](https://github.com/Borda/pyDeprecate/pull/312))
+  - A public name anywhere in the scan still wins, so existing finding ids stay the same.
+  - Deprecated methods and renamed fields of a private module-level class are listed under it, unless a public subclass or proxy lists them. Classes nested under a private name or in a private class are not covered yet.
+  - A wrapper imported privately from another package is left to that package, except a `deprecated_instance` object in import mode; when the import scan cannot tell which package made it, that is a gap.
+  - `--static` reports a private class under a decorator it cannot read, and a deprecated class nested under a private name, as a gap, as it does for public ones, so `--static --strict` can fail on them.
+
 ## [0.17.0] — 2026-12-30 — Field renames, one-call audits, & earlier errors
 
 ### Breaking changes

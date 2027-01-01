@@ -2375,7 +2375,7 @@ def test_star_bound_package_attribute(probe_package: Callable[..., Path]) -> Non
     )
     static, gaps = _read_package(pkg)
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
-    assert _rows(static) == [f"{_PKG}:Widget", f"{_PKG}.impl:_Holder._Widget.old"]
+    assert _rows(static) == [f"{_PKG}:Widget"]
     (gap,) = gaps
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
     assert "sub._Widget" in gap.detail
@@ -2395,13 +2395,13 @@ def test_star_bound_package_attribute(probe_package: Callable[..., Path]) -> Non
             _WIDGET_CLASS,
             "class _Widget: pass\n",
             [".api:Widget", ".api:Widget.old"],
-            ":_Impl._Widget.old",
+            None,
             id="expired-served",
         ),
     ],
 )
 def test_package_getattr_before_submodule(
-    probe_package: Callable[..., Path], served: str, sibling: str, imported: list[str], private: str
+    probe_package: Callable[..., Path], served: str, sibling: str, imported: list[str], private: Optional[str]
 ) -> None:
     """Report a package name that module ``__getattr__`` may serve instead of a same-named submodule.
 
@@ -2419,7 +2419,7 @@ def test_package_getattr_before_submodule(
     )
     static, gaps = _read_package(pkg)
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}{name}" for name in imported]
-    assert _rows(static) == [f"{_PKG}.api:Widget", f"{_PKG}{private}"]
+    assert _rows(static) == [f"{_PKG}.api:Widget", *([f"{_PKG}{private}"] if private else [])]
     (gap,) = gaps
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (f"{_PKG}.api", "Widget"))
     assert "sub._Widget" in gap.detail
@@ -2958,9 +2958,9 @@ def test_strict_flags_possible_star_override(
     ("flag", "override", "expected", "gap"),
     [
         pytest.param("False", "", ["Outer.Child.old"], False, id="inactive"),
-        pytest.param("True", "", ["Outer._Widget.old"], False, id="active"),
-        pytest.param("bool(0)", "", ["Outer._Widget.old"], True, id="unknown"),
-        pytest.param("bool(0)", "        old = None\n", ["Outer._Widget.old"], False, id="later-definite"),
+        pytest.param("True", "", [], False, id="active"),
+        pytest.param("bool(0)", "", [], True, id="unknown"),
+        pytest.param("bool(0)", "        old = None\n", [], False, id="later-definite"),
     ],
 )
 def test_conditional_inherited_override(
@@ -3269,8 +3269,8 @@ def test_discovery_respects_excluded_and_inert_bindings(probe_package: Callable[
             f"class Outer:\n    class Widget:\n        @{_EXPIRED}\n        def old(self): pass\n"
             f"        class Deep:\n            @{_EXPIRED}\n            def deeper(self): pass\n"
             f"    class _Private:\n        @{_EXPIRED}\n        def hidden(self): pass\n",
-            ["Outer.Widget.old", "Outer._Private.hidden"],
-            id="one-nested-level",
+            ["Outer.Widget.old"],
+            id="one-public-level",
         ),
         pytest.param(
             f"class Standalone:\n    @{_EXPIRED}\n    def old(self): pass\n"
@@ -3434,13 +3434,9 @@ def test_nested_member_expiry(
             [":Catalog.Product.old"],
             id="module-alias",
         ),
+        pytest.param("class Catalog:\n    Product = _Base.Product\n", [], id="unrelated-owner"),
         pytest.param(
-            "class Catalog:\n    Product = _Base.Product\n", [".base:_Base.Product.old"], id="unrelated-owner"
-        ),
-        pytest.param(
-            "_Product = _Base.Product\nclass Catalog:\n    Product = _Product\n",
-            [".base:_Base.Product.old"],
-            id="unrelated-module-alias",
+            "_Product = _Base.Product\nclass Catalog:\n    Product = _Product\n", [], id="unrelated-module-alias"
         ),
     ],
 )
