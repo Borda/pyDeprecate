@@ -390,7 +390,7 @@ The usual `id` is `<rule>:<module>:<symbol>`. A deprecated module has an empty s
 | Its `__name__` is private (`old = deprecated(...)(_impl)`), or it is a proxy (`deprecated_class`, `deprecated_instance`) | It is reported under the first public name in alphabetical order. A new alias that sorts earlier would rename it. |
 | A subpackage is scanned instead of its package with `--no-recursive`                                                     | A re-export can be reported under another module.                                                                 |
 
-For recursive import scans, a public re-export can supply a deprecation wrapper's name when the defining module was scanned but has no public binding. Deprecated methods and renamed fields of a class are listed only where the class has a public name in its defining module, and a `warnings.deprecated` symbol only where it has one itself. An excluded definition stays excluded.
+For recursive import scans, a public re-export can supply a deprecation wrapper's name when the defining module was scanned but has no public binding. A wrapper without any public name keeps its private one, as in `expired:mypackage.core:_helper`; publishing it later renames the id. A private class does the same for its deprecated methods and renamed fields, unless a public subclass or proxy lists them. A re-export in another module never renames those, nor a `warnings.deprecated` symbol. An excluded definition stays excluded.
 
 The rule slugs are `invalid-args`, `misconfigured-target`, `inner-order-property`, `identity-mapping`, `no-effect`, `positional-only-mapping`, `chain`, `expired`, `min-grace` and `message-required`.
 

@@ -8,6 +8,7 @@ import ast
 import inspect
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
 from deprecate._gaps import _STACKED_RENAME, _FoundGap, _GapKind
@@ -50,11 +51,13 @@ def _row(
 
     """
     inner: tuple[DeprecationConfig, ...] = ()
+    covers = frozenset({id(wrapper.config)})
     unresolved = dict(wrapper.unresolved)
     # Report hidden schedules only for public rows that survived selection and member filtering.
     if reader is not None:
         layers = _inner_layers(wrapper=wrapper, resolve=reader.resolve)
         inner = layers.schedules
+        covers |= layers.configs
         if layers.reason:
             reader.gaps.append(
                 _FoundGap(
@@ -74,10 +77,34 @@ def _row(
         api_type=wrapper.api_type,
         _policy_api_types=wrapper.policy_api_types,
         _inner_schedules=inner,
+        covers=covers,
         unresolved=unresolved,
         source_file=wrapper.source_file,
         source_line=wrapper.source_line,
     )
+
+
+class _PrivateBinding(NamedTuple):
+    """A wrapper bound under a private module-level name, kept until every public name had first claim."""
+
+    module: str
+    name: str
+    #: Whether the scan may list the wrapper here, or only when its defining module binds it under no name.
+    owned: bool
+    module_classes: dict[_PlainClass, str]
+    exported: Collection[int]
+
+
+class _PrivateNames:
+    """What the modules of one scan bind privately, listed only after every public name had first claim."""
+
+    def __init__(self) -> None:
+        self.wrappers: dict[_SourceWrapper, _PrivateBinding] = {}
+        #: Each class no public name of its module leads to, with that module and its dotted name there.
+        self.classes: dict[_PlainClass, tuple[str, str]] = {}
+        #: Classes behind a module-level proxy. The proxy decides which members callers still reach, and the class goes
+        #: away together with it.
+        self.proxied: set[_PlainClass] = set()
 
 
 def _module_rows(
@@ -89,9 +116,14 @@ def _module_rows(
     attribute: bool,
     seen: set[int],
     deferred: dict[_SourceWrapper, tuple[str, str]],
+    private: _PrivateNames,
     exclude: Sequence[str],
 ) -> list[DeprecationWrapperInfo]:
-    """Return one module's rows in import-scan order: the module itself, then its public bindings by name."""
+    """Return one module's rows in import-scan order: the module itself, then its public bindings by name.
+
+    A wrapper under a private name is added to *private* instead (see :func:`_private_rows`).
+
+    """
     rows: list[DeprecationWrapperInfo] = []
     if facts.module_wrapper is not None:
         rows.append(_row(module=module, function="", wrapper=facts.module_wrapper, reader=reader))
@@ -160,6 +192,308 @@ def _module_rows(
                 )
             )
     rows.extend(_claim_private_fields(reader=reader, module=module, facts=facts, claims=unclaimed, seen=seen))
+    _collect_private(
+        reader=reader,
+        module=module,
+        facts=facts,
+        attribute=attribute,
+        private=private,
+        include_members=include_members,
+        module_classes=defined,
+        exported=exported,
+    )
+    return rows
+
+
+def _best_private_name(cls: _PlainClass, bindings: Mapping[str, object]) -> str:
+    """Return the name of *bindings* equal to the class's own, else the first one that holds *cls*."""
+    names = sorted(name for name, value in bindings.items() if value is cls)
+    return cls.own_name if cls.own_name in names else names[0]
+
+
+def _collect_private_classes(
+    reader: _TreeReader,
+    module: str,
+    facts: _ModuleFacts,
+    public: Mapping[_PlainClass, str],
+    private: _PrivateNames,
+) -> None:
+    """Record the module's private classes and the classes that only a private name leads to inside another class.
+
+    Like the public scan, this reads one level of nested classes.
+
+    """
+    values = {name: reader.resolve(facts.bindings[name])[0] for name in sorted(facts.bindings)}
+    owned = {value: None for value in values.values() if isinstance(value, _PlainClass) and value.module == module}
+    # the public name of a proxy comes first, as its row does
+    for outer, value in sorted(values.items(), key=lambda item: item[0].startswith("_")):
+        if isinstance(value, _SourceWrapper) and value.proxy:
+            source, served, _ = _proxy_source(reader=reader, wrapper=value)
+            # the scan of the proxy itself lists its public nested classes, and reports a class that may be replaced
+            if source is not None and not source.may_be_replaced:
+                _collect_nested_classes(source, module, outer, owned=owned, private=private, served=served)
+        followed: set[int] = set()
+        # a stack of proxies ends at the class it wraps
+        while isinstance(value, _SourceWrapper) and id(value) not in followed:
+            followed.add(id(value))
+            value, _ = reader.resolve(value.wrapped)
+            if isinstance(value, _PlainClass):
+                private.proxied.add(value)
+    for cls in owned:
+        name = _best_private_name(cls, values)
+        if cls not in public:
+            private.classes.setdefault(cls, (module, name))
+        # a public nested class of a public class has its rows already
+        _collect_nested_classes(cls, module, name, owned=owned, private=private, all_names=cls not in public)
+
+
+def _collect_nested_classes(
+    cls: _PlainClass,
+    module: str,
+    outer: str,
+    *,
+    owned: Collection[_PlainClass],
+    private: _PrivateNames,
+    all_names: bool = False,
+    served: Optional[set[str]] = None,
+) -> None:
+    """Record the classes defined in the body of *cls* that no public name leads to, as ``outer.name``.
+
+    Args:
+        cls: The class whose own members are read.
+        module: Module the rows are reported under.
+        outer: Name *cls* is reported under.
+        owned: Classes with a module-level binding, which are audited there.
+        private: Receives the classes.
+        all_names: Take nested classes with a public name too, for an outer class that is private itself.
+        served: The members a proxy in front of *cls* still serves, or ``None`` for all.
+
+    """
+    for nested in cls.members.values():
+        if not isinstance(nested, _PlainClass) or nested.module != cls.module or nested in owned:
+            continue
+        name = _best_private_name(nested, cls.members)
+        if (all_names or name.startswith("_")) and (served is None or name in served):
+            private.classes.setdefault(nested, (module, f"{outer}.{name}"))
+
+
+def _mangled(cls: _PlainClass, attr: str) -> str:
+    """Return the name under which Python stores *attr* of the class body, as the import scan reads it."""
+    owner = cls.own_name.lstrip("_")
+    return f"_{owner}{attr}" if owner and attr.startswith("__") and not attr.endswith("__") else attr
+
+
+def _collect_private(
+    reader: _TreeReader,
+    module: str,
+    facts: _ModuleFacts,
+    *,
+    attribute: bool,
+    private: _PrivateNames,
+    include_members: bool,
+    module_classes: dict[_PlainClass, str],
+    exported: Collection[int],
+) -> None:
+    """Record the best private binding of every wrapper, and the private classes when members are audited.
+
+    The defining module wins over an importing one, then the name equal to the wrapper's own, then the first one
+    scanned, as in the import scan.
+
+    """
+    for name in sorted(name for name in facts.bindings if name.startswith("_")):
+        value, cycle = reader.resolve(facts.bindings[name])
+        if cycle:
+            reader.gaps.append(
+                _FoundGap(_GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {_CYCLE}", subject=(module, name))
+            )
+        elif isinstance(value, _SourceWrapper):
+            owned = not (attribute and value.proxy is False and _is_sibling_module(value.module, module))
+            known = private.wrappers.get(value)
+            if known is None or (owned, name == value.own_name) > (known.owned, known.name == value.own_name):
+                private.wrappers[value] = _PrivateBinding(module, name, owned, module_classes, exported)
+    if include_members:
+        _collect_private_classes(reader=reader, module=module, facts=facts, public=module_classes, private=private)
+
+
+def _is_sibling_module(defining: str, module: str) -> bool:
+    """Tell whether *defining* is another module of the top-level package that holds *module*.
+
+    Examples:
+        >>> [_is_sibling_module(defining, "pkg.api") for defining in ("pkg.core", "pkg.api", "other")]
+        [True, False, False]
+
+    """
+    return defining != module and defining.split(".")[0] == module.split(".")[0]
+
+
+def _private_rows(
+    reader: _TreeReader,
+    private: _PrivateNames,
+    *,
+    listed: Sequence[DeprecationWrapperInfo],
+    walked: Collection[str],
+    include_members: bool,
+    attribute: bool,
+    exclude: Sequence[str],
+    seen: set[int],
+) -> list[DeprecationWrapperInfo]:
+    """List the wrappers that no scanned module binds publicly under their best private name.
+
+    A wrapper that a row in *listed* already covers stays out: it is a class member, or an inner layer whose schedule
+    the outer row carries. The private rows cover each other the same way, in this order: proxies with their members,
+    members of private classes, then functions, the best name of each first.
+
+    """
+    rows: list[DeprecationWrapperInfo] = []
+    covered = {
+        key
+        for row in listed
+        if isinstance(row, _StaticWrapperInfo) and not _is_excluded(row.module, exclude)
+        for key in row.covers
+    }
+    covered.update(*(_inner_layers(wrapper=wrapper, resolve=reader.resolve).configs for wrapper in private.wrappers))
+    functions = [(wrapper, found) for wrapper, found in private.wrappers.items() if not wrapper.proxy]
+    rows += _private_proxy_rows(
+        reader,
+        private,
+        covered=covered,
+        include_members=include_members,
+        attribute=attribute,
+        exclude=exclude,
+        seen=seen,
+    )
+    if include_members:
+        rows += _private_class_rows(reader=reader, private=private, covered=covered, seen=seen)
+    for wrapper, found in sorted(
+        functions, key=lambda item: (item[1].owned, item[1].name == item[0].own_name), reverse=True
+    ):
+        module, name, owned = found.module, found.name, found.owned
+        if id(wrapper) in seen or id(wrapper.config) in covered:
+            continue
+        covered.add(id(wrapper.config))
+        if not owned:
+            # an import of a wrapper whose defining module the scan never reached is left out, as a public one is
+            if wrapper.module in walked:
+                seen.add(id(wrapper))
+                rows.append(_row(module=module, function=name, wrapper=wrapper, reader=reader))
+            continue
+        rows.extend(_wrapper_rows(module, name, wrapper, reader, attribute=attribute, seen=seen))
+        # a wrapper of unknown kind may wrap a class, which the member scan reports as a gap
+        if include_members and wrapper.proxy is None:
+            _proxy_members(
+                reader=reader,
+                module=module,
+                name=name,
+                wrapper=wrapper,
+                exclude=exclude,
+                module_classes=found.module_classes,
+                unclaimed=[],
+            )
+    return rows
+
+
+def _private_proxy_rows(
+    reader: _TreeReader,
+    private: _PrivateNames,
+    *,
+    covered: set[int],
+    include_members: bool,
+    attribute: bool,
+    exclude: Sequence[str],
+    seen: set[int],
+) -> list[DeprecationWrapperInfo]:
+    """List the private proxies with the members they serve, and add the schedules they answer for to *covered*."""
+    rows: list[DeprecationWrapperInfo] = []
+    for wrapper, (module, name, _, module_classes, exported) in private.wrappers.items():
+        if not wrapper.proxy or id(wrapper) in seen or id(wrapper.config) in covered:
+            continue
+        facts = reader.facts(module)
+        proxy_rows = _wrapper_rows(module, name, wrapper, reader, attribute=attribute, seen=seen)
+        unclaimed: list[_FieldClaim] = []
+        if include_members and proxy_rows and facts is not None:
+            proxy_rows += _proxy_members(
+                reader=reader,
+                module=module,
+                name=name,
+                wrapper=wrapper,
+                exclude=exclude,
+                module_classes=module_classes,
+                exported=exported,
+                unclaimed=unclaimed,
+            )
+        # a member that a public subclass lists already has its row
+        proxy_rows = [row for row in proxy_rows if not _is_covered(row, covered)]
+        covered.update(*(row.covers for row in proxy_rows if isinstance(row, _StaticWrapperInfo)))
+        rows += proxy_rows
+        if facts is not None:
+            rows += _claim_private_fields(reader=reader, module=module, facts=facts, claims=unclaimed, seen=seen)
+    return rows
+
+
+def _is_covered(row: DeprecationWrapperInfo, covered: Collection[int]) -> bool:
+    """Tell whether every schedule that *row* answers for is in *covered* already."""
+    return isinstance(row, _StaticWrapperInfo) and bool(row.covers) and all(key in covered for key in row.covers)
+
+
+def _private_class_rows(
+    reader: _TreeReader, private: _PrivateNames, *, covered: set[int], seen: set[int]
+) -> list[DeprecationWrapperInfo]:
+    """List the deprecated members that a private class itself defines and no other row covers.
+
+    A public subclass or proxy lists what it serves, so only a member that none of them shows is left. A member belongs
+    to the class that defines it, which is why bases come first and nothing inherited is repeated.
+
+    """
+    rows: list[DeprecationWrapperInfo] = []
+    found: list[tuple[int, _PlainClass, list[_PlainClass], list[str], dict[str, _SourceWrapper]]] = []
+    for cls in private.classes:
+        if cls in private.proxied:
+            continue
+        unaudited: list[str] = []
+        lineage: list[_PlainClass] = []
+        members = reader.class_members(info=cls, unaudited=unaudited, lineage=lineage)
+        own = {
+            attr: member
+            for attr, member in members.items()
+            if attr in cls.members and isinstance(member, _SourceWrapper)
+        }
+        found.append((len(lineage), cls, lineage, unaudited, own))
+    # a base has a shorter resolution order than its subclasses
+    for _, cls, lineage, unaudited, own in sorted(found, key=lambda item: item[0]):
+        module, name = private.classes[cls]
+        listed = {attr: member for attr, member in own.items() if id(member.config) not in covered}
+        renames = bool(cls.field_layers) and id(cls) not in seen and id(cls) not in reader.settled_fields
+        reason = None
+        if cls.may_be_replaced:
+            reason = "a decorator may replace the class; its members are not audited"
+        elif renames and unaudited:
+            reason = f"members inherited from {unaudited[0]} are not audited"
+        if reason:
+            reader.settled_fields.add(id(cls))
+            reader.gaps.append(
+                _FoundGap(
+                    _GapKind.STATIC_UNRESOLVED, f"{module}.{name}: {reason}", subject=(module, name), field_class=name
+                )
+            )
+        if cls.may_be_replaced:
+            continue
+        if renames and not unaudited:
+            rows += _field_rows(
+                reader=reader,
+                module=module,
+                name=name,
+                lineage=lineage,
+                members=dict(own),
+                module_classes=None,
+                seen=seen,
+                only=None,
+                claim_fields=True,
+                settled_members=_settled_members(cls),
+            )
+        for attr in sorted(listed):
+            row = _row(module=module, function=f"{name}.{_mangled(cls, attr)}", wrapper=listed[attr], reader=reader)
+            covered |= row.covers
+            rows.append(row)
     return rows
 
 
@@ -897,9 +1231,9 @@ def _member_rows(
             if module_classes is not None and exported_elsewhere:
                 continue
             rows.append(_row(module=module, function=qualified, wrapper=member, reader=reader))
-            # the import scan lists a public nested class proxy's source members one level down, which are not read
+            # the import scan lists a nested class proxy's source members one level down, which are not read
             # here, unless the row of the same proxy at module level lists them
-            if module_classes is not None and not attr.startswith("_") and id(member) not in exported:
+            if module_classes is not None and id(member) not in exported:
                 _audit_nested_proxy(
                     reader, module, qualified, member, module_classes, exclude, nested=nested, unclaimed=unclaimed
                 )
@@ -930,9 +1264,9 @@ def _member_rows(
 def _wrapper_rows(
     module: str, name: str, value: _SourceWrapper, reader: _TreeReader, *, attribute: bool, seen: set[int]
 ) -> list[DeprecationWrapperInfo]:
-    """Return the row of one public binding of a wrapper, or none when another binding or module owns it."""
+    """Return the row of one binding of a wrapper, or none when another binding or module owns it."""
     # the wrapper is defined in another module of the same top-level package: a re-export, not this module's own
-    foreign = value.module != module and value.module.split(".")[0] == module.split(".")[0]
+    foreign = _is_sibling_module(value.module, module)
     # first sight of a wrapper over an object imported from a sibling module that is not shown to be a class or function
     if attribute and foreign and value.proxy is None and id(value) not in seen:
         seen.add(id(value))
@@ -964,13 +1298,19 @@ def _deferred_rows(
     return rows
 
 
-def _captured_gaps(reader: _TreeReader, modules: Sequence[str], reported: set[int], *, attribute: bool) -> None:
-    """Report wrappers a public name may hold from a circular import when no other row covers them, once each."""
+def _captured_gaps(
+    reader: _TreeReader, modules: Sequence[str], reported: set[int], *, attribute: bool, private: bool = False
+) -> None:
+    """Report wrappers a module-level name may hold from a circular import when no other row covers them, once each.
+
+    Public names are judged before the private rows exist: such a row does not show the name callers import.
+
+    """
     captured: dict[_SourceWrapper, tuple[str, str]] = {}
     for module in modules:
         facts = reader.facts(module)
         for name in sorted(facts.bindings) if facts is not None else ():
-            if not name.startswith("_"):
+            if name.startswith("_") is private:
                 for wrapper in reader.captured_wrappers(module=module, name=name):
                     captured.setdefault(wrapper, (module, name))
     for wrapper, (module, name) in captured.items():
@@ -978,6 +1318,7 @@ def _captured_gaps(reader: _TreeReader, modules: Sequence[str], reported: set[in
         unscanned = attribute and wrapper.proxy is False and wrapper.module not in modules
         if id(wrapper) in reported or unscanned:
             continue
+        reported.add(id(wrapper))
         reader.gaps.append(
             _FoundGap(
                 kind=_GapKind.STATIC_UNRESOLVED,
@@ -1021,6 +1362,19 @@ def _published_field_gaps(reader: _TreeReader, modules: Sequence[str]) -> None:
                 )
 
 
+def _source_modules(
+    source: _StaticSource, gaps: list[_FoundGap], *, recursive: bool, exclude: Sequence[str]
+) -> list[tuple[str, Optional[Path]]]:
+    """List the modules of a located source with their files; a module without a file is a gap of the scan."""
+    if source.portions:
+        return list(_walk_namespace(source.portions, source.name, gaps, recursive=recursive, exclude=exclude))
+    if source.kind == "package":
+        return list(_walk_package(source.location, source.name, gaps, recursive=recursive, exclude=exclude))
+    if source.kind == "plain":
+        return list(_plain_modules(source.location, exclude, gaps))
+    return [(source.name, source.location)]
+
+
 def _read_static(
     source: _StaticSource, *, recursive: bool, include_members: bool, exclude: Sequence[str]
 ) -> tuple[list[DeprecationWrapperInfo], list[_FoundGap]]:
@@ -1028,18 +1382,28 @@ def _read_static(
     # Only a package scanned without its submodules keeps re-exports under the importing module.
     attribute = recursive or source.kind != "package"
     reader = _TreeReader(source)
-    if source.portions:
-        modules = list(_walk_namespace(source.portions, source.name, reader.gaps, recursive=recursive, exclude=exclude))
-    elif source.kind == "package":
-        modules = list(_walk_package(source.location, source.name, reader.gaps, recursive=recursive, exclude=exclude))
-    elif source.kind == "plain":
-        modules = list(_plain_modules(source.location, exclude, reader.gaps))
-    else:
-        modules = [(source.name, source.location)]
+    modules = _source_modules(source, reader.gaps, recursive=recursive, exclude=exclude)
     reader.index_writes(modules)
     rows: list[DeprecationWrapperInfo] = []
     seen: set[int] = set()
     deferred: dict[_SourceWrapper, tuple[str, str]] = {}
+    private = _PrivateNames()
+    walked = {module for module, _ in modules}
+
+    def _flush_private() -> None:
+        rows.extend(
+            _private_rows(
+                reader=reader,
+                private=private,
+                listed=rows,
+                walked=walked,
+                include_members=include_members,
+                attribute=attribute,
+                exclude=exclude,
+                seen=seen,
+            )
+        )
+
     for module, path in modules:
         if path is None:
             reader.missing(module)
@@ -1050,6 +1414,8 @@ def _read_static(
         for detail in facts.gaps:
             reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))
         if source.kind == "plain":
+            _flush_private()
+            private = _PrivateNames()
             seen = set()  # each top-level module of a plain directory is scanned on its own
         rows.extend(
             _module_rows(
@@ -1060,15 +1426,18 @@ def _read_static(
                 attribute=attribute,
                 seen=seen,
                 deferred=deferred,
+                private=private,
                 exclude=exclude,
             )
         )
-    walked = {module for module, _ in modules}
     rows.extend(_deferred_rows(reader=reader, deferred=deferred, seen=seen, walked=walked))
     audited = [module for module, path in modules if path is not None]
-    _captured_gaps(reader=reader, modules=audited, reported=seen, attribute=attribute)
+    # a copy, so that a wrapper whose public name is a gap still gets its row under the private one
+    _captured_gaps(reader=reader, modules=audited, reported=(reported := set(seen)), attribute=attribute)
     # field renames have rows only in a scan that includes members
     _published_field_gaps(reader=reader, modules=audited if include_members else ())
+    _flush_private()
+    _captured_gaps(reader=reader, modules=audited, reported=reported | seen, attribute=attribute, private=True)
     for detail in reader.unwalked_gaps(walked=walked):
         reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))
     return [row for row in rows if not _is_excluded(row.module, exclude)], reader.gaps

@@ -882,13 +882,14 @@ class TestBindingIdentity:
     """Rows follow the import scan's one-row-per-public-binding rule within the scanned tree."""
 
     @pytest.mark.parametrize(
-        ("source", "sibling", "symbol", "detail"),
+        ("source", "sibling", "symbol", "detail", "private"),
         [
             pytest.param(
                 "from . import sibling\nclass Api:\n    old = sibling.instance.old\n",
                 f"{_DEP}class _Service:\n    @{_EXPIRED}\n    def old(self): pass\ninstance = _Service()\n",
                 "Api.old",
                 "`sibling.instance.old` is not resolved, so member `old` is not audited",
+                ["sibling:_Service.old"],
                 id="bound-method",
             ),
             pytest.param(
@@ -896,6 +897,7 @@ class TestBindingIdentity:
                 "if False:\n    old = None\n",
                 "old",
                 "`old` may be rebound by this `from .sibling import *` statement",
+                [],
                 id="conditional-star-export",
             ),
             pytest.param(
@@ -903,12 +905,19 @@ class TestBindingIdentity:
                 "",
                 "old",
                 "`old` may be rebound by this comprehension",
+                [],
                 id="empty-comprehension",
             ),
         ],
     )
     def test_gap_explains_missing_expiry(
-        self, probe_package: Callable[..., Path], source: str, sibling: str, symbol: str, detail: str
+        self,
+        probe_package: Callable[..., Path],
+        source: str,
+        sibling: str,
+        symbol: str,
+        detail: str,
+        private: list[str],
     ) -> None:
         """Explain each expired public binding the source cannot settle.
 
@@ -918,7 +927,7 @@ class TestBindingIdentity:
         pkg = probe_package({"__init__.py": source, "sibling.py": sibling})
         assert _expiry_ids(find_deprecation_wrappers(_PKG)) == [f"expired:{_PKG}:{symbol}"]
         rows, gaps = _read_package(pkg)
-        assert rows == []
+        assert _rows(rows) == [f"{_PKG}.{name}" for name in private]
         (gap,) = gaps
         assert gap.kind is _GapKind.STATIC_UNRESOLVED
         assert detail in gap.detail
@@ -2201,7 +2210,7 @@ def test_unsettled_namespace_write(probe_package: Callable[..., Path], write: st
     )
     static, gaps = _read_package(pkg)
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in ("After", "After.old", "Before")]
-    assert _rows(static) == [f"{_PKG}:After", f"{_PKG}:Before"]
+    assert _rows(static) == [f"{_PKG}:{name}" for name in ("After", "Before", "_Widget.old")]
     (gap,) = gaps
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "After"))
 
@@ -2222,7 +2231,7 @@ def test_indirect_sibling_base(probe_package: Callable[..., Path]) -> None:
     )
     static, gaps = _read_package(pkg)
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}.api:Widget.old"]
-    assert static == []
+    assert _rows(static) == [f"{_PKG}.sub:_Widget.old"]
     (gap,) = gaps
     assert gap.kind == _GapKind.STATIC_UNRESOLVED
     assert "Widget: members inherited from `sub._Widget`" in gap.detail
@@ -2240,8 +2249,9 @@ def test_registered_member_export(probe_package: Callable[..., Path]) -> None:
     static, gaps = _read_package(pkg)
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:old"]
     assert static == []
-    (gap,) = gaps
-    assert gap.kind == _GapKind.STATIC_UNRESOLVED
+    gap, class_gap = gaps
+    assert {gap.kind, class_gap.kind} == {_GapKind.STATIC_UNRESOLVED}
+    assert class_gap.subject == (_PKG, "_Widget")
     assert "`_Widget.old`" in gap.detail
     assert "decorator" in gap.detail
 
@@ -2279,8 +2289,9 @@ def test_uncertain_namespace_write_over_import(
         }
     )
     static, gaps = _read_package(pkg)
-    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in imported]
-    assert static == []
+    published = [f"{_PKG}:{name}" for name in imported]
+    assert _rows(find_deprecation_wrappers(_PKG)) == (published or [f"{_PKG}.core:_old"])
+    assert _rows(static) == [f"{_PKG}.core:_old"]  # the deadline stays visible under the one settled name
     (gap,) = gaps
     assert gap.kind == _GapKind.STATIC_UNRESOLVED
     assert f"`{alias}` may be rebound" in gap.detail
@@ -2340,7 +2351,7 @@ def test_opaque_package_write_after_facade(probe_package: Callable[..., Path]) -
     )
     static, gaps = _read_package(pkg)
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
-    assert _rows(static) == [f"{_PKG}:Widget"]
+    assert _rows(static) == [f"{_PKG}:Widget", f"{_PKG}.sub:_Widget.old"]
     (gap,) = gaps
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
     assert "sub._Widget" in gap.detail
@@ -2364,21 +2375,33 @@ def test_star_bound_package_attribute(probe_package: Callable[..., Path]) -> Non
     )
     static, gaps = _read_package(pkg)
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget", f"{_PKG}:Widget.old"]
-    assert _rows(static) == [f"{_PKG}:Widget"]
+    assert _rows(static) == [f"{_PKG}:Widget", f"{_PKG}.impl:_Holder._Widget.old"]
     (gap,) = gaps
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))
     assert "sub._Widget" in gap.detail
 
 
 @pytest.mark.parametrize(
-    ("served", "sibling", "imported"),
+    ("served", "sibling", "imported", "private"),
     [
-        pytest.param("class _Widget: pass", _WIDGET_CLASS, ["Widget"], id="expired-sibling"),
-        pytest.param(_WIDGET_CLASS, "class _Widget: pass\n", ["Widget", "Widget.old"], id="expired-served"),
+        pytest.param(
+            "class _Widget: pass",
+            _WIDGET_CLASS,
+            [".api:Widget", ".sub:_Widget.old"],
+            ".sub:_Widget.old",
+            id="expired-sibling",
+        ),
+        pytest.param(
+            _WIDGET_CLASS,
+            "class _Widget: pass\n",
+            [".api:Widget", ".api:Widget.old"],
+            ":_Impl._Widget.old",
+            id="expired-served",
+        ),
     ],
 )
 def test_package_getattr_before_submodule(
-    probe_package: Callable[..., Path], served: str, sibling: str, imported: list[str]
+    probe_package: Callable[..., Path], served: str, sibling: str, imported: list[str], private: str
 ) -> None:
     """Report a package name that module ``__getattr__`` may serve instead of a same-named submodule.
 
@@ -2395,8 +2418,8 @@ def test_package_getattr_before_submodule(
         }
     )
     static, gaps = _read_package(pkg)
-    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}.api:{name}" for name in imported]
-    assert _rows(static) == [f"{_PKG}.api:Widget"]
+    assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}{name}" for name in imported]
+    assert _rows(static) == [f"{_PKG}.api:Widget", f"{_PKG}{private}"]
     (gap,) = gaps
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (f"{_PKG}.api", "Widget"))
     assert "sub._Widget" in gap.detail
@@ -2516,7 +2539,7 @@ def test_class_local_base_shadows_module(probe_package: Callable[..., Path], loc
         }
     )
     static, gaps = _read_package(pkg)
-    assert static == find_deprecation_wrappers(_PKG) == []
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_Base.old"]
     (gap,) = gaps
     assert gap.kind == _GapKind.STATIC_UNRESOLVED
     assert "Outer.Item: members inherited from `_Base`" in gap.detail
@@ -2551,10 +2574,10 @@ def test_star_factory_reexport(probe_package: Callable[..., Path], bridge: str, 
 
 
 def test_star_without_private_export(tmp_path: Path) -> None:
-    """Report one unresolved factory input under its selected public name.
+    """Report each unresolved factory input once, under the name its wrapper is listed by.
 
-    The implementation forgot to export its private class. A private wrapper, a second public alias and an
-    overwritten wrapper must not multiply the gap or claim methods that the star import never supplied.
+    The implementation forgot to export its private class. A second public alias and an overwritten wrapper must not
+    multiply the gaps or claim methods that the star import never supplied. A private wrapper has its own.
     """
     pkg = _write(
         root=tmp_path,
@@ -2568,10 +2591,12 @@ def test_star_without_private_export(tmp_path: Path) -> None:
         },
     )
     rows, gaps = _read_package(pkg)
-    assert _rows(rows) == [f"{_PKG}:Second"]
-    (gap,) = gaps
-    assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "Second"))
-    assert "_Widget" in gap.detail
+    assert _rows(rows) == [f"{_PKG}:Second", f"{_PKG}:_hidden", f"{_PKG}.impl:_Widget.old"]
+    assert [(gap.kind, gap.subject) for gap in gaps] == [
+        (_GapKind.STATIC_UNRESOLVED, (_PKG, "Second")),
+        (_GapKind.STATIC_UNRESOLVED, (_PKG, "_hidden")),
+    ]
+    assert all("_Widget" in gap.detail for gap in gaps)
 
 
 def test_star_factory_cycle(tmp_path: Path) -> None:
@@ -2627,7 +2652,7 @@ def test_star_factory_cycle(tmp_path: Path) -> None:
             "from deprecate import deprecated_instance\n" + _WIDGET_CLASS,
             "",
             "Widget = deprecated_instance(_Widget(), deprecated_in='1', remove_in='4')\n",
-            [("Widget", "data", "4")],
+            [("Widget", "data", "4"), ("_Widget.old", "class method", "2.0")],
             False,
             id="instance-data",
         ),
@@ -2659,7 +2684,7 @@ def test_star_factory_cycle(tmp_path: Path) -> None:
             "from .impl import *\nclass _Widget: pass\n",
             _STAR_WIDGET,
             _PUBLIC_WIDGET,
-            [("Widget", "class", "4")],
+            [("Widget", "class", "4"), (".impl:_Widget.old", "class method", "2.0")],
             False,
             id="local-replaces-star",
         ),
@@ -2716,8 +2741,10 @@ def test_factory_input_at_statement(
         cli()
     assert exited.value.code == int(inner or len(expected) > 1)
     rows, gaps = _read_package(pkg) if static else (find_deprecation_wrappers(_PKG), [])
-    assert [(row.module, row.function, row.api_type, row.deprecated_info.remove_in) for row in rows] == [
-        (_PKG, *row) for row in expected
+    assert [(f"{row.module}:{row.function}", row.api_type, row.deprecated_info.remove_in) for row in rows] == [
+        # a private class keeps its rows in the module that defines it
+        (f"{_PKG}{name}" if ":" in name else f"{_PKG}:{name}", kind, removal)
+        for name, kind, removal in expected
     ]
     # the wrapped implementation's own schedule rides on the public row, so no gap is left
     assert [[config.remove_in for config in row._inner_schedules] for row in rows][:1] == [["2.0"] if inner else []]
@@ -2727,14 +2754,20 @@ def test_factory_input_at_statement(
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        pytest.param("class _Child(_Widget): pass\nold = _Child.old", ["old"], id="exported-alias"),
-        pytest.param("class _Child(_Widget):\n    def old(self): pass\nold = _Child.old", [], id="override"),
+        pytest.param(
+            "class _Child(_Widget): pass\nold = _Child.old", [":old", ".legacy:_Widget.old"], id="exported-alias"
+        ),
+        pytest.param(
+            "class _Child(_Widget):\n    def old(self): pass\nold = _Child.old",
+            [":_Widget.old", ".legacy:_Widget.old"],
+            id="override",
+        ),
         pytest.param(
             f"import {_PKG}.legacy as _base\nclass Child(_base._Widget): pass\nfrom .clean import *",
-            ["Child.old"],
+            [":Child.old"],
             id="qualified-base-before-star",
         ),
-        pytest.param("from .clean import *\nclass Child(_Widget): pass", [], id="earlier-star"),
+        pytest.param("from .clean import *\nclass Child(_Widget): pass", [".legacy:_Widget.old"], id="earlier-star"),
     ],
 )
 def test_inherited_deadlines_follow_original_base(
@@ -2754,8 +2787,8 @@ def test_inherited_deadlines_follow_original_base(
     )
     rows, gaps = _read_package(pkg)
     assert gaps == []
-    assert [row.function for row in rows] == [row.function for row in find_deprecation_wrappers(_PKG)] == expected
-    assert _expiry_ids(rows) == [f"expired:{_PKG}:{name}" for name in expected]
+    assert _rows(rows) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}{name}" for name in expected]
+    assert _expiry_ids(rows) == [f"expired:{_PKG}{name}" for name in expected]
 
 
 @pytest.mark.parametrize("computed", [pytest.param("deprecated_in", id="start"), pytest.param("remove_in", id="end")])
@@ -2877,7 +2910,7 @@ def test_conditional_inherited_alias_reports_gap(tmp_path: Path) -> None:
     """
     source = _DEP + _WIDGET_CLASS + "class _Child(_Widget):\n    if bool(0): old = None\nold = _Child.old\n"
     rows, gaps = _read_package(_write(tmp_path, {"__init__.py": source}))
-    assert rows == []
+    assert _rows(rows) == [f"{_PKG}:_Widget.old"]
     (gap,) = gaps
     assert gap.kind is _GapKind.STATIC_UNRESOLVED
     assert "_Child.old" in gap.detail
@@ -2911,12 +2944,12 @@ def test_strict_flags_possible_star_override(
         + f"{setup}\nclass Widget(_Widget):\n    if FLAG: old = None\n{later}\n"
     )
     pkg = _write(tmp_path, {"__init__.py": source, "flags.py": "FLAG = False\n"})
-    monkeypatch.setattr(sys, "argv", ["pydeprecate", "expiry", str(pkg), "--static", "--strict", "--version=3"])
+    monkeypatch.setattr(sys, "argv", ["pydeprecate", "expiry", str(pkg), "--static", "--strict", "--version=1.5"])
     with pytest.raises(SystemExit) as exited:
         cli()
     assert exited.value.code == int(gapped)
     rows, gaps = _read_package(pkg)
-    assert rows == []
+    assert _rows(rows) == [f"{_PKG}:_Widget.old"]
     assert [gap.kind for gap in gaps] == ([_GapKind.STATIC_UNRESOLVED] if gapped else [])
     assert all("conditional override of `old`" in gap.detail for gap in gaps)
 
@@ -2925,9 +2958,9 @@ def test_strict_flags_possible_star_override(
     ("flag", "override", "expected", "gap"),
     [
         pytest.param("False", "", ["Outer.Child.old"], False, id="inactive"),
-        pytest.param("True", "", [], False, id="active"),
-        pytest.param("bool(0)", "", [], True, id="unknown"),
-        pytest.param("bool(0)", "        old = None\n", [], False, id="later-definite"),
+        pytest.param("True", "", ["Outer._Widget.old"], False, id="active"),
+        pytest.param("bool(0)", "", ["Outer._Widget.old"], True, id="unknown"),
+        pytest.param("bool(0)", "        old = None\n", ["Outer._Widget.old"], False, id="later-definite"),
     ],
 )
 def test_conditional_inherited_override(
@@ -3194,7 +3227,7 @@ def test_discovery_respects_excluded_and_inert_bindings(probe_package: Callable[
         warnings.simplefilter("error")
         imported = find_deprecation_wrappers(module=_PKG, exclude=exclude)
     assert not gaps
-    assert _rows(rows) == _rows(imported) == [f"{_PKG}:cached"]
+    assert _rows(rows) == _rows(imported) == [f"{_PKG}:cached", f"{_PKG}:_private"]
 
 
 @pytest.mark.parametrize(
@@ -3236,8 +3269,8 @@ def test_discovery_respects_excluded_and_inert_bindings(probe_package: Callable[
             f"class Outer:\n    class Widget:\n        @{_EXPIRED}\n        def old(self): pass\n"
             f"        class Deep:\n            @{_EXPIRED}\n            def deeper(self): pass\n"
             f"    class _Private:\n        @{_EXPIRED}\n        def hidden(self): pass\n",
-            ["Outer.Widget.old"],
-            id="one-public-level",
+            ["Outer.Widget.old", "Outer._Private.hidden"],
+            id="one-nested-level",
         ),
         pytest.param(
             f"class Standalone:\n    @{_EXPIRED}\n    def old(self): pass\n"
@@ -3296,10 +3329,11 @@ def test_foreign_nested_class_alias(probe_package: Callable[..., Path], alias: s
 def test_wrapper_captured_before_package_rebinds(
     probe_package: Callable[..., Path], sibling: dict[str, str], load: str, later: str
 ) -> None:
-    """Report a wrapper a facade captured from the package before the initializer dropped or replaced the name.
+    """Audit a wrapper a facade captured from the package before the initializer dropped or replaced the name.
 
     The initializer lends an expired private function to its facade under a temporary name. The facade keeps it under a
-    public name, while the finished package no longer shows it, so a strict static gate must not pass silently.
+    public name, while the finished package no longer shows it. Static reading does not follow that name, so it
+    reports the name as a gap and keeps the deadline visible under the private one.
     """
     pkg = probe_package(
         {
@@ -3311,7 +3345,7 @@ def test_wrapper_captured_before_package_rebinds(
     )
     static, gaps = _read_package(pkg)
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:public"]
-    assert static == []
+    assert _rows(static) == [f"{_PKG}.impl:_old"]
     (gap,) = gaps
     assert (gap.kind, gap.subject) == (_GapKind.STATIC_UNRESOLVED, (_PKG, "public"))
     assert f"`{_PKG}.impl`" in gap.detail
@@ -3389,20 +3423,24 @@ def test_nested_member_expiry(
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        pytest.param("class Catalog(_Base):\n    Product = _Base.Product\n", ["Catalog.Product.old"], id="base"),
+        pytest.param("class Catalog(_Base):\n    Product = _Base.Product\n", [":Catalog.Product.old"], id="base"),
         pytest.param(
             "class _Middle(_Base): pass\nclass Catalog(_Middle):\n    Product = _Base.Product\n",
-            ["Catalog.Product.old"],
+            [":Catalog.Product.old"],
             id="distant-base",
         ),
         pytest.param(
             "_Product = _Base.Product\nclass Catalog(_Base):\n    Product = _Product\n",
-            ["Catalog.Product.old"],
+            [":Catalog.Product.old"],
             id="module-alias",
         ),
-        pytest.param("class Catalog:\n    Product = _Base.Product\n", [], id="unrelated-owner"),
         pytest.param(
-            "_Product = _Base.Product\nclass Catalog:\n    Product = _Product\n", [], id="unrelated-module-alias"
+            "class Catalog:\n    Product = _Base.Product\n", [".base:_Base.Product.old"], id="unrelated-owner"
+        ),
+        pytest.param(
+            "_Product = _Base.Product\nclass Catalog:\n    Product = _Product\n",
+            [".base:_Base.Product.old"],
+            id="unrelated-module-alias",
         ),
     ],
 )
@@ -3417,7 +3455,7 @@ def test_republished_nested_class_matches_import_scan(
     nested = f"class _Base:\n    class Product:\n        @{_EXPIRED}\n        def old(self): pass\n"
     pkg = probe_package({"__init__.py": f"from .base import _Base\n{source}", "base.py": _DEP + nested})
     static, gaps = _read_package(pkg)
-    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in expected]
+    assert _rows(static) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}{name}" for name in expected]
     assert gaps == []
 
 
@@ -3764,7 +3802,8 @@ def test_definition_namespace_writes(
         }
     )
     static, gaps = _read_package(pkg)
-    expected = [f"{_PKG}:old"] if live else []
+    # a replaced export leaves the function under its private name only
+    expected = [f"{_PKG}:old" if live else f"{_PKG}.core:_old"]
     assert _rows(find_deprecation_wrappers(_PKG)) == expected
     assert _rows(static) == expected
     rebinds = [gap for gap in gaps if "`old` may be rebound" in gap.detail]

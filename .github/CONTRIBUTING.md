@@ -761,7 +761,7 @@ A patch on another binding may leave the test green while it runs the real code.
 >
 > - a helper used only inside the collections;
 > - a source whose public name is already taken by its own wrapper (`SelfMappedEnum = deprecated_class(...)(_SelfMappedEnum)`);
-> - an object whose underscore matters: it tests private-name handling, or it keeps the object out of the audit scan. Say so in a comment.
+> - an object whose underscore matters: it tests private-name handling, or it marks a layer that a listed wrapper covers in the audit scan. Say so in a comment.
 >
 > **"Private" describes scope, not helpers.** Do not call a test helper private in a name, param id or docstring; the underscore already says it. Use the word only for the visibility of the thing under test, such as a private member the audit must find.
 

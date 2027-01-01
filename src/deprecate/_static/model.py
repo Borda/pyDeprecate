@@ -26,6 +26,9 @@ class _StaticWrapperInfo(DeprecationWrapperInfo):
     """A wrapper read from source; ``unresolved`` maps each setting the source does not settle to its gap detail."""
 
     unresolved: Mapping[str, str] = field(default_factory=dict)
+    #: The ``id`` of every configuration this row answers for: the wrapper's own and those of its inner layers. An
+    #: alias in a class body is another wrapper object that shares the configuration.
+    covers: frozenset[int] = field(default=frozenset(), repr=False, compare=False)
 
 
 class _StaticTarget:
@@ -159,6 +162,8 @@ class _InnerLayers(NamedTuple):
     reason: Optional[str]
     #: Why the start of a listed schedule is unknown, each distinct reason once; it matters to the grace window alone.
     start_reason: Optional[str]
+    #: The ``id`` of every configuration below the outer one, also of one whose schedule the source does not settle.
+    configs: frozenset[int] = frozenset()
 
 
 def _inner_layers(wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["_Value", bool]]) -> _InnerLayers:
@@ -183,10 +188,12 @@ def _inner_layers(wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["
     reason = _INNER_DEPRECATION if wrapper.stacked else None
     start_reasons: dict[str, None] = {}
     seen = {id(wrapper)}
+    configs: set[int] = set()
     innermost = wrapper
     value, _ = resolve(wrapper.wrapped)
     while isinstance(value, _SourceWrapper) and id(value) not in seen:
         seen.add(id(value))
+        configs.add(id(value.config))
         innermost = value
         if value.stacked or "remove_in" in value.unresolved:
             reason = _INNER_DEPRECATION
@@ -198,7 +205,12 @@ def _inner_layers(wrapper: _SourceWrapper, resolve: Callable[["_Value"], tuple["
         value, _ = resolve(value.wrapped)
     if reason is None and value is None and innermost.unresolved_input:
         reason = f"factory input `{innermost.unresolved_input}` is not resolved"
-    return _InnerLayers(schedules=tuple(layers), reason=reason, start_reason="; ".join(start_reasons) or None)
+    return _InnerLayers(
+        schedules=tuple(layers),
+        reason=reason,
+        start_reason="; ".join(start_reasons) or None,
+        configs=frozenset(configs),
+    )
 
 
 #: A definition the source shows and the import scan places a wrapper at.

@@ -14,15 +14,17 @@ import os
 import pkgutil
 import stat
 import string
+import sys
 import types
 import warnings
 import weakref
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import cached_property, partial
 from importlib.machinery import all_suffixes
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, NamedTuple, Optional, Union, cast
 
@@ -505,11 +507,13 @@ def _descriptor_underlying_callables(obj: Any) -> tuple[Any, ...]:  # noqa: ANN4
         (<built-in function warn>,)
 
     """
-    if isinstance(obj, (classmethod, staticmethod)):
+    # by nominal type, because ``isinstance`` runs a dynamic ``__class__`` of a lazy member
+    kind = type(obj)
+    if issubclass(kind, (classmethod, staticmethod)):
         return (obj.__func__,)
-    if isinstance(obj, property):
+    if issubclass(kind, property):
         return tuple(a for a in (obj.fget, obj.fset, obj.fdel) if a is not None)
-    if isinstance(obj, cached_property):
+    if issubclass(kind, cached_property):
         func = getattr(obj, "func", None)
         return (func,) if func is not None else ()
     return (obj,)
@@ -662,10 +666,13 @@ def _nested_class_names(
         namespaces.append(namespace)
 
     names: dict[int, str] = {}
-    for attr, binding in members:
+    # public names first, so a private alias never takes over a row
+    for attr, binding in sorted(members, key=lambda member: member[0].startswith("_")):
         # Check lexical ownership on the original class, but claim the binding callers actually see.
-        obj = _innermost_source(binding) if issubclass(type(binding), _DeprecatedProxy) else binding
-        if attr.startswith("_") or not issubclass(type(obj), type):
+        is_proxy = issubclass(type(binding), _DeprecatedProxy)
+        obj = _innermost_source(binding) if is_proxy else binding
+        # a plain private nested class is audited with the private classes, once every public name had first claim
+        if (attr.startswith("_") and not is_proxy) or not issubclass(type(obj), type):
             continue
         # A metaclass attribute alone is not a binding on the scanned class.
         if not any(attr in namespace for namespace in namespaces):
@@ -682,8 +689,8 @@ def _nested_class_names(
             for base in mro
         ):
             continue
-        # prefer the binding named like the class, otherwise keep the first binding seen
-        if attr == name or id(binding) not in names:
+        # prefer the public binding named like the class, otherwise keep the first binding seen
+        if (attr == name and not attr.startswith("_")) or id(binding) not in names:
             names[id(binding)] = attr
     return names
 
@@ -696,12 +703,18 @@ def _field_layers(cls: type) -> tuple[_Layer, ...]:
     return ()
 
 
-def _field_bases(cls: type, module_name: str, module_classes: Optional[frozenset[int]]) -> Iterator[type]:
-    """Find field declarations that have no public class binding in the scanned module."""
+def _field_bases(
+    cls: type, module_name: str, module_classes: Optional[frozenset[int]], listed: Collection[int] = ()
+) -> Iterator[type]:
+    """Find field declarations that have no public class binding in the scanned module.
+
+    *listed* holds the ``id`` of every layer that has its rows already; a base with no other layer is left out.
+
+    """
     for base in type.__dict__["__mro__"].__get__(cls)[1:]:
         # Public bases have their own scan even when they sort after the subclass.
         layers = _field_layers(base)
-        if not layers or (module_classes is not None and id(base) in module_classes):
+        if all(id(layer) in listed for layer in layers) or (module_classes is not None and id(base) in module_classes):
             continue
         # Leave other modules' public declarations to their own scan.
         owner = _stored_module(base)
@@ -745,7 +758,9 @@ def _scan_fields(
     mro = type.__dict__["__mro__"].__get__(cls)
     owners = [cls] if claimed else []
     if claimed and seen is not None:
-        owners.extend(_field_bases(cls=cls, module_name=module_name, module_classes=module_classes))
+        # a private class, scanned last and by member name, must not report a shadowed declaration that has its rows
+        listed = seen if only is not None else ()
+        owners.extend(_field_bases(cls=cls, module_name=module_name, module_classes=module_classes, listed=listed))
     # Claim only schedules. A later public class binding still owns its nested classes and PEP 702 rows.
     layers = {
         layer: owner for owner in owners for layer in _field_layers(owner) if seen is None or id(layer) not in seen
@@ -1218,6 +1233,290 @@ def _defines_class(obj: Any, mod_name: str) -> bool:  # noqa: ANN401
     return issubclass(type(obj), type) and _stored_module(obj) == mod_name
 
 
+class _PrivateBinding(NamedTuple):
+    """A deprecated wrapper bound under a private module-level name, kept until every public name had first claim."""
+
+    obj: Any
+    module: str
+    name: str
+    #: Whether the scan may list the wrapper here, or only when its defining module binds it under no name.
+    owned: bool
+    bindings: Optional[dict[str, Any]]
+    module_classes: frozenset[int]
+
+
+class _PrivateClass(NamedTuple):
+    """A class no public name of its module leads to, whose own deprecated members no other class may list."""
+
+    cls: type
+    module: str
+    name: str
+
+
+class _PrivateNames:
+    """What the modules of one scan bind privately, listed only after every public name had first claim."""
+
+    def __init__(self) -> None:
+        self.wrappers: dict[int, _PrivateBinding] = {}
+        self.classes: dict[int, _PrivateClass] = {}
+        #: The ``id`` of every class behind a module-level proxy. Its proxy decides which members callers still reach,
+        #: and the class goes away together with it.
+        self.proxied: set[int] = set()
+        #: Functions and classes marked only with ``warnings.deprecated``, with their message.
+        self.pep702: dict[int, tuple[Any, str, str, str]] = {}
+        #: The ``id`` of every callable a class of the scan holds, with that of the class, whose row reports the marker.
+        self.held: dict[int, int] = {}
+
+
+def _best_private_name(obj: Any, bindings: Iterable[tuple[str, Any]], own: str) -> str:  # noqa: ANN401
+    """Return the name of *bindings* that best names *obj*: its *own* name, else the first one that holds it."""
+    names = [name for name, value in bindings if value is obj]
+    return own if own in names else names[0]
+
+
+def _class_namespace(cls: type) -> list[tuple[str, Any]]:
+    """Return what *cls* itself stores, sorted by name and read without a metaclass hook.
+
+    ``type(name, bases, namespace)`` accepts a key that is no string, which names no attribute.
+
+    """
+    namespace = type.__dict__["__dict__"].__get__(cls)
+    return sorted(((name, value) for name, value in namespace.items() if type(name) is str), key=itemgetter(0))
+
+
+def _collect_private_classes(
+    members: Sequence[tuple[str, Any]], *, mod_name: str, public: frozenset[int], private: _PrivateNames
+) -> None:
+    """Record the module's private classes and the classes that only a private name leads to inside another class.
+
+    Like the public scan, this reads one level of nested classes, also of a class deprecated in place. Storage is read
+    directly, so no metaclass hook runs.
+
+    """
+    owned = {id(obj): obj for _, obj in members if _defines_class(obj, mod_name)}
+    for key, cls in owned.items():
+        name = _best_private_name(cls, members, own=type.__dict__["__name__"].__get__(cls))
+        if key not in public:
+            private.classes.setdefault(key, _PrivateClass(cls, mod_name, name))
+        # a public nested class of a public class has its rows already
+        _collect_nested_classes(cls, mod_name, name, owned=owned, private=private, all_names=key not in public)
+        private.held.update((id(f), key) for _, value in _class_namespace(cls) for f in _descriptor_functions(value))
+    # the public name of a proxy comes first, as its row does
+    for name, obj in sorted(members, key=lambda member: member[0].startswith("_")):
+        if not issubclass(type(obj), _DeprecatedProxy):
+            continue
+        *layers, source = _proxy_sources(obj)
+        private.proxied.add(id(source))
+        if not issubclass(type(source), type) or not _same_top_package(_stored_module(source) or "", mod_name):
+            continue
+        try:
+            served, _ = _proxy_member_names(layers)
+        except Exception:
+            # a hook of the replacement failed; the scan of the proxy's own members reports that as a gap
+            served = set()
+        # the scan of the proxy itself lists its public nested classes
+        _collect_nested_classes(source, mod_name, name, owned=owned, private=private, served=served)
+
+
+def _collect_nested_classes(
+    cls: type,
+    mod_name: str,
+    outer: str,
+    *,
+    owned: Collection[int],
+    private: _PrivateNames,
+    all_names: bool = False,
+    served: Optional[set[str]] = None,
+) -> None:
+    """Record the classes defined in the body of *cls* that no public name leads to, as ``outer.name``.
+
+    Args:
+        cls: The class whose own namespace is read.
+        mod_name: Module the rows are reported under.
+        outer: Name *cls* is reported under.
+        owned: The ``id`` of every class with a module-level binding, which is audited there.
+        private: Receives the classes.
+        all_names: Take nested classes with a public name too, for an outer class that is private itself.
+        served: The members a proxy in front of *cls* still serves, or ``None`` for all.
+
+    """
+    namespace = _class_namespace(cls)
+    module = cast(str, _stored_module(cls))
+    for key, inner in {id(value): value for _, value in namespace if _defines_class(value, module)}.items():
+        name = _best_private_name(inner, namespace, own=type.__dict__["__name__"].__get__(inner))
+        if key not in owned and (all_names or name.startswith("_")) and (served is None or name in served):
+            private.classes.setdefault(key, _PrivateClass(inner, mod_name, f"{outer}.{name}"))
+
+
+def _descriptor_functions(obj: Any) -> tuple[Any, ...]:  # noqa: ANN401
+    """Return the functions and classes behind a class member, and nothing for any other object."""
+    return tuple(f for f in _descriptor_underlying_callables(obj) if issubclass(type(f), (types.FunctionType, type)))
+
+
+def _stores_deprecation_meta(obj: Any) -> bool:  # noqa: ANN401
+    """Tell whether *obj* is a deprecated wrapper without running any attribute hook of it.
+
+    A private name often holds a lazy backend or cache that loads itself on first use, which an audit must not trigger.
+
+    Examples:
+        >>> from deprecate import deprecated
+        >>> _stores_deprecation_meta(deprecated(deprecated_in="1.0", remove_in="2.0")(lambda: None))
+        True
+        >>> _stores_deprecation_meta(len), _stores_deprecation_meta(inspect)
+        (False, False)
+
+    """
+    if issubclass(type(obj), types.ModuleType):
+        return False
+    return issubclass(type(obj), _DeprecatedProxy) or any(
+        issubclass(type(_stored_value(obj, attr)), DeprecationConfig)
+        for attr in (_DEPRECATION_CONFIG_ATTR, _LEGACY_DEPRECATED_ATTR)
+    )
+
+
+def _private_wrapper(obj: Any) -> Any:  # noqa: ANN401
+    """Return the deprecated wrapper a private name leads to, or ``None``, without running any attribute hook.
+
+    That is the object itself, the function of a bound method, or the function an object such as a registered task keeps
+    in its own ``__wrapped__``.
+
+    Examples:
+        >>> from deprecate import deprecated
+        >>> class Service:
+        ...     @deprecated(deprecated_in="1.0", remove_in="2.0")
+        ...     def old(self) -> None: ...
+        >>> _private_wrapper(Service().old) is Service.old, _private_wrapper(len) is None
+        (True, True)
+
+    """
+    followed: set[int] = set()
+    while obj is not None and obj is not _UNREADABLE and id(obj) not in followed:
+        followed.add(id(obj))
+        if type(obj) is types.MethodType:
+            obj = obj.__func__
+        if _stores_deprecation_meta(obj):
+            return obj
+        obj = _own_attribute(obj, "__wrapped__")
+    return None
+
+
+def _imported_from_other_package(obj: Any, mod_name: str) -> bool:  # noqa: ANN401
+    """Tell whether a wrapper under a private name of *mod_name* was made in another top-level package.
+
+    ``from dependency import old as _old`` is a private import: the deadline is the dependency's to meet. Where the
+    wrapped object comes from does not settle it, because a wrapper this package puts around a dependency's function or
+    class names the dependency too. So the other package must hold the same wrapper, in one of its loaded modules or,
+    for a method, in the class its dotted name leads to. An instance proxy names no package and stays listed.
+
+    """
+    source = _innermost_source(obj) if issubclass(type(obj), _DeprecatedProxy) else obj
+    if source is not obj and not issubclass(type(source), type):
+        return False
+    origin = _stored_module(source) if issubclass(type(source), type) else getattr(source, "__module__", None)
+    if not isinstance(origin, str) or _same_top_package(origin, mod_name):
+        return False
+    modules = [mod for name, mod in list(sys.modules.items()) if _same_top_package(name, origin)]
+    if any(value is obj for mod in modules for value in _module_values(mod)):
+        return True
+    holder: Any = sys.modules.get(origin)
+    for part in str(getattr(source, "__qualname__", "")).split("."):
+        holder = _own_attribute(holder, part)
+        # the class behind a proxy, or the function behind a classmethod or staticmethod
+        holder = _innermost_source(holder) if issubclass(type(holder), _DeprecatedProxy) else holder
+        holder = holder.__func__ if issubclass(type(holder), (classmethod, staticmethod)) else holder
+    return holder is obj
+
+
+def _module_values(module: object) -> list[Any]:
+    """Return what *module* holds, or nothing for a stand-in object in ``sys.modules``, whose hooks must not run."""
+    return list(vars(module).values()) if type(module) is types.ModuleType else []
+
+
+def _private_rank(binding: _PrivateBinding) -> tuple[bool, bool]:
+    """Rank a private binding: the defining module first, then the name equal to the wrapper's ``__name__``."""
+    return binding.owned, binding.name == _wrapper_own_name(binding.obj)
+
+
+def _keep_private_binding(private: dict[int, _PrivateBinding], found: _PrivateBinding) -> None:
+    """Record a private binding of a wrapper, unless a better one is known.
+
+    The defining module wins over an importing one, then the name equal to the wrapper's ``__name__``, then the first
+    one scanned, so an alias or an import never renames the row.
+
+    """
+    known = private.get(id(found.obj))
+    if known is None or _private_rank(found) > _private_rank(known):
+        private[id(found.obj)] = found
+
+
+def _wrapper_rows(
+    obj: Any,  # noqa: ANN401
+    *,
+    mod_name: str,
+    name: str,
+    include_members: bool,
+    include_pep702: bool,
+    exclude: Sequence[str],
+    module_classes: frozenset[int],
+    bindings: Optional[dict[str, Any]],
+    unclaimed: Optional[list[_FieldClaim]],
+) -> list[DeprecationWrapperInfo]:
+    """Return the row of one module-level wrapper and, for a proxy, those of its source class's members."""
+    result = _scan_callable(obj, mod_name, name, bindings=bindings)
+    if result is None:
+        return []
+    # with member scanning on, add the proxied source class's member rows, leaving nested classes the module scan
+    # owns to that scan
+    source_rows = (
+        _proxy_members(
+            obj=obj,
+            info=result,
+            include_pep702=include_pep702,
+            exclude=exclude,
+            module_classes=module_classes,
+            unclaimed=unclaimed,
+        )
+        if include_members
+        else []
+    )
+    return [result, *source_rows]
+
+
+def _collect_private_member(
+    obj: Any,  # noqa: ANN401
+    *,
+    mod_name: str,
+    name: str,
+    attribute_to_defining_module: bool,
+    include_pep702: bool,
+    bindings: Optional[dict[str, Any]],
+    module_classes: frozenset[int],
+    private: _PrivateNames,
+) -> None:
+    """Keep the deprecated object behind a private module-level name for the end of the scan.
+
+    A wrapper or marker that another top-level package owns is left to that package.
+
+    """
+    wrapper = _private_wrapper(obj)
+    if wrapper is not None:
+        if not _imported_from_other_package(wrapper, mod_name):
+            owned = not _should_skip_reexported_wrapper(wrapper, mod_name, attribute_to_defining_module)
+            binding = _PrivateBinding(wrapper, mod_name, name, owned, bindings, module_classes)
+            _keep_private_binding(private.wrappers, binding)
+        return
+    # only a function or a class can hold a marker, and it is read from storage, so nothing behind the name wakes up
+    if not include_pep702 or not issubclass(type(obj), (types.FunctionType, type)):
+        return
+    message = _own_attribute(obj, "__deprecated__")
+    if (
+        isinstance(message, str)
+        and not _defined_in_other_package(obj, mod_name)
+        and not _should_skip_reexported_wrapper(obj, mod_name, attribute_to_defining_module)
+    ):
+        private.pep702.setdefault(id(obj), (obj, mod_name, name, message))
+
+
 def _scan_module_member(
     obj: Any,  # noqa: ANN401
     *,
@@ -1234,9 +1533,28 @@ def _scan_module_member(
     canonical_wrappers: frozenset[int] = frozenset(),
     bindings: Optional[dict[str, Any]] = None,
     unclaimed: Optional[list[_FieldClaim]] = None,
+    private: Optional[_PrivateNames] = None,
 ) -> list[DeprecationWrapperInfo]:
-    """Scan one module member for deprecated wrappers or nested class members."""
-    if name.startswith("_") or inspect.ismodule(obj):
+    """Scan one module member for deprecated wrappers or nested class members.
+
+    A wrapper under a private name gets no row yet: it is added to *private*, because a module scanned later may still
+    give it a public name.
+
+    """
+    if name.startswith("_"):
+        if private is not None:
+            _collect_private_member(
+                obj,
+                mod_name=mod_name,
+                name=name,
+                attribute_to_defining_module=attribute_to_defining_module,
+                include_pep702=include_pep702,
+                bindings=bindings,
+                module_classes=module_classes,
+                private=private,
+            )
+        return []
+    if inspect.ismodule(obj):
         return []
     if _has_deprecation_meta(obj):
         # An alias of a wrapper that is also bound under its own name leaves it to that binding, so the row (and the
@@ -1250,24 +1568,17 @@ def _scan_module_member(
         if id(obj) in seen:
             return []
         seen.add(id(obj))
-        result = _scan_callable(obj, mod_name, name, bindings=bindings)
-        if result is None:
-            return []
-        # with member scanning on, add the proxied source class's member rows, leaving nested classes the module scan
-        # owns to that scan
-        source_rows = (
-            _proxy_members(
-                obj=obj,
-                info=result,
-                include_pep702=include_pep702,
-                exclude=exclude,
-                module_classes=module_classes,
-                unclaimed=unclaimed,
-            )
-            if include_members
-            else []
+        return _wrapper_rows(
+            obj,
+            mod_name=mod_name,
+            name=name,
+            include_members=include_members,
+            include_pep702=include_pep702,
+            exclude=exclude,
+            module_classes=module_classes,
+            bindings=bindings,
+            unclaimed=unclaimed,
         )
-        return [result, *source_rows]
     results: list[DeprecationWrapperInfo] = []
     pep702_message = _descriptor_pep702_message(obj) if include_pep702 else None
     # A PEP 702 symbol imported from another top-level package is that package's deprecation; drop it whatever the
@@ -1306,6 +1617,7 @@ def _scan_module(
     include_members: bool,
     seen: set[int],
     deferred: dict[int, tuple[Any, str, str]],
+    private: Optional[_PrivateNames] = None,
     exclude: Sequence[str],
     attribute_to_defining_module: bool = True,
     include_pep702: bool = False,
@@ -1369,11 +1681,135 @@ def _scan_module(
                 canonical_wrappers=canonical_wrappers,
                 bindings=bindings,
                 unclaimed=unclaimed,
+                private=private,
             )
         )
+    if private is not None and include_members:
+        _collect_private_classes(members, mod_name=mod_name, public=module_classes, private=private)
     # what stays unlisted is known only after every claim that can list a declaration
     for claim in sorted(unclaimed, key=lambda claim: claim.reason is not None):
         results.extend(_claim_private_fields(claim, module_name=mod_name, seen=seen))
+    return results
+
+
+def _configs(rows: Iterable[DeprecationWrapperInfo]) -> set[int]:
+    """Return the ``id`` of every configuration the rows list, each wrapper's own and those of its inner layers."""
+    return {id(config) for row in rows for config in (row.deprecated_info, *row._inner_schedules)}
+
+
+@_static_type_view
+def _scan_private_bindings(
+    private: _PrivateNames,
+    *,
+    listed: Sequence[DeprecationWrapperInfo],
+    visited: set[str],
+    include_members: bool,
+    include_pep702: bool,
+    exclude: Sequence[str],
+    seen: set[int],
+) -> list[DeprecationWrapperInfo]:
+    """List the wrappers that no scanned module binds publicly under their best private name.
+
+    A wrapper that a row in *listed* already covers stays out: it is a class member, or an inner layer whose schedule
+    the outer row carries. The private rows cover each other the same way, in this order: proxies with their members,
+    members of private classes, then functions, the best name of each first.
+
+    """
+    results: list[DeprecationWrapperInfo] = []
+    covered = _configs(row for row in listed if not _is_excluded(row.module, exclude))
+    candidates = {
+        key: found
+        for key, found in private.wrappers.items()
+        if key not in seen
+        and id(get_deprecation_config(found.obj)) not in covered
+        # an import of a wrapper whose defining module the scan never reached is left out, as a public one is
+        and (found.owned or _reexport_module(found.obj) in visited)
+    }
+    for found in candidates.values():
+        # only the layers below the wrapper: its own configuration must not hide it
+        own = cast(DeprecationConfig, get_deprecation_config(found.obj))
+        covered |= {id(config) for config in _inner_schedules(found.obj, own, f"{found.module}.{found.name}")}
+    proxies = {key: found for key, found in candidates.items() if issubclass(type(found.obj), _DeprecatedProxy)}
+    for key, found in proxies.items():
+        if id(get_deprecation_config(found.obj)) in covered:
+            continue
+        seen.add(key)
+        unclaimed: list[_FieldClaim] = []
+        rows = _wrapper_rows(
+            found.obj,
+            mod_name=found.module,
+            name=found.name,
+            include_members=include_members,
+            include_pep702=include_pep702,
+            exclude=exclude,
+            module_classes=found.module_classes,
+            bindings=found.bindings,
+            unclaimed=unclaimed,
+        )
+        rows = [row for row in rows if id(row.deprecated_info) not in covered]
+        covered |= _configs(rows)
+        results.extend(rows)
+        for claim in unclaimed:
+            results.extend(_claim_private_fields(claim, module_name=found.module, seen=seen))
+    results.extend(_private_class_rows(private, covered=covered, include_pep702=include_pep702, seen=seen))
+    for key, found in sorted(candidates.items(), key=lambda item: _private_rank(item[1]), reverse=True):
+        if key in proxies or id(get_deprecation_config(found.obj)) in covered:
+            continue
+        seen.add(key)
+        row = _scan_callable(found.obj, found.module, found.name, bindings=found.bindings)
+        if row is not None:
+            covered |= _configs([row])
+            results.append(row)
+    for key, (obj, module_name, name, message) in private.pep702.items():
+        # a class behind a proxy may no longer serve the member, so it does not stand in for the symbol
+        if key not in seen and private.held.get(key, key) in private.proxied | {key}:
+            seen.add(key)
+            results.append(_pep702_row(obj, module_name, name, message))
+    return results
+
+
+def _own_deprecated_names(cls: type, include_pep702: bool) -> set[str]:
+    """Return the members *cls* itself declares deprecated, judged from storage so that no lazy member wakes up."""
+    layers = _field_layers(cls)
+    # a field rename is listed under the old names and the two hooks it installs, wherever the class stores them
+    names = {name for layer in layers for name in layer.mapping} | ({"__init__", "__setstate__"} if layers else set())
+    for name, value in _class_namespace(cls):
+        if any(_stores_deprecation_meta(func) for func in _descriptor_underlying_callables(value)) or (
+            include_pep702
+            and any(isinstance(_own_attribute(f, "__deprecated__"), str) for f in _descriptor_functions(value))
+        ):
+            names.add(name)
+    return names
+
+
+def _private_class_rows(
+    private: _PrivateNames, *, covered: set[int], include_pep702: bool, seen: set[int]
+) -> list[DeprecationWrapperInfo]:
+    """List the deprecated members that a private class itself defines and no other row covers.
+
+    A public subclass or proxy lists what it serves, so only a member that none of them shows is left. A member belongs
+    to the class that defines it, which is why bases come first and nothing inherited is repeated.
+
+    """
+    results: list[DeprecationWrapperInfo] = []
+    # a base has a shorter resolution order than its subclasses
+    classes = [found for key, found in private.classes.items() if key not in private.proxied]
+    for found in sorted(classes, key=lambda found: len(type.__dict__["__mro__"].__get__(found.cls))):
+        only = _own_deprecated_names(found.cls, include_pep702=include_pep702)
+        if not only:
+            continue
+        rows = _scan_class(
+            found.cls,
+            found.module,
+            found.name,
+            include_pep702,
+            module_classes=None,
+            only=only,
+            seen=seen,
+        )
+        rows = [row for row in rows if id(row.deprecated_info) not in covered]
+        covered |= _configs(rows)
+        results.extend(rows)
     return results
 
 
@@ -1658,7 +2094,8 @@ def find_deprecation_wrappers(
 
     A wrapper bound under several public names in one module is reported once, under the binding named like the wrapper
     (its ``__name__``), so an unrelated alias never renames its row; when no binding carries that name (a private
-    ``__name__``, a deprecated class or instance proxy) the first public name in alphabetical order reports it.
+    ``__name__``, a deprecated class or instance proxy) the first public name in alphabetical order reports it. A
+    wrapper that no scanned module binds under a public name is reported under its private one.
 
     Args:
         module: A Python module or package to scan for deprecated wrappers. Can be:
@@ -1721,7 +2158,8 @@ def find_deprecation_wrappers(
         - Skips submodules that fail to import — any exception raised by module-level code, ``SystemExit``
           included, is reported as a ``UserWarning`` (``audit: skipped <module>: ...``) and the scan continues
         - Inspects the ``__deprecation_config__`` attribute set by the :func:`~deprecate.deprecated` decorator
-        - Skips private/magic attributes and imports from other modules
+        - Lists a deprecated object bound only under a private name under that name, and the deprecated members of a
+          private class that no public subclass or proxy lists under the private class
         - Uses static member inspection to avoid scan-time side effects from dynamic attribute access
 
     """
@@ -1731,6 +2169,7 @@ def find_deprecation_wrappers(
     seen: set[int] = set()
 
     deferred: dict[int, tuple[Any, str, str]] = {}
+    private = _PrivateNames()
     # Handle string module path
     if isinstance(module, str):
         module = importlib.import_module(module)
@@ -1750,6 +2189,7 @@ def find_deprecation_wrappers(
             include_members=include_members,
             seen=seen,
             deferred=deferred,
+            private=private,
             exclude=patterns,
             attribute_to_defining_module=not (_is_package and not recursive),
             include_pep702=include_pep702,
@@ -1766,6 +2206,7 @@ def find_deprecation_wrappers(
                         include_members=include_members,
                         seen=seen,
                         deferred=deferred,
+                        private=private,
                         exclude=patterns,
                         include_pep702=include_pep702,
                     )
@@ -1788,6 +2229,17 @@ def find_deprecation_wrappers(
             row = _scan_callable(obj=obj, module_name=owner, qualified_name=alias)
             if row is not None:
                 results.append(row)
+    results.extend(
+        _scan_private_bindings(
+            private,
+            listed=results,
+            visited=visited,
+            include_members=include_members,
+            include_pep702=include_pep702,
+            exclude=patterns,
+            seen=seen,
+        )
+    )
 
     # Belt for the paths the walk does not cover — a ``deprecated_module`` entry, a per-file directory scan,
     # or the top module itself — judged by the module each wrapper is reported under.

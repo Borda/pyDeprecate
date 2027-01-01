@@ -341,10 +341,10 @@ Use exclusions to omit test fixtures or a frozen legacy tree from every audit. T
 
 These seven functions also accept `include_members`, which defaults to `True`.
 
-| Setting                 | Scope                                                                                                                      |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `include_members=True`  | Methods, constructors, properties, descriptors and proxies on module-level classes and one level of public nested classes. |
-| `include_members=False` | Only module-level wrappers are checked.                                                                                    |
+| Setting                 | Scope                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `include_members=True`  | Methods, constructors, properties, descriptors and proxies on module-level classes and one level of nested classes. |
+| `include_members=False` | Only module-level wrappers are checked.                                                                             |
 
 Every CLI subcommand accepts the matching `--no-include-members` flag. With member checks on, a class deprecated in place and its methods have **separate deadlines**. When a proxy forwards to a replacement, both scans check original methods the proxy still serves. A warn-only mapping falls back to the source if the replacement lacks the attribute, and `skip_if=True` exposes the original class. If the scan cannot determine which methods remain available, it reports a gap.
 
@@ -352,7 +352,7 @@ Every CLI subcommand accepts the matching `--no-include-members` flag. With memb
 
 Import and static scans include inherited methods, even on a public class defined inside another class. For example, a deprecated method on `Catalog.Product` appears as `Catalog.Product.lookup`. If `Catalog.Item` is an alias of `Catalog.Product`, the scan prefers the class’s own name and lists the method once. Check deeper classes separately.
 
-**Recursive discovery.** When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name of a deprecation wrapper. Deprecated methods and renamed fields of a class are listed only where the class has a public name in its defining module, and a `warnings.deprecated` symbol only where it has one itself. Import mode checks concrete bindings even when `__dir__` omits them and reports incomplete inspection as a gap. A class proxy that a package binds under a public name is audited there, even when its defining module is excluded.
+**Recursive discovery.** When the defining module is scanned, a public binding there takes precedence. If only a private definition exists there, a public re-export supplies the name of a deprecation wrapper. A wrapper with no public name at all, such as `_helper`, is listed under its private one; pyDeprecate v0.17 and older skip it silently. The deprecated methods of a private class follow the same rule: a public subclass or proxy lists them first. An inner layer of a listed wrapper gets no row of its own, because the outer row already checks its deadline. A wrapper imported privately from another package, as in `from dependency import old as _old`, is left to that package. Deprecated methods, renamed fields and `warnings.deprecated` symbols never take the name of a re-export in another module. Import mode checks concrete bindings even when `__dir__` omits them and reports incomplete inspection as a gap. A class proxy that a package binds under a public name is audited there, even when its defining module is excluded.
 
 Check [audit limitations](../limitations.md#audit-tooling) for namespace children and stacked schedules. Use `--strict` to fail a CLI gate on recorded gaps.
 
@@ -436,9 +436,9 @@ print(f"No effect: {len(no_effect)}")
 
 ```
 === Misconfiguration Report ===
-Wrappers scanned: 14
+Wrappers scanned: 15
 Invalid arguments: 3
-Empty mappings: 7
+Empty mappings: 8
 Identity mappings: 3
 Self-references: 1
 Misconfigured targets: 6
