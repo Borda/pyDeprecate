@@ -22,6 +22,8 @@ Follow [AGENTS.md](../../../AGENTS.md), the [contribution guide](../../CONTRIBUT
 
 Review each applicable axis separately before consolidation. Delegate independent, bounded passes only if read-only reviewers are available; otherwise perform the passes yourself. Do not assume local agents or tools exist.
 
+### Axes
+
 - **Correctness:** forwarding modes, argument mapping/collisions/defaults, positional and keyword boundaries, `skip_if` fallback, warning budgets/stack levels, streams, fatal behavior, and error propagation.
 - **Python/API compatibility:** descriptor binding and stacking, async/generator timing, task isolation/cycles, proxy identity and mutability, Enum/dataclass protocols, signatures, exports, PEP 702 metadata, and supported Python versions. At the floor version, runtime-evaluated annotations (`X | None`, `dict[...]`), missing stdlib modules (`tomllib`), and behavior changes on the newest supported version.
 - **Audit/lifecycle:** complete discovery, aliases/chains, invalid metadata, PEP 440/prerelease boundaries, grace windows, policy/report/CLI agreement, and lazy optional dependencies. Compare findings, IDs, source locations, and exit codes when both modes can resolve the same inputs. Check documented static gaps and blind spots against their own contract, including strict-mode exit codes.
@@ -43,6 +45,8 @@ Review each applicable axis separately before consolidation. Delegate independen
 - **Backward compatibility of outputs:** report schemas, SARIF and CLI exit codes, and the composite Action must stay readable by supported older releases, or the change must be flagged.
 - **Changelog:** a user-facing change needs an `[UnReleased]` entry with the PR link; docs-only, test-only, CI, and pure internal refactors do not.
 
+### Coverage of the diff
+
 Cover the whole diff before you go deep into one file:
 
 - **Every changed area gets a pass.** Several findings in one module do not replace a look at the other source files, the tests, the docs and the plugin.
@@ -58,6 +62,8 @@ For every candidate, establish **changed location → reachable trigger → viol
 
 Try to disprove it: inspect guards, intentional behavior, documented exceptions, and counterexamples. Re-derive High-severity and must-fix claims in a second pass; another reviewer's agreement is not proof. Deduplicate by root cause, retaining affected paths and perspectives. Put unresolved hypotheses in limitations/questions, not confirmed findings.
 
+### Read beyond the hunk
+
 Before asserting a defect from a diff hunk, read what the hunk does not show:
 
 - "unused" or "undefined" name: read the whole function or module, and use the lint result when available;
@@ -67,6 +73,8 @@ Before asserting a defect from a diff hunk, read what the hunk does not show:
 - version-specific behavior: use the floor from config, not memory;
 - "fails on every version" or "fails in CI": name the failing jobs, and claim only the versions they show;
 - "promised" or "documented" behavior: quote the sentence that promises it. A documented fallback or blind spot is not a defect.
+
+### Execution limits
 
 Use safe existing checks only when execution is available and permitted; no auto-fixes, tracked-file generation, or privileged execution of PR code. Otherwise use static evidence and CI logs. Never claim execution or independent reviewers that did not occur.
 
@@ -87,22 +95,28 @@ Every later review of the same PR starts from a ledger of all earlier findings: 
 
 Rate the trigger first, then the impact.
 
-**Trigger.** It is plausible when it is documented usage, an existing fixture, a reported case or an idiom that real packages contain, such as `old = _instance.old` or an import inside `try`. It is contrived when nobody would write it outside a test, such as a namespace write inside a default argument or a walrus inside a comprehension.
+### Trigger
 
-**Impact, for a plausible trigger:**
+A trigger is plausible when it is documented usage, an existing fixture, a reported case or an idiom that real packages contain, such as `old = _instance.old` or an import inside `try`. It is contrived when nobody would write it outside a test, such as a namespace write inside a default argument or a walrus inside a comprehension.
+
+### Impact
+
+For a plausible trigger:
 
 - **High:** wrong result, silent miss, crash, or CI break on a supported path or Python version; an audit gate that passes when it must fail, or that fails on a valid documented configuration; security exposure; data loss.
 - **Medium:** a false gap or false row on valid code outside the documented shapes and configurations, doc or contract drift that misleads users, a copy-paste example or config that fails, a missing regression test for changed behavior, or a missing changelog entry for a user-facing change.
 - **Low:** wording, style, or optional polish.
 
-**Rules for both:**
+### Rules for trigger and impact
 
 - **Contrived triggers are never High**, except for security exposure or data loss. Group them into one finding per family.
 - **Wrong guidance is Medium, not Low.** This covers docs, `docs/llms.txt` and plugin skills that lead a reader or an agent to wrong code, a wrong deletion or a wrong reading of an exit code.
 - **Same defect, same severity**, across review rounds and across stacked pull requests. Say what changed when you rate it differently.
 - **Check the spread.** When about half of the findings are High, test each one again against the trigger rule before you publish.
 
-**Gaps.** By contract, every recorded gap makes a `--strict` run exit `1`, so that exit alone does not raise a rating. A correct gap on an unsupported shape is not a defect. Rate the others with this table:
+### Audit gaps
+
+By contract, every recorded gap makes a `--strict` run exit `1`, so that exit alone does not raise a rating. A correct gap on an unsupported shape is not a defect. Rate the others with this table:
 
 | Defect                                                    | Plausible trigger | Contrived trigger |
 | --------------------------------------------------------- | ----------------- | ----------------- |
@@ -111,20 +125,31 @@ Rate the trigger first, then the impact.
 | No finding and no gap, outside the documented blind spots | High              | Medium            |
 | Gap printed, but `--strict` exits `0`                     | High              | Medium            |
 
+### Inline comments
+
 Start every inline comment with `[High]`, `[Medium]` or `[Low]`, the same severity as in the summary. Anchor a docs, changelog, or config finding on the file that needs the change, never on an unrelated source line, so the thread can be matched to its fix. A missing changelog entry belongs on `CHANGELOG.md`, or in the summary when that file is not in the diff.
 
 ## 6. Report
 
+### Contents
+
 - **Findings:** High/Medium/Low severity, precise file/line, trigger, impact, and evidence. One actionable issue per inline comment where supported. Separate must-fix defects from optional improvements; omit speculative risks, unrelated defects, and style nits.
 - **Assessment:** recommendation, completeness, and material risks in the host's supported format. Where a conversational summary is available, use 🟢 **Approve** / 🟡 **Minor Suggestions** / 🟠 **Request Changes** / 🔴 **Block**, or Assessment incomplete; include code/testing/documentation quality and overall risk scores (1–5) with brief reasons. Use not applicable/not assessed honestly; scores never cancel a serious defect.
-- **Verdict mapping** applies in every host format. Use these rules in order:
-  - **Open High or Medium, or an open regression from the pull request at any severity** (new or carried over, inline or summary-only) → Request Changes (🟠), or Block (🔴) for a High security or data-loss defect. A previously confirmed finding stays open until the fix is verified or the finding is withdrawn with evidence. State whether persistence was verified on the current head. Report any verification gap separately.
-  - **Else, if verification is incomplete or degraded** (stale head, unreadable files, failed tooling, unverified fix) → Assessment incomplete. Describe the missing evidence.
-  - **Else, with complete verification** and only Low or optional items open, none of them a regression from the pull request → Approve (🟢). Earlier High and Medium findings and regressions must have a verified fix or an evidence-backed withdrawal. List the Low findings as optional.
-- **Hosts with fixed labels:** "Changes recommended" stands for Request Changes and Block, "Needs a closer look" for Assessment incomplete, and "Approval recommended" for Approve. Never pick "Needs a closer look" while a finding that requires changes is open, and never pick "Approval recommended" when CI on the current head was not checked.
 - **Reviewed commit:** name its short SHA in the summary. The verdict covers that commit only; say that later commits need a new review.
 - **Consistency:** the summary never names a defect missing from the findings list, and every open finding counts toward the verdict.
 - **Coverage:** checked/incomplete/not-applicable perspectives, actual execution evidence, and missing context. State plainly when no actionable issues are found; do not invent findings or imply an exhaustive safety guarantee.
+
+### Verdict mapping
+
+The mapping applies in every host format. Use these rules in order:
+
+1. **Open High or Medium, or an open regression from the pull request at any severity** (new or carried over, inline or summary-only) → Request Changes (🟠), or Block (🔴) for a High security or data-loss defect. A previously confirmed finding stays open until the fix is verified or the finding is withdrawn with evidence. State whether persistence was verified on the current head. Report any verification gap separately.
+2. **Else, if verification is incomplete or degraded** (stale head, unreadable files, failed tooling, unverified fix) → Assessment incomplete. Describe the missing evidence.
+3. **Else, with complete verification** and only Low or optional items open, none of them a regression from the pull request → Approve (🟢). Earlier High and Medium findings and regressions must have a verified fix or an evidence-backed withdrawal. List the Low findings as optional.
+
+**Hosts with fixed labels:** "Changes recommended" stands for Request Changes and Block, "Needs a closer look" for Assessment incomplete, and "Approval recommended" for Approve. Never pick "Needs a closer look" while a finding that requires changes is open, and never pick "Approval recommended" when CI on the current head was not checked.
+
+### Suggestions
 
 Use GitHub's suggestion format for specific code improvements. Acknowledge good work and be pragmatic.
 
