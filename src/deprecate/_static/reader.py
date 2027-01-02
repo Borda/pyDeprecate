@@ -85,6 +85,10 @@ class _TreeReader:
         self.source = source
         self.root_package = source.name if source.kind == "package" else None
         self.gaps: list[_FoundGap] = []
+        #: Whether the members of a module-level proxy were read without a gap, by the id of its config.
+        self.read_proxies: dict[int, bool] = {}
+        #: Each gap for a proxy held by a class, with the ids of the configs of that proxy and the layers inside it.
+        self.held_proxies: list[tuple[_FoundGap, frozenset[int]]] = []
         #: Ids of the classes whose field renames have their rows or a gap, so no later gap repeats them.
         self.settled_fields: set[int] = set()
         self._parsed: dict[str, Optional[_ParsedModule]] = {}

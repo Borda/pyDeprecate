@@ -40,11 +40,13 @@ from deprecate._types import (
     get_deprecation_config,
 )
 from deprecate.audit._wrappers import (
+    _MISSING,
     DeprecationWrapperInfo,
     _classify_member_api_type,
     _classify_wrapper_api_type,
     _scan_module_meta,
     _source_location,
+    _type_entry,
     validate_deprecation_wrapper,
 )
 from deprecate.proxy import _DeprecatedProxy
@@ -247,22 +249,6 @@ def _own_attribute(obj: Any, name: str) -> Any:  # noqa: ANN401
 
 #: What :func:`_own_namespace` and :func:`_stored_value` return for what only an application hook could read.
 _UNREADABLE = object()
-#: What :func:`_type_entry` returns for a name that no class declares; ``None`` can be a declared value.
-_MISSING = object()
-
-
-def _type_entry(cls: type, name: str) -> Any:  # noqa: ANN401
-    """Return what the first class in *cls*'s MRO that declares *name* stores there, else :data:`_MISSING`.
-
-    Examples:
-        >>> _type_entry(bool, "real") is vars(int)["real"], _type_entry(bool, "missing") is _MISSING
-        (True, True)
-
-    """
-    namespace_of = type.__dict__["__dict__"].__get__
-    # Python 3.9 has no resolution order yet for a C extension type that nothing has used; it can only add to ``object``
-    bases = type.__dict__["__mro__"].__get__(cls) or (object,)
-    return next((namespace_of(base)[name] for base in bases if name in namespace_of(base)), _MISSING)
 
 
 def _read_storage(getter: Any, obj: Any) -> Any:  # noqa: ANN401
@@ -1420,9 +1406,13 @@ def _runs_code_when_read(obj: Any) -> bool:  # noqa: ANN401
 
     """
     kind = type(obj)
-    if issubclass(kind, (*_READABLE_KINDS, types.ModuleType)):
+    is_class = issubclass(kind, type)
+    if not is_class and issubclass(kind, (*_READABLE_KINDS, types.ModuleType)):
         return False
-    hooks = (_type_entry(kind, "__getattribute__"), _type_entry(kind, "__getattr__"))
+    # the scan reads only names that every class has, which never reach the `__getattr__` of a metaclass such as the
+    # one of enums before Python 3.12
+    names = ("__getattribute__",) if is_class else ("__getattribute__", "__getattr__")
+    hooks = [_type_entry(kind, name) for name in names]
     return _type_entry(kind, "__class__") is not _type_entry(object, "__class__") or any(
         issubclass(type(hook), types.FunctionType) for hook in hooks
     )

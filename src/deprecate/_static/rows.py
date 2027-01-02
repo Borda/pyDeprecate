@@ -564,8 +564,9 @@ def _proxy_members(
     if only is not None and not only:
         return []
     _defer_claim(unclaimed, _FieldClaim(cls=wrapped, name=name, module_classes=module_classes), eligible=only is None)
+    known_gaps = len(reader.gaps)
     # scan every source member, or only those a warn-only fallback still exposes
-    return _member_rows(
+    rows = _member_rows(
         reader=reader,
         module=module,
         name=name,
@@ -576,6 +577,22 @@ def _proxy_members(
         exported=exported,
         unclaimed=unclaimed,
     )
+    # a class that holds this proxy hides nothing once its members are read here in full
+    reader.read_proxies[id(wrapper.config)] = reason is None and len(reader.gaps) == known_gaps
+    return rows
+
+
+def _drop_settled_gaps(reader: _TreeReader) -> None:
+    """Drop the gap of each proxy held by a class when a module-level name lists the members it serves.
+
+    An outer layer serves no more than the layers inside it, so one of them read at module level is enough. Another
+    proxy of the same class is not: it may hide members that the held one still serves.
+
+    """
+    settled = {
+        id(gap) for gap, configs in reader.held_proxies if any(reader.read_proxies.get(config) for config in configs)
+    }
+    reader.gaps[:] = [gap for gap in reader.gaps if id(gap) not in settled]
 
 
 def _has_auditable_members(reader: _TreeReader, value: _PlainClass, *, listed: Collection[str] = ()) -> bool:
@@ -670,9 +687,11 @@ def _audit_nested_proxy(
             and _inherits_field_claim(reader=reader, module=module, value=wrapped, module_classes=None)
         )
     ):
-        reader.gaps.append(
-            _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {hidden}", subject=(module, name))
-        )
+        gap = _FoundGap(kind=_GapKind.STATIC_UNRESOLVED, detail=f"{module}.{name}: {hidden}", subject=(module, name))
+        reader.gaps.append(gap)
+        # a module-level name read later, such as a private one, may still list the members
+        layers = _inner_layers(wrapper=wrapper, resolve=reader.resolve).configs
+        reader.held_proxies.append((gap, layers | {id(wrapper.config)}))
     else:
         claim = _FieldClaim(cls=wrapped, name=name, module_classes=None, reason=hidden)
         _defer_claim(unclaimed, claim, eligible=reason is not None)
@@ -1206,7 +1225,7 @@ def _member_rows(
                 continue
             rows.append(_row(module=module, function=qualified, wrapper=member, reader=reader))
             # a nested class proxy's source members are not read here, while the import scan lists those of a public
-            # one; they are a gap, unless the row of the same proxy at module level lists them
+            # one; they are a gap, unless the same proxy at module level lists them (see :func:`_drop_settled_gaps`)
             if module_classes is not None and id(member) not in exported:
                 _audit_nested_proxy(
                     reader, module, qualified, member, module_classes, exclude, nested=nested, unclaimed=unclaimed
@@ -1411,6 +1430,7 @@ def _read_static(
     # field renames have rows only in a scan that includes members
     _published_field_gaps(reader=reader, modules=audited if include_members else ())
     _flush_private()
+    _drop_settled_gaps(reader)
     _captured_gaps(reader=reader, modules=audited, reported=reported | seen, attribute=attribute, private=True)
     for detail in reader.unwalked_gaps(walked=walked):
         reader.gaps.append(_FoundGap(_GapKind.STATIC_UNRESOLVED, detail))

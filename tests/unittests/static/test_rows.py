@@ -49,6 +49,8 @@ _METACLASS = (
     "        if type.__getattribute__(Meta, 'armed') and name in ('__module__', '__qualname__'):\n"
     "            raise RuntimeError('not configured')\n        return super().__getattribute__(name)\n"
 )
+#: The same metaclass, which refuses every read.
+_LOCKED = _METACLASS.replace(" and name in ('__module__', '__qualname__')", "")
 _NESTED = f"class Shop:\n    @{_RENAME}\n    class Order:\n        total: int\n"
 
 
@@ -1867,7 +1869,42 @@ class TestPrivateBindings:
         )
         names = sorted(f"{_PKG}:{name}" for name in [*expected, "_Parcel.weigh"])
         assert sorted(_rows(find_deprecation_wrappers(_PKG))) == names
-        assert sorted(_rows(_read_package(pkg)[0])) == names
+        rows, gaps = _read_package(pkg)
+        assert sorted(_rows(rows)) == names
+        assert gaps == []
+
+    @pytest.mark.parametrize(
+        ("proxy", "holder", "gaps"),
+        [
+            pytest.param("Parcel", "_backend = Parcel", [], id="private-attribute"),
+            pytest.param("Parcel", "backend = Parcel", [], id="public-attribute"),
+            pytest.param("_Parcel", "_backend = _Parcel", [], id="private-proxy"),
+            pytest.param(
+                "Parcel",
+                f"backend = deprecated_class({_LATER})(_Source)",
+                [f"{_PKG}.Service.backend: members of a nested class proxy are not audited"],
+                id="another-proxy-of-the-same-class",
+            ),
+        ],
+    )
+    def test_gap_of_proxy_held_by_another_class(
+        self, probe_package: Callable[..., Path], proxy: str, holder: str, gaps: list[str]
+    ) -> None:
+        """A strict static run passes when a class merely holds a proxy whose methods are listed at module level.
+
+        A service keeps the deprecated class as its replaceable backend. Nothing is left unread, so a gap would fail a
+        CI gate for no reason. A proxy built inside the service is another deprecation of the same class: no
+        module-level name leads to it, so its gap stays.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"{_HEADER}class _Source:\n    @deprecated({_DUE})\n    def weigh(self): pass\n"
+                f"{proxy} = deprecated_class({_LATER})(_Source)\nclass Service:\n    {holder}\n"
+            }
+        )
+        rows, found = _read_package(pkg)
+        assert f"{_PKG}:{proxy}.weigh" in _rows(rows)
+        assert [gap.detail for gap in found] == gaps
 
     @pytest.mark.parametrize(
         ("files", "expected"),
@@ -1900,6 +1937,22 @@ class TestPrivateBindings:
                 },
                 ["_Old"],
                 id="pep702-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}{_LOCKED}class _Base(metaclass=Meta): pass\n"
+                    f"_Old = deprecated_class({_DUE})(_Base)\nMeta.armed = True\n"
+                },
+                ["_Old"],
+                id="class-behind-proxy",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}{_LOCKED}class _Base(metaclass=Meta): pass\n"
+                    f"@deprecated_class({_DUE})\nclass _Old:\n    settings = _Base\nMeta.armed = True\n"
+                },
+                ["_Old"],
+                id="class-held-by-class-behind-proxy",
             ),
         ],
     )
