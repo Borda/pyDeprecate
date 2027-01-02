@@ -44,12 +44,27 @@ _SWAPPING_DECORATOR = f"{_DEP}def swap(cls):\n    class Replaced:\n        @{_EX
 _SWAPPING_DECORATOR += "    return Replaced\n"
 
 
+def _unpublished(rows: list[str], imported: list[str]) -> set[str]:
+    """Return the rows the import scan lacks, all of which must name a private wrapper.
+
+    A wrapper keeps its private name in a static read that cannot settle whether the module also publishes it.
+
+    """
+    extra = set(rows) - set(imported)
+    assert all(row.rpartition(":")[2].startswith("_") for row in extra)
+    return extra
+
+
 def _compare_with_import_scan(pkg: Path, imported: list[str], gapped: bool) -> None:
-    """Check the static read of *pkg* against the import scan: the same rows, or none and one rebind gap of ``old``."""
+    """Check the static read of *pkg* against the import scan: the same rows, or one rebind gap of ``old``.
+
+    With the gap, a wrapper that also has a private name is listed under that one.
+
+    """
     assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{name}" for name in imported]
     wrappers, gaps = _read_package(pkg)
     if gapped:
-        assert wrappers == []
+        assert len(_unpublished(_rows(wrappers), [])) == len(wrappers)
         assert [gap.kind for gap in gaps] == [_GapKind.STATIC_UNRESOLVED]
         assert "`old` may be rebound" in gaps[0].detail
     else:
@@ -191,9 +206,8 @@ class TestSkippedWithStatement:
         """
         block = f"with suppress(ValueError):\n    fail()\n    {write}\n"
         pkg = probe_package({"__init__.py": f"{_DEP}{_SUPPRESS}@{_EXPIRED}\ndef _old(): pass\n{block}"})
-        assert _rows(find_deprecation_wrappers(_PKG)) == []
         wrappers, gaps = _read_package(pkg)
-        assert wrappers == []
+        assert _rows(wrappers) == _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_old"]
         assert ["`count` may be rebound" in gap.detail for gap in gaps] == ([True] if gapped else [])
 
     def test_class_alias_of_rebound_module_is_gap(self, probe_package: Callable[..., Path]) -> None:
@@ -464,7 +478,7 @@ class TestImportedClassAlias:
             },
         )
         wrappers, gaps = _read_package(pkg)
-        assert wrappers == []
+        assert _rows(wrappers) == [f"{_PKG}.sibling:_hidden"]
         (gap,) = gaps
         assert gap.kind is _GapKind.STATIC_UNRESOLVED
         assert "sibling._old" in gap.detail
@@ -685,7 +699,7 @@ class TestImportedClassAlias:
 
 
 def _assert_rows_or_gap(pkg: Path, *, dynamic: bool) -> list[str]:
-    """Check the static read of *pkg* never adds a row, and leaves a gap wherever it misses one of the import scan.
+    """Check the static read of *pkg* never adds a wrapper, and leaves a gap wherever it misses an import-scan row.
 
     With *dynamic*, the read must also carry exactly one gap saying the module namespace is not fully analysed. Returns
     the gap details for further checks.
@@ -693,8 +707,8 @@ def _assert_rows_or_gap(pkg: Path, *, dynamic: bool) -> list[str]:
     imported = _rows(find_deprecation_wrappers(_PKG))
     wrappers, gaps = _read_package(pkg)
     details = [gap.detail for gap in gaps]
-    # a row the import scan does not list is always wrong, and a missing one needs a gap saying why
-    assert set(_rows(wrappers)) <= set(imported)
+    # a row the import scan does not list is wrong unless it keeps a private name, and any difference needs a gap
+    _unpublished(_rows(wrappers), imported)
     assert _rows(wrappers) == imported or details
     assert sum(_DYNAMIC_NAMESPACE in detail for detail in details) == (1 if dynamic else 0)
     return details
@@ -1228,9 +1242,11 @@ class TestCallFormWrapping:
                 "sibling.py": sibling,
             }
         )
-        (live,) = find_deprecation_wrappers(_PKG)
+        # the private inputs have rows of their own wherever the published wrapper does not cover them
+        (live,) = [row for row in find_deprecation_wrappers(_PKG) if row.function == "old"]
         assert [layer.remove_in for layer in live._inner_schedules][-1:] == (["2.0"] if reported else [])
-        (row,), gaps = _read_package(pkg)
+        rows, gaps = _read_package(pkg)
+        (row,) = [row for row in rows if not row.function.startswith("_")]
         assert row.function == "old"
         assert [gap.detail for gap in gaps] == (
             [f"{_PKG}.old: factory input `{reported}` is not resolved"] if reported else []
@@ -1565,5 +1581,5 @@ class TestUncommonShapes:
         pkg = probe_package(files)
         imported = _rows(find_deprecation_wrappers(_PKG))
         wrappers, gaps = _read_package(pkg)
-        assert set(_rows(wrappers)) <= set(imported)
+        _unpublished(_rows(wrappers), imported)
         assert _rows(wrappers) == imported or gaps

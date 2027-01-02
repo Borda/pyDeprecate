@@ -105,7 +105,7 @@ The result is findings, gaps and an exit code, optionally written as a JSON or S
 
 !!! info "A green exit is not a complete audit"
 
-    A failed import of an explicitly requested target exits `3`. Skipped recursive imports and unresolved versions can produce gaps. Strict gates fail on recorded gaps. Some wrappers can be missed without a gap, including private module bindings in import mode and unrecognized dynamic declarations in static mode. Read the gaps and verify that the discovery scope covers the APIs you need to audit.
+    A failed import of an explicitly requested target exits `3`. Skipped recursive imports and unresolved versions can produce gaps. Strict gates fail on recorded gaps. Some wrappers can be missed without a gap, including unrecognized dynamic declarations in static mode. Read the gaps and verify that the discovery scope covers the APIs you need to audit.
 
 ## What it does not do
 

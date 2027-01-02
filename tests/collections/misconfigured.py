@@ -37,7 +37,7 @@ _DEPRS_CASE_OLD_ARGS: dict[str, Any] = {"deprecated_in": "0.1", "remove_in": "0.
 # targeted `filterwarnings` entries in pyproject.toml (scoped by message + `deprecate._types` module).
 
 
-# The underscore keeps this callable out of the audit scan of the module: a public name would add a row for it.
+# Only the import scan lists this callable, under its private name: a source read does not see metadata set by hand.
 def _legacy_metadata_only(value: int = 1) -> int:
     """Represent a callable decorated by pyDeprecate before the v0.13 metadata split.
 

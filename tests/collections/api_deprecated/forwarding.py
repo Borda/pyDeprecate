@@ -374,8 +374,8 @@ def make_explicit_notify_no_versions_warns() -> Callable[[int], int]:
 # Capturing ``DeprecationConfig`` in a closure variable inside ``packing()`` keeps
 # the metadata reachable even after PEP 702 overwrites the attribute.
 #
-# Both intermediate bindings are underscore-prefixed so ``find_deprecation_wrappers``
-# skips them: the inner pyDeprecate wrapper is exposed through PEP 702, which sets a
+# The outer binding is private, and the public ``pep702_inner`` already answers for its schedule, so
+# ``find_deprecation_wrappers`` gives it no row: the inner pyDeprecate wrapper is exposed through PEP 702, which sets a
 # plain string ``__deprecated__`` and would otherwise crash ``validate_deprecation_wrapper``.
 # The public ``pep702_stacked`` re-export is a thunk function with no ``__deprecated__``
 # attribute, so the audit walker steps over it without probing.
@@ -405,8 +405,8 @@ def pep702_stacked(x: int) -> int:
 # not marked deprecated.
 #
 # This fixture is the B1b regression guard against re-introducing a clobber or leak path.
-# Both intermediate bindings are underscore-prefixed so audit walkers do not probe
-# the PEP 702-wrapped plain function as a pyDeprecate target.
+# The outer binding is private, and the public ``pep702_proxy_inner`` already answers for its schedule, so audit
+# walkers give it no row.
 pep702_proxy_inner = deprecated_class(deprecated_in="0.8", remove_in="1.0")(Pep702ProxyTarget)
 _pep702_proxy_stacked = typing_extensions.deprecated("use `Pep702ProxyTarget`")(pep702_proxy_inner)
 

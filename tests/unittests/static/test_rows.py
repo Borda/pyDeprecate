@@ -1,7 +1,9 @@
 """Unit tests for the rows a static run builds over proxies and classes, and the gaps it leaves beside them."""
 
+import sys
 from pathlib import Path
 from typing import Callable, Optional
+from unittest.mock import patch
 
 import pytest
 
@@ -9,7 +11,7 @@ from deprecate._cli.static import _static_policy_findings
 from deprecate._gaps import _STACKED_RENAME, _GapKind
 from deprecate._static.checks import _unresolved
 from deprecate._static.consts import _INNER_START
-from deprecate.audit import DeprecationWrapperInfo, find_deprecation_wrappers
+from deprecate.audit import DeprecationWrapperInfo, find_deprecation_wrappers, validate_deprecation_expiry
 from deprecate.audit._lifecycle import _expiry_findings
 from deprecate.audit._policy import _build_policy_spec, _policy_findings
 from deprecate.audit._scan import _collect_skipped_modules
@@ -33,6 +35,22 @@ _PUBLIC_CHILD = _MODEL + "class D(C): pass\n"
 _ACCEPTING_BASE = "class Shape:\n" + _GETTER + f"@{_RENAME}\nclass Box(Shape):\n    total: int\n"
 #: The rows the import scan lists for a nested class proxy ``Inner`` over a class with one renamed field.
 _INNER_RENAMES = ("Inner", "Inner.__init__", "Inner.__setstate__", "Inner.amount")
+#: Schedules of a wrapper that is due at version 2.0 and of one stacked over it that stays longer.
+_DUE, _LATER = "deprecated_in='1.0', remove_in='2.0'", "deprecated_in='1.0', remove_in='3.0'"
+#: A private class, not deprecated itself, with a deprecated method that is due.
+_PRIVATE_CLASS = f"{_HEADER}class _Base:\n    @deprecated({_DUE})\n    def old(self): pass\n"
+_PRIVATE_OLD = f"{_HEADER}@{_EXPIRED}\ndef _old(): pass\n"
+#: A descriptor and a metaclass whose attribute hooks raise, as those of an object that waits for its configuration.
+_HOOKED = (
+    "class Task(staticmethod):\n    def __getattribute__(self, name): raise RuntimeError('queue is not configured')\n"
+)
+_METACLASS = (
+    "class Meta(type):\n    armed = False\n    def __getattribute__(cls, name):\n"
+    "        if type.__getattribute__(Meta, 'armed') and name in ('__module__', '__qualname__'):\n"
+    "            raise RuntimeError('not configured')\n        return super().__getattribute__(name)\n"
+)
+#: The same metaclass, which refuses every read.
+_LOCKED = _METACLASS.replace(" and name in ('__module__', '__qualname__')", "")
 _NESTED = f"class Shop:\n    @{_RENAME}\n    class Order:\n        total: int\n"
 
 
@@ -138,11 +156,14 @@ class TestProxyMembers:
         ("source", "expected", "gapped"),
         [
             pytest.param(
-                _PRIVATE_BASE + _SWITCHED + "class Parcel(_B): pass\n", ["Parcel"], "Parcel", id="private-base"
+                _PRIVATE_BASE + _SWITCHED + "class Parcel(_B): pass\n",
+                ["Parcel", "_B.__init__", "_B.__setstate__", "_B.amount"],
+                "Parcel",
+                id="private-base",
             ),
             pytest.param(
                 _PRIVATE_BASE + "class _Middle(_B): pass\n" + _SWITCHED + "class Parcel(_Middle): pass\n",
-                ["Parcel"],
+                ["Parcel", "_B.__init__", "_B.__setstate__", "_B.amount"],
                 "Parcel",
                 id="distant-private-base",
             ),
@@ -154,7 +175,7 @@ class TestProxyMembers:
             ),
             pytest.param(
                 _PRIVATE_BASE + "class Shop:\n    " + _SWITCHED + "    class Parcel(_B): pass\n",
-                ["Shop.Parcel"],
+                ["Shop.Parcel", "_B.__init__", "_B.__setstate__", "_B.amount"],
                 "Shop.Parcel",
                 id="nested-in-class",
             ),
@@ -328,7 +349,7 @@ class TestClassMembers:
         pkg = probe_package({"__init__.py": source})
         static, gaps = _read_package(pkg, include_members=include_members)
         assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Widget.old"]
-        assert static == []
+        assert _rows(static) == ([f"{_PKG}:_Impl.old"] if include_members else [])
         assert [(gap.kind, gap.subject) for gap in gaps] == (
             [(_GapKind.STATIC_UNRESOLVED, (_PKG, "Widget"))] if gapped else []
         )
@@ -386,7 +407,7 @@ class TestClassMembers:
                     f"class Outer:\n    @deprecated_class({_SCHEDULE})\n    class Inner(_Base): pass\n"
                 },
                 [f"{_PKG}:Outer.Inner", f"{_PKG}:Outer.Inner.old"],
-                [f"{_PKG}:Outer.Inner"],
+                [f"{_PKG}:Outer.Inner", f"{_PKG}:_Base.old"],
                 True,
                 id="decorated-source-inherits-from-private-base",
             ),
@@ -646,13 +667,14 @@ class TestFieldRows:
                 + _PRIVATE_BASE
                 + "    size = 0\nclass _Child(_B): pass\n_alias = _B\n_item: Optional[_B] = _B()\n_size = _B.size\n"
                 "T = TypeVar('T', bound=_B)\nKey = NewType('Key', _B)\n_many = [_B(), _alias()]\n"
-                f"_known = isinstance(_item, _B)\nItems = Optional[_B]\n_Hidden = deprecated_class({_SCHEDULE})(_B)\n"
+                f"_known = isinstance(_item, _B)\nItems = Optional[_B]\n"
+                f"@deprecated_class({_SCHEDULE})\nclass _Hidden(_B): pass\n"
                 f"class _Shop:\n    @{_RENAME}\n    class _Item:\n        total: int\n_shops = [_Shop]\n"
                 "class Shop:\n    kind = _B\n    item: _B = field(default_factory=_B)\n    class _Part(_B): pass\n"
                 "    if True:\n        spare = [_B]\n"
                 "def read(item: _B = _B(), kind=_B) -> _B:\n    class Local(_B): pass\n    return kind\n",
                 True,
-                0,
+                4,  # ``_Hidden`` with the rename its proxy still serves
                 id="private-class-used-internally",
             ),
             pytest.param(
@@ -817,13 +839,13 @@ class TestFieldRows:
                     + _GETTER
                     + "class Card(_Box, Tagged): pass\n"
                 },
-                3,
+                5,  # the getter on three classes, and the hooks of ``_Box`` under its private name
                 [f"{_PKG}.Card: shadowed field aliases on _Box"],
                 id="accepted-getter-overridden",
             ),
             pytest.param(
                 {"__init__.py": _PRIVATE_BASE + _PRIVATE_BASE.replace("_B", "_D") + "class P(_B, _D): pass\n"},
-                3,
+                6,  # three for each base, the shadowed one under its private name
                 [f"{_PKG}.P: shadowed field aliases on _D"],
                 id="same-rename-on-private-bases",
             ),
@@ -845,7 +867,9 @@ class TestFieldRows:
         with _collect_skipped_modules() as skipped:
             live = find_deprecation_wrappers(_PKG)
         assert len(live) == count
-        assert _field_rows(static) == _field_rows(live)
+        # where a gap names a shadowed private base, only the import scan can also list that base
+        public = [row for row in live if not (gaps and row.function.startswith("_"))]
+        assert _field_rows(static) == _field_rows(public)
         assert [gap.detail for gap in found] == gaps
         assert len(skipped) == len(gaps)
 
@@ -905,7 +929,7 @@ class TestFieldRows:
 
         """
         static, gaps = _read_package(probe_package({"__init__.py": _FIELD_HEADER + _PRIVATE_BASE + source}))
-        assert not static
+        assert _rows(static) == [f"{_PKG}:{name}" for name in ("_B.__init__", "_B.__setstate__", "_B.amount")]
         assert len(gaps) == 1
         assert gap in gaps[0].detail
 
@@ -1587,3 +1611,743 @@ class TestPolicyGaps:
         assert not gaps
         reason = _unresolved(row)[_INNER_START]
         assert [part for part in reason.split("`") if part.endswith("()")] == named
+
+
+class TestPrivateBindings:
+    """A deprecated wrapper bound only under a private module-level name is audited by both scans."""
+
+    @pytest.mark.parametrize(
+        ("files", "expected"),
+        [
+            pytest.param({"__init__.py": _PRIVATE_OLD}, ["_old"], id="function"),
+            pytest.param(
+                {"__init__.py": f"{_HEADER}_LIMITS = deprecated_instance({{}}, {_DUE})\n"}, ["_LIMITS"], id="instance"
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}@deprecated_class({_DUE})\nclass _Parcel:\n"
+                    f"    @deprecated({_DUE})\n    def weigh(self): pass\n"
+                },
+                ["_Parcel", "_Parcel.weigh"],
+                id="class-with-deprecated-method",
+            ),
+            pytest.param({"__init__.py": f"{_PRIVATE_OLD}_alias = _old\n"}, ["_old"], id="own-name-before-alias"),
+            pytest.param({"__init__.py": f"{_PRIVATE_OLD}public = _old\n"}, ["public"], id="public-alias"),
+            pytest.param(
+                {"__init__.py": "from .core import _old\n", "core.py": _PRIVATE_OLD},
+                ["core:_old"],
+                id="imported-privately-elsewhere",
+            ),
+            pytest.param(
+                {"__init__.py": "", "api.py": "from .core import _old as old\n", "core.py": _PRIVATE_OLD},
+                ["api:old"],
+                id="published-by-another-module",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "",
+                    "api.py": f"{_HEADER}from .core import run\n_run = deprecated({_DUE})(run)\n",
+                    "core.py": "def run(): pass\n",
+                },
+                ["api:_run"],
+                id="wraps-function-of-another-module",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_OLD}public = deprecated({_LATER})(_old)\n"},
+                ["public"],
+                id="inner-layer-of-public-wrapper",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_OLD}_outer = deprecated({_LATER})(_old)\n"},
+                ["_outer"],
+                id="inner-layer-of-private-wrapper",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_OLD}class Service:\n    run = _old\n"}, ["Service.run"], id="class-member"
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_OLD}@deprecated(target=_old, {_LATER})\ndef older(): pass\n"},
+                ["older", "_old"],
+                id="target-of-another-wrapper",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_HEADER}class _Base:\n    @deprecated({_DUE})\n    def old(self): pass\n"},
+                ["_Base.old"],
+                id="method-of-private-class",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_CLASS}class Service(_Base): pass\n"},
+                ["Service.old"],
+                id="private-class-with-public-subclass",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_CLASS}class _Child(_Base): pass\n"},
+                ["_Base.old"],
+                id="private-subclass-repeats-nothing",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_CLASS}class Service(_Base):\n    def old(self): pass\n"},
+                ["_Base.old"],
+                id="public-subclass-overrides-method",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_PRIVATE_CLASS}class New: pass\n"
+                    f"Service = deprecated_class(target=New, {_LATER})(_Base)\n"
+                },
+                ["Service"],
+                id="private-class-behind-replacing-proxy",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}class Service:\n    class _State:\n"
+                    f"        @deprecated({_DUE})\n        def old(self): pass\n"
+                },
+                [],
+                id="private-class-nested-in-public-one",
+            ),
+            pytest.param(
+                {"__init__.py": "from .core import _Base\n", "core.py": _PRIVATE_CLASS},
+                ["core:_Base.old"],
+                id="private-class-imported-elsewhere",
+            ),
+            pytest.param(
+                {"__init__.py": f"import functools\n{_PRIVATE_OLD}_cached = functools.lru_cache(_old)\n"},
+                ["_old"],
+                id="copied-by-functools-wrapper",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"import functools\n{_HEADER}class _Base:\n    @functools.lru_cache(maxsize=None)\n"
+                    f"    @deprecated({_DUE})\n    def old(self): pass\n"
+                },
+                ["_Base.old"],
+                id="cached-method-of-private-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_PRIVATE_OLD}class _Base:\n    run = _old\n"
+                    f"_Parcel = deprecated_class({_LATER})(_Base)\n"
+                },
+                ["_Parcel", "_Parcel.run"],
+                id="member-behind-private-proxy",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_OLD}class _Base:\n    run = deprecated({_LATER})(_old)\n"},
+                ["_Base.run"],
+                id="inner-layer-of-private-class-member",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_PRIVATE_OLD}class _A:\n    run = _old\n"
+                    f"class _Z:\n    run = deprecated({_LATER})(_old)\n"
+                },
+                ["_Z.run"],
+                id="stack-in-later-private-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_PRIVATE_OLD}class _A:\n    run = deprecated({_LATER})(_old)\n"
+                    "class _Z:\n    run = _old\n"
+                },
+                ["_A.run"],
+                id="stack-in-earlier-private-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_PRIVATE_OLD}class _A:\n    run = deprecated({_LATER})(_old)\n"
+                    f"class _Z:\n    run = deprecated({_LATER})(_old)\n"
+                },
+                ["_A.run", "_Z.run"],
+                id="two-stacks-over-one-function",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_PRIVATE_CLASS}class Service(_Base): pass\n"
+                    f"_Parcel = deprecated_class({_LATER})(_Base)\n"
+                },
+                ["Service.old", "_Parcel"],
+                id="private-proxy-beside-public-subclass",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}@deprecated_class({_LATER})\nclass Service:\n    class _State:\n"
+                    f"        @deprecated({_DUE})\n        def old(self): pass\n"
+                },
+                ["Service"],
+                id="private-class-nested-in-deprecated-one",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from .core import Service as _Service\n",
+                    "core.py": f"{_HEADER}@deprecated_class({_LATER})\nclass Service:\n    class _State:\n"
+                    f"        @deprecated({_DUE})\n        def old(self): pass\n",
+                },
+                ["core:Service"],
+                id="private-import-of-public-proxy",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from deprecate import deprecated_class, deprecated_fields\n"
+                    f"@deprecated_fields({{'old': 'new'}}, {_DUE})\nclass Base:\n"
+                    f"    def __init__(self, new=1): self.new = new\n_Old = deprecated_class({_LATER})(Base)\n"
+                },
+                ["Base.__init__", "Base.__setstate__", "Base.old", "_Old"],
+                id="private-proxy-of-class-with-renamed-field",
+            ),
+            pytest.param(
+                {"__init__.py": f"{_HEADER}class _Base:\n    @deprecated({_DUE})\n    def __old(self): pass\n"},
+                ["_Base._Base__old"],
+                id="mangled-method-of-private-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from deprecate import deprecated_fields\n"
+                    f"@deprecated_fields({{'old': 'new'}}, {_DUE})\nclass _Base:\n"
+                    "    def __init__(self, new=1): self.new = new\nclass _Child(_Base):\n    old = 3\n"
+                },
+                ["_Base.__init__", "_Base.__setstate__", "_Base.old"],
+                id="private-subclass-shadows-renamed-field",
+            ),
+        ],
+    )
+    def test_listed_once_under_best_name(
+        self, probe_package: Callable[..., Path], files: dict[str, str], expected: list[str]
+    ) -> None:
+        """Every wrapper has one row: a public name wins, then the private name in its defining module.
+
+        A library deprecates an internal helper that plugins still call. Nothing but the underscore tells it from a
+        public one, so its deadline must be checked too. Where a listed wrapper already answers for it, as the outer
+        layer of a stack or as a class member, a second row would only repeat the same finding.
+        """
+        pkg = probe_package(files)
+        rows, gaps = _read_package(pkg)
+        names = [f"{_PKG}.{name}" if ":" in name else f"{_PKG}:{name}" for name in expected]
+        assert (_rows(rows), gaps) == (names, [])
+        assert _rows(find_deprecation_wrappers(_PKG)) == names
+
+    @pytest.mark.parametrize(
+        ("holder", "expected"),
+        [
+            pytest.param("class Service:\n    backend = _Parcel\n", ["Service.backend"], id="public-class"),
+            pytest.param(
+                f"@deprecated_class({_LATER})\nclass Service:\n    backend = _Parcel\n",
+                ["Service", "Service.backend"],
+                id="public-proxy",
+            ),
+            pytest.param(
+                f"@deprecated_class({_LATER})\nclass _Box:\n    content = _Parcel\n",
+                ["_Box", "_Box.content"],
+                id="private-proxy-that-sorts-first",
+            ),
+            pytest.param(
+                f"@deprecated_class({_LATER})\nclass _Tray:\n    content = _Parcel\n",
+                ["_Parcel", "_Tray"],
+                id="private-proxy-that-sorts-last",
+            ),
+            pytest.param(
+                f"class Service:\n    backend = deprecated_class({_LATER})(_Parcel)\n",
+                ["Service.backend"],
+                id="wrapped-once-more",
+            ),
+        ],
+    )
+    def test_method_of_proxy_held_by_another_class(
+        self, probe_package: Callable[..., Path], holder: str, expected: list[str]
+    ) -> None:
+        """A deprecated method keeps its deadline when its private class is an attribute of another class.
+
+        A service keeps its old backend class as an attribute, the usual way to make it replaceable. The row of that
+        attribute answers for the class alone, so the earlier deadline of a method must be listed beside it, whatever
+        the holder is called.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"{_HEADER}@deprecated_class({_LATER})\nclass _Parcel:\n"
+                f"    @deprecated({_DUE})\n    def weigh(self): pass\n{holder}"
+            }
+        )
+        names = sorted(f"{_PKG}:{name}" for name in [*expected, "_Parcel.weigh"])
+        assert sorted(_rows(find_deprecation_wrappers(_PKG))) == names
+        rows, gaps = _read_package(pkg)
+        assert sorted(_rows(rows)) == names
+        assert gaps == []
+
+    @pytest.mark.parametrize(
+        ("proxy", "holder", "gaps"),
+        [
+            pytest.param("Parcel", "_backend = Parcel", [], id="private-attribute"),
+            pytest.param("Parcel", "backend = Parcel", [], id="public-attribute"),
+            pytest.param("_Parcel", "_backend = _Parcel", [], id="private-proxy"),
+            pytest.param(
+                "Parcel",
+                f"backend = deprecated_class({_LATER})(_Source)",
+                [f"{_PKG}.Service.backend: members of a nested class proxy are not audited"],
+                id="another-proxy-of-the-same-class",
+            ),
+        ],
+    )
+    def test_gap_of_proxy_held_by_another_class(
+        self, probe_package: Callable[..., Path], proxy: str, holder: str, gaps: list[str]
+    ) -> None:
+        """A strict static run passes when a class merely holds a proxy whose methods are listed at module level.
+
+        A service keeps the deprecated class as its replaceable backend. Nothing is left unread, so a gap would fail a
+        CI gate for no reason. A proxy built inside the service is another deprecation of the same class: no
+        module-level name leads to it, so its gap stays.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"{_HEADER}class _Source:\n    @deprecated({_DUE})\n    def weigh(self): pass\n"
+                f"{proxy} = deprecated_class({_LATER})(_Source)\nclass Service:\n    {holder}\n"
+            }
+        )
+        rows, found = _read_package(pkg)
+        assert f"{_PKG}:{proxy}.weigh" in _rows(rows)
+        assert [gap.detail for gap in found] == gaps
+
+    @pytest.mark.parametrize(
+        ("files", "expected"),
+        [
+            pytest.param(
+                {"__init__.py": f"{_PRIVATE_OLD}{_HOOKED}_task = Task(_old)\ndel _old\n"}, ["_task"], id="static-method"
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}import privdep\nfrom json import dumps\n"
+                    f"_dumps = deprecated({_DUE})(dumps)\n",
+                    "../privdep.py": f"{_HOOKED}task = Task(len)\n",
+                },
+                ["_dumps"],
+                id="static-method-in-another-package",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": "from privdep import Old as _Old\n",
+                    "../privdep.py": f"{_HEADER}{_METACLASS}class Base(metaclass=Meta): pass\n"
+                    f"Old = deprecated_class({_DUE})(Base)\nMeta.armed = True\n",
+                },
+                [],
+                id="class-of-another-package",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_METACLASS}class _Old(metaclass=Meta):\n    __deprecated__ = 'Use New'\n"
+                    "Meta.armed = True\n"
+                },
+                ["_Old"],
+                id="pep702-class",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}{_LOCKED}class _Base(metaclass=Meta): pass\n"
+                    f"_Old = deprecated_class({_DUE})(_Base)\nMeta.armed = True\n"
+                },
+                ["_Old"],
+                id="class-behind-proxy",
+            ),
+            pytest.param(
+                {
+                    "__init__.py": f"{_HEADER}{_LOCKED}class _Base(metaclass=Meta): pass\n"
+                    f"@deprecated_class({_DUE})\nclass _Old:\n    settings = _Base\nMeta.armed = True\n"
+                },
+                ["_Old"],
+                id="class-held-by-class-behind-proxy",
+            ),
+        ],
+    )
+    def test_attribute_hook_behind_private_name(
+        self,
+        probe_package: Callable[..., Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        files: dict[str, str],
+        expected: list[str],
+    ) -> None:
+        """Objects that refuse an attribute read do not stop the scan of private names.
+
+        A task queue registers functions in a ``staticmethod`` subclass that raises until the queue is configured, and a
+        settings class does the same in its metaclass. Releases that skipped private names never touched them, so the
+        audit of such a project must keep working.
+        """
+        probe_package(files)
+        monkeypatch.syspath_prepend(str(tmp_path))
+        # the patch drops the dependency again, so no later scan finds it among the loaded modules
+        with patch.dict(sys.modules):
+            rows = find_deprecation_wrappers(_PKG, include_pep702=True)
+        assert _rows(rows) == [f"{_PKG}:{name}" for name in expected]
+
+    def test_helpers_that_wrap_each_other(self, probe_package: Callable[..., Path]) -> None:
+        """Two private helpers whose ``__wrapped__`` links form a loop keep their deadlines in the import scan.
+
+        A module patches ``__wrapped__`` by hand to point a pair of helpers at each other. Each one then looks like an
+        inner layer of the other, so one row must carry both schedules instead of none.
+        """
+        probe_package(
+            {
+                "__init__.py": f"{_PRIVATE_OLD}@deprecated({_LATER})\ndef _older(): pass\n"
+                "_old.__wrapped__, _older.__wrapped__ = _older, _old\n"
+            }
+        )
+        (row,) = find_deprecation_wrappers(_PKG)
+        deadlines = {config.remove_in for config in (row.deprecated_info, *row._inner_schedules)}
+        assert (row.function, deadlines) == ("_old", {"2.0", "3.0"})
+
+    def test_expired_helper_is_reported(self, probe_package: Callable[..., Path]) -> None:
+        """An internal helper past its removal version fails the expiry check.
+
+        A release check runs at version 2.0, when a helper with ``remove_in="2.0"`` must be gone. Before, the audit
+        passed without a word about it.
+        """
+        probe_package({"__init__.py": _PRIVATE_OLD})
+        (message,) = validate_deprecation_expiry(_PKG, current_version="2.0")
+        assert f"`{_PKG}._old` was scheduled for removal in version 2.0" in message
+
+    def test_excluded_module_does_not_cover_helper(self, probe_package: Callable[..., Path]) -> None:
+        """A helper stays listed when only an excluded module publishes it.
+
+        A project excludes its frozen compatibility package, which re-exports a helper from the audited core. The
+        exclusion covers that package alone, so the helper's own deadline is still due.
+        """
+        pkg = probe_package(
+            {"__init__.py": "", "core.py": _PRIVATE_OLD, "compat.py": "from .core import _old as old\n"}
+        )
+        exclude = (f"{_PKG}.compat",)
+        rows, _ = _read_package(pkg, exclude=exclude)
+        assert _rows(rows) == _rows(find_deprecation_wrappers(_PKG, exclude=exclude)) == [f"{_PKG}.core:_old"]
+
+    def test_private_import_from_excluded_module(self, probe_package: Callable[..., Path]) -> None:
+        """A private import does not bring back a deprecated class that the audit excludes.
+
+        A project excludes its frozen legacy module, and one audited module still uses a class from it internally.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": "from .legacy import Old as _Old\n",
+                "legacy.py": f"{_HEADER}@deprecated_class({_DUE})\nclass Old: pass\n",
+            }
+        )
+        exclude = (f"{_PKG}.legacy",)
+        assert _rows(_read_package(pkg, exclude=exclude)[0]) == []
+        assert _rows(find_deprecation_wrappers(_PKG, exclude=exclude)) == []
+
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            pytest.param("from privdep import old as _old\n", [], id="function"),
+            pytest.param("from privdep import Parcel as _Parcel\n", [], id="class-proxy"),
+            pytest.param("from privdep import Base as _Base\n", [], id="class-with-deprecated-method"),
+            pytest.param("from privdep import Base\n_go = Base.old\n", [], id="method"),
+            pytest.param("from privdep import Rewrapped as _Rewrapped\n", [], id="class-proxy-of-another-module"),
+            pytest.param("from privdep import Base\n_Inner = Base.Inner\n", [], id="nested-class-proxy"),
+            pytest.param("from privdep import cached as _cached\n", [], id="cached-function"),
+            pytest.param(
+                "from privdep import Base\nclass _Compat:\n    go = Base.old\n", [], id="method-in-private-class"
+            ),
+            pytest.param(
+                "from privdep import Late\nclass _Sub(Late): pass\n", [], id="private-subclass-inherits-constructor"
+            ),
+            pytest.param(
+                f"{_HEADER}from privdep import Plain\n_Old = deprecated_class({_DUE})(Plain)\n",
+                ["_Old"],
+                id="own-wrapper-of-foreign-class",
+            ),
+            pytest.param(
+                f"{_HEADER}from privdep import run\n_run = deprecated({_DUE})(run)\n",
+                ["_run"],
+                id="own-wrapper-of-foreign-function",
+            ),
+        ],
+    )
+    def test_private_import_of_dependency(
+        self,
+        probe_package: Callable[..., Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        source: str,
+        expected: list[str],
+    ) -> None:
+        """A dependency's deadline never becomes a finding of the package that imports it privately.
+
+        A project imports a deprecated helper under an underscore alias until it can move on. Its own release check
+        must not fail because the dependency is late. A wrapper the project itself puts around a foreign class counts.
+        """
+        root = tmp_path / "dependency"
+        root.mkdir()
+        (root / "privdep.py").write_text(
+            f"{_HEADER}import functools\n@functools.lru_cache\n@deprecated({_DUE})\ndef cached(): pass\n"
+            f"@deprecated({_DUE})\ndef old(): pass\n@deprecated_class({_DUE})\nclass Parcel: pass\n"
+            f"class Base:\n    @deprecated({_DUE})\n    def old(self): pass\n"
+            f"    @deprecated_class({_DUE})\n    class Inner: pass\nclass Plain: pass\ndef run(): pass\n"
+            f"class Late:\n    @deprecated({_DUE})\n    def __init__(self): pass\n"
+            f"from privdep_impl import Impl\nRewrapped = deprecated_class({_DUE})(Impl)\n"
+        )
+        (root / "privdep_impl.py").write_text("class Impl: pass\nImpl.__module__ = 'privdep.impl'\n")
+        monkeypatch.syspath_prepend(str(root))
+        pkg = probe_package({"__init__.py": source})
+        names = [f"{_PKG}:{name}" for name in expected]
+        # the patch drops the dependency again, so no later scan finds it among the loaded modules
+        with patch.dict(sys.modules):
+            assert _rows(find_deprecation_wrappers(_PKG)) == names
+            # a pyDeprecate wrapper also carries the PEP 702 marker, which must not bring it back
+            assert _rows(find_deprecation_wrappers(_PKG, include_pep702=True)) == names
+        assert _rows(_read_package(pkg)[0]) == names
+
+    def test_shim_around_dependency_wrapper(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A shim that copies the metadata of a dependency's wrapper does not take over its deadline.
+
+        A project adapts a deprecated function of a dependency with ``functools.wraps`` until it can move on.
+        """
+        root = tmp_path / "dependency"
+        root.mkdir()
+        (root / "privdep.py").write_text(f"{_HEADER}@deprecated({_DUE})\ndef old(): pass\n")
+        monkeypatch.syspath_prepend(str(root))
+        probe_package({"__init__.py": "import functools, privdep\n@functools.wraps(privdep.old)\ndef _shim(): pass\n"})
+        with patch.dict(sys.modules):
+            assert _rows(find_deprecation_wrappers(_PKG)) == []
+
+    def test_wrapper_of_unknown_owner_is_gap(
+        self, probe_package: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A private import of a dependency's wrapper around a third package is a gap, not a finding.
+
+        The wrapper names the standard library, so nothing tells whether the project or its dependency created it. A
+        release check must not fail on a deadline that may belong to the dependency, nor pass over it in silence.
+        """
+        root = tmp_path / "dependency"
+        root.mkdir()
+        (root / "privdep.py").write_text(f"{_HEADER}import json\nold = deprecated({_DUE})(json.dumps)\n")
+        monkeypatch.syspath_prepend(str(root))
+        probe_package({"__init__.py": "from privdep import old as _old\nclass _Compat:\n    go = _old\n"})
+        with patch.dict(sys.modules), _collect_skipped_modules() as gaps:
+            assert find_deprecation_wrappers(_PKG) == []
+        reason = "package `privdep` holds the same wrapper; its owner is unknown"
+        assert gaps == {f"{_PKG}._old": reason, f"{_PKG}._Compat.go": reason}
+
+    @pytest.mark.parametrize("include_pep702", [pytest.param(False, id="default"), pytest.param(True, id="pep702")])
+    def test_lazy_member_of_private_class_stays_asleep(
+        self, probe_package: Callable[..., Path], include_pep702: bool
+    ) -> None:
+        """A lazy object kept in a private class is not loaded, and cannot stop the audit of everything else.
+
+        A project keeps its settings in a helper class, as an object that loads them on first access and raises until
+        the application is configured. An audit in CI never configures it.
+        """
+        probe_package(
+            {
+                "__init__.py": f"{_PRIVATE_OLD}class _Lazy:\n"
+                "    def _load(self, *args): raise RuntimeError('settings are not configured')\n"
+                "    __class__ = property(_load)\n    __getattr__ = _load\n"
+                "class _Meta(type):\n    def __getattribute__(cls, name): raise RuntimeError(name)\n"
+                "class _Cache:\n    settings = _Lazy()\nclass _Backend(metaclass=_Meta): pass\n"
+            }
+        )
+        rows = find_deprecation_wrappers(_PKG, include_pep702=include_pep702)
+        assert _rows(rows) == [f"{_PKG}:_old"]
+
+    def test_property_subclass_with_hook(self, probe_package: Callable[..., Path]) -> None:
+        """A custom property in a private class, which computes its getter, cannot stop the audit of everything else.
+
+        Frameworks subclass ``property`` and resolve the getter on demand, which fails outside a running application.
+        """
+        probe_package(
+            {
+                "__init__.py": f"{_PRIVATE_OLD}class _Setting(property):\n    def __getattribute__(self, name):\n"
+                "        raise RuntimeError('no application')\n"
+                f"class _Store:\n    @_Setting\n    @deprecated({_DUE})\n    def value(self): pass\n"
+            }
+        )
+        with _collect_skipped_modules() as gaps:
+            assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_old"]
+        assert gaps == {f"{_PKG}._Store.value": "the object around the method is not read"}
+
+    def test_lazy_member_hidden_by_replacement_is_no_gap(self, probe_package: Callable[..., Path]) -> None:
+        """A lazy object that callers of a replaced private class can no longer reach leaves a strict audit clean."""
+        probe_package(
+            {
+                "__init__.py": f"{_HEADER}class Lazy:\n    def __getattr__(self, name): raise RuntimeError(name)\n"
+                f"class New: pass\n@deprecated_class({_DUE.replace('target=None, ', '')}, target=New)\n"
+                "class _Old:\n    settings = Lazy()\n"
+            }
+        )
+        with _collect_skipped_modules() as gaps:
+            assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_Old"]
+        assert gaps == {}
+
+    def test_lazy_member_behind_private_proxy(self, probe_package: Callable[..., Path]) -> None:
+        """A lazy object in a deprecated private class is not loaded, and the gap names the members left out.
+
+        A web project keeps its settings as an object that loads them on first use, in an internal class it deprecates.
+        v0.17.0 never looked at that class, so the audit must neither stop nor open a connection now.
+        """
+        probe_package(
+            {
+                "__init__.py": f"{_HEADER}loaded = []\nclass Lazy:\n    def _load(self, *args): loaded.append(1)\n"
+                f"    __class__ = property(_load)\n    __getattr__ = _load\n"
+                f"@deprecated_class({_DUE})\nclass _Old:\n    backend = Lazy()\n@deprecated({_DUE})\ndef live(): pass\n"
+            }
+        )
+        with _collect_skipped_modules() as gaps:
+            rows = find_deprecation_wrappers(_PKG)
+        assert _rows(rows) == [f"{_PKG}:live", f"{_PKG}:_Old"]
+        assert gaps == {f"{_PKG}._Old": "member `backend` can run code when it is read; class members are not audited"}
+        assert sys.modules[_PKG].loaded == []
+
+    def test_task_object_listed_elsewhere_is_no_gap(self, probe_package: Callable[..., Path]) -> None:
+        """A registered helper reused as a method is checked under its own name, so nothing is left to report."""
+        probe_package(
+            {
+                "__init__.py": f"{_HEADER}class Task:\n    def __init__(self, func): self.__wrapped__ = func\n"
+                f"@Task\n@deprecated({_DUE})\ndef _run(): pass\nclass _Jobs:\n    run = _run\n"
+            }
+        )
+        with _collect_skipped_modules() as gaps:
+            assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_run"]
+        assert gaps == {}
+
+    def test_class_with_odd_namespace(self, probe_package: Callable[..., Path]) -> None:
+        """A generated class with a key that is no string does not end the scan.
+
+        ``type(name, bases, namespace)`` accepts such a key with a warning only, and v0.17.0 could scan the module.
+        """
+        probe_package({"__init__.py": f"{_PRIVATE_OLD}Odd = type('Odd', (), {{1: 2, 'label': 3}})\n"})
+        assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_old"]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(f"{_PRIVATE_CLASS}_old = _Base().old\ndel _Base\n", id="bound-method"),
+            pytest.param(
+                f"{_HEADER}class Task:\n    def __init__(self, func): self.__wrapped__ = func\n"
+                f"    def __call__(self): pass\n@Task\n@deprecated({_DUE})\ndef _old(): pass\n",
+                id="task-object",
+            ),
+            pytest.param(
+                f"{_HEADER}import functools\nclass Task:\n"
+                "    def __init__(self, func): functools.update_wrapper(self, func)\n    def __call__(self): pass\n"
+                "    def __getattribute__(self, name):\n"
+                "        if name == '__module__': raise RuntimeError('no backend')\n"
+                "        return object.__getattribute__(self, name)\n"
+                f"@Task\n@deprecated({_DUE})\ndef _old(): pass\n",
+                id="task-object-with-copied-metadata",
+            ),
+            pytest.param(
+                f"{_HEADER}class Task:\n    __slots__ = ('__wrapped__',)\n"
+                "    def __init__(self, func): self.__wrapped__ = func\n    def __call__(self): pass\n"
+                f"@Task\n@deprecated({_DUE})\ndef _old(): pass\n",
+                id="task-object-with-slots",
+            ),
+        ],
+    )
+    def test_wrapper_held_by_another_object(self, probe_package: Callable[..., Path], source: str) -> None:
+        """A private name that holds a wrapper indirectly still lists it.
+
+        A module exposes the method of a shared instance as an internal function, or registers a helper with a task
+        queue whose decorator returns a task object. The deadline is on the function inside.
+        """
+        probe_package({"__init__.py": source})
+        assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:_old"]
+
+    def test_members_of_private_nested_proxy(self, probe_package: Callable[..., Path]) -> None:
+        """A private nested class that is itself deprecated keeps its row, also beside a module-level alias.
+
+        A service deprecates its internal state class and publishes it under a second name. v0.17.0 lists both names,
+        and a baseline may hold either. The methods of such a class are not audited.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"{_HEADER}class Service:\n    @deprecated_class({_LATER})\n    class _State:\n"
+                f"        @deprecated({_DUE})\n        def old(self): pass\n"
+            }
+        )
+        assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Service._State"]
+        rows, gaps = _read_package(pkg)
+        assert _rows(rows) == [f"{_PKG}:Service._State"]
+        # static mode names the nested proxy by a gap instead of reading its members, as for a public one
+        assert ["nested class proxy" in gap.detail for gap in gaps] == [True]
+
+    def test_published_private_nested_proxy_keeps_row(self, probe_package: Callable[..., Path]) -> None:
+        """A public module-level alias does not remove the row of a private nested class.
+
+        v0.17.0 lists the class under both names, so dropping one would make a stored baseline stop matching.
+        """
+        source = f"{_HEADER}class Service:\n    @deprecated_class({_LATER})\n    class _State: pass\n"
+        probe_package({"__init__.py": f"{source}State = Service._State\n"})
+        assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:Service._State", f"{_PKG}:State"]
+
+    @pytest.mark.parametrize(
+        ("name", "rows", "gaps"),
+        [
+            pytest.param("Service", ["Service._old"], [], id="public-class"),
+            pytest.param("_Service", [], ["_Service._old"], id="private-class"),
+        ],
+    )
+    def test_member_behind_transparent_object(
+        self, probe_package: Callable[..., Path], name: str, rows: list[str], gaps: list[str]
+    ) -> None:
+        """A deprecated class method under a tracing object is listed or a gap, never silently missing.
+
+        Tracing libraries return an object that presents itself as the ``classmethod`` it wraps. v0.17.0 lists such a
+        member of a public class. In a private class the scan does not read unknown objects, so it says so.
+        """
+        probe_package(
+            {
+                "__init__.py": f"{_HEADER}class Traced:\n    def __init__(self, func): self.__wrapped__ = func\n"
+                "    __class__ = property(lambda self: type(self.__wrapped__))\n"
+                "    def __getattr__(self, name): return getattr(self.__wrapped__, name)\n"
+                f"class {name}:\n    @Traced\n    @classmethod\n    @deprecated({_DUE})\n    def _old(cls): pass\n"
+            }
+        )
+        with _collect_skipped_modules() as found:
+            assert _rows(find_deprecation_wrappers(_PKG)) == [f"{_PKG}:{row}" for row in rows]
+        assert list(found) == [f"{_PKG}.{gap}" for gap in gaps]
+
+    def test_private_class_a_decorator_may_replace(self, probe_package: Callable[..., Path]) -> None:
+        """Static mode reports a private class whose decorator it cannot read, instead of staying silent.
+
+        A registry decorator attaches a deprecated method to an internal class. The source of the class shows none, so
+        the scan can only say that it did not look.
+        """
+        pkg = probe_package(
+            {
+                "__init__.py": f"{_PRIVATE_OLD}def register(cls):\n    cls.old = _old\n    return cls\n"
+                "@register\nclass _Handler: pass\n"
+            }
+        )
+        rows, gaps = _read_package(pkg)
+        assert _rows(rows) == [f"{_PKG}:_old"]
+        assert ["a decorator may replace the class" in gap.detail for gap in gaps] == [True]
+
+    def test_private_pep702_symbols(self, probe_package: Callable[..., Path]) -> None:
+        """Private symbols marked only with ``warnings.deprecated`` are listed when the caller asks for such markers.
+
+        A team marks internal helpers for its type checker and audits every marker before a major release. A symbol
+        imported privately from a sibling module is listed once, where it is defined.
+        """
+        probe_package(
+            {
+                "__init__.py": "from .core import _old\n",
+                "core.py": "from typing_extensions import deprecated\n@deprecated('Use `new`.')\ndef _old(): pass\n"
+                "@deprecated('Use `New`.')\nclass _Old: pass\n"
+                "class _Base:\n    @deprecated('Use `run`.')\n    def go(self): pass\n"
+                "@deprecated('Use `run`.')\ndef _start(self): pass\nclass Service:\n    start = _start\n"
+                "@deprecated('Use `run`.')\ndef _stop(self): pass\nclass Outer:\n    class Inner:\n"
+                "        stop = _stop\n",
+            }
+        )
+        rows = find_deprecation_wrappers(_PKG, include_pep702=True)
+        names = ("Outer.Inner.stop", "Service.start", "_Base.go", "_Old", "_old")
+        assert sorted(_rows(rows)) == [f"{_PKG}.core:{name}" for name in names]
+        assert find_deprecation_wrappers(_PKG) == []
+
+    def test_unrecursive_package_scan(self, probe_package: Callable[..., Path]) -> None:
+        """A scan of the package file alone lists a helper the package imports privately.
+
+        The submodule that defines the helper is not visited, and such a scan attributes public re-exports to the
+        package as well.
+        """
+        pkg = probe_package({"__init__.py": "from .core import _old\n", "core.py": _PRIVATE_OLD})
+        rows, _ = _read_package(pkg, recursive=False)
+        assert _rows(rows) == _rows(find_deprecation_wrappers(_PKG, recursive=False)) == [f"{_PKG}:_old"]

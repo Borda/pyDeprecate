@@ -574,7 +574,11 @@ class Parcel(make_base()):
         return 3
 """
         pkg = _pkg_with_files(tmp_path / "gappkg", {"__init__.py": source})
-        baseline = _write_baseline(tmp_path / "baseline.json", [f"expired:gappkg:{symbol}"])
+        # the private base lists its own rename, which the team accepted as well
+        accepted = [f"expired:gappkg:{name}" for name in ("[weight.lb]_Base.__init__", "[weight.lb]_Base.__setstate__")]
+        baseline = _write_baseline(
+            tmp_path / "baseline.json", [*accepted, "expired:gappkg:_Base.weight.lb", f"expired:gappkg:{symbol}"]
+        )
         with _record_run() as run:
             result = cmd_expiry(str(pkg), version="3.0", static=True, baseline=str(baseline))
         assert result == 0

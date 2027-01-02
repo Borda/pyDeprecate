@@ -12,7 +12,7 @@ import inspect
 import os
 import types
 import warnings
-from dataclasses import dataclass, field, is_dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import cached_property, wraps
 from typing import Any, Callable, Optional, Union
@@ -713,6 +713,24 @@ def _classify_member_api_type(member_name: str, descriptor_kind: Optional[str], 
     return mapped if has_mapping else plain
 
 
+#: What :func:`_type_entry` returns for a name that no class declares; ``None`` can be a declared value.
+_MISSING = object()
+
+
+def _type_entry(cls: type, name: str) -> Any:  # noqa: ANN401
+    """Return what the first class in *cls*'s MRO that declares *name* stores there, else :data:`_MISSING`.
+
+    Examples:
+        >>> _type_entry(bool, "real") is vars(int)["real"], _type_entry(bool, "missing") is _MISSING
+        (True, True)
+
+    """
+    namespace_of = type.__dict__["__dict__"].__get__
+    # Python 3.9 has no resolution order yet for a C extension type that nothing has used; it can only add to ``object``
+    bases = type.__dict__["__mro__"].__get__(cls) or (object,)
+    return next((namespace_of(base)[name] for base in bases if name in namespace_of(base)), _MISSING)
+
+
 def _classify_class_api_type(cls: type, has_mapping: bool) -> _ApiType:
     """Classify a deprecated class: a dataclass (its attributes when remapped) or any other class.
 
@@ -725,7 +743,8 @@ def _classify_class_api_type(cls: type, has_mapping: bool) -> _ApiType:
         ('dataclass', 'class')
 
     """
-    if is_dataclass(cls):
+    # `is_dataclass` by stored attributes, so no attribute hook of a metaclass runs
+    if _type_entry(cls, "__dataclass_fields__") is not _MISSING:
         return _ApiType.DATACLASS_ATTRIBUTES if has_mapping else _ApiType.DATACLASS
     return _ApiType.CLASS
 
@@ -746,8 +765,9 @@ def _classify_wrapper_api_type(
     if inspect.ismodule(wrapped_obj):
         return _ApiType.MODULE
 
-    if isinstance(wrapped_obj, _DeprecatedProxy):
-        while isinstance(wrapped_obj, _DeprecatedProxy):
+    # by the real type: `isinstance` also reads `__class__`, which a metaclass of the audited package can refuse
+    if issubclass(type(wrapped_obj), _DeprecatedProxy):
+        while issubclass(type(wrapped_obj), _DeprecatedProxy):
             wrapped_obj = wrapped_obj.wrapped
         # a proxy around a class reads as that class; around anything else it is a deprecated data instance
         return _classify_class_api_type(wrapped_obj, has_mapping) if inspect.isclass(wrapped_obj) else _ApiType.DATA
