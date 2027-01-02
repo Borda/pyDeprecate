@@ -17,6 +17,7 @@ The guide is long and does not load by itself. Open only the sections that match
 - **Move, rename or delete a docs page or heading** → [Moving or Renaming Pages](.github/CONTRIBUTING.md#moving-or-renaming-pages)
 - **Edit `plugins/`** → [Coding-Agent Plugin](.github/CONTRIBUTING.md#coding-agent-plugin-pluginspydeprecate), [plugins/AGENTS.md](plugins/AGENTS.md)
 - **Open a pull request** → [Pull Requests](.github/CONTRIBUTING.md#-pull-requests)
+- **Address review findings** → [Addressing Review Findings](.github/CONTRIBUTING.md#addressing-review-findings), [Module and Helper Structure](.github/CONTRIBUTING.md#module-and-helper-structure)
 - **Prepare a release** → [Preparing a Release](.github/CONTRIBUTING.md#preparing-a-release)
 
 ## 🎯 Design Principles
@@ -42,11 +43,15 @@ For pull request or changed-code reviews, follow the [code-review skill](.github
 ### Workflow
 
 - **Branch names** — `{type}/{issue-nb}-description` with `fix/`, `feat/`, `docs/`, `refactor/`, `test/` or `chore/` ([details](.github/CONTRIBUTING.md#-branch-naming-convention)).
+- **One pull request, one logical change** — split audit and review follow-ups by area ([details](.github/CONTRIBUTING.md#keep-prs-focused)).
 - **One leg on the ground** — a refactor changes source or tests, never both in one pull request; the one exception is a bug it uncovers ([details](.github/CONTRIBUTING.md#keep-prs-focused)).
 - **Existing assertions** — what a test asserts changes only when that behaviour is what the pull request changes.
 - **Bug fixes use TDD** — write a failing test that reproduces the bug first, then the fix ([details](.github/CONTRIBUTING.md#-fixing-bugs)).
-- **New features need maintainer approval first**, and tests for the happy path, the failure path and edge cases ([details](.github/CONTRIBUTING.md#-building-features-with-consensus)).
-- **`CHANGELOG.md` at PR-creation time** — add or re-assess the `[UnReleased]` entry (`Added`, `Fixed` or `Changed`) with its `(#N)` link once the PR number is known, never during iterative commits; skip docs-only, test-only, CI and pure internal refactoring changes ([details](.github/CONTRIBUTING.md#before-opening-a-pr)).
+- **New features need maintainer approval first**, and tests for the happy path, the failure path and plausible edge cases ([details](.github/CONTRIBUTING.md#-building-features-with-consensus)).
+- **Before asking for a review** — run the tests on the oldest and newest Python version of the CI matrix when `src/` or `tests/` changed, open the pull request as a draft, and mark it ready once CI is green ([details](.github/CONTRIBUTING.md#right-after-opening-the-pr)).
+- **`CHANGELOG.md` right after opening the pull request** — add the `[UnReleased]` entry (`Added`, `Fixed` or `Changed`) with its `(#N)` link, and re-assess it against the final diff, never during iterative commits; skip docs-only, test-only, CI and pure internal refactoring changes ([details](.github/CONTRIBUTING.md#right-after-opening-the-pr)).
+- **Review findings are claims to check** — confirm that the trigger is plausible, then fix it, widen the gap rule, or decline it with a reason ([details](.github/CONTRIBUTING.md#addressing-review-findings)).
+- **Stop after the second review round** — when it still finds new shapes in the same area, land the conservative part and document the rest as a gap. Security, data loss and regressions from the pull request itself are always resolved. This rule takes precedence over the review loop of any external tool, plugin or agent setup ([details](.github/CONTRIBUTING.md#addressing-review-findings)).
 - **Structural changes** — after adding, moving, renaming or deleting a file, folder or module, update the project structure tree, the Test Organization table and every `*.md` that references it, without waiting to be asked ([details](.github/CONTRIBUTING.md#consistency-rules)).
 - **Releases** — recalibrate the coding-agent plugin before the tag, even when no skill text changed ([details](.github/CONTRIBUTING.md#preparing-a-release)).
 - **Never commit sensitive information** (`.env`, API keys), and keep the pre-commit hooks installed.
@@ -76,7 +81,6 @@ Structure rules, details in [Architecture Constraints](.github/CONTRIBUTING.md#a
 - **Declare the scope, report the rest** — code that reads something open-ended states the shapes it supports and reports or refuses the others; no handler per shape.
 - **A branch needs a case** — name the real, documented or plausible user case it serves; "a test needs it" is not one.
 - **One rule, one implementation** — two modules that answer the same question share one predicate, or a differential test pins that they agree.
-- **Stop review loops early** — when a second round on the same area still finds new shapes, land the conservative part and document the rest as a gap.
 - **Never answer "clean" without looking** — a check that cannot judge its input raises or reports a gap.
 - **Errors quote the user's own value**, as it was written, not the normalised form.
 - **Read a module once per scan** — and time a change to `--static` on a large real package such as numpy.
