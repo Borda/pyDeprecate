@@ -80,7 +80,7 @@ Every later review of the same PR starts from a ledger of all earlier findings: 
 - **Withdrawn** means inspected evidence disproves a prior finding. Record the evidence in the ledger and remove the finding from the open count.
 - **Defect persists but its thread is resolved or outdated:** carry it forward as open in the current report and reference the earlier finding. Use inline output only where the host supports it and publication is authorized.
 - **Declined or deferred findings:** list them with the maintainer's stated reason. Without a stated reason, treat them as open.
-- **New shapes in an area from the second review round on:** do not list them one by one. Report one finding that names the family and asks for a wider gap rule or a documented limit, as [Addressing Review Findings](../../CONTRIBUTING.md#addressing-review-findings) requires. A regression from the latest commits stays a separate finding.
+- **New shapes in an area from the second review round on:** do not list them one by one. Report one finding that names the family and asks for a wider gap rule or a documented limit, as [Addressing Review Findings](../../CONTRIBUTING.md#addressing-review-findings) requires. Security exposure, data loss and a regression from any commit of the pull request stay separate findings, and must be resolved before the merge.
 - Review the diff since the last reviewed commit in full. Fix commits add new defects as often as they remove old ones.
 
 ## 5. Severity
@@ -92,16 +92,24 @@ Rate the trigger first, then the impact.
 **Impact, for a plausible trigger:**
 
 - **High:** wrong result, silent miss, crash, or CI break on a supported path or Python version; an audit gate that passes when it must fail, or that fails on a valid documented configuration; security exposure; data loss.
-- **Medium:** a false gap or false row on valid code whose shape the docs do not list as supported, doc or contract drift that misleads users, a copy-paste example or config that fails, a missing regression test for changed behavior, or a missing changelog entry for a user-facing change.
+- **Medium:** a false gap or false row on valid code outside the documented shapes and configurations, doc or contract drift that misleads users, a copy-paste example or config that fails, a missing regression test for changed behavior, or a missing changelog entry for a user-facing change.
 - **Low:** wording, style, or optional polish.
 
 **Rules for both:**
 
-- **A false gap is High only on documented code.** By contract, every recorded gap makes a `--strict` run exit `1`, so that exit alone does not raise the rating. It is High when the docs list the code shape or the configuration as supported, and Medium otherwise.
-- **Contrived triggers are never High**, except for security exposure or data loss. Group them into one finding per family: Medium when the code stays silent about the shape, Low when it already reports a gap and `--strict` exits `1` on it. A change that breaks that contract, so that a gap is printed while `--strict` exits `0`, is Medium when only a contrived trigger reaches it and High when a plausible one does.
+- **Contrived triggers are never High**, except for security exposure or data loss. Group them into one finding per family.
 - **Wrong guidance is Medium, not Low.** This covers docs, `docs/llms.txt` and plugin skills that lead a reader or an agent to wrong code, a wrong deletion or a wrong reading of an exit code.
 - **Same defect, same severity**, across review rounds and across stacked pull requests. Say what changed when you rate it differently.
 - **Check the spread.** When about half of the findings are High, test each one again against the trigger rule before you publish.
+
+**Gaps.** By contract, every recorded gap makes a `--strict` run exit `1`, so that exit alone does not raise a rating. A correct gap on an unsupported shape is not a defect. Rate the others with this table:
+
+| Defect                                                    | Plausible trigger | Contrived trigger |
+| --------------------------------------------------------- | ----------------- | ----------------- |
+| False gap on a documented code shape or configuration     | High              | Low               |
+| False gap on other valid code                             | Medium            | Low               |
+| No finding and no gap, outside the documented blind spots | High              | Medium            |
+| Gap printed, but `--strict` exits `0`                     | High              | Medium            |
 
 Start every inline comment with `[High]`, `[Medium]` or `[Low]`, the same severity as in the summary. Anchor a docs, changelog, or config finding on the file that needs the change, never on an unrelated source line, so the thread can be matched to its fix. A missing changelog entry belongs on `CHANGELOG.md`, or in the summary when that file is not in the diff.
 

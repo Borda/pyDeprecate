@@ -247,7 +247,8 @@ uv venv --python 3.9 .venv-3.9
 uv pip install --python .venv-3.9 -e ".[audit]" --group tests
 
 # before each review request, after `make docs-tests`
-.venv-3.9/bin/python -m pytest
+.venv-3.9/bin/python -m pytest          # Linux and macOS
+.venv-3.9/Scripts/python.exe -m pytest  # Windows
 ```
 
 A test that starts a Python interpreter or an external CLI as a child process carries `@pytest.mark.subprocess`. This applies whether it starts the process directly or through the action runner. Put the marker on the test, or on its class when every test in the class does.
@@ -364,7 +365,7 @@ git push origin fix/123-your-bug-description
 ### Design Principles
 
 - **Simplicity**: the API surface must be learnable in minutes. A single decorator covers the common case, with no config files required. Prefer patterns users already know. Do not introduce a new concept unless it solves a real gap that existing primitives cannot address.
-- **Robustness**: deprecated code is on the removal path. Correctness must hold regardless of call order or framework integration. Audit tools surface every live deprecation in a supported shape and report a gap for any other shape they recognise, so nothing slips through to a breaking release unnoticed. Known blind spots are documented; they are not a reason to add a handler per shape (see [Module and Helper Structure](#module-and-helper-structure)).
+- **Robustness**: deprecated code is on the removal path. Correctness must hold regardless of call order or framework integration. Audit tools surface every live deprecation in a supported shape and report a gap for any other shape they recognise, so that they are not forgotten at a breaking release. A dynamic form that the tools cannot recognise can stay silent; such blind spots are documented in [Limitations](../docs/limitations.md) and are not a reason to add a handler per shape (see [Module and Helper Structure](#module-and-helper-structure)).
 - **Flexibility**: work with any Python callable — functions, class methods, async, properties, dataclasses, enums — without special-casing the caller. The library adapts to the user's code, not the other way around.
 
 When a proposed feature conflicts with simplicity, complexity wins only when robustness or flexibility requires it.
